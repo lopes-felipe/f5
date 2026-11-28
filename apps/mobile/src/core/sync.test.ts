@@ -1,8 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 import { useMobileModel } from "./model";
+import type { PairedServer } from "./pairing";
+import { writePairedServer } from "./storage";
 import { mobileSync } from "./sync";
-import { MobileRpcError } from "./wsClient";
+import { MobileConnectionError, MobileRpcError } from "./wsClient";
 
 const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
@@ -31,9 +33,151 @@ const tail = {
   hasOlderMessages: true,
 };
 
+beforeEach(() => {
+  vi.mocked(writePairedServer).mockResolvedValue(undefined);
+});
+
 afterEach(async () => {
   await mobileSync.setServer(null);
+  mobileSync.active(true);
   vi.resetAllMocks();
+});
+
+it("suspends normal sync during a diagnostic and resumes the same pairing afterward", async () => {
+  mocks.shell.mockResolvedValue(shell);
+  mocks.rpc.mockResolvedValue({ head: 10, snapshotRequired: true, batches: [] });
+  mocks.connect.mockResolvedValue({
+    origin: paired.origins[0],
+    welcome: fixtures.bootstrap,
+    rpc: mocks.rpc,
+    drain: async () => {},
+  });
+  await mobileSync.setServer(paired);
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  const firstSocketSignal = mocks.connect.mock.calls[0]![1] as AbortSignal;
+
+  await expect(
+    mobileSync.runDiagnostics(async (server) => {
+      expect(server).toBe(paired);
+      expect(firstSocketSignal.aborted).toBe(true);
+      mobileSync.networkChanged();
+      expect(mocks.connect).toHaveBeenCalledTimes(1);
+      return { routes: [] };
+    }, new AbortController().signal),
+  ).resolves.toEqual({ routes: [] });
+
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect).toHaveBeenCalledTimes(2);
+  expect(useMobileModel.getState().server).toBe(paired);
+});
+
+async function startDiagnosticFixture(drain: (signal?: AbortSignal) => Promise<void>) {
+  mocks.shell.mockResolvedValue(shell);
+  mocks.rpc.mockResolvedValue({ head: 10, snapshotRequired: true, batches: [] });
+  mocks.connect.mockImplementation(async (server) => ({
+    origin: server.origins[0],
+    welcome: fixtures.bootstrap,
+    rpc: mocks.rpc,
+    drain,
+  }));
+  await mobileSync.setServer(paired);
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+}
+
+it("starts a replacement pairing before an old diagnostic's drain finishes", async () => {
+  const waiting = Promise.withResolvers<void>();
+  await startDiagnosticFixture(() => waiting.promise);
+  const run = vi.fn();
+  const oldCheck = mobileSync.runDiagnostics(run, new AbortController().signal);
+  const canceled = expect(oldCheck).rejects.toMatchObject({ name: "AbortError" });
+  const replacement = { ...paired, deviceId: "replacement-phone" };
+  await mobileSync.setServer(replacement);
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect.mock.calls.at(-1)?.[0]).toBe(replacement);
+
+  waiting.resolve();
+  await canceled;
+  expect(run).not.toHaveBeenCalled();
+  expect(mocks.connect).toHaveBeenCalledTimes(2);
+});
+
+it("waits for a replacement pairing to persist before starting a check or reconnect", async () => {
+  await startDiagnosticFixture(async () => {});
+  const writing = Promise.withResolvers<void>();
+  vi.mocked(writePairedServer).mockReturnValueOnce(writing.promise);
+  const replacement = { ...paired, deviceId: "replacement-phone" };
+  const replacing = mobileSync.setServer(replacement);
+  const run = vi.fn(async (_server: PairedServer) => ({ routes: [] }));
+
+  expect(useMobileModel.getState().server).toBe(paired);
+  mobileSync.networkChanged();
+  await expect(mobileSync.runDiagnostics(run, new AbortController().signal)).rejects.toMatchObject({
+    code: "starting",
+  });
+  expect(run).not.toHaveBeenCalled();
+  expect(mocks.connect).toHaveBeenCalledTimes(1);
+
+  writing.resolve();
+  await replacing;
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect.mock.calls.at(-1)?.[0]).toBe(replacement);
+  await mobileSync.runDiagnostics(run, new AbortController().signal);
+  expect(run).toHaveBeenCalledWith(replacement, expect.any(AbortSignal));
+});
+
+it("keeps revocation authoritative during a diagnostic drain", async () => {
+  const waiting = Promise.withResolvers<void>();
+  await startDiagnosticFixture(() => waiting.promise);
+  const run = vi.fn();
+  const check = mobileSync.runDiagnostics(run, new AbortController().signal);
+  const canceled = expect(check).rejects.toMatchObject({ name: "AbortError" });
+  const handlers = mocks.connect.mock.calls[0]![2];
+  handlers.disconnected(new MobileConnectionError("revoked"), false);
+  waiting.resolve();
+
+  await canceled;
+  expect(run).not.toHaveBeenCalled();
+  expect(useMobileModel.getState()).toMatchObject({ server: null, status: "revoked" });
+  expect(writePairedServer).toHaveBeenLastCalledWith(null);
+  expect(mocks.connect).toHaveBeenCalledTimes(1);
+});
+
+it("cancels an active diagnostic when backgrounding and reconnects when foregrounded", async () => {
+  await startDiagnosticFixture(async () => {});
+  const running = Promise.withResolvers<void>();
+  const check = mobileSync.runDiagnostics(async (_server, signal) => {
+    running.resolve();
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }, new AbortController().signal);
+  const canceled = expect(check).rejects.toMatchObject({ name: "AbortError" });
+  await running.promise;
+  mobileSync.active(false);
+  mobileSync.active(true);
+
+  await canceled;
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect).toHaveBeenCalledTimes(2);
+});
+
+it("returns a rate-limited report and waits before resuming sync", async () => {
+  await startDiagnosticFixture(async () => {});
+  vi.useFakeTimers();
+  try {
+    const report = { routes: [], retryAt: Date.now() + 2000 };
+    await expect(
+      mobileSync.runDiagnostics(async () => report, new AbortController().signal),
+    ).resolves.toBe(report);
+    expect(useMobileModel.getState().status).toBe("rate-limited");
+    mobileSync.networkChanged();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["during hydration", "while viewing"])(

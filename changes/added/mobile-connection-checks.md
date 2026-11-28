@@ -1,0 +1,1 @@
+- Added iPhone connection checks for saved Tailscale addresses, attachment transfers, and thread-list loading times.
