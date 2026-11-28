@@ -17,6 +17,7 @@ import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { callThreadTool, makeThreadMcpBroker, ThreadToolError } from "./threadMcpTools.ts";
 import { makeThreadToolHandler } from "./threadToolRuntime.ts";
 import { decideOrchestrationCommand } from "../orchestration/decider.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 
 const threadId = ThreadId.makeUnsafe("runtime-thread");
 const SECRET = "secret-token-from-a-caught-exception";
@@ -34,7 +35,7 @@ const withCatalog = <A, E>(
   turn?: {
     state: "running" | "completed";
     archived?: boolean;
-    changed?: boolean;
+    changed?: "replaced" | "settled" | "archived";
     events: Array<Omit<OrchestrationEvent, "sequence">>;
   },
 ) =>
@@ -71,9 +72,18 @@ const withCatalog = <A, E>(
       let delivered: unknown;
       const sendMessage = (command: OrchestrationCommand) =>
         Effect.gen(function* () {
-          if (turn?.changed) model.threads[0]!.latestTurn!.turnId = TurnId.makeUnsafe("next");
+          const thread = model.threads[0]!;
+          if (turn?.changed === "replaced") thread.latestTurn!.turnId = TurnId.makeUnsafe("next");
+          if (turn?.changed === "settled") thread.latestTurn!.state = "completed";
+          if (turn?.changed === "archived") thread.archivedAt = "2026-01-01T00:00:00.000Z";
           const result = yield* decideOrchestrationCommand({ command, readModel: model as never });
-          for (const event of Array.isArray(result) ? result : [result]) {
+          const events = Array.isArray(result) ? result : [result];
+          if (events.length === 0)
+            return yield* new OrchestrationCommandInvariantError({
+              commandType: command.type,
+              detail: "Command produced no events.",
+            });
+          for (const event of events) {
             turn?.events.push(event);
             if (event.type === "thread.message-sent") delivered = event.payload;
           }
@@ -104,7 +114,7 @@ const withCatalog = <A, E>(
         }),
       );
       return yield* use(async (name, input) => {
-        const result = await callThreadTool({ broker, threadId }, name, input);
+        const result = await callThreadTool({ broker, threadId, claudeSdk: true }, name, input);
         const text = result.content.map((block) => ("text" in block ? block.text : "")).join("");
         return { text, ...(result.isError ? { isError: true } : {}) };
       });
@@ -140,7 +150,9 @@ it.effect("rejects missing, completed, archived, and replaced turns", () =>
       undefined,
       { state: "completed" },
       { state: "running", archived: true },
-      { state: "running", changed: true },
+      { state: "running", changed: "replaced" },
+      { state: "running", changed: "settled" },
+      { state: "running", changed: "archived" },
     ] as const) {
       const events: Array<Omit<OrchestrationEvent, "sequence">> = [];
       yield* withCatalog(

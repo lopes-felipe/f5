@@ -14701,6 +14701,38 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
+  it.effect.each([
+    ["approval-required", "default"],
+    ["auto-accept-edits", "default"],
+    ["full-access", "default"],
+    ["approval-required", "plan"],
+  ] as const)("allows Claude's mid-turn send in %s / %s", ([runtimeMode, interactionMode]) => {
+    const harness = makeHarness({ threadMcpBroker: Effect.runSync(makeThreadMcpBroker) });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode,
+        interactionMode,
+        approvalPolicy: "never",
+      });
+      const callback = harness.getLastCreateQueryInput()!.options.canUseTool!;
+      const result = yield* Effect.promise(() =>
+        callback("mcp__f5_thread__send_to_user", { message: "Draft" }, {
+          signal: new AbortController().signal,
+          toolUseID: "send-draft",
+          requestId: "send-draft",
+          mcpServer: { source: "sdk", name: "f5_thread" },
+        } as Parameters<typeof callback>[2]),
+      );
+      assert.equal(result?.behavior, "allow");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("lets a read-only workflow stage call only F5's own thread_read", () => {
     const harness = makeHarness({ threadMcpBroker: Effect.runSync(makeThreadMcpBroker) });
     return Effect.gen(function* () {

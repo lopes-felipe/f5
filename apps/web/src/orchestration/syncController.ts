@@ -717,6 +717,11 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
           });
         }
         syncStartupSnapshot(snapshot, { rewindDraftReadTicket });
+        if (!snapshotIsProvisional)
+          void queryClient.invalidateQueries({
+            predicate: ({ queryKey: [surface, kind] }) =>
+              surface === "prHub" && (kind === "list" || kind === "threadsForPr"),
+          });
         void invalidateWorkflowQueries(queryClient);
         if (!snapshotIsProvisional) {
           authoritativeSnapshotAtMs = environment.now();

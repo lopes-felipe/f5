@@ -897,7 +897,10 @@ describe("TerminalManager", () => {
       );
       await manager.close({ threadId: "thread-1" });
       expect(fs.statSync(historyLogPath(logsDir)).size).toBe(TERMINAL_HISTORY_MAX_BYTES);
-      expect((await manager.open(openInput())).history).toBe(attached.history);
+      const reopened = await manager.open({ ...openInput(), maxHistoryBytes: 4 });
+      expect(reopened.history).toBe("🙂");
+      const started = events.findLast((event) => event.type === "started");
+      expect(started?.snapshot.history).toBe(attached.history);
       await manager.clear({ threadId: "thread-1" });
       ptyAdapter.processes.at(-1)!.emitData("\ud83d");
       ptyAdapter.processes.at(-1)!.emitData("\ude42\r\n");

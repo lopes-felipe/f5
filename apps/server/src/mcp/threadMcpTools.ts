@@ -82,7 +82,7 @@ const SendToUserInput = z.object({
   message: z
     .string()
     .min(1)
-    .max(SEND_TO_USER_MAX_LENGTH)
+    .max(SEND_TO_USER_MAX_LENGTH, "Markdown must be at most 4,000 characters.")
     .refine((value) => value.trim().length > 0),
 });
 
@@ -185,7 +185,7 @@ export const THREAD_TOOL_DEFINITIONS = [
     description:
       "Show Markdown verbatim in this thread before the turn ends. Use this for material the user must read in full mid-turn, such as a draft or code block they need before answering a question. Put ordinary progress updates and final replies in your normal response.",
     shape: SendToUserInput.shape,
-    annotations: { ...annotations(true), idempotentHint: false },
+    annotations: { ...annotations(false), openWorldHint: false },
     alwaysLoad: true,
   },
   {
@@ -410,10 +410,13 @@ export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
 export type ThreadToolDefinition = (typeof THREAD_TOOL_DEFINITIONS)[number];
 export function threadToolDefinitions(
   access: ThreadToolAccess,
+  claudeSdk = false,
 ): ReadonlyArray<ThreadToolDefinition> {
-  return access === "full"
-    ? THREAD_TOOL_DEFINITIONS
-    : THREAD_TOOL_DEFINITIONS.filter((tool) => READ_ONLY_THREAD_TOOL_NAMES.has(tool.name));
+  return THREAD_TOOL_DEFINITIONS.filter((tool) =>
+    access === "read-only"
+      ? READ_ONLY_THREAD_TOOL_NAMES.has(tool.name)
+      : tool.name !== "send_to_user" || claudeSdk,
+  );
 }
 export function threadToolInputJsonSchema(tool: {
   readonly shape: z.ZodRawShape;
@@ -425,6 +428,7 @@ export async function callThreadTool(
     readonly broker: Pick<ThreadMcpBroker["Service"], "call">;
     readonly threadId: ThreadId;
     readonly access?: ThreadToolAccess;
+    readonly claudeSdk?: boolean;
   },
   name: string,
   arguments_: unknown,
@@ -441,7 +445,14 @@ export async function callThreadTool(
           throw new Error("item excludes before and limit");
         return { name, input };
       }
-      if (name === "send_to_user") return { name, ...SendToUserInput.parse(arguments_) };
+      if (name === "send_to_user" && context.claudeSdk) {
+        const parsed = SendToUserInput.safeParse(arguments_);
+        if (!parsed.success)
+          throw new ThreadToolError({
+            message: "Provide nonblank Markdown of at most 4,000 characters.",
+          });
+        return { name, ...parsed.data };
+      }
       if (name === "image_publish")
         return {
           name,
@@ -473,7 +484,7 @@ export async function callThreadTool(
         return { name, ...Schema.decodeUnknownSync(GuideTarget)(arguments_ ?? {}) };
       throw new Error("Unknown tool");
     },
-    catch: () => new ThreadToolError({ message: "Unknown thread tool or invalid input." }),
+    catch: keepThreadToolError("Unknown thread tool or invalid input."),
   });
   const result = await Effect.runPromiseExit(
     decoded.pipe(Effect.flatMap((request) => context.broker.call(context.threadId, request))),

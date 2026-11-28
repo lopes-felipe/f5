@@ -68,18 +68,27 @@ export function makeThreadToolHandler(input: {
           return yield* new ThreadToolError({ message: "There is no active turn to send from." });
         const id = randomUUID();
         const messageId = MessageId.makeUnsafe(`assistant:send-to-user:${id}`);
-        yield* input.sendMessage({
-          type: "thread.message.assistant.reconcile",
-          commandId: CommandId.makeUnsafe(`send-to-user:${id}`),
-          threadId,
-          turnId: turn.turnId,
-          messageId,
-          expectedText: null,
-          expectedReasoningText: "",
-          text: request.message,
-          reasoningText: "",
-          createdAt: new Date().toISOString(),
-        });
+        yield* input
+          .sendMessage({
+            type: "thread.message.assistant.reconcile",
+            commandId: CommandId.makeUnsafe(`send-to-user:${id}`),
+            threadId,
+            turnId: turn.turnId,
+            messageId,
+            expectedText: null,
+            expectedReasoningText: "",
+            requireRunningTurn: true,
+            text: request.message,
+            reasoningText: "",
+            createdAt: new Date().toISOString(),
+          })
+          .pipe(
+            Effect.catchTag("OrchestrationCommandInvariantError", () =>
+              Effect.fail(
+                new ThreadToolError({ message: "The active turn changed before sending." }),
+              ),
+            ),
+          );
         if (Option.isNone(yield* input.messages.getByMessageId({ threadId, messageId })))
           return yield* new ThreadToolError({ message: "The active turn changed before sending." });
         return { message: "Shown to the user. Keep your final reply free of duplicate text." };

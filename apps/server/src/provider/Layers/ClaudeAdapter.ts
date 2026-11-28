@@ -22,7 +22,11 @@ import {
   type McpHubAttachment,
 } from "../../mcp/hub/McpHub.ts";
 import { hubAsksForClaudeTool, hubEndpointsForClaude } from "../../mcp/hub/providerHubServers.ts";
-import { isF5ReadOnlyThreadTool, makeClaudeThreadMcpServer } from "./claudeThreadTools.ts";
+import {
+  isF5ReadOnlyThreadTool,
+  isF5SendToUserTool,
+  makeClaudeThreadMcpServer,
+} from "./claudeThreadTools.ts";
 import {
   makeClaudeAssistantText,
   extractAssistantTextBlocks,
@@ -6105,6 +6109,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               );
               if (mandatoryDenial)
                 return { behavior: "deny", message: mandatoryDenial } satisfies PermissionResult;
+              if (
+                !input.workflowExecutionProfile &&
+                threadServerName &&
+                isF5SendToUserTool(toolName, callbackOptions.mcpServer, threadServerName)
+              )
+                return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               // F5's hub asks before this call itself (Ask policy or a changed tool);
               // allowing Claude's prompt keeps it to one question. Never ahead of a check
               // that would deny it: read-only workflow stages, removal safety, and plan mode
@@ -6791,6 +6801,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         } satisfies Record<string, unknown>;
 
         const appendInstructionText = buildClaudeAssistantInstructions({
+          canSendMidTurnMessage: Boolean(
+            options?.threadMcpBroker && !input.workflowExecutionProfile,
+          ),
           ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
           ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
           ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),
@@ -6822,17 +6835,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // instructions. Omit turnCount to preserve the prompt cache on resumes.
         // Claude Code replaces its CLI append text with this value, so the
         // append launch arguments travel here, after F5's instructions.
-        const midTurnMessageInstructions =
-          options?.threadMcpBroker && !input.workflowExecutionProfile
-            ? "\n\nText before a tool call may reach the user as a summary. Use send_to_user for Markdown they need to read in full mid-turn, such as a draft before a question."
-            : "";
         const systemPrompt = {
           type: "preset",
           preset: "claude_code",
-          append: joinClaudeSystemPromptAppend(
-            appendInstructionText + midTurnMessageInstructions,
-            launchAppendSystemPrompt,
-          ),
+          append: joinClaudeSystemPromptAppend(appendInstructionText, launchAppendSystemPrompt),
           snapshot: false,
         } satisfies NonNullable<ClaudeQueryOptions["systemPrompt"]>;
         // Sent on every launch: Claude Code applies it only while the permission

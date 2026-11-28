@@ -1,6 +1,7 @@
 import {
   CommandId,
   EventId,
+  ProjectId,
   PullRequestKey,
   ThreadId,
   type OrchestrationEvent,
@@ -60,24 +61,62 @@ it("refreshes cached link-bearing queries when a thread unlinks a PR", () => {
     { ...metadata, type: "thread.deleted", payload: { threadId, deletedAt: now } },
   ]);
   expect(queryClient.getQueryState(list)?.isInvalidated).toBe(false);
-  invalidatePrHubThreadLinks(queryClient, [
+  const ref = {
+    provider: "github" as const,
+    host: "github.com",
+    repository: "octo/repo",
+    number: 1,
+  };
+  const pullRequest = { ...ref, title: "PR", url: "https://github.com/octo/repo/pull/1" };
+  const projectId = ProjectId.makeUnsafe("project");
+  const changes: OrchestrationEvent[] = [
+    { ...metadata, payload: { ...metadata.payload, pullRequestUnlinked: ref } },
+    { ...metadata, payload: { ...metadata.payload, pullRequest } },
+    { ...metadata, payload: { ...metadata.payload, title: "Linked thread renamed" } },
+    { ...metadata, type: "thread.deleted", payload: { threadId, deletedAt: now } },
     {
       ...metadata,
+      aggregateId: projectId,
+      aggregateKind: "project",
+      type: "project.deleted",
+      payload: { projectId, deletedAt: now },
+    },
+    {
+      ...metadata,
+      type: "thread.created",
       payload: {
-        ...metadata.payload,
-        pullRequestUnlinked: {
-          provider: "github",
-          host: "github.com",
-          repository: "octo/repo",
-          number: 1,
-        },
+        threadId,
+        projectId,
+        pullRequest,
+        title: "New thread",
+        model: "claude",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        scratchPath: null,
+        threadReferences: [],
+        titleSource: "legacy",
+        titleRevision: 0,
+        titleUpdatedAt: null,
+        createdAt: now,
+        updatedAt: now,
       },
     },
-  ]);
-  expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true);
-  expect(queryClient.getQueryState(linkedThreads)?.isInvalidated).toBe(true);
-  expect(queryClient.getQueryState(unrelated)?.isInvalidated).toBe(false);
-  expect(queryClient.getQueryState(checks)?.isInvalidated).toBe(false);
+  ];
+  for (const event of changes) {
+    for (const queryKey of [list, linkedThreads, unrelated, checks])
+      queryClient.setQueryData(queryKey, {});
+    invalidatePrHubThreadLinks(
+      queryClient,
+      [event],
+      [{ id: threadId, projectId, pullRequests: [pullRequest] }],
+    );
+    expect(queryClient.getQueryState(list)?.isInvalidated, event.type).toBe(true);
+    expect(queryClient.getQueryState(linkedThreads)?.isInvalidated, event.type).toBe(true);
+    expect(queryClient.getQueryState(unrelated)?.isInvalidated, event.type).toBe(false);
+    expect(queryClient.getQueryState(checks)?.isInvalidated, event.type).toBe(false);
+  }
 });
 
 describe("PR Hub change batches", () => {

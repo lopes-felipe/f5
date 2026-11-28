@@ -26,13 +26,17 @@ export function makeClaudeThreadMcpServer(input: {
       name: serverName,
       version: "1",
       timeout: THREAD_TOOL_TIMEOUT_MS,
-      tools: threadToolDefinitions(input.access ?? "full").map((definition) =>
+      tools: threadToolDefinitions(input.access ?? "full", true).map((definition) =>
         tool(
           definition.name,
           definition.description,
           definition.shape,
           async (args) => {
-            const result = await callThreadTool(input, definition.name, args);
+            const result = await callThreadTool(
+              { ...input, claudeSdk: true },
+              definition.name,
+              args,
+            );
             return {
               content: result.content.map((block) => ({ ...block })),
               ...(result.structuredContent ? { structuredContent: result.structuredContent } : {}),
@@ -68,4 +72,15 @@ export function isF5ReadOnlyThreadTool(
   // Without provenance only the name identifies the server. `chooseServerName` picked a name no
   // configured server uses, so the name alone still points at F5's server.
   return mcpServer === undefined || (mcpServer.source === "sdk" && mcpServer.name === serverName);
+}
+
+export function isF5SendToUserTool(
+  toolName: string,
+  mcpServer: McpToolProvenance | undefined,
+  serverName: string,
+): boolean {
+  return (
+    toolName === `mcp__${serverName}__send_to_user` &&
+    (mcpServer === undefined || (mcpServer.source === "sdk" && mcpServer.name === serverName))
+  );
 }

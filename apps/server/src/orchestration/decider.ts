@@ -2403,6 +2403,14 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       // message only while its captured turn still matches the thread.
       const thread = yield* requireThread({ readModel, command, threadId: command.threadId });
       const existing = thread.messages.find((message) => message.id === command.messageId);
+      if (
+        command.type === "thread.message.assistant.reconcile" &&
+        command.requireRunningTurn &&
+        (thread.archivedAt ||
+          thread.latestTurn?.state !== "running" ||
+          thread.latestTurn.turnId !== command.turnId)
+      )
+        return [];
       if (command.type === "thread.message.assistant.moderate") {
         if (
           existing &&

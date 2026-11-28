@@ -775,7 +775,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
 
   private async startSession(
     session: TerminalSessionState,
-    input: TerminalStartInput & Pick<TerminalOpenInput, "maxHistoryBytes">,
+    input: TerminalStartInput,
     eventType: "started" | "restarted",
   ): Promise<void> {
     await this.stopProcess(session);
@@ -932,7 +932,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
         threadId: session.threadId,
         terminalId: session.terminalId,
         createdAt: new Date().toISOString(),
-        snapshot: this.snapshot(session, input.maxHistoryBytes),
+        snapshot: this.snapshot(session),
       });
     } catch (error) {
       if (ptyProcess) {
