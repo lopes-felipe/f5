@@ -21,6 +21,7 @@ import {
 } from "./model";
 import type { PairedServer } from "./pairing";
 import { readPairedServer, writePairedServer } from "./storage";
+import { clearReplyDrafts } from "./replyStorage";
 import {
   connectMobile,
   MobileConnectionError,
@@ -87,10 +88,12 @@ function abortDiagnostic() {
 }
 
 async function revoke() {
+  const deviceId = get().server?.deviceId;
   identityGeneration++;
   abortDiagnostic();
   stop(false);
   set({ ...initialModel, loaded: true, active: get().active, status: "revoked" });
+  if (deviceId) void clearReplyDrafts(deviceId).catch(() => {});
   await writePairedServer(null).catch(() => {});
 }
 
@@ -464,6 +467,7 @@ export const mobileSync = {
     return loaded;
   },
   async setServer(server: PairedServer | null) {
+    const priorDevice = get().server?.deviceId;
     const generation = ++identityGeneration;
     pairingWrite = generation;
     abortDiagnostic();
@@ -475,6 +479,8 @@ export const mobileSync = {
       await writePairedServer(server);
       if (identityGeneration === generation) {
         set({ ...initialModel, loaded: true, active: get().active, server });
+        if (priorDevice && priorDevice !== server?.deviceId)
+          void clearReplyDrafts(priorDevice).catch(() => {});
       }
     } finally {
       if (pairingWrite === generation) {

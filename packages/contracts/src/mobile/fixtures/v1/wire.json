@@ -280,6 +280,30 @@
         "truncated": false
       }
     },
+    "submitReply": {
+      "request": {
+        "threadId": "thread-fixture",
+        "submissionId": "submission-fixture",
+        "messageId": "reply-fixture",
+        "createdAt": "2026-11-28T00:00:00.000Z",
+        "text": "Continue",
+        "intent": "auto",
+        "replyRevision": "revision-fixture"
+      },
+      "response": {
+        "disposition": "queued"
+      }
+    },
+    "submissionStatus": {
+      "request": {
+        "threadId": "thread-fixture",
+        "submissionId": "submission-fixture",
+        "messageId": "reply-fixture"
+      },
+      "response": {
+        "disposition": "started"
+      }
+    },
     "respondToApproval": {
       "request": {
         "threadId": "thread-fixture",

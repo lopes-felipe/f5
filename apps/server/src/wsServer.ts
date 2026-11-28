@@ -2,6 +2,7 @@ import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { makeMobileReplies } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
 import { AgentSessionScanner } from "./project/AgentSessionScanner";
@@ -2617,6 +2618,50 @@ export const createServer = Effect.fn(function* (
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
+    replies: makeMobileReplies({
+      ledger: (id) => runPromise(nextTurnQueueStore.getBySubmissionId(id)),
+      projectedUserMessage: (threadId, messageId) =>
+        runPromise(
+          sql<{ text: string }>`
+            SELECT text FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+          `.pipe(Effect.map((rows) => rows[0]?.text)),
+        ),
+      paused: (threadId) =>
+        runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
+      submit: (submission, requestHash, beforeAdmission) =>
+        runPromise(
+          submitTurnSubmission(submission, {
+            submissionSource: "human",
+            resumeQueue: false,
+            supersedeUsageResume: false,
+            requestHash,
+            beforeAdmission,
+          }).pipe(
+            Effect.catchIf(
+              (error) => error.code === "MobileReplyDefaultsChanged",
+              () =>
+                Effect.succeed({
+                  disposition: "rejected" as const,
+                  submissionId: submission.submissionId,
+                  reasonCode: "stale-defaults",
+                }),
+            ),
+            Effect.mapError((error) => {
+              switch (error.code) {
+                case "WorkspaceUnavailable":
+                  return new MobileRouteError("workspace-unavailable");
+                case "Forbidden":
+                  return new MobileRouteError("forbidden");
+                case "NextTurnQueueIdempotencyConflictError":
+                  return new MobileRouteError("invalid-request");
+                default:
+                  return new MobileRouteError("rejected");
+              }
+            }),
+          ),
+        ),
+    }),
     pendingApprovals: (ids) =>
       sql<{ thread_id: string; request_id: string }>`
         SELECT thread_id, request_id FROM projection_pending_approvals

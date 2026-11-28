@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
 }));
 vi.mock("./storage", () => ({ readPairedServer: vi.fn(), writePairedServer: vi.fn() }));
+vi.mock("./replyStorage", () => ({ clearReplyDrafts: vi.fn(async () => {}) }));
 vi.mock("./wsClient", async (original) => ({
   ...(await original<typeof import("./wsClient")>()),
   connectMobile: mocks.connect,

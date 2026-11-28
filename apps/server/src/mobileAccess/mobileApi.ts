@@ -50,6 +50,7 @@ import type {
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
+import { mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -256,6 +257,7 @@ export function makeMobileApi(options: {
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
+  replies: ReturnType<typeof makeMobileReplies>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -326,6 +328,14 @@ export function makeMobileApi(options: {
     },
     async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
+      if (call.method === "submissionStatus") return options.replies.status(call.body);
+      if (call.method === "submitReply") {
+        const model = await readModel();
+        const thread = model.threads.find(
+          (entry) => entry.id === call.body.threadId && entry.deletedAt === null,
+        );
+        return options.replies.submit(call.body, thread, authorized);
+      }
       const engine = await options.engine();
       const threadId = ThreadId.makeUnsafe(call.body.threadId);
       await Effect.runPromise(engine.ensureThreadActivities?.([threadId]) ?? Effect.void);
@@ -386,6 +396,7 @@ export function makeMobileApi(options: {
         const plan = readPlan(thread);
         return {
           snapshotSequence: current.snapshotSequence,
+          ...(thread.archivedAt === null && { replyRevision: mobileReplyRevision(thread) }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||

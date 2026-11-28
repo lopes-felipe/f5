@@ -310,6 +310,7 @@ describe("Phone access", () => {
     expect(tail).toMatchObject({
       ok: true,
       body: {
+        replyRevision: expect.any(String),
         approvals: [
           {
             requestId,
@@ -325,6 +326,75 @@ describe("Phone access", () => {
       },
     });
     expect(Buffer.byteLength(JSON.stringify(tail))).toBeLessThan(1024 * 1024);
+    const reply = {
+      threadId,
+      messageId: "mobile-text-message",
+      submissionId: "mobile-text-submission",
+      createdAt: new Date().toISOString(),
+      replyRevision: (tail.body as { replyRevision: string }).replyRevision,
+      text: "Reply from the phone",
+      intent: "auto",
+    };
+    const receiptKey = { threadId, submissionId: reply.submissionId, messageId: reply.messageId };
+    expect(await rpc("submissionStatus", receiptKey)).toMatchObject({
+      ok: true,
+      body: { disposition: "unknown" },
+    });
+    expect(await rpc("submitReply", { ...reply, text: "$desktop-skill" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "desktop-composer" },
+    });
+    const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    const pause = await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
+      threadId,
+      paused: true,
+      expectedRevision: (queue.result as { revision: number }).revision,
+    });
+    expect(pause.result).toMatchObject({ paused: true });
+    const duplicates = await Promise.all([rpc("submitReply", reply), rpc("submitReply", reply)]);
+    for (const response of duplicates) {
+      expect(response).toMatchObject({ ok: true, body: { disposition: "paused" } });
+    }
+    expect(await rpc("submissionStatus", receiptKey)).toMatchObject({
+      ok: true,
+      body: { disposition: "paused" },
+    });
+    expect(
+      await rpc("submissionStatus", { ...receiptKey, threadId: "another-thread" }),
+    ).toMatchObject({ ok: true, body: { disposition: "unknown" } });
+    expect(await rpc("submitReply", { ...reply, text: "Different message" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "id-conflict" },
+    });
+    const queued = (await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId }))
+      .result as {
+      paused: boolean;
+      items: { submissionId: string }[];
+    };
+    expect(queued.paused).toBe(true);
+    expect(queued.items.map((entry) => entry.submissionId)).toEqual([reply.submissionId]);
+    await Effect.runPromise(
+      engine.dispatch(
+        Schema.decodeUnknownSync(OrchestrationCommand)({
+          type: "thread.runtime-mode.set",
+          commandId: "mobile-fixture-change-modes",
+          threadId,
+          runtimeMode: "auto-accept-edits",
+          createdAt: new Date().toISOString(),
+        }),
+      ),
+    );
+    expect(await rpc("submitReply", reply)).toMatchObject({
+      ok: true,
+      body: { disposition: "paused" },
+    });
+    expect(
+      await rpc("submitReply", {
+        ...reply,
+        submissionId: "stale-reply-submission",
+        messageId: "stale-reply-message",
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-defaults" } });
     const registration = {
       pushToken: "a".repeat(64),
       bundleId: "io.github.lopesfelipe.f5.mobile",

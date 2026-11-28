@@ -1,4 +1,220 @@
 {
+  "request.submitReply": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "submissionId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "text": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 10000
+            }
+          ]
+        },
+        "intent": {
+          "type": "string"
+        },
+        "replyRevision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        }
+      },
+      "required": [
+        "threadId",
+        "submissionId",
+        "messageId",
+        "createdAt",
+        "text",
+        "intent",
+        "replyRevision"
+      ],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "result.submitReply": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["unknown"]
+            },
+            {
+              "type": "string",
+              "enum": ["started"]
+            },
+            {
+              "type": "string",
+              "enum": ["queued"]
+            },
+            {
+              "type": "string",
+              "enum": ["paused"]
+            },
+            {
+              "type": "string",
+              "enum": ["steered"]
+            },
+            {
+              "type": "string",
+              "enum": ["rejected"]
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["disposition"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "request.submissionStatus": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "submissionId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        }
+      },
+      "required": ["threadId", "submissionId", "messageId"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "result.submissionStatus": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["unknown"]
+            },
+            {
+              "type": "string",
+              "enum": ["started"]
+            },
+            {
+              "type": "string",
+              "enum": ["queued"]
+            },
+            {
+              "type": "string",
+              "enum": ["paused"]
+            },
+            {
+              "type": "string",
+              "enum": ["steered"]
+            },
+            {
+              "type": "string",
+              "enum": ["rejected"]
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["disposition"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
   "status": {
     "dialect": "draft-2020-12",
     "schema": {

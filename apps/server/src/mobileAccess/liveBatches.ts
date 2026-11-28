@@ -56,6 +56,12 @@ export function makeMobileBatches(
       selected &&
       (event.type === "thread.reverted" ||
         event.type === "thread.deleted" ||
+        event.type === "thread.archived" ||
+        event.type === "thread.unarchived" ||
+        event.type === "thread.runtime-mode-set" ||
+        event.type === "thread.interaction-mode-set" ||
+        (event.type === "thread.meta-updated" &&
+          (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
         event.type === "thread.proposed-plan-upserted" ||
         event.type === "thread.user-input-resolved" ||
         event.type === "thread.turn-processing-quiesced" ||
