@@ -62,6 +62,7 @@ let retryAt = 0;
 let failures = 0;
 let fastSlowRetry = true;
 let identityGeneration = 0;
+let pairingWrite: number | undefined;
 let loaded: Promise<void> | undefined;
 let diagnostic: AbortController | undefined;
 
@@ -129,7 +130,7 @@ function disconnected(link: Link, error: unknown, slow = false) {
 
 async function start() {
   const { active, server } = get();
-  if (!active || !server || current || diagnostic) return;
+  if (!active || !server || current || diagnostic || pairingWrite !== undefined) return;
   if (retryAt > Date.now()) {
     set({ status: "rate-limited", stale: true });
     scheduleRetry(0);
@@ -464,15 +465,23 @@ export const mobileSync = {
   },
   async setServer(server: PairedServer | null) {
     const generation = ++identityGeneration;
+    pairingWrite = generation;
     abortDiagnostic();
     stop(false);
     retryAt = 0;
     failures = 0;
     fastSlowRetry = true;
-    await writePairedServer(server);
-    if (identityGeneration !== generation) return;
-    set({ ...initialModel, loaded: true, active: get().active, server });
-    void start();
+    try {
+      await writePairedServer(server);
+      if (identityGeneration === generation) {
+        set({ ...initialModel, loaded: true, active: get().active, server });
+      }
+    } finally {
+      if (pairingWrite === generation) {
+        pairingWrite = undefined;
+        void start();
+      }
+    }
   },
   async forgetServer() {
     const server = get().server;
@@ -538,7 +547,9 @@ export const mobileSync = {
     signal: AbortSignal,
   ): Promise<PhoneAccessReport> {
     const { server, active } = get();
-    if (!server || !active || diagnostic) throw new MobileRpcError("starting");
+    if (!server || !active || diagnostic || pairingWrite !== undefined) {
+      throw new MobileRpcError("starting");
+    }
     if (retryAt > Date.now()) throw new MobileConnectionError("rate-limited", retryAt);
     signal.throwIfAborted();
     const owner = identityGeneration;

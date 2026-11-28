@@ -40,4 +40,9 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     notVisible: "Allow fixture command[?]"
     timeout: 20000
-- tapOn: "Dismiss"
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    text: "^Dismiss$"
+    enabled: true
+    retryTapIfNoChange: true

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 import { useMobileModel } from "./model";
+import type { PairedServer } from "./pairing";
 import { writePairedServer } from "./storage";
 import { mobileSync } from "./sync";
 import { MobileConnectionError, MobileRpcError } from "./wsClient";
@@ -98,6 +99,30 @@ it("starts a replacement pairing before an old diagnostic's drain finishes", asy
   await canceled;
   expect(run).not.toHaveBeenCalled();
   expect(mocks.connect).toHaveBeenCalledTimes(2);
+});
+
+it("waits for a replacement pairing to persist before starting a check or reconnect", async () => {
+  await startDiagnosticFixture(async () => {});
+  const writing = Promise.withResolvers<void>();
+  vi.mocked(writePairedServer).mockReturnValueOnce(writing.promise);
+  const replacement = { ...paired, deviceId: "replacement-phone" };
+  const replacing = mobileSync.setServer(replacement);
+  const run = vi.fn(async (_server: PairedServer) => ({ routes: [] }));
+
+  expect(useMobileModel.getState().server).toBe(paired);
+  mobileSync.networkChanged();
+  await expect(mobileSync.runDiagnostics(run, new AbortController().signal)).rejects.toMatchObject({
+    code: "starting",
+  });
+  expect(run).not.toHaveBeenCalled();
+  expect(mocks.connect).toHaveBeenCalledTimes(1);
+
+  writing.resolve();
+  await replacing;
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect.mock.calls.at(-1)?.[0]).toBe(replacement);
+  await mobileSync.runDiagnostics(run, new AbortController().signal);
+  expect(run).toHaveBeenCalledWith(replacement, expect.any(AbortSignal));
 });
 
 it("keeps revocation authoritative during a diagnostic drain", async () => {
