@@ -189,6 +189,44 @@ export const ANTIGRAVITY_STALE_AUTH_MESSAGE =
 
 // ── Auth state and account revision ─────────────────────────────────────────
 
+/** One stored catalog model. */
+export interface AntigravityStoredCatalogModel {
+  readonly value: string;
+  readonly name: string;
+  /**
+   * The model's thinking levels. `null`: read, and the model has no thinking control
+   * (Orchestrator). Absent: never read.
+   */
+  readonly thinking?: {
+    readonly levels: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+    readonly defaultLevel?: string;
+  } | null;
+}
+
+/** Upper bound on stored catalog models, so a damaged file can't grow the state without limit. */
+export const ANTIGRAVITY_STORED_CATALOG_MAX_MODELS = 200;
+/** Upper bound on stored thinking levels per model. */
+export const ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS = 32;
+
+/**
+ * The stored form of a choice list: non-blank values, first occurrence wins, at most `limit`.
+ * Writers normalize with the same rule decoding applies, so a save reads back unchanged.
+ */
+export function normalizeAntigravityStoredChoices<T extends { readonly value: string }>(
+  choices: ReadonlyArray<T>,
+  limit: number,
+): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const choice of choices) {
+    if (result.length >= limit) break;
+    if (!choice.value.trim() || seen.has(choice.value)) continue;
+    seen.add(choice.value);
+    result.push(choice);
+  }
+  return result;
+}
+
 export interface AntigravityAuthState {
   readonly version: 1;
   /** Advances whenever the account behind the instance may have changed. Never decreases. */
@@ -202,8 +240,10 @@ export interface AntigravityAuthState {
   /** Set by a successful connect; the driver runs one model discovery and clears it. */
   readonly discoveryRequested?: boolean;
   /**
-   * Identity of the catalog persisted in the provider snapshot, so a restart hydrates it only
+   * The discovered catalog and its identity, so a restart, rebuild or re-enable restores it only
    * for the same account revision and runtime version, and remembers whether Auto was offered.
+   * Kept here rather than in the provider status cache, whose configuration fingerprint changes
+   * whenever settings do and says nothing about the native catalog.
    */
   readonly catalog?: {
     readonly revision: number;
@@ -211,6 +251,8 @@ export interface AntigravityAuthState {
     readonly autoAdvertised: boolean;
     /** The sign-in method Auto was advertised under. */
     readonly method?: AntigravityAuthMethod;
+    /** Native model choices in account order. Absent in files written before it was stored. */
+    readonly models?: ReadonlyArray<AntigravityStoredCatalogModel>;
   };
   /**
    * A runtime version whose `/usage` command spent a model turn, or whose first report F5 could
@@ -261,14 +303,61 @@ function decodeCatalog(value: unknown): Pick<AntigravityAuthState, "catalog"> {
   const fields = value as Record<string, unknown>;
   if (typeof fields.revision !== "number" || !Number.isSafeInteger(fields.revision)) return {};
   const method = ANTIGRAVITY_AUTH_METHODS.find((entry) => entry.value === fields.method)?.value;
+  const models = decodeCatalogModels(fields.models);
   return {
     catalog: {
       revision: fields.revision,
       version: typeof fields.version === "string" ? fields.version : null,
       autoAdvertised: fields.autoAdvertised === true,
       ...(method ? { method } : {}),
+      ...(models ? { models } : {}),
     },
   };
+}
+
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
+
+function decodeChoice(value: unknown): { value: string; name: string } | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const fields = value as Record<string, unknown>;
+  if (!isNonEmptyString(fields.value)) return undefined;
+  return { value: fields.value, name: typeof fields.name === "string" ? fields.name : "" };
+}
+
+function decodeThinking(value: unknown): AntigravityStoredCatalogModel["thinking"] | undefined {
+  if (value === null) return null;
+  if (typeof value !== "object" || !Array.isArray((value as { levels?: unknown }).levels))
+    return undefined;
+  const fields = value as { levels: unknown[]; defaultLevel?: unknown };
+  const levels = normalizeAntigravityStoredChoices(
+    fields.levels.flatMap((level) => decodeChoice(level) ?? []),
+    ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS,
+  );
+  // Levels that all failed to decode are "not read", never "read with no levels".
+  if (levels.length === 0) return undefined;
+  return {
+    levels,
+    ...(isNonEmptyString(fields.defaultLevel) ? { defaultLevel: fields.defaultLevel } : {}),
+  };
+}
+
+/** Lenient: malformed and duplicate entries are dropped; a missing or empty list stores nothing. */
+function decodeCatalogModels(value: unknown): AntigravityStoredCatalogModel[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const models = normalizeAntigravityStoredChoices(
+    value.flatMap((entry): AntigravityStoredCatalogModel[] => {
+      const choice = decodeChoice(entry);
+      if (!choice) return [];
+      const thinking =
+        "thinking" in (entry as object)
+          ? decodeThinking((entry as { thinking: unknown }).thinking)
+          : undefined;
+      return [{ ...choice, ...(thinking !== undefined ? { thinking } : {}) }];
+    }),
+    ANTIGRAVITY_STORED_CATALOG_MAX_MODELS,
+  );
+  return models.length > 0 ? models : undefined;
 }
 
 function decodeUsageRefusal(value: unknown): Pick<AntigravityAuthState, "usageCommandRefused"> {

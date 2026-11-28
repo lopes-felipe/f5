@@ -46,7 +46,6 @@ import {
   makeAntigravityAcpRuntime,
   antigravityProfileDirectory,
   antigravityProfileKey,
-  type AntigravityThinkingLevels,
 } from "../acp/AntigravityAcpSupport.ts";
 import type { GrokAcpRuntimeInput } from "../acp/GrokAcpSupport.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
@@ -65,6 +64,14 @@ import {
   updateAntigravityAuthState,
 } from "../antigravityAuthSupport.ts";
 import { AntigravityInstallation } from "../AntigravityInstallation.ts";
+import {
+  antigravityCatalogFromState,
+  antigravityObservationApplies,
+  isAntigravityCatalogPartial,
+  rememberedAntigravityCatalog,
+  withAntigravityCatalog,
+  type AntigravityCatalog,
+} from "../antigravityCatalog.ts";
 import { antigravityPrivateFormatGate } from "../antigravityPrivateFormats.ts";
 
 const driverKind = ProviderDriverKind.make("antigravity");
@@ -98,17 +105,6 @@ const STATIC_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
   "auto-accept-edits",
   "full-access",
 ];
-
-interface AntigravityCatalog {
-  readonly revision: number;
-  readonly version: string | null;
-  choices: ReadonlyArray<{ readonly value: string; readonly name: string }>;
-  /** `undefined` for a model never observed; `null` for a model with no thinking control. */
-  readonly thinking: Map<string, AntigravityThinkingLevels | null>;
-  advertisedModes: ReadonlyArray<string> | undefined;
-  lastSuccessAt: string | undefined;
-  partial: boolean;
-}
 
 /**
  * A redacted class for a failed discovery. Never the message, which can carry paths or
@@ -257,55 +253,20 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       /** Private-format readers run only on runtimes at or above the supported floor. */
       const nativeReadersCertified = () =>
         runtimeVersion().then((version) => antigravityPrivateFormatGate(version).enabled);
-      /** The persisted catalog identity, when it matches this revision and runtime version. */
-      const rememberedCatalog = (
-        state: Awaited<ReturnType<typeof readAntigravityAuthState>>,
-        version: string | null,
-      ) =>
-        state.catalog &&
-        state.catalog.revision === state.revision &&
-        state.catalog.version === version
-          ? state.catalog
-          : undefined;
+      // A fresh entry for a new revision or runtime version restores the models stored under
+      // that same revision and version (a boot, a rebuild or a re-enable), never the status
+      // cache, whose configuration fingerprint changes with any setting.
       const currentCatalog = async () => {
         const state = await readAntigravityAuthState(profileDirectory);
         const version = await runtimeVersion();
-        if (!catalog || catalog.revision !== state.revision || catalog.version !== version) {
-          // Native Auto stays offered across restarts and reconnects while the runtime version
-          // and sign-in method that advertised it are unchanged, so saved Auto threads and
-          // scheduled tasks keep starting; a session that no longer offers it falls back to
-          // Supervised with one warning.
-          const autoCarried =
-            state.catalog?.autoAdvertised === true &&
-            state.catalog.version === version &&
-            state.catalog.method !== undefined &&
-            state.catalog.method === state.method;
-          catalog = {
-            revision: state.revision,
-            version,
-            choices: [],
-            thinking: new Map(),
-            advertisedModes: autoCarried ? ["auto"] : undefined,
-            lastSuccessAt: undefined,
-            partial: false,
-          };
-        }
+        if (!catalog || catalog.revision !== state.revision || catalog.version !== version)
+          catalog = antigravityCatalogFromState(state, version);
         return catalog;
       };
-      /** Record which revision and runtime the published catalog belongs to. */
-      const persistCatalogIdentity = (entry: AntigravityCatalog) =>
+      /** Store the catalog with the revision and runtime it belongs to. */
+      const persistCatalog = (entry: AntigravityCatalog) =>
         updateAntigravityAuthState(profileDirectory, (state) =>
-          state.revision === entry.revision
-            ? {
-                ...state,
-                catalog: {
-                  revision: entry.revision,
-                  version: entry.version,
-                  autoAdvertised: entry.advertisedModes?.includes("auto") ?? false,
-                  ...(state.method ? { method: state.method } : {}),
-                },
-              }
-            : state,
+          withAntigravityCatalog(state, entry),
         ).catch(() => undefined);
       const observe = (entry: AntigravityCatalog, observation: AntigravityCatalogObservation) => {
         const before = JSON.stringify([entry.choices, [...entry.thinking], entry.advertisedModes]);
@@ -320,21 +281,15 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       const observeCatalog = (observation: AntigravityCatalogObservation) =>
         Effect.promise(async () => {
           const entry = await currentCatalog();
-          // A session from an older account revision can still report after the account
-          // advanced; its choices belong to the previous account.
-          if (
-            observation.accountRevision !== undefined &&
-            observation.accountRevision !== entry.revision
-          )
-            return false;
+          if (!antigravityObservationApplies(observation, entry)) return false;
           // The saved catalog stays eligible until real replacement choices arrive.
           if (observation.modelChoices.length > 0) hydratable = false;
           const changed = observe(entry, observation);
           // The same completeness rule as discovery: every advertised model's levels read.
-          const partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+          const partial = isAntigravityCatalogPartial(entry);
           const partialChanged = partial !== entry.partial;
           entry.partial = partial;
-          if (changed) await persistCatalogIdentity(entry);
+          if (changed) await persistCatalog(entry);
           return changed || partialChanged;
         }).pipe(Effect.flatMap((changed) => (changed ? refreshSnapshot : Effect.void)));
 
@@ -345,6 +300,15 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
        */
       const discover = Effect.gen(function* () {
         const entry = yield* Effect.promise(currentCatalog);
+        // Store what the run verified however it ends: success, failure, timeout, or an
+        // interruption by a rebuild (a settings change). Only while this entry is still current.
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() =>
+            catalog === entry && entry.choices.length > 0
+              ? persistCatalog(entry)
+              : Promise.resolve(undefined),
+          ),
+        );
         // Admission covers the launch only, so a sign-out or settings change is never refused
         // while discovery runs. Results are published only for the revision discovery started
         // under, and a settings change rebuilds the instance, which interrupts it.
@@ -392,6 +356,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           };
         });
         const initial = yield* read;
+        // Live choices replace anything the legacy snapshot hydration could still seed.
+        if (initial.choices.length > 0) hydratable = false;
         observe(entry, {
           model: initial.current,
           thinking: antigravityThinkingLevels(initial.configOptions),
@@ -421,8 +387,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           );
           yield* Effect.gen(function* () {
             let changes = 0;
+            // Levels restored from storage are re-read: an explicit refresh corrects them.
             for (const model of discoveryOrder(initial.choices, original)) {
-              if (model === original || entry.thinking.has(model)) continue;
+              if (model === original) continue;
               if (changes >= DISCOVERY_MAX_MODEL_CHANGES - 1) break;
               changes++;
               switched = true;
@@ -436,9 +403,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         }
         // Complete only when every advertised model's levels were read (`null`, no control,
         // counts as read).
-        entry.partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+        entry.partial = isAntigravityCatalogPartial(entry);
         entry.lastSuccessAt = new Date().toISOString();
-        yield* Effect.promise(() => persistCatalogIdentity(entry));
       }).pipe(Effect.scoped, Effect.timeout(DISCOVERY_TIMEOUT));
 
       /**
@@ -787,15 +753,21 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           discoveryRequested = true;
           skillCache = undefined;
         }),
-        // Restores the cached catalog before the first live probe (at startup, or when the
-        // instance is rebuilt), only for the revision and runtime version it was recorded under.
+        // Legacy path: the catalog is restored from the auth state (`currentCatalog`). A state
+        // written before models were stored there only has the identity, so its models are
+        // taken once from the status snapshot, for the revision and runtime version they were
+        // recorded under, and stored so later boots no longer need the snapshot.
         hydrateModelCatalog: (models: ReadonlyArray<ServerProviderModel>) =>
           Effect.promise(async () => {
-            if (!hydratable) return;
+            // A disabled instance neither reads its runtime nor writes its state.
+            if (!enabled || !hydratable) return;
             const entry = await currentCatalog();
             if (entry.choices.length > 0) return;
             const state = await readAntigravityAuthState(profileDirectory);
-            if (!rememberedCatalog(state, entry.version) || state.revision !== entry.revision)
+            // Discovery or a session may have published live choices while this read waited.
+            if (!hydratable || entry.choices.length > 0) return;
+            const remembered = rememberedAntigravityCatalog(state, entry.version);
+            if (!remembered || remembered.models?.length || state.revision !== entry.revision)
               return;
             const native = models.filter(
               (model) => !model.isCustom && model.slug !== ANTIGRAVITY_DEFAULT_MODEL,
@@ -808,7 +780,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
               if (thinking) entry.thinking.set(model.slug, thinking);
             }
             // A cached model without levels can't be told apart from an unread one: partial.
-            entry.partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+            entry.partial = isAntigravityCatalogPartial(entry);
+            await persistCatalog(entry);
           }),
       };
     }),
