@@ -24,7 +24,8 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     visible: "Share results"
     timeout: 30000
-- assertVisible: "(?s).*Temporary attachment upload and download passed.*"
+- assertVisible: "(?s).*Tailscale IPv4.*WebSocket passed.*First list layout.*Temporary attachment upload and download passed.*"
+- assertNotVisible: "(?s).*Failed at .*"
 - swipe:
     start: "1%,50%"
     end: "85%,50%"

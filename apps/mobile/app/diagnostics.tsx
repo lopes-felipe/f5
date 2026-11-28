@@ -3,7 +3,7 @@ import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 import { getNetworkStateAsync } from "expo-network";
 import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, Share, Text } from "react-native";
-import { checkPhoneAccess, type RouteCheck } from "../src/core/diagnostics";
+import { checkPhoneAccess, type RouteCheck, waitForFirstListLayout } from "../src/core/diagnostics";
 import { useMobileModel } from "../src/core/model";
 import { mobileSync } from "../src/core/sync";
 import { MobileConnectionError } from "../src/core/wsClient";
@@ -28,7 +28,9 @@ function formatRoute({ route, ...result }: RouteCheck) {
       "First list layout " + result.firstListMs + " ms, " + result.firstListTotalMs + " ms total",
     );
   if (result.attachment === "passed") lines.push("Temporary attachment upload and download passed");
-  if (result.failedAt) lines.push("Failed at " + result.failedAt);
+  for (const { stage, reason } of result.failures) {
+    lines.push("Failed at " + stage + " (" + reason + ")");
+  }
   return route + "\n" + lines.join("\n");
 }
 
@@ -51,51 +53,33 @@ export default function Diagnostics() {
     setError("");
     try {
       const network = await getNetworkStateAsync().catch(() => undefined);
-      const results = await mobileSync.runDiagnostics(
+      const { routes } = await mobileSync.runDiagnostics(
         (paired, signal) =>
-          checkPhoneAccess(paired, signal, (shell, signal) => {
-            signal.throwIfAborted();
-            return new Promise<void>((resolve, reject) => {
-              let timer: ReturnType<typeof setTimeout>;
-              const finish = () => {
-                clearTimeout(timer);
-                signal.removeEventListener("abort", abort);
-              };
-              const abort = () => {
-                finish();
-                reject(signal.reason);
-              };
-              timer = setTimeout(() => {
-                finish();
-                reject(new Error("First list layout timed out"));
-              }, 5000);
-              signal.addEventListener("abort", abort, { once: true });
-              setPreview({
-                shell,
-                laidOut: () => {
-                  finish();
-                  resolve();
-                },
-              });
-            }).finally(() => {
-              if (!controller.signal.aborted) setPreview(null);
-            });
-          }),
+          checkPhoneAccess(paired, signal, (shell, signal) =>
+            waitForFirstListLayout(signal, (laidOut) => setPreview({ shell, laidOut })).finally(
+              () => {
+                if (!controller.signal.aborted) setPreview(null);
+              },
+            ),
+          ),
         controller.signal,
       );
       if (controller.signal.aborted) return;
       setReport(
         [
           "F5 " +
-            nativeApplicationVersion +
+            (nativeApplicationVersion ?? "unknown") +
             " (" +
-            nativeBuildVersion +
+            (nativeBuildVersion ?? "unknown") +
             ") · " +
             Platform.OS +
             " " +
             Platform.Version,
-          "Host " + (hostVersion ?? "unknown") + " · Network " + (network?.type ?? "unknown"),
-          ...results.map(formatRoute),
+          "Host " +
+            (routes.find((route) => route.hostVersion)?.hostVersion ?? hostVersion ?? "unknown") +
+            " · Network " +
+            (network?.type ?? "unknown"),
+          ...routes.map(formatRoute),
         ].join("\n\n"),
       );
     } catch (problem) {

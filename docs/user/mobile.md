@@ -33,6 +33,8 @@ The hosted simulator smoke test uses in-memory credentials in its unsigned fixtu
 
 On the paired iPhone, turn off Wi-Fi and open **Settings → Connection checks → Run connection checks**. The report covers HTTP and WebSocket access, temporary attachment upload and download, gzip shell size, JSON and schema decode, and the first thread-list layout for each saved address. A QR paired with MagicDNS and a numeric fallback checks both. Keep F5 open through the run and share the report from the results screen.
 
+Connection checks authenticate to every saved address. Regular sync tries the primary first and can use the fallback if the primary fails. F5 checks the host's public server ID before sending the device token. This depends on the Tailscale addresses still belonging to the paired host. If an address was reassigned, revoke the device and pair again before running checks.
+
 - Pair by QR over Tailscale. Check HTTP, WebSocket, and attachment access with the MagicDNS and numeric origins. Repeat with local-network permission denied. Record which origins iOS accepts.
 - Open a host profile with an approval and a question already pending. Check both appear in **Needs you** before opening the conversation. Approve from the phone and confirm the request resolves on the host.
 - Lock the iPhone and trigger a new approval. Record production push latency against the five-second target.

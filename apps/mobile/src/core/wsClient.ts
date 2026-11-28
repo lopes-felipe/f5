@@ -58,7 +58,11 @@ async function http<T = unknown>(
   const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort);
   if (options.signal?.aborted) controller.abort();
-  const timeout = setTimeout(abort, DEADLINE);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, DEADLINE);
   try {
     const response = await fetch(origin + MOBILE_ROOT + path, {
       redirect: "error",
@@ -85,6 +89,9 @@ async function http<T = unknown>(
     }
     if (!response.ok) throw new MobileRpcError("http-" + response.status);
     return await read(response);
+  } catch (error) {
+    if (timedOut && !options.signal?.aborted) throw new MobileRpcError("timeout");
+    throw error;
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abort);
@@ -110,7 +117,7 @@ async function findOrigin(origins: readonly string[], expectedId?: string, signa
       if (error instanceof MobileConnectionError) {
         if (error.state === "rate-limited" || error.state === "update-required") throw error;
         failed = error;
-      }
+      } else if (error instanceof MobileRpcError) failed = error;
     }
   }
   throw failed;
@@ -225,8 +232,12 @@ export async function connectMobile(
   let alive = true;
   let welcomed = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
-  let drain: (() => void) | undefined;
+  const drainWaiters = new Set<() => void>();
   let rejectWelcome: (error: MobileConnectionError) => void = () => {};
+
+  function completeDrains() {
+    if (pending.size === 0) for (const finish of drainWaiters) finish();
+  }
 
   const end = (error: MobileConnectionError, slow = false) => {
     if (!alive) return;
@@ -238,7 +249,7 @@ export async function connectMobile(
       call.reject(error);
     }
     pending.clear();
-    drain?.();
+    completeDrains();
     socket.close();
     if (!welcomed) rejectWelcome(error);
     else if (!signal.aborted) handlers.disconnected(error, slow);
@@ -323,7 +334,7 @@ export async function connectMobile(
           call.reject(
             new MobileRpcError(frame.error?.code ?? "rejected", frame.error?.retryAfterMs),
           );
-        if (!pending.size) drain?.();
+        completeDrains();
       } catch {
         if (!welcomed) end(new MobileConnectionError("offline"));
         else handlers.push("mobile.resync", undefined);
@@ -342,7 +353,7 @@ export async function connectMobile(
         const timeout = setTimeout(() => {
           pending.delete(id);
           reject(new MobileRpcError("timeout"));
-          if (!pending.size) drain?.();
+          completeDrains();
         }, DEADLINE);
         pending.set(id, { resolve, reject, timeout });
         try {
@@ -351,21 +362,22 @@ export async function connectMobile(
           clearTimeout(timeout);
           pending.delete(id);
           reject(error);
+          completeDrains();
         }
       });
     },
-    async drain() {
-      if (!pending.size) return;
+    async drain(signal?: AbortSignal) {
+      if (!pending.size || signal?.aborted) return;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          drain = undefined;
-          resolve();
-        }, 5000);
-        drain = () => {
-          drain = undefined;
+        const finish = () => {
+          drainWaiters.delete(finish);
           clearTimeout(timer);
+          signal?.removeEventListener("abort", finish);
           resolve();
         };
+        const timer = setTimeout(finish, 5000);
+        drainWaiters.add(finish);
+        signal?.addEventListener("abort", finish, { once: true });
       });
     },
   };

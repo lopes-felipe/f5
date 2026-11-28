@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/mobile/v1";
 import { Schema } from "effect";
 import { decodeMobileBootstrap as decodeBootstrap, decodeMobileTail as decodeTail } from "./decode";
+import type { PhoneAccessReport } from "./diagnostics";
 import {
   applyMessageBatch,
   MAX_MESSAGES,
@@ -78,8 +79,15 @@ function stop(keepResume = true) {
   old.controller.abort();
 }
 
+function abortDiagnostic() {
+  const controller = diagnostic;
+  diagnostic = undefined;
+  controller?.abort();
+}
+
 async function revoke() {
   identityGeneration++;
+  abortDiagnostic();
   stop(false);
   set({ ...initialModel, loaded: true, active: get().active, status: "revoked" });
   await writePairedServer(null).catch(() => {});
@@ -456,7 +464,7 @@ export const mobileSync = {
   },
   async setServer(server: PairedServer | null) {
     const generation = ++identityGeneration;
-    diagnostic?.abort();
+    abortDiagnostic();
     stop(false);
     retryAt = 0;
     failures = 0;
@@ -525,10 +533,10 @@ export const mobileSync = {
       void start();
     }
   },
-  async runDiagnostics<T>(
-    run: (server: PairedServer, signal: AbortSignal) => Promise<T>,
+  async runDiagnostics(
+    run: (server: PairedServer, signal: AbortSignal) => Promise<PhoneAccessReport>,
     signal: AbortSignal,
-  ): Promise<T> {
+  ): Promise<PhoneAccessReport> {
     const { server, active } = get();
     if (!server || !active || diagnostic) throw new MobileRpcError("starting");
     if (retryAt > Date.now()) throw new MobileConnectionError("rate-limited", retryAt);
@@ -542,20 +550,20 @@ export const mobileSync = {
       const link = current;
       if (link) {
         link.paused = true;
-        await link.socket?.drain();
+        await link.socket?.drain(controller.signal);
       }
       controller.signal.throwIfAborted();
+      if (owner !== identityGeneration) throw new MobileRpcError("stale-action");
       stop();
       set({ status: "syncing", stale: true });
-      return await run(server, controller.signal);
-    } catch (error) {
-      if (error instanceof MobileConnectionError && error.state === "rate-limited")
-        retryAt = Math.max(retryAt, error.retryAt);
-      throw error;
+      const report = await run(server, controller.signal);
+      controller.signal.throwIfAborted();
+      if (report.retryAt !== undefined) retryAt = Math.max(retryAt, report.retryAt);
+      return report;
     } finally {
       signal.removeEventListener("abort", abort);
-      diagnostic = undefined;
-      if (owner === identityGeneration) {
+      if (diagnostic === controller) {
+        diagnostic = undefined;
         stop();
         void start();
       }
