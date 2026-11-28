@@ -1,16 +1,34 @@
 import type { OrchestrationEvent, PrHubChanged, ThreadId } from "@t3tools/contracts";
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 import {
   formatSourceControlPullRequestKey,
   sourceControlPullRequestKeysEqual,
 } from "@t3tools/shared/sourceControl";
 import type { Thread } from "../types";
 
-export function invalidatePrHubThreadLinks(
+export async function refreshPrHubThreadLinks(
+  queryClient: QueryClient,
+  keys?: ReadonlySet<string>,
+) {
+  const filters: QueryFilters = {
+    predicate: ({ queryKey: [surface, kind, , key] }) =>
+      surface === "prHub" &&
+      (kind === "list" ||
+        (kind === "threadsForPr" &&
+          (keys === undefined ||
+            (typeof key === "string" &&
+              [...keys].some((changed) => sourceControlPullRequestKeysEqual(changed, key)))))),
+  };
+  // A query with no cached data would otherwise reuse its pending first read.
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
+}
+
+export async function invalidatePrHubThreadLinks(
   queryClient: QueryClient,
   events: ReadonlyArray<OrchestrationEvent>,
   threads: ReadonlyArray<Pick<Thread, "id" | "projectId" | "pullRequests">> = [],
-): void {
+): Promise<void> {
   const keys = new Set<string>();
   const add = (link: Parameters<typeof formatSourceControlPullRequestKey>[0]) =>
     keys.add(formatSourceControlPullRequestKey(link));
@@ -39,14 +57,7 @@ export function invalidatePrHubThreadLinks(
   }
   if (keys.size === 0) return;
   // Archive state is absent from the PR Hub's linked-thread result.
-  void queryClient.invalidateQueries({
-    predicate: ({ queryKey: [surface, kind, , key] }) =>
-      surface === "prHub" &&
-      (kind === "list" ||
-        (kind === "threadsForPr" &&
-          typeof key === "string" &&
-          [...keys].some((changed) => sourceControlPullRequestKeysEqual(changed, key)))),
-  });
+  await refreshPrHubThreadLinks(queryClient, keys);
 }
 
 /** What a burst of `prHub.changed` events asks the client to re-read. */

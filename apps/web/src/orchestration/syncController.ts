@@ -1,5 +1,5 @@
 import { startDeferredClientDiagnostics } from "./deferredClientDiagnostics";
-import { invalidatePrHubThreadLinks } from "../lib/prHubInvalidation";
+import { invalidatePrHubThreadLinks, refreshPrHubThreadLinks } from "../lib/prHubInvalidation";
 import {
   cleanupDeletedThread,
   cleanupDeletedThreadsFromSnapshot,
@@ -442,7 +442,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     }
     void invalidateWorkflowQueries(queryClient, [event]);
     invalidateWorkspaceQueriesForEvents([event]);
-    invalidatePrHubThreadLinks(queryClient, [event], threadsBefore);
+    void invalidatePrHubThreadLinks(queryClient, [event], threadsBefore);
   };
 
   const applyBatchToStore = (batch: ReadonlyArray<OrchestrationEvent>) => {
@@ -492,7 +492,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     if (batch.some(affectsWorktreeInventory))
       void queryClient.invalidateQueries({ queryKey: ["worktrees"] });
     invalidateWorkspaceQueriesForEvents(batch);
-    invalidatePrHubThreadLinks(queryClient, batch, threadsBefore);
+    void invalidatePrHubThreadLinks(queryClient, batch, threadsBefore);
     if (import.meta.env.DEV && batch.length >= 64) {
       console.info("EventRouter coalesced a large batch", {
         size: batch.length,
@@ -717,11 +717,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
           });
         }
         syncStartupSnapshot(snapshot, { rewindDraftReadTicket });
-        if (!snapshotIsProvisional)
-          void queryClient.invalidateQueries({
-            predicate: ({ queryKey: [surface, kind] }) =>
-              surface === "prHub" && (kind === "list" || kind === "threadsForPr"),
-          });
+        if (!snapshotIsProvisional) void refreshPrHubThreadLinks(queryClient);
         void invalidateWorkflowQueries(queryClient);
         if (!snapshotIsProvisional) {
           authoritativeSnapshotAtMs = environment.now();

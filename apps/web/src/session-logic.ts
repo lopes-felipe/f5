@@ -820,6 +820,22 @@ function workEntryLifecyclePrecedence(entry: WorkLogEntry): number {
 
 /** Merged snapshots by their two inputs, so an unchanged call keeps its entry identity. */
 const coalescedSnapshots = new WeakMap<WorkLogEntry, WeakMap<WorkLogEntry, WorkLogEntry>>();
+const inlineMessageReceipts = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
+function stripDeliveredDraft(entry: WorkLogEntry): WorkLogEntry {
+  if (
+    !entry.mcpInput ||
+    entry.status !== "completed" ||
+    entry.mcpToolName !== "send_to_user" ||
+    !/^f5_thread(?:_\d+)?$/.test(entry.mcpServerName ?? "")
+  )
+    return entry;
+  const cached = inlineMessageReceipts.get(entry);
+  if (cached) return cached;
+  const { mcpInput: _draft, ...receipt } = entry;
+  inlineMessageReceipts.set(entry, receipt);
+  return receipt;
+}
 
 function mergeProviderItemSnapshot(existing: WorkLogEntry, entry: WorkLogEntry): WorkLogEntry {
   let byLater = coalescedSnapshots.get(existing);
@@ -2112,11 +2128,7 @@ export function deriveWorkLogEntries(
       if (toolPayload?.mcpToolName) {
         entry.mcpToolName = toolPayload.mcpToolName;
       }
-      const inlineMessage =
-        entry.status === "completed" &&
-        toolPayload?.mcpToolName === "send_to_user" &&
-        /^f5_thread(?:_\d+)?$/.test(toolPayload.mcpServerName ?? "");
-      if (toolPayload?.mcpInput && !inlineMessage) {
+      if (toolPayload?.mcpInput) {
         entry.mcpInput = toolPayload.mcpInput;
       }
       if (toolPayload?.mcpResult) {
@@ -2173,7 +2185,7 @@ export function deriveWorkLogEntries(
   const deduped = dedupeProviderItemWorkLogEntries(
     coalesceProviderItemSnapshots(correlateSubagentActivities(entries)),
   );
-  const paired = pairDiagnosticLifecycles(deduped);
+  const paired = pairDiagnosticLifecycles(deduped.map(stripDeliveredDraft));
   const modeFiltered = paired.filter((entry) => {
     if (mode === "diagnostics") {
       return true;

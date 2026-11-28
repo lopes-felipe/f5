@@ -7,13 +7,14 @@ import {
   type OrchestrationEvent,
   type PrHubChanged,
 } from "@t3tools/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
 import {
   createPrHubChangeSequence,
   EMPTY_PR_HUB_CHANGE_BATCH,
   invalidatePrHubThreadLinks,
+  refreshPrHubThreadLinks,
   isPrHubQueryStale,
   mergePrHubChange,
 } from "./prHubInvalidation";
@@ -33,7 +34,7 @@ const event = (overrides: Partial<PrHubChanged> = {}): PrHubChanged => ({
 const batchOf = (...events: PrHubChanged[]) =>
   events.reduce(mergePrHubChange, EMPTY_PR_HUB_CHANGE_BATCH);
 
-it("refreshes cached link-bearing queries when a thread unlinks a PR", () => {
+it("refreshes cached queries for linked-thread changes", async () => {
   const queryClient = new QueryClient();
   const list = ["prHub", "list", "account"];
   const linkedThreads = ["prHub", "threadsForPr", "account", key(1)];
@@ -56,7 +57,7 @@ it("refreshes cached link-bearing queries when a thread unlinks a PR", () => {
     metadata: {},
     payload: { threadId, updatedAt: now },
   };
-  invalidatePrHubThreadLinks(queryClient, [
+  await invalidatePrHubThreadLinks(queryClient, [
     { ...metadata, payload: { ...metadata.payload, title: "Unlinked thread" } },
     { ...metadata, type: "thread.deleted", payload: { threadId, deletedAt: now } },
   ]);
@@ -107,7 +108,7 @@ it("refreshes cached link-bearing queries when a thread unlinks a PR", () => {
   for (const event of changes) {
     for (const queryKey of [list, linkedThreads, unrelated, checks])
       queryClient.setQueryData(queryKey, {});
-    invalidatePrHubThreadLinks(
+    await invalidatePrHubThreadLinks(
       queryClient,
       [event],
       [{ id: threadId, projectId, pullRequests: [pullRequest] }],
@@ -116,6 +117,25 @@ it("refreshes cached link-bearing queries when a thread unlinks a PR", () => {
     expect(queryClient.getQueryState(linkedThreads)?.isInvalidated, event.type).toBe(true);
     expect(queryClient.getQueryState(unrelated)?.isInvalidated, event.type).toBe(false);
     expect(queryClient.getQueryState(checks)?.isInvalidated, event.type).toBe(false);
+  }
+});
+
+it("restarts an in-flight first read when link data changes", async () => {
+  const queryClient = new QueryClient();
+  const queryKey = ["prHub", "threadsForPr", "account", key(1)];
+  let reads = 0;
+  const observer = new QueryObserver(queryClient, {
+    queryKey,
+    queryFn: () => (++reads === 1 ? new Promise<string>(() => {}) : Promise.resolve("fresh")),
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    expect(reads).toBe(1);
+    await refreshPrHubThreadLinks(queryClient, new Set([key(1)]));
+    expect(reads).toBe(2);
+    expect(queryClient.getQueryData(queryKey)).toBe("fresh");
+  } finally {
+    unsubscribe();
   }
 });
 
