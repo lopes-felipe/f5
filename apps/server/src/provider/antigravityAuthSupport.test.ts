@@ -218,6 +218,102 @@ describe("Antigravity /usage state", () => {
   });
 });
 
+describe("Antigravity stored catalog", () => {
+  const models = [
+    {
+      value: "neon",
+      name: "Neon",
+      thinking: { levels: [{ value: "high", name: "high" }], defaultLevel: "high" },
+    },
+    { value: "orchestrator", name: "Orchestrator", thinking: null },
+    { value: "carbon", name: "Carbon" },
+  ];
+  const writeState = (directory: string, state: Record<string, unknown>) =>
+    fs.writeFile(path.join(directory, "f5-auth-state.json"), JSON.stringify(state));
+
+  it("keeps models across reads and updates, telling 'no control' from 'not read'", async () => {
+    const directory = await profile();
+    await updateAntigravityAuthState(directory, (state) => ({
+      ...state,
+      catalog: { revision: 0, version: "1.5.15", autoAdvertised: true, models },
+    }));
+    await updateAntigravityAuthState(directory, (state) => ({ ...state, verified: true }));
+    const { catalog } = await readAntigravityAuthState(directory);
+    expect(catalog?.models).toEqual(models);
+    expect(catalog?.models?.[1]).toHaveProperty("thinking", null);
+    expect(catalog?.models?.[2]).not.toHaveProperty("thinking");
+  });
+
+  it("drops malformed and duplicate models and reads a file without models as before", async () => {
+    const directory = await profile();
+    await writeState(directory, {
+      version: 1,
+      revision: 0,
+      catalog: {
+        revision: 0,
+        version: "1.5.15",
+        autoAdvertised: false,
+        models: [
+          { value: "neon", name: "Neon", thinking: { levels: "high" } },
+          { value: "", name: "Blank" },
+          { name: "No value" },
+          "carbon",
+          { value: "neon", name: "Duplicate" },
+          { value: "carbon", thinking: { levels: [{ value: "low" }, { name: "x" }] } },
+        ],
+      },
+    });
+    expect((await readAntigravityAuthState(directory)).catalog?.models).toEqual([
+      { value: "neon", name: "Neon" },
+      { value: "carbon", name: "", thinking: { levels: [{ value: "low", name: "" }] } },
+    ]);
+    await writeState(directory, {
+      version: 1,
+      revision: 0,
+      catalog: { revision: 0, version: "1.5.15", autoAdvertised: true },
+    });
+    expect((await readAntigravityAuthState(directory)).catalog).toEqual({
+      revision: 0,
+      version: "1.5.15",
+      autoAdvertised: true,
+    });
+  });
+
+  it("caps the stored models", async () => {
+    const directory = await profile();
+    await writeState(directory, {
+      version: 1,
+      revision: 0,
+      catalog: {
+        revision: 0,
+        version: null,
+        models: Array.from({ length: 250 }, (_, index) => ({ value: `m${index}`, name: "" })),
+      },
+    });
+    expect((await readAntigravityAuthState(directory)).catalog?.models).toHaveLength(200);
+  });
+
+  it("survives reconciliation, and a method change moves the revision past it", async () => {
+    const directory = await profile();
+    const oauth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    await reconcileAntigravityAuthState(directory, oauth);
+    await updateAntigravityAuthState(directory, (state) => ({
+      ...state,
+      catalog: { revision: 0, version: "1.5.15", autoAdvertised: false, models },
+    }));
+    const same = await reconcileAntigravityAuthState(directory, oauth);
+    expect(same.revision).toBe(0);
+    expect(same.catalog?.models).toEqual(models);
+    const changed = await reconcileAntigravityAuthState(directory, {
+      authMethod: "gemini-api-key",
+      apiKey: KEY,
+    });
+    expect(changed.revision).toBe(1);
+    // Kept on disk, but recorded under revision 0, so it no longer matches.
+    expect(changed.catalog?.revision).toBe(0);
+  });
+});
+
 describe("Antigravity account revision", () => {
   it("records the first method without advancing, so existing threads keep resuming", async () => {
     const directory = await profile();
