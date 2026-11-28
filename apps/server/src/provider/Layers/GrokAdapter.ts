@@ -264,6 +264,11 @@ export interface AntigravityCatalogObservation {
   readonly advertisedModes: ReadonlyArray<string>;
   /** The account revision the observing session started under; others are discarded. */
   readonly accountRevision?: number;
+  /**
+   * The runtime version the observing session was launched with, when known; a report from a
+   * runtime other than the installed one is discarded.
+   */
+  readonly runtimeVersion?: string | null;
 }
 
 export interface AntigravityAdapterHooks {
@@ -545,6 +550,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             const modelOption = findModelConfigOption(configOptions);
             const model = modelOption?.currentValue || undefined;
             const levels = antigravityThinkingLevels(configOptions);
+            const runtimeVersion = antigravityLaunchedVersion(acp);
             // The current value is this thread's selection; the catalog's default is the level
             // the model reported right after `setModel`, before F5 wrote one.
             const baseline =
@@ -560,6 +566,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               advertisedModes: antigravityAdvertisedModes(yield* acp.getModeState, configOptions)
                 .modes,
               ...(accountRevision !== undefined ? { accountRevision } : {}),
+              ...(runtimeVersion !== undefined ? { runtimeVersion } : {}),
             });
           })
         : Effect.void;

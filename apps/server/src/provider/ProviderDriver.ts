@@ -109,6 +109,9 @@ export interface ProviderInstance {
   /**
    * Boot only: the models from this instance's cached status snapshot, offered before the first
    * live probe is published, so a restart can restore a catalog the live probe cannot rebuild.
+   * At boot the snapshot may come from a cache rejected only for its configuration fingerprint
+   * (same instance and driver), so the driver must check the models still belong to its current
+   * account and runtime itself.
    */
   readonly hydrateModelCatalog?: (
     models: ReadonlyArray<ServerProviderModel>,

@@ -3,7 +3,11 @@ import type {
   AntigravityAuthState,
   AntigravityStoredCatalogModel,
 } from "./antigravityAuthSupport.ts";
-import { ANTIGRAVITY_STORED_CATALOG_MAX_MODELS } from "./antigravityAuthSupport.ts";
+import {
+  ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS,
+  ANTIGRAVITY_STORED_CATALOG_MAX_MODELS,
+  normalizeAntigravityStoredChoices,
+} from "./antigravityAuthSupport.ts";
 
 /** The in-memory model catalog for one account revision and runtime version. */
 export interface AntigravityCatalog {
@@ -27,6 +31,25 @@ export function rememberedAntigravityCatalog(
     state.catalog.version === version
     ? state.catalog
     : undefined;
+}
+
+/**
+ * Whether a session's catalog report belongs to `entry`. A session from an older account
+ * revision can still report after the account advanced, and a session launched before an
+ * in-place runtime update reports the old runtime's catalog; neither may be stored as current.
+ * An unknown revision or launch version is accepted.
+ */
+export function antigravityObservationApplies(
+  observation: {
+    readonly accountRevision?: number | undefined;
+    readonly runtimeVersion?: string | null | undefined;
+  },
+  entry: Pick<AntigravityCatalog, "revision" | "version">,
+): boolean {
+  return (
+    (observation.accountRevision === undefined || observation.accountRevision === entry.revision) &&
+    (observation.runtimeVersion === undefined || observation.runtimeVersion === entry.version)
+  );
 }
 
 /** Complete only when every advertised model's levels were read (`null` counts as read). */
@@ -76,22 +99,61 @@ export function antigravityCatalogFromState(
   return entry;
 }
 
-/** The catalog's models in storable form: account order, levels only for models that were read. */
+/**
+ * The auth state with `entry` stored as its catalog. A state that moved to another account
+ * revision is returned unchanged, and an entry with no choices yet keeps the models stored for
+ * the same revision and runtime version.
+ */
+export function withAntigravityCatalog(
+  state: AntigravityAuthState,
+  entry: AntigravityCatalog,
+): AntigravityAuthState {
+  if (state.revision !== entry.revision) return state;
+  const models =
+    entry.choices.length > 0
+      ? antigravityCatalogModels(entry)
+      : rememberedAntigravityCatalog(state, entry.version)?.models;
+  return {
+    ...state,
+    catalog: {
+      revision: entry.revision,
+      version: entry.version,
+      autoAdvertised: entry.advertisedModes?.includes("auto") ?? false,
+      ...(state.method ? { method: state.method } : {}),
+      ...(models?.length ? { models } : {}),
+    },
+  };
+}
+
+/**
+ * The catalog's models in storable form: account order, levels only for models that were read.
+ * Normalized with the rule decoding applies, so an unchanged catalog reads back equal and a save
+ * of it is a no-op.
+ */
 export function antigravityCatalogModels(
   entry: AntigravityCatalog,
 ): AntigravityStoredCatalogModel[] {
-  return entry.choices.slice(0, ANTIGRAVITY_STORED_CATALOG_MAX_MODELS).map((choice) => {
+  const choices = normalizeAntigravityStoredChoices(
+    entry.choices,
+    ANTIGRAVITY_STORED_CATALOG_MAX_MODELS,
+  );
+  return choices.map((choice) => {
     if (!entry.thinking.has(choice.value)) return { value: choice.value, name: choice.name };
     const thinking = entry.thinking.get(choice.value) ?? null;
+    const levels = normalizeAntigravityStoredChoices(
+      thinking?.levels ?? [],
+      ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS,
+    ).map((level) => ({ value: level.value, name: level.name }));
     return {
       value: choice.value,
       name: choice.name,
+      // Read with no usable level shows no control, the same as a model without one.
       thinking:
-        thinking === null
+        thinking === null || levels.length === 0
           ? null
           : {
-              levels: thinking.levels.map((level) => ({ value: level.value, name: level.name })),
-              ...(thinking.defaultLevel ? { defaultLevel: thinking.defaultLevel } : {}),
+              levels,
+              ...(thinking.defaultLevel?.trim() ? { defaultLevel: thinking.defaultLevel } : {}),
             },
     };
   });

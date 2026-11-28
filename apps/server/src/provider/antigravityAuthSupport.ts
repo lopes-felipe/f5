@@ -205,6 +205,27 @@ export interface AntigravityStoredCatalogModel {
 
 /** Upper bound on stored catalog models, so a damaged file can't grow the state without limit. */
 export const ANTIGRAVITY_STORED_CATALOG_MAX_MODELS = 200;
+/** Upper bound on stored thinking levels per model. */
+export const ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS = 32;
+
+/**
+ * The stored form of a choice list: non-blank values, first occurrence wins, at most `limit`.
+ * Writers normalize with the same rule decoding applies, so a save reads back unchanged.
+ */
+export function normalizeAntigravityStoredChoices<T extends { readonly value: string }>(
+  choices: ReadonlyArray<T>,
+  limit: number,
+): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const choice of choices) {
+    if (result.length >= limit) break;
+    if (!choice.value.trim() || seen.has(choice.value)) continue;
+    seen.add(choice.value);
+    result.push(choice);
+  }
+  return result;
+}
 
 export interface AntigravityAuthState {
   readonly version: 1;
@@ -309,10 +330,12 @@ function decodeThinking(value: unknown): AntigravityStoredCatalogModel["thinking
   if (typeof value !== "object" || !Array.isArray((value as { levels?: unknown }).levels))
     return undefined;
   const fields = value as { levels: unknown[]; defaultLevel?: unknown };
-  const levels = fields.levels.flatMap((level) => {
-    const decoded = decodeChoice(level);
-    return decoded ? [decoded] : [];
-  });
+  const levels = normalizeAntigravityStoredChoices(
+    fields.levels.flatMap((level) => decodeChoice(level) ?? []),
+    ANTIGRAVITY_STORED_CATALOG_MAX_LEVELS,
+  );
+  // Levels that all failed to decode are "not read", never "read with no levels".
+  if (levels.length === 0) return undefined;
   return {
     levels,
     ...(isNonEmptyString(fields.defaultLevel) ? { defaultLevel: fields.defaultLevel } : {}),
@@ -322,19 +345,18 @@ function decodeThinking(value: unknown): AntigravityStoredCatalogModel["thinking
 /** Lenient: malformed and duplicate entries are dropped; a missing or empty list stores nothing. */
 function decodeCatalogModels(value: unknown): AntigravityStoredCatalogModel[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const seen = new Set<string>();
-  const models: AntigravityStoredCatalogModel[] = [];
-  for (const entry of value) {
-    if (models.length >= ANTIGRAVITY_STORED_CATALOG_MAX_MODELS) break;
-    const choice = decodeChoice(entry);
-    if (!choice || seen.has(choice.value)) continue;
-    seen.add(choice.value);
-    const thinking =
-      "thinking" in (entry as object)
-        ? decodeThinking((entry as { thinking: unknown }).thinking)
-        : undefined;
-    models.push({ ...choice, ...(thinking !== undefined ? { thinking } : {}) });
-  }
+  const models = normalizeAntigravityStoredChoices(
+    value.flatMap((entry): AntigravityStoredCatalogModel[] => {
+      const choice = decodeChoice(entry);
+      if (!choice) return [];
+      const thinking =
+        "thinking" in (entry as object)
+          ? decodeThinking((entry as { thinking: unknown }).thinking)
+          : undefined;
+      return [{ ...choice, ...(thinking !== undefined ? { thinking } : {}) }];
+    }),
+    ANTIGRAVITY_STORED_CATALOG_MAX_MODELS,
+  );
   return models.length > 0 ? models : undefined;
 }
 

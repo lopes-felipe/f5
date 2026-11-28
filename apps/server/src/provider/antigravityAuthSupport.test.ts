@@ -259,13 +259,23 @@ describe("Antigravity stored catalog", () => {
           { name: "No value" },
           "carbon",
           { value: "neon", name: "Duplicate" },
-          { value: "carbon", thinking: { levels: [{ value: "low" }, { name: "x" }] } },
+          {
+            value: "carbon",
+            thinking: { levels: [{ value: "low" }, { name: "x" }, { value: "low", name: "dup" }] },
+          },
+          // Levels that all fail to decode are "not read", never "read with no levels".
+          {
+            value: "flash",
+            name: "Flash",
+            thinking: { levels: [{ name: "x" }], defaultLevel: "x" },
+          },
         ],
       },
     });
     expect((await readAntigravityAuthState(directory)).catalog?.models).toEqual([
       { value: "neon", name: "Neon" },
       { value: "carbon", name: "", thinking: { levels: [{ value: "low", name: "" }] } },
+      { value: "flash", name: "Flash" },
     ]);
     await writeState(directory, {
       version: 1,
