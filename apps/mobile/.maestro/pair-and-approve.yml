@@ -18,6 +18,19 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 25000
+- tapOn: "Settings"
+- tapOn: "Connection checks"
+- tapOn: "Run connection checks"
+- extendedWaitUntil:
+    visible: "Share results"
+    timeout: 30000
+- assertVisible: "(?s).*Temporary attachment upload and download passed.*"
+- swipe:
+    start: "1%,50%"
+    end: "85%,50%"
+- swipe:
+    start: "1%,50%"
+    end: "85%,50%"
 - tapOn: ".*Review test change.*"
 - extendedWaitUntil:
     visible: "Allow fixture command[?]"

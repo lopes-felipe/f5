@@ -36,6 +36,34 @@ afterEach(async () => {
   vi.resetAllMocks();
 });
 
+it("suspends normal sync during a diagnostic and resumes the same pairing afterward", async () => {
+  mocks.shell.mockResolvedValue(shell);
+  mocks.rpc.mockResolvedValue({ head: 10, snapshotRequired: true, batches: [] });
+  mocks.connect.mockResolvedValue({
+    origin: paired.origins[0],
+    welcome: fixtures.bootstrap,
+    rpc: mocks.rpc,
+    drain: async () => {},
+  });
+  await mobileSync.setServer(paired);
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  const firstSocketSignal = mocks.connect.mock.calls[0]![1] as AbortSignal;
+
+  await expect(
+    mobileSync.runDiagnostics(async (server) => {
+      expect(server).toBe(paired);
+      expect(firstSocketSignal.aborted).toBe(true);
+      mobileSync.networkChanged();
+      expect(mocks.connect).toHaveBeenCalledTimes(1);
+      return "checked";
+    }, new AbortController().signal),
+  ).resolves.toBe("checked");
+
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+  expect(mocks.connect).toHaveBeenCalledTimes(2);
+  expect(useMobileModel.getState().server).toBe(paired);
+});
+
 it.each(["during hydration", "while viewing"])(
   "clears a deleted conversation %s without reconnecting",
   async (when) => {

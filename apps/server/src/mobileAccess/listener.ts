@@ -242,6 +242,7 @@ export function makeMobileListener(options: {
       "Content-Encoding": "gzip",
       "Cache-Control": "no-store",
       "Content-Length": body.length,
+      "X-F5-Shell-Gzip-Bytes": body.length,
     });
     response.end(body);
   }

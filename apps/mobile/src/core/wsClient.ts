@@ -44,10 +44,15 @@ export class MobileRpcError extends Error {
   }
 }
 
-async function http(
+async function http<T = unknown>(
   origin: string,
   path: string,
-  options: { token?: string; body?: unknown; signal?: AbortSignal } = {},
+  options: {
+    token?: string;
+    payload?: { body: string; headers: Record<string, string> };
+    signal?: AbortSignal;
+  } = {},
+  read: (response: Response) => Promise<T> = (response) => response.json() as Promise<T>,
 ) {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -58,12 +63,12 @@ async function http(
     const response = await fetch(origin + MOBILE_ROOT + path, {
       redirect: "error",
       signal: controller.signal,
-      method: options.body === undefined ? "GET" : "POST",
+      method: options.payload === undefined ? "GET" : "POST",
       headers: {
         ...(options.token ? { Authorization: "Bearer " + options.token } : {}),
-        ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...options.payload?.headers,
       },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      ...(options.payload === undefined ? {} : { body: options.payload.body }),
     });
     if (response.status === 429) {
       const seconds = Number(response.headers.get("Retry-After") ?? "60");
@@ -79,7 +84,7 @@ async function http(
       if (body?.error === "disabled") throw new MobileConnectionError("access-off");
     }
     if (!response.ok) throw new MobileRpcError("http-" + response.status);
-    return (await response.json()) as unknown;
+    return await read(response);
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abort);
@@ -121,7 +126,14 @@ export async function pairPhone(
   },
 ): Promise<PairedServer> {
   const { origin, status } = await findOrigin(input.origins, input.serverId);
-  const paired = decodePair(await http(origin, "/pair", { body: { code: input.code, ...device } }));
+  const paired = decodePair(
+    await http(origin, "/pair", {
+      payload: {
+        body: JSON.stringify({ code: input.code, ...device }),
+        headers: { "Content-Type": "application/json" },
+      },
+    }),
+  );
   if (paired.serverId !== status.serverId) throw new MobileConnectionError("identity-changed");
   return {
     deviceToken: paired.deviceToken,
@@ -133,16 +145,42 @@ export async function pairPhone(
   };
 }
 
-export function readMobileShell(
+export function readMobileShell<T = unknown>(
   origin: string,
   server: PairedServer,
   incarnation: string,
   signal: AbortSignal,
+  read?: (response: Response) => Promise<T>,
 ) {
-  return http(origin, "/shell?incarnation=" + encodeURIComponent(incarnation), {
-    token: server.deviceToken,
-    signal,
+  return http(
+    origin,
+    "/shell?incarnation=" + encodeURIComponent(incarnation),
+    { token: server.deviceToken, signal },
+    read,
+  );
+}
+
+export async function checkMobileAttachment(
+  origin: string,
+  server: PairedServer,
+  signal: AbortSignal,
+) {
+  const text = "F5 mobile connection check\n";
+  const options = { token: server.deviceToken, signal };
+  const upload = await http(origin, "/attachments/uploads?threadId=f5-mobile-connection-check", {
+    ...options,
+    payload: {
+      body: text,
+      headers: { "Content-Type": "text/plain", "X-F5-File-Name": "f5-connection-check.txt" },
+    },
   });
+  const id = (upload as { uploadId?: unknown } | null)?.uploadId;
+  if (typeof id !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(id))
+    throw new MobileRpcError("invalid-upload-receipt");
+  const downloaded = await http(origin, "/attachments/uploads/" + id, options, (response) =>
+    response.text(),
+  );
+  if (downloaded !== text) throw new MobileRpcError("attachment-mismatch");
 }
 
 type Pending = {

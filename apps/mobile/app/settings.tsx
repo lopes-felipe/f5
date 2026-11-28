@@ -66,6 +66,11 @@ export default function Settings() {
           />
         )}
       </Card>
+      {server && (
+        <Card title="Diagnostics">
+          <Action label="Connection checks" quiet onPress={() => router.push("/diagnostics")} />
+        </Card>
+      )}
       <Card title="About">
         <Text selectable style={styles.muted}>
           App {nativeApplicationVersion ?? "0.1.0"}

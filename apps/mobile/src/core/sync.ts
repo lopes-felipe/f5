@@ -62,6 +62,7 @@ let failures = 0;
 let fastSlowRetry = true;
 let identityGeneration = 0;
 let loaded: Promise<void> | undefined;
+let diagnostic: AbortController | undefined;
 
 const owns = (link: Link, selection = link.selection) =>
   current === link && !link.controller.signal.aborted && link.selection === selection;
@@ -120,7 +121,7 @@ function disconnected(link: Link, error: unknown, slow = false) {
 
 async function start() {
   const { active, server } = get();
-  if (!active || !server || current) return;
+  if (!active || !server || current || diagnostic) return;
   if (retryAt > Date.now()) {
     set({ status: "rate-limited", stale: true });
     scheduleRetry(0);
@@ -455,6 +456,7 @@ export const mobileSync = {
   },
   async setServer(server: PairedServer | null) {
     const generation = ++identityGeneration;
+    diagnostic?.abort();
     stop(false);
     retryAt = 0;
     failures = 0;
@@ -489,6 +491,7 @@ export const mobileSync = {
       void start();
       return;
     }
+    diagnostic?.abort();
     clearTimeout(retryTimer);
     retryTimer = undefined;
     const link = current;
@@ -520,6 +523,42 @@ export const mobileSync = {
     else {
       stop();
       void start();
+    }
+  },
+  async runDiagnostics<T>(
+    run: (server: PairedServer, signal: AbortSignal) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    const { server, active } = get();
+    if (!server || !active || diagnostic) throw new MobileRpcError("starting");
+    if (retryAt > Date.now()) throw new MobileConnectionError("rate-limited", retryAt);
+    signal.throwIfAborted();
+    const owner = identityGeneration;
+    const controller = new AbortController();
+    diagnostic = controller;
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const link = current;
+      if (link) {
+        link.paused = true;
+        await link.socket?.drain();
+      }
+      controller.signal.throwIfAborted();
+      stop();
+      set({ status: "syncing", stale: true });
+      return await run(server, controller.signal);
+    } catch (error) {
+      if (error instanceof MobileConnectionError && error.state === "rate-limited")
+        retryAt = Math.max(retryAt, error.retryAt);
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      diagnostic = undefined;
+      if (owner === identityGeneration) {
+        stop();
+        void start();
+      }
     }
   },
   async rpc<M extends Call>(method: M, body: Body<M>, action = false): Promise<unknown> {

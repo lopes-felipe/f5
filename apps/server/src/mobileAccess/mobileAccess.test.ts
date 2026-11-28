@@ -247,6 +247,9 @@ describe("Phone access", () => {
     const shellUrl = "/mobile/v1/shell?incarnation=" + bootstrap.backendIncarnation;
     const response = await request(shellUrl, { headers });
     expect(response.headers.get("Content-Encoding")).toBe("gzip");
+    expect(response.headers.get("X-F5-Shell-Gzip-Bytes")).toBe(
+      response.headers.get("Content-Length"),
+    );
     const read = Schema.decodeUnknownSync(MobileShell);
     expect(
       read(await response.json()).threads.find((thread) => thread.id === threadId)?.attention,
