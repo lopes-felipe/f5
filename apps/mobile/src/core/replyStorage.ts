@@ -3,6 +3,7 @@ import {
   documentDirectory,
   getInfoAsync,
   makeDirectoryAsync,
+  readDirectoryAsync,
   readAsStringAsync,
   writeAsStringAsync,
 } from "expo-file-system/legacy";
@@ -13,10 +14,19 @@ import { emptyDraft, ReplyDraft } from "./send";
 const retired = new Set<string>();
 let writes: Promise<unknown> = Promise.resolve();
 const decodeDraft = Schema.decodeUnknownSync(ReplyDraft);
+const decodeText = Schema.decodeUnknownOption(Schema.Struct({ text: Schema.String }));
+
+function root() {
+  if (!documentDirectory) throw new Error("Draft storage unavailable");
+  return documentDirectory + "f5-replies/";
+}
+
+function directoryName(deviceId: string) {
+  return uuid.v5(deviceId, uuid.namespace.oid);
+}
 
 function directory(deviceId: string) {
-  if (!documentDirectory) throw new Error("Draft storage unavailable");
-  return documentDirectory + "f5-replies/" + uuid.v5(deviceId, uuid.namespace.oid) + "/";
+  return root() + directoryName(deviceId) + "/";
 }
 
 function file(deviceId: string, threadId: string) {
@@ -29,9 +39,17 @@ function serialize<T>(operation: () => Promise<T>) {
   return next;
 }
 
-async function read(path: string) {
+async function read(path: string): Promise<ReplyDraft> {
   if (!(await getInfoAsync(path)).exists) return emptyDraft;
-  return decodeDraft(JSON.parse(await readAsStringAsync(path)));
+  const contents = await readAsStringAsync(path);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(contents);
+    return decodeDraft(raw);
+  } catch {
+    const recovered = decodeText(raw);
+    return recovered._tag === "Some" ? recovered.value : emptyDraft;
+  }
 }
 
 export function readReplyDraft(deviceId: string, threadId: string) {
@@ -45,18 +63,23 @@ export function writeReplyDraft(
   deviceId: string,
   threadId: string,
   draft: ReplyDraft,
-  expectedSubmissionId: string | null,
+  expected: ReplyDraft,
 ) {
   return serialize(async () => {
     if (retired.has(deviceId)) throw new Error("Pairing ended");
     const path = file(deviceId, threadId);
     const current = await read(path);
-    if ((current.pending?.submissionId ?? null) !== expectedSubmissionId)
-      throw new Error("The saved reply changed");
+    if (
+      current.text !== expected.text ||
+      current.pending?.submissionId !== expected.pending?.submissionId
+    )
+      throw new ReplyDraftChanged();
     if (!draft.text && !draft.pending) {
       await deleteAsync(path, { idempotent: true });
       return;
     }
+    if (!(await getInfoAsync(root() + ".backup-excluded")).exists)
+      throw new Error("Draft backup exclusion unavailable");
     const folder = directory(deviceId);
     if (!(await getInfoAsync(folder)).exists)
       await makeDirectoryAsync(folder, { intermediates: true });
@@ -65,7 +88,21 @@ export function writeReplyDraft(
   });
 }
 
+export class ReplyDraftChanged extends Error {}
+
 export function clearReplyDrafts(deviceId: string) {
   retired.add(deviceId);
   return serialize(() => deleteAsync(directory(deviceId), { idempotent: true }));
+}
+
+export function pruneReplyDrafts(deviceId?: string) {
+  return serialize(async () => {
+    const folder = root();
+    if (!(await getInfoAsync(folder)).exists) return;
+    const active = deviceId ? directoryName(deviceId) : undefined;
+    for (const entry of await readDirectoryAsync(folder)) {
+      if (entry !== active && /^[a-f0-9-]{36}$/i.test(entry))
+        await deleteAsync(folder + entry, { idempotent: true });
+    }
+  });
 }

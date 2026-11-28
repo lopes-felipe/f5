@@ -1307,12 +1307,19 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             const rows = yield* sql.unsafe<{ readonly itemId: string }>(
               `UPDATE next_turn_queue
                SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL,
+                   dispatch_started_at = ${input.rejectSubmission ? "NULL" : "dispatch_started_at"},
                    not_before = NULL, last_error_code = ?, last_error_detail = ?, updated_at = ?
                WHERE item_id = ? AND deleted_at IS NULL ${ownerClause}
                RETURNING item_id AS itemId`,
               values,
             );
             if (rows.length !== 1) return;
+            if (input.rejectSubmission)
+              yield* sql`
+                UPDATE turn_submissions
+                SET disposition = 'rejected', reason_code = ${input.errorCode}, settled_at = ${at}
+                WHERE submission_id = ${item.submissionId} AND disposition IN ('pending', 'queued')
+              `;
             yield* bumpRevision(item.threadId, at);
           }),
         )
@@ -1928,11 +1935,17 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
       }),
     ).pipe(Effect.mapError(normalizeError)),
 
-    purgeSettledSubmissions: sql`
+    purgeSettledSubmissions: Effect.suspend(() =>
+      sql`
       DELETE FROM turn_submissions
       WHERE settled_at IS NOT NULL
         AND settled_at <= ${new Date(Date.now() - SUBMISSION_LEDGER_RETENTION_MS).toISOString()}
+        AND NOT EXISTS (
+          SELECT 1 FROM next_turn_queue
+          WHERE next_turn_queue.item_id = turn_submissions.item_id AND deleted_at IS NULL
+        )
     `.pipe(Effect.asVoid, Effect.mapError(normalizeError)),
+    ),
 
     summary: sql<{
       readonly threadId: string;

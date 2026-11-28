@@ -2,7 +2,7 @@ import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
-import { makeMobileReplies } from "./mobileAccess/replies.ts";
+import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
 import { AgentSessionScanner } from "./project/AgentSessionScanner";
@@ -2637,24 +2637,21 @@ export const createServer = Effect.fn(function* (
             supersedeUsageResume: false,
             requestHash,
             beforeAdmission,
+            requireCurrentSettings: true,
           }).pipe(
             Effect.catchIf(
-              (error) => error.code === "MobileReplyDefaultsChanged",
-              () =>
+              (error) => mobileReplyRejectionReason(error.code) !== undefined,
+              (error) =>
                 Effect.succeed({
                   disposition: "rejected" as const,
                   submissionId: submission.submissionId,
-                  reasonCode: "stale-defaults",
+                  reasonCode: mobileReplyRejectionReason(error.code) ?? "send-rejected",
                 }),
             ),
             Effect.mapError((error) => {
               switch (error.code) {
-                case "WorkspaceUnavailable":
-                  return new MobileRouteError("workspace-unavailable");
                 case "Forbidden":
                   return new MobileRouteError("forbidden");
-                case "NextTurnQueueIdempotencyConflictError":
-                  return new MobileRouteError("invalid-request");
                 default:
                   return new MobileRouteError("rejected");
               }

@@ -53,24 +53,27 @@ export function makeMobileBatches(
     const selected = !project && selectedThreadId === event.aggregateId;
     let patch: Patch | null = null;
     let invalidated =
-      selected &&
-      (event.type === "thread.reverted" ||
-        event.type === "thread.deleted" ||
-        event.type === "thread.archived" ||
-        event.type === "thread.unarchived" ||
-        event.type === "thread.runtime-mode-set" ||
-        event.type === "thread.interaction-mode-set" ||
-        (event.type === "thread.meta-updated" &&
-          (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
-        event.type === "thread.proposed-plan-upserted" ||
-        event.type === "thread.user-input-resolved" ||
-        event.type === "thread.turn-processing-quiesced" ||
-        (event.type === "thread.activity-appended" &&
-          (affectsShell ||
-            ["tool.started", "tool.completed", "runtime.error"].includes(
-              event.payload.activity.kind,
-            ))) ||
-        (event.type === "thread.session-set" && event.payload.session.activeTurnId === null));
+      (selectedThreadId !== null && project && event.type.includes("workflow")) ||
+      (selected &&
+        (event.type === "thread.reverted" ||
+          event.type === "thread.deleted" ||
+          event.type === "thread.archived" ||
+          event.type === "thread.unarchived" ||
+          event.type === "thread.runtime-mode-set" ||
+          event.type === "thread.interaction-mode-set" ||
+          (event.type === "thread.meta-updated" &&
+            (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
+          (event.type === "thread.turn-start-requested" &&
+            (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
+          event.type === "thread.proposed-plan-upserted" ||
+          event.type === "thread.user-input-resolved" ||
+          event.type === "thread.turn-processing-quiesced" ||
+          (event.type === "thread.activity-appended" &&
+            (affectsShell ||
+              ["tool.started", "tool.completed", "runtime.error"].includes(
+                event.payload.activity.kind,
+              ))) ||
+          (event.type === "thread.session-set" && event.payload.session.activeTurnId === null)));
     let patchBytes = 0;
     if (selected && event.type === "thread.message-sent") {
       const payload = event.payload;

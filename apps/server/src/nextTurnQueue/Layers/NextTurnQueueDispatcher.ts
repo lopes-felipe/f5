@@ -1084,12 +1084,30 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         "_tag" in error &&
         error._tag === "ThreadSettingsChangedError"
       ) {
+        const staleReply = claimed.item.command.requireCurrentSettings === true;
+        if (staleReply) {
+          yield* store.markFailed({
+            itemId: item.itemId,
+            leaseOwner,
+            errorCode: "stale-defaults",
+            errorDetail:
+              "The conversation settings changed. Review the queued reply before retrying.",
+            rejectSubmission: true,
+          });
+          yield* publishSnapshotIfChanged(threadId);
+          yield* settleWaiter(item.itemId, {
+            disposition: "rejected",
+            submissionId: item.submissionId,
+            reasonCode: "stale-defaults",
+          });
+          return;
+        }
         yield* store.releaseLease({
           itemId: item.itemId,
           leaseOwner,
           notBefore: new Date().toISOString(),
           errorCode: "scheduled_task_canceled",
-          errorDetail: "The conversation's settings changed before the scheduled message was sent.",
+          errorDetail: "The conversation's settings changed before the queued message was sent.",
           clearDispatchStartedAt: true,
           consumeAttempt: false,
         });

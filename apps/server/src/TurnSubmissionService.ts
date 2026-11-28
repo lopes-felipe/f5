@@ -7,6 +7,7 @@ import {
   type ClientThreadTurnStartCommand,
   type OrchestrationCommand,
   type OrchestrationThread,
+  type OrchestrationReadModel,
   type ThreadTurnStartCommand,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -88,8 +89,10 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly resumeQueue?: boolean;
       readonly supersedeUsageResume?: boolean;
       readonly requestHash?: string;
+      readonly requireCurrentSettings?: true;
       readonly beforeAdmission?: (
         thread: OrchestrationThread | undefined,
+        model: OrchestrationReadModel,
       ) => RouteRequestError | undefined;
     },
   ) =>
@@ -299,6 +302,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           model.threads.find(
             (thread) => thread.id === command.threadId && thread.deletedAt === null,
           ),
+          model,
         );
         if (error) {
           yield* removePersistedTurnAttachments(command);
@@ -310,7 +314,9 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           submissionId: body.submissionId,
           requestHash,
           itemId,
-          command: queuedCommand,
+          command: options.requireCurrentSettings
+            ? { ...queuedCommand, requireCurrentSettings: true }
+            : queuedCommand,
           submissionSource: options.submissionSource,
           resumeQueue:
             options.submissionSource === "human" &&

@@ -2,9 +2,23 @@ import { Schema } from "effect";
 import { expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 import { applyReceipt, ReplyDraft, replyStatus, sendReply } from "./send";
+import { MobileRpcError } from "./wsClient";
 
 const pending = fixtures.methods.submitReply.request;
 const draft = { text: pending.text, pending };
+
+it("unlocks a definite rejection and preserves the marker after a timeout or generic error", async () => {
+  const run = (send: () => Promise<unknown>) =>
+    sendReply(draft, async () => {}, { send, status: vi.fn() }, false);
+  const known = await run(async () => ({ disposition: "rejected", reason: "queue-full" }));
+  expect(applyReceipt(draft, known)).toEqual({ text: draft.text });
+  for (const code of ["timeout", "rejected"]) {
+    const ambiguous = await run(async () => {
+      throw new MobileRpcError(code);
+    });
+    expect(applyReceipt(draft, ambiguous)).toBe(draft);
+  }
+});
 
 it("persists the exact request before sending and recovers a lost response after restart", async () => {
   let disk = "";

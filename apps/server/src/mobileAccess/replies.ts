@@ -1,9 +1,11 @@
 import {
   CommandId,
   MessageId,
+  ProviderKind,
   ThreadId,
   type NextTurnQueueSubmitInput,
   type OrchestrationThread,
+  type OrchestrationReadModel,
   type TurnSubmissionResult,
 } from "@t3tools/contracts";
 import type {
@@ -11,9 +13,16 @@ import type {
   MobileSubmitReply,
   mobileMethods,
 } from "@t3tools/contracts/mobile/v1";
+import {
+  isReservedHostLocalSlashCommandName,
+  rewriteComposerRuntimeSkillInvocationForSend,
+} from "@t3tools/shared/slashCommands";
+import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
+import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { RouteRequestError } from "../turnSubmissionErrors.ts";
+import { workflowEntries } from "../orchestration/workflowArchiveLifecycle.ts";
 import { MobileRouteError } from "./listener.ts";
 
 type Reply = typeof MobileSubmitReply.Type;
@@ -33,6 +42,51 @@ export function mobileReplyRevision(thread: OrchestrationThread) {
   return canonicalJsonHash(replyDefaults(thread));
 }
 
+export function mobileReplyAvailable(thread: OrchestrationThread, model: OrchestrationReadModel) {
+  return (
+    thread.archivedAt === null &&
+    !workflowEntries(model).some(
+      ({ workflow, threadIds }) =>
+        workflow.deletedAt === null &&
+        workflow.archivedAt !== null &&
+        threadIds.includes(thread.id),
+    )
+  );
+}
+
+const replyRejectionReasons = new Map([
+  ["MobileReplyDefaultsChanged", "stale-defaults"],
+  ["MobileReplyThreadUnavailable", "thread-unavailable"],
+  ["WorkspaceUnavailable", "workspace-unavailable"],
+  ["NextTurnQueueLimitExceededError", "queue-full"],
+  ["NextTurnQueueConflictError", "queue-conflict"],
+  ["NextTurnQueueThreadNotFoundError", "thread-unavailable"],
+  ["NextTurnQueueBootstrapNotAllowedError", "send-rejected"],
+  ["NextTurnQueueIdempotencyConflictError", "id-conflict"],
+]);
+export function mobileReplyRejectionReason(code?: string) {
+  return code === undefined ? undefined : replyRejectionReasons.get(code);
+}
+
+function isDesktopInvocation(thread: OrchestrationThread, text: string) {
+  const prompt = text.trimStart();
+  const command = /^\/([\w-]+)(?=\s|$)/.exec(prompt)?.[1];
+  if (command && isReservedHostLocalSlashCommandName(command)) return true;
+  if (!/^[/$][a-z]/i.test(prompt)) return false;
+  const providerName = thread.session?.providerName;
+  const provider = Schema.is(ProviderKind)(providerName) ? providerName : undefined;
+  const runtime = thread.activities.findLast((activity) => activity.kind === "runtime.configured");
+  return (
+    rewriteComposerRuntimeSkillInvocationForSend({
+      text: prompt,
+      provider,
+      runtimeSlashCommands: runtime
+        ? readRuntimeConfiguredPayload(runtime.payload)?.slashCommands
+        : undefined,
+    }).skillCall !== undefined
+  );
+}
+
 const unknown: Receipt = { disposition: "unknown" };
 const rejected: Receipt = { disposition: "rejected", reason: "send-rejected" };
 
@@ -43,7 +97,10 @@ export function makeMobileReplies(options: {
   submit: (
     input: NextTurnQueueSubmitInput,
     requestHash: string,
-    beforeAdmission: (thread: OrchestrationThread | undefined) => RouteRequestError | undefined,
+    beforeAdmission: (
+      thread: OrchestrationThread | undefined,
+      model: OrchestrationReadModel,
+    ) => RouteRequestError | undefined,
   ) => Promise<TurnSubmissionResult>;
 }) {
   function readRecord(input: Submission) {
@@ -69,7 +126,9 @@ export function makeMobileReplies(options: {
       case "queued":
         return { disposition: (await options.paused(record.threadId)) ? "paused" : "queued" };
       default:
-        return rejected;
+        return record.reasonCode === "stale-defaults"
+          ? { disposition: "rejected", reason: "stale-defaults" }
+          : rejected;
     }
   }
 
@@ -103,7 +162,7 @@ export function makeMobileReplies(options: {
         return { disposition: "rejected", reason: "thread-unavailable" };
       if (body.replyRevision !== mobileReplyRevision(thread))
         return { disposition: "rejected", reason: "stale-defaults" };
-      if (/^\s*[/$][\w-]/.test(body.text))
+      if (isDesktopInvocation(thread, body.text))
         return { disposition: "rejected", reason: "desktop-composer" };
       if (
         !body.text.trim() ||
@@ -133,14 +192,15 @@ export function makeMobileReplies(options: {
           },
         },
         requestHash,
-        (current) => {
+        (current, model) => {
           if (!authorized())
             return new RouteRequestError({ message: "Phone access ended.", code: "Forbidden" });
-          if (
-            !current ||
-            current.archivedAt !== null ||
-            mobileReplyRevision(current) !== body.replyRevision
-          )
+          if (!current || !mobileReplyAvailable(current, model))
+            return new RouteRequestError({
+              message: "The conversation is unavailable on the phone.",
+              code: "MobileReplyThreadUnavailable",
+            });
+          if (mobileReplyRevision(current) !== body.replyRevision)
             return new RouteRequestError({
               message: "The conversation settings changed.",
               code: "MobileReplyDefaultsChanged",
@@ -152,8 +212,8 @@ export function makeMobileReplies(options: {
         return { disposition: result.snapshot.paused ? "paused" : "queued" };
       if (result.disposition === "started" || result.disposition === "steered")
         return { disposition: result.disposition };
-      if (result.reasonCode === "stale-defaults")
-        return { disposition: "rejected", reason: "stale-defaults" };
+      if ([...replyRejectionReasons.values()].includes(result.reasonCode))
+        return { disposition: "rejected", reason: result.reasonCode };
       return rejected;
     },
   };

@@ -50,7 +50,7 @@ import type {
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
-import { mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
+import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -330,11 +330,22 @@ export function makeMobileApi(options: {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "submitReply") {
+        if (/^\s*[/$][a-z]/i.test(call.body.text)) {
+          const engine = await options.engine();
+          await Effect.runPromise(
+            engine.ensureThreadActivities?.([ThreadId.makeUnsafe(call.body.threadId)]) ??
+              Effect.void,
+          );
+        }
         const model = await readModel();
         const thread = model.threads.find(
           (entry) => entry.id === call.body.threadId && entry.deletedAt === null,
         );
-        return options.replies.submit(call.body, thread, authorized);
+        return options.replies.submit(
+          call.body,
+          thread && mobileReplyAvailable(thread, model) ? thread : undefined,
+          authorized,
+        );
       }
       const engine = await options.engine();
       const threadId = ThreadId.makeUnsafe(call.body.threadId);
@@ -396,7 +407,9 @@ export function makeMobileApi(options: {
         const plan = readPlan(thread);
         return {
           snapshotSequence: current.snapshotSequence,
-          ...(thread.archivedAt === null && { replyRevision: mobileReplyRevision(thread) }),
+          ...(mobileReplyAvailable(thread, current) && {
+            replyRevision: mobileReplyRevision(thread),
+          }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||

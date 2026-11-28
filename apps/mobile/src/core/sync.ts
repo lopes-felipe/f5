@@ -21,7 +21,7 @@ import {
 } from "./model";
 import type { PairedServer } from "./pairing";
 import { readPairedServer, writePairedServer } from "./storage";
-import { clearReplyDrafts } from "./replyStorage";
+import { clearReplyDrafts, pruneReplyDrafts } from "./replyStorage";
 import {
   connectMobile,
   MobileConnectionError,
@@ -461,6 +461,7 @@ export const mobileSync = {
       const identity = identityGeneration;
       const server = await readPairedServer().catch(() => null);
       if (identity !== identityGeneration) return;
+      void pruneReplyDrafts(server?.deviceId).catch(() => {});
       set({ server, loaded: true });
       void start();
     })();

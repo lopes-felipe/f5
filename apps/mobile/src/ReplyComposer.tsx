@@ -1,10 +1,11 @@
 import { MOBILE_REPLY_MAX_CHARS } from "@t3tools/contracts/mobile/v1";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { uuid } from "expo";
+import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { useMobileModel } from "./core/model";
-import { readReplyDraft, writeReplyDraft } from "./core/replyStorage";
+import { readReplyDraft, ReplyDraftChanged, writeReplyDraft } from "./core/replyStorage";
 import {
   applyReceipt,
   emptyDraft,
@@ -22,9 +23,9 @@ function receiptNotice(receipt: Receipt) {
     case "unknown":
       return "Send outcome unknown.";
     case "queued":
-      return "Reply queued.";
+      return "Host accepted the reply into its queue.";
     case "paused":
-      return "Reply queued. The host’s queue is paused.";
+      return "Host accepted the reply. Its queue is paused.";
     case "started":
     case "steered":
       return "Reply sent.";
@@ -62,32 +63,38 @@ export function ReplyComposer({
   const current = useRef(draft);
   const busy = useRef(false);
   const mounted = useRef(false);
+  const focus = useRef(0);
   const load = useCallback(() => {
+    const generation = focus.current;
+    setLoaded(false);
     void readReplyDraft(deviceId, threadId).then(
       (stored) => {
-        if (!mounted.current) return;
+        if (!mounted.current || generation !== focus.current) return;
         current.current = stored;
         setDraft(stored);
         setNotice("");
         setLoaded(true);
       },
       () => {
-        if (mounted.current) setNotice("Could not load the saved draft.");
+        if (mounted.current && generation === focus.current)
+          setNotice("Could not load the saved draft.");
       },
     );
   }, [deviceId, threadId]);
 
-  useEffect(() => {
-    mounted.current = true;
-    load();
-    return () => {
-      mounted.current = false;
-    };
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      mounted.current = true;
+      focus.current++;
+      load();
+      return () => {
+        mounted.current = false;
+      };
+    }, [load]),
+  );
 
   const persist = useCallback(
-    (next: ReplyDraft, expectedSubmissionId: string | null) =>
-      writeReplyDraft(deviceId, threadId, next, expectedSubmissionId),
+    (next: ReplyDraft, expected: ReplyDraft) => writeReplyDraft(deviceId, threadId, next, expected),
     [deviceId, threadId],
   );
   const isSelected = useCallback(() => {
@@ -104,7 +111,7 @@ export function ReplyComposer({
 
   const run = useCallback(
     async (kind: "send" | "retry" | "check" | "dismiss", pending: Reply) => {
-      if (busy.current || (kind !== "dismiss" && !isSelected())) return;
+      if (!mounted.current || busy.current || (kind !== "dismiss" && !isSelected())) return;
       busy.current = true;
       setWorking(true);
       setNotice("");
@@ -123,7 +130,8 @@ export function ReplyComposer({
       try {
         if (kind === "dismiss") {
           const next = { text: current.current.text };
-          await persist(next, pending.submissionId);
+          if (current.current.pending?.submissionId !== pending.submissionId) return;
+          await persist(next, current.current);
           update(next);
           return;
         }
@@ -135,7 +143,7 @@ export function ReplyComposer({
           receipt = await sendReply(
             saved,
             async (next) => {
-              await persist(next, kind === "retry" ? pending.submissionId : null);
+              await persist(next, current.current);
               update(next);
             },
             transport,
@@ -145,7 +153,10 @@ export function ReplyComposer({
         const deadline = Date.now() + 10_000;
         for (
           let wait = 500;
-          receipt.disposition === "unknown" && isSelected() && Date.now() < deadline;
+          kind !== "check" &&
+          receipt.disposition === "unknown" &&
+          isSelected() &&
+          Date.now() < deadline;
           wait = Math.min(2000, wait * 2)
         ) {
           await new Promise((resolve) => setTimeout(resolve, wait));
@@ -154,19 +165,22 @@ export function ReplyComposer({
         }
         if (receipt.disposition !== "unknown") {
           const next = applyReceipt(saved, receipt);
-          await persist(next, pending.submissionId);
+          await persist(next, saved);
           update(next);
           if (receipt.reason === "stale-defaults" && isSelected()) mobileSync.retry();
         }
         if (mounted.current) setNotice(receiptNotice(receipt));
-      } catch {
-        if (mounted.current) setNotice("Could not save the draft on this phone.");
+      } catch (error) {
+        if (mounted.current) {
+          if (error instanceof ReplyDraftChanged) load();
+          else setNotice("Could not save the draft on this phone.");
+        }
       } finally {
         busy.current = false;
         if (mounted.current) setWorking(false);
       }
     },
-    [isSelected, persist],
+    [isSelected, load, persist],
   );
 
   useEffect(() => {
@@ -193,17 +207,20 @@ export function ReplyComposer({
         editable={loaded && !working && !draft.pending}
         style={{ maxHeight: 144 }}
         onChangeText={(text) => {
-          if (busy.current || current.current.pending) return;
+          if (!mounted.current || !loaded || busy.current || current.current.pending) return;
+          const previous = current.current;
           const next = { text };
           current.current = next;
           setDraft(next);
-          void persist(next, null).then(
+          void persist(next, previous).then(
             () => {
               if (mounted.current && current.current === next) setNotice("");
             },
-            () => {
-              if (mounted.current && current.current === next)
-                setNotice("Could not save the draft on this phone.");
+            (error) => {
+              if (mounted.current && current.current === next) {
+                if (error instanceof ReplyDraftChanged) load();
+                else setNotice("Could not save the draft on this phone.");
+              }
             },
           );
         }}
