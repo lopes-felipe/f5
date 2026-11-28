@@ -116548,9 +116548,11 @@
     },
     {
       "createdAt": "2026-11-28T11:27:40.777Z",
+      "decidedAt": "2026-11-28T23:39:09.101Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43841",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "git",
