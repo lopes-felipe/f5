@@ -6,7 +6,7 @@ import { OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
 import { Effect, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
   connectAndAwaitWelcome,
@@ -19,11 +19,30 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
+vi.mock(import("./mobileAuth.ts"), async (load) => {
+  const original = await load();
+  return {
+    ...original,
+    makeMobileAuth: (active, now) => {
+      if (now || !process.env.F5_MOBILE_FIXTURE_INFO) return original.makeMobileAuth(active, now);
+      // The external simulator driver can spend over five minutes starting up.
+      // Slow only the isolated fixture's auth clock, leaving expiry tests real.
+      const wallStart = Date.now();
+      const started = performance.now();
+      return original.makeMobileAuth(
+        active,
+        () => wallStart + Math.floor((performance.now() - started) / 3),
+      );
+    },
+  };
+});
+
 const threadId = "mobile-fixture-thread";
 const requestId = "mobile-fixture-approval";
 const questionId = "mobile-fixture-question";
 const address = process.env.F5_MOBILE_FIXTURE_ADDRESS ?? "127.0.0.1";
 const identityFile = process.env.F5_MOBILE_FIXTURE_INFO;
+const simulatorWaitMs = 12 * 60_000;
 const mainToken = "desktop-only-fixture-token";
 
 function port(
@@ -389,7 +408,7 @@ describe("Phone access", () => {
       await writeFile(identityFile!, JSON.stringify({ origin, code: pairing.code }), {
         mode: 0o600,
       });
-      const deadline = Date.now() + 240_000;
+      const deadline = Date.now() + simulatorWaitMs;
       while (Date.now() < deadline) {
         const thread = await readThread();
         // Maestro dismisses the question after seeing the approval disappear.
@@ -404,7 +423,7 @@ describe("Phone access", () => {
       }
       throw new Error("The simulator did not finish the approval and question flow.");
     },
-    360_000,
+    simulatorWaitMs + 60_000,
   );
 });
 
