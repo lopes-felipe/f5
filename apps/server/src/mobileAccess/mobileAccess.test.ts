@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { get } from "node:http";
-import { ORCHESTRATION_WS_METHODS, OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
+import { OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
 import { Effect, Schema } from "effect";
@@ -21,6 +21,7 @@ import { makeMobileAuth } from "./mobileAuth.ts";
 
 const threadId = "mobile-fixture-thread";
 const requestId = "mobile-fixture-approval";
+const questionId = "mobile-fixture-question";
 const address = process.env.F5_MOBILE_FIXTURE_ADDRESS ?? "127.0.0.1";
 const identityFile = process.env.F5_MOBILE_FIXTURE_INFO;
 const mainToken = "desktop-only-fixture-token";
@@ -124,7 +125,7 @@ describe("Phone access", () => {
           kind: "user-input.requested",
           summary: "Answer fixture question",
           payload: {
-            requestId: "mobile-fixture-question",
+            requestId: questionId,
             blocking: false,
             questions: [{ id: "target", header: "Target", question: "Which target?", options: [] }],
           },
@@ -255,7 +256,7 @@ describe("Phone access", () => {
       read(await response.json()).threads.find((thread) => thread.id === threadId)?.attention,
     ).toMatchObject({
       pendingApprovalRequestIds: [requestId],
-      pendingInputRequestIds: ["mobile-fixture-question"],
+      pendingInputRequestIds: [questionId],
     });
     expect(JSON.stringify(read(await (await request(shellUrl, { headers })).json()))).not.toContain(
       "workspaceRoot",
@@ -377,28 +378,31 @@ describe("Phone access", () => {
   it.skipIf(!identityFile)(
     "serves a paired approval fixture for the iOS simulator",
     async () => {
-      const { pairing, desktop, origin } = await fixture();
+      const { pairing, engine, origin } = await fixture();
+      async function readThread() {
+        const model = await Effect.runPromise(engine.getReadModel());
+        return model.threads.find((thread) => thread.id === threadId);
+      }
+      const hasQuestion = (thread: Awaited<ReturnType<typeof readThread>>) =>
+        thread?.pendingUserInputs?.some((input) => input.requestId === questionId) ?? false;
+      expect(hasQuestion(await readThread())).toBe(true);
       await writeFile(identityFile!, JSON.stringify({ origin, code: pairing.code }), {
         mode: 0o600,
       });
       const deadline = Date.now() + 240_000;
       while (Date.now() < deadline) {
-        const result = await sendRequest(desktop, ORCHESTRATION_WS_METHODS.getStartupSnapshot, {});
-        const serialized = JSON.stringify(result.result ?? "");
-        // The mobile client acknowledges by persisting the response, after which
-        // the projected request no longer contributes to the shell.
-        if (serialized.includes(threadId)) {
-          const devices = await sendRequest(desktop, WS_METHODS.mobileAccessListDevices, {});
-          if (Array.isArray(devices.result) && devices.result.length) {
-            const tail = await sendRequest(desktop, ORCHESTRATION_WS_METHODS.getThreadTailDetails, {
-              threadId,
-            });
-            if (JSON.stringify(tail.result ?? "").includes("approval.response-submitted")) return;
-          }
+        const thread = await readThread();
+        // Maestro dismisses the question after seeing the approval disappear.
+        // Keep the listener alive through that observation.
+        if (thread && !hasQuestion(thread)) {
+          expect(
+            thread.activities.some((activity) => activity.kind === "approval.response-submitted"),
+          ).toBe(true);
+          return;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      throw new Error("No approval response arrived from the simulator.");
+      throw new Error("The simulator did not finish the approval and question flow.");
     },
     360_000,
   );
