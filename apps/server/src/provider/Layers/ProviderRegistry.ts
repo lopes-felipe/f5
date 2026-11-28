@@ -342,6 +342,11 @@ export const ProviderRegistryLive = Layer.effect(
     // once below.
     const bootInstances = yield* instanceRegistry.listInstances;
     const bootSources = bootInstances.map(buildSnapshotSource);
+    // Snapshots rejected only for their configuration fingerprint (same instance and driver).
+    // They are never published, but their models are still offered once to `hydrateModelCatalog`:
+    // a new defaulted setting changes every fingerprint, and a driver whose catalog cannot be
+    // rebuilt by a probe validates the models against its own account and runtime identity.
+    const bootHydrationCandidates = new Map<ProviderInstanceId, ServerProvider>();
     const cachedProviders = yield* Effect.forEach(
       bootSources,
       (source) =>
@@ -367,6 +372,11 @@ export const ProviderRegistryLive = Layer.effect(
                 cachedProvider.driver !== source.driverKind ||
                 cachedProvider.configurationFingerprint !== source.configurationFingerprint
               ) {
+                if (
+                  cachedProvider.instanceId === source.instanceId &&
+                  cachedProvider.driver === source.driverKind
+                )
+                  bootHydrationCandidates.set(source.instanceId, cachedProvider);
                 return Effect.logWarning("provider status cache identity mismatch, ignoring", {
                   path: filePath,
                   instanceId: source.instanceId,
@@ -631,11 +641,15 @@ export const ProviderRegistryLive = Layer.effect(
         const knownProviders = yield* Ref.get(providersRef);
         for (const [instanceId, instance] of newlyAdded) {
           // Same driver only: an ID reused for another driver must not inherit its models.
-          const known = knownProviders.find(
-            (provider) =>
-              snapshotInstanceKey(provider) === instanceId &&
-              provider.driver === instance.driverKind,
-          );
+          // A boot candidate is offered once, to the first build of its instance.
+          const candidate = bootHydrationCandidates.get(instanceId);
+          bootHydrationCandidates.delete(instanceId);
+          const known =
+            knownProviders.find(
+              (provider) =>
+                snapshotInstanceKey(provider) === instanceId &&
+                provider.driver === instance.driverKind,
+            ) ?? (candidate?.driver === instance.driverKind ? candidate : undefined);
           if (known && instance.hydrateModelCatalog)
             yield* instance.hydrateModelCatalog(known.models);
         }

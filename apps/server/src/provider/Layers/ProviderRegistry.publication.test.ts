@@ -9,6 +9,7 @@ import type { ProviderInstance } from "../ProviderDriver";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry";
 import { ProviderRegistry } from "../Services/ProviderRegistry";
 import { ProviderRegistryLive } from "./ProviderRegistry";
+import { writeProviderStatusCache } from "../providerStatusCache";
 
 const infra = ServerConfig.layerTest(process.cwd(), { prefix: "catalog-publication-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -429,4 +430,75 @@ it.effect("stamps fresh probe evidence for an arbitrary driver's snapshots", () 
       }),
     );
   }).pipe(Effect.provide(infra)),
+);
+
+it.effect(
+  "offers a cache rejected only for its configuration fingerprint to catalog hydration, without publishing it",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const id = ProviderInstanceId.make("antigravity");
+      const driver = ProviderDriverKind.make("antigravity");
+      const base: ServerProvider = {
+        instanceId: id,
+        driver,
+        enabled: true,
+        installed: true,
+        version: "1.5.15",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-28T00:00:00Z",
+        models: [],
+        skills: [],
+        slashCommands: [],
+      };
+      const cachedModel = {
+        slug: "neon",
+        name: "Neon",
+        isCustom: false,
+        isUnlisted: false,
+        capabilities: null,
+      };
+      // Written before a new defaulted setting changed the instance's fingerprint.
+      const cacheDir = config.providerStatusCacheDir ?? `${config.stateDir}/provider-status-cache`;
+      yield* writeProviderStatusCache({
+        filePath: `${cacheDir}/antigravity.json`,
+        provider: { ...base, models: [cachedModel], configurationFingerprint: "old" },
+      });
+      const offered: Array<ReadonlyArray<ServerProvider["models"][number]>> = [];
+      const live = { ...base, checkedAt: "2026-11-28T01:00:00Z" };
+      const instance: ProviderInstance = {
+        instanceId: id,
+        driverKind: driver,
+        displayName: undefined,
+        enabled: true,
+        configurationFingerprint: "new",
+        continuationIdentity: { driverKind: driver, continuationKey: "test" },
+        snapshot: {
+          getSnapshot: Effect.succeed(live),
+          refresh: Effect.succeed(live),
+          streamChanges: Stream.empty,
+        },
+        hydrateModelCatalog: (models) => Effect.sync(() => void offered.push(models)),
+        adapter: {} as ProviderInstance["adapter"],
+        textGeneration: {} as ProviderInstance["textGeneration"],
+      };
+      yield* Effect.gen(function* () {
+        const registry = yield* ProviderRegistry;
+        expect(offered.map((models) => models.map((model) => model.slug))).toEqual([["neon"]]);
+        // The rejected snapshot itself is never published.
+        expect((yield* registry.getProviders)[0]?.models).toEqual([]);
+      }).pipe(
+        Effect.provide(ProviderRegistryLive),
+        Effect.provideService(ProviderInstanceRegistry, {
+          listInstances: Effect.succeed([instance]),
+          getInstance: () => Effect.succeed(instance),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.acquireRelease(PubSub.unbounded<void>(), PubSub.shutdown).pipe(
+            Effect.flatMap(PubSub.subscribe),
+          ),
+        }),
+      );
+    }).pipe(Effect.provide(infra)),
 );

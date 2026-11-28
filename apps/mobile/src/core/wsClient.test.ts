@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
-import { connectMobile, readMobileShell } from "./wsClient";
+import { checkMobileAttachment, connectMobile, readMobileShell } from "./wsClient";
 import { decodeMobileTail } from "./decode";
 
 const paired = {
@@ -9,6 +9,47 @@ const paired = {
   deviceName: "Phone",
 };
 afterEach(() => vi.unstubAllGlobals());
+
+it("rejects a malformed upload receipt before issuing a download", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ uploadId: "../private" }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    checkMobileAttachment(paired.origins[0]!, paired, new AbortController().signal),
+  ).rejects.toMatchObject({ code: "invalid-upload-receipt" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("rejects an attachment with a mismatched download", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ uploadId: "fixture-file" }))
+    .mockResolvedValueOnce(new Response("different"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    checkMobileAttachment(paired.origins[0]!, paired, new AbortController().signal),
+  ).rejects.toMatchObject({ code: "attachment-mismatch" });
+  expect(fetch).toHaveBeenCalledWith(
+    paired.origins[0] + "/mobile/v1/attachments/uploads/fixture-file",
+    expect.objectContaining({ method: "GET" }),
+  );
+});
+
+it.each([
+  [429, "busy", { state: "rate-limited", retryAt: expect.any(Number) }],
+  [401, "unauthorized", { state: "revoked" }],
+  [503, "disabled", { state: "access-off" }],
+  [503, "starting", { code: "starting" }],
+])("reports attachment status %s with %s", async (status, error, expected) => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(Response.json({ error }, { status, headers: { "Retry-After": "2" } })),
+  );
+  await expect(
+    checkMobileAttachment(paired.origins[0]!, paired, new AbortController().signal),
+  ).rejects.toMatchObject(expected);
+});
 
 it.each([
   ["starting", "code", "starting"],
@@ -64,4 +105,59 @@ it("ignores additive approval choices and keeps unknown question modes on the ho
   });
   expect(value.approvals).toEqual(tail.approvals);
   expect(value.pendingInputs[0]).toMatchObject({ hostOnly: true, questions: [] });
+});
+
+it("drains simultaneous waiters independently on cancellation, reply, and socket close", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(fixtures.status))
+      .mockResolvedValueOnce(Response.json(fixtures.bootstrap)),
+  );
+  const native = {
+    readyState: 1,
+    onmessage: undefined as ((event: { data: string }) => void) | undefined,
+    close: vi.fn(),
+    send: vi.fn(),
+  };
+  vi.stubGlobal(
+    "WebSocket",
+    Object.assign(
+      vi.fn(function () {
+        return native;
+      }),
+      { OPEN: 1 },
+    ),
+  );
+  const controller = new AbortController();
+  const connecting = connectMobile(paired, controller.signal, {
+    push: vi.fn(),
+    disconnected: vi.fn(),
+  });
+  await vi.waitFor(() => expect(native?.onmessage).toBeTypeOf("function"));
+  native.onmessage?.({
+    data: JSON.stringify({ channel: "mobile.welcome", body: fixtures.bootstrap }),
+  });
+  const socket = await connecting;
+  const response = socket.rpc("probe", {});
+  const cancel = new AbortController();
+  const canceledWait = socket.drain(cancel.signal);
+  const replied = vi.fn();
+  const stillWaiting = socket.drain().then(replied);
+  cancel.abort();
+  await canceledWait;
+  expect(replied).not.toHaveBeenCalled();
+
+  const { id } = JSON.parse(native.send.mock.calls[0]![0]);
+  native.onmessage?.({ data: JSON.stringify({ id, ok: true, body: true }) });
+  await expect(response).resolves.toBe(true);
+  await stillWaiting;
+  expect(replied).toHaveBeenCalledOnce();
+
+  const interrupted = expect(socket.rpc("probe", {})).rejects.toMatchObject({ state: "offline" });
+  const drains = Promise.all([socket.drain(), socket.drain()]);
+  controller.abort();
+  await interrupted;
+  await drains;
 });

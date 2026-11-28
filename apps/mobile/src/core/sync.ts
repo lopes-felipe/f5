@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/mobile/v1";
 import { Schema } from "effect";
 import { decodeMobileBootstrap as decodeBootstrap, decodeMobileTail as decodeTail } from "./decode";
+import type { PhoneAccessReport } from "./diagnostics";
 import {
   applyMessageBatch,
   MAX_MESSAGES,
@@ -61,7 +62,9 @@ let retryAt = 0;
 let failures = 0;
 let fastSlowRetry = true;
 let identityGeneration = 0;
+let pairingWrite: number | undefined;
 let loaded: Promise<void> | undefined;
+let diagnostic: AbortController | undefined;
 
 const owns = (link: Link, selection = link.selection) =>
   current === link && !link.controller.signal.aborted && link.selection === selection;
@@ -77,8 +80,15 @@ function stop(keepResume = true) {
   old.controller.abort();
 }
 
+function abortDiagnostic() {
+  const controller = diagnostic;
+  diagnostic = undefined;
+  controller?.abort();
+}
+
 async function revoke() {
   identityGeneration++;
+  abortDiagnostic();
   stop(false);
   set({ ...initialModel, loaded: true, active: get().active, status: "revoked" });
   await writePairedServer(null).catch(() => {});
@@ -120,7 +130,7 @@ function disconnected(link: Link, error: unknown, slow = false) {
 
 async function start() {
   const { active, server } = get();
-  if (!active || !server || current) return;
+  if (!active || !server || current || diagnostic || pairingWrite !== undefined) return;
   if (retryAt > Date.now()) {
     set({ status: "rate-limited", stale: true });
     scheduleRetry(0);
@@ -455,14 +465,23 @@ export const mobileSync = {
   },
   async setServer(server: PairedServer | null) {
     const generation = ++identityGeneration;
+    pairingWrite = generation;
+    abortDiagnostic();
     stop(false);
     retryAt = 0;
     failures = 0;
     fastSlowRetry = true;
-    await writePairedServer(server);
-    if (identityGeneration !== generation) return;
-    set({ ...initialModel, loaded: true, active: get().active, server });
-    void start();
+    try {
+      await writePairedServer(server);
+      if (identityGeneration === generation) {
+        set({ ...initialModel, loaded: true, active: get().active, server });
+      }
+    } finally {
+      if (pairingWrite === generation) {
+        pairingWrite = undefined;
+        void start();
+      }
+    }
   },
   async forgetServer() {
     const server = get().server;
@@ -489,6 +508,7 @@ export const mobileSync = {
       void start();
       return;
     }
+    diagnostic?.abort();
     clearTimeout(retryTimer);
     retryTimer = undefined;
     const link = current;
@@ -520,6 +540,44 @@ export const mobileSync = {
     else {
       stop();
       void start();
+    }
+  },
+  async runDiagnostics(
+    run: (server: PairedServer, signal: AbortSignal) => Promise<PhoneAccessReport>,
+    signal: AbortSignal,
+  ): Promise<PhoneAccessReport> {
+    const { server, active } = get();
+    if (!server || !active || diagnostic || pairingWrite !== undefined) {
+      throw new MobileRpcError("starting");
+    }
+    if (retryAt > Date.now()) throw new MobileConnectionError("rate-limited", retryAt);
+    signal.throwIfAborted();
+    const owner = identityGeneration;
+    const controller = new AbortController();
+    diagnostic = controller;
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const link = current;
+      if (link) {
+        link.paused = true;
+        await link.socket?.drain(controller.signal);
+      }
+      controller.signal.throwIfAborted();
+      if (owner !== identityGeneration) throw new MobileRpcError("stale-action");
+      stop();
+      set({ status: "syncing", stale: true });
+      const report = await run(server, controller.signal);
+      controller.signal.throwIfAborted();
+      if (report.retryAt !== undefined) retryAt = Math.max(retryAt, report.retryAt);
+      return report;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (diagnostic === controller) {
+        diagnostic = undefined;
+        stop();
+        void start();
+      }
     }
   },
   async rpc<M extends Call>(method: M, body: Body<M>, action = false): Promise<unknown> {

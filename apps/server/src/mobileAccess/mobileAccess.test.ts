@@ -2,11 +2,11 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { get } from "node:http";
-import { ORCHESTRATION_WS_METHODS, OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
+import { OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
 import { Effect, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
   connectAndAwaitWelcome,
@@ -19,10 +19,30 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
+vi.mock(import("./mobileAuth.ts"), async (load) => {
+  const original = await load();
+  return {
+    ...original,
+    makeMobileAuth: (active, now) => {
+      if (now || !process.env.F5_MOBILE_FIXTURE_INFO) return original.makeMobileAuth(active, now);
+      // The external simulator driver can spend over five minutes starting up.
+      // Slow only the isolated fixture's auth clock, leaving expiry tests real.
+      const wallStart = Date.now();
+      const started = performance.now();
+      return original.makeMobileAuth(
+        active,
+        () => wallStart + Math.floor((performance.now() - started) / 3),
+      );
+    },
+  };
+});
+
 const threadId = "mobile-fixture-thread";
 const requestId = "mobile-fixture-approval";
+const questionId = "mobile-fixture-question";
 const address = process.env.F5_MOBILE_FIXTURE_ADDRESS ?? "127.0.0.1";
 const identityFile = process.env.F5_MOBILE_FIXTURE_INFO;
+const simulatorWaitMs = 12 * 60_000;
 const mainToken = "desktop-only-fixture-token";
 
 function port(
@@ -124,7 +144,7 @@ describe("Phone access", () => {
           kind: "user-input.requested",
           summary: "Answer fixture question",
           payload: {
-            requestId: "mobile-fixture-question",
+            requestId: questionId,
             blocking: false,
             questions: [{ id: "target", header: "Target", question: "Which target?", options: [] }],
           },
@@ -247,12 +267,15 @@ describe("Phone access", () => {
     const shellUrl = "/mobile/v1/shell?incarnation=" + bootstrap.backendIncarnation;
     const response = await request(shellUrl, { headers });
     expect(response.headers.get("Content-Encoding")).toBe("gzip");
+    expect(response.headers.get("X-F5-Shell-Gzip-Bytes")).toBe(
+      response.headers.get("Content-Length"),
+    );
     const read = Schema.decodeUnknownSync(MobileShell);
     expect(
       read(await response.json()).threads.find((thread) => thread.id === threadId)?.attention,
     ).toMatchObject({
       pendingApprovalRequestIds: [requestId],
-      pendingInputRequestIds: ["mobile-fixture-question"],
+      pendingInputRequestIds: [questionId],
     });
     expect(JSON.stringify(read(await (await request(shellUrl, { headers })).json()))).not.toContain(
       "workspaceRoot",
@@ -374,31 +397,33 @@ describe("Phone access", () => {
   it.skipIf(!identityFile)(
     "serves a paired approval fixture for the iOS simulator",
     async () => {
-      const { pairing, desktop, origin } = await fixture();
+      const { pairing, engine, origin } = await fixture();
+      async function readThread() {
+        const model = await Effect.runPromise(engine.getReadModel());
+        return model.threads.find((thread) => thread.id === threadId);
+      }
+      const hasQuestion = (thread: Awaited<ReturnType<typeof readThread>>) =>
+        thread?.pendingUserInputs?.some((input) => input.requestId === questionId) ?? false;
+      expect(hasQuestion(await readThread())).toBe(true);
       await writeFile(identityFile!, JSON.stringify({ origin, code: pairing.code }), {
         mode: 0o600,
       });
-      // The fixture starts before Maestro installs its driver and opens the app.
-      const deadline = Date.now() + 480_000;
+      const deadline = Date.now() + simulatorWaitMs;
       while (Date.now() < deadline) {
-        const result = await sendRequest(desktop, ORCHESTRATION_WS_METHODS.getStartupSnapshot, {});
-        const serialized = JSON.stringify(result.result ?? "");
-        // The mobile client acknowledges by persisting the response, after which
-        // the projected request no longer contributes to the shell.
-        if (serialized.includes(threadId)) {
-          const devices = await sendRequest(desktop, WS_METHODS.mobileAccessListDevices, {});
-          if (Array.isArray(devices.result) && devices.result.length) {
-            const tail = await sendRequest(desktop, ORCHESTRATION_WS_METHODS.getThreadTailDetails, {
-              threadId,
-            });
-            if (JSON.stringify(tail.result ?? "").includes("approval.response-submitted")) return;
-          }
+        const thread = await readThread();
+        // Maestro dismisses the question after seeing the approval disappear.
+        // Keep the listener alive through that observation.
+        if (thread && !hasQuestion(thread)) {
+          expect(
+            thread.activities.some((activity) => activity.kind === "approval.response-submitted"),
+          ).toBe(true);
+          return;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      throw new Error("No approval response arrived from the simulator.");
+      throw new Error("The simulator did not finish the approval and question flow.");
     },
-    600_000,
+    simulatorWaitMs + 60_000,
   );
 });
 

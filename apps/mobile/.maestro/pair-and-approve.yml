@@ -18,6 +18,20 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 25000
+- tapOn: "Settings"
+- tapOn: "Connection checks"
+- tapOn: "Run connection checks"
+- extendedWaitUntil:
+    visible: "Share results"
+    timeout: 30000
+- assertVisible: "(?s).*Tailscale IPv4.*WebSocket passed.*First list layout.*Temporary attachment upload and download passed.*"
+- assertNotVisible: "(?s).*Failed at .*"
+- swipe:
+    start: "1%,50%"
+    end: "85%,50%"
+- swipe:
+    start: "1%,50%"
+    end: "85%,50%"
 - tapOn: ".*Review test change.*"
 - extendedWaitUntil:
     visible: "Allow fixture command[?]"
@@ -26,3 +40,9 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     notVisible: "Allow fixture command[?]"
     timeout: 20000
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    text: "^Dismiss$"
+    enabled: true
+    retryTapIfNoChange: true
