@@ -126,7 +126,7 @@ export default function Diagnostics() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Card title="Connection checks">
+      <Card>
         <Text style={styles.muted}>
           Checks each saved Tailscale address, measures the thread list, and uploads and downloads a
           small test file that expires on the host. Keep F5 open until the report appears.
@@ -140,14 +140,14 @@ export default function Diagnostics() {
       </Card>
       {report && (
         <Card title="Results">
-          <Text selectable accessibilityLiveRegion="polite" style={styles.text}>
-            {report}
-          </Text>
           <Action
             label="Share results"
             quiet
             onPress={() => void Share.share({ message: report })}
           />
+          <Text selectable accessibilityLiveRegion="polite" style={styles.text}>
+            {report}
+          </Text>
         </Card>
       )}
     </ScrollView>
