@@ -17,7 +17,10 @@ import { canonicalRequestHash } from "./nextTurnQueue/canonicalRequestHash.ts";
 import { NextTurnQueueIdempotencyConflictError } from "./nextTurnQueue/Errors.ts";
 import type { NextTurnQueueStoreShape } from "./nextTurnQueue/Services/NextTurnQueueStore.ts";
 import type { NextTurnQueueDispatcherShape } from "./nextTurnQueue/Services/NextTurnQueueDispatcher.ts";
-import type { OrchestrationEngineShape } from "./orchestration/Services/OrchestrationEngine.ts";
+import type {
+  OrchestrationCommandGuard,
+  OrchestrationEngineShape,
+} from "./orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectSetupScriptRunnerShape } from "./project/Services/ProjectSetupScriptRunner.ts";
 import type { WorktreeSetupShape } from "./project/Services/WorktreeSetup.ts";
 import type { GitCoreShape } from "./git/Services/GitCore.ts";
@@ -92,6 +95,10 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly uploadScope?: ThreadId;
       readonly implementationRevision?: string;
       readonly requireCurrentSettings?: true;
+      readonly beforeBootstrap?: (
+        model: OrchestrationReadModel,
+      ) => Effect.Effect<void, RouteRequestError>;
+      readonly bootstrapGuard?: OrchestrationCommandGuard;
       readonly beforeAdmission?: (
         thread: OrchestrationThread | undefined,
         model: OrchestrationReadModel,
@@ -175,9 +182,23 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           body.submissionId,
           requestHash,
           Effect.gen(function* () {
+            if (options.beforeBootstrap)
+              yield* options.beforeBootstrap(yield* orchestrationEngine.getReadModel());
             const dispatched = yield* runBootstrapTurnStart({
               command: fallbackCommand,
-              orchestrationEngine,
+              orchestrationEngine: options.bootstrapGuard
+                ? {
+                    ...orchestrationEngine,
+                    dispatch: (command, guard) => {
+                      if (command.type !== "thread.create" && command.type !== "thread.turn.start")
+                        return orchestrationEngine.dispatch(command, guard);
+                      return orchestrationEngine.dispatch(
+                        command,
+                        (model) => options.bootstrapGuard!(model) && (guard?.(model) ?? true),
+                      );
+                    },
+                  }
+                : orchestrationEngine,
               projectSetupScriptRunner,
               submissionSource: options.submissionSource,
             });

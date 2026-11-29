@@ -75,6 +75,7 @@ const replyRejectionReasons = new Map([
   ["MobileReplyDefaultsChanged", "stale-defaults"],
   ["MobileReplyThreadUnavailable", "thread-unavailable"],
   ["SteerTargetChanged", "stale-turn"],
+  ["AttachmentIngressError", "image-unavailable"],
   ["WorkspaceUnavailable", "workspace-unavailable"],
   ["NextTurnQueueLimitExceededError", "queue-full"],
   ["NextTurnQueueConflictError", "queue-conflict"],
@@ -87,14 +88,14 @@ export function mobileReplyRejectionReason(code?: string) {
   return code === undefined ? undefined : replyRejectionReasons.get(code);
 }
 
-function isDesktopInvocation(thread: OrchestrationThread, text: string) {
+export function isDesktopInvocation(thread: OrchestrationThread | undefined, text: string) {
   const prompt = text.trimStart();
   const command = /^\/([\w-]+)(?=\s|$)/.exec(prompt)?.[1];
   if (command && isReservedHostLocalSlashCommandName(command)) return true;
   if (!/^[/$][a-z]/i.test(prompt)) return false;
-  const providerName = thread.session?.providerName;
+  const providerName = thread?.session?.providerName;
   const provider = Schema.is(ProviderKind)(providerName) ? providerName : undefined;
-  const runtime = thread.activities.findLast((activity) => activity.kind === "runtime.configured");
+  const runtime = thread?.activities.findLast((activity) => activity.kind === "runtime.configured");
   return (
     rewriteComposerRuntimeSkillInvocationForSend({
       text: prompt,
@@ -120,6 +121,7 @@ export function makeMobileReplies(options: {
     scope: ThreadId,
     ids: readonly string[],
   ) => Promise<readonly (AttachmentUpload | null)[]>;
+  releaseImages?: (scope: ThreadId, ids: readonly string[]) => Promise<unknown>;
   submit: (
     input: NextTurnQueueSubmitInput,
     requestHash: string,
@@ -162,6 +164,13 @@ export function makeMobileReplies(options: {
 
   return {
     imageLimits: options.imageLimits,
+    async releaseImage(deviceId: string, threadId: string, uploadId: string) {
+      await options.releaseImages?.(
+        mobileAttachmentScope(deviceId, ThreadId.makeUnsafe(threadId)),
+        [uploadId],
+      );
+      return { released: true };
+    },
     async status(input: Submission): Promise<Receipt> {
       const record = await readRecord(input);
       if (record) return matches(record, input) ? receipt(record) : unknown;
@@ -177,20 +186,26 @@ export function makeMobileReplies(options: {
       if (!authorized()) throw new MobileRouteError("forbidden");
       // Hash the immutable mobile request, including the intent and the observed defaults.
       const requestHash = canonicalJsonHash({ mobileReply: body });
-      const known = await readRecord(body);
-      if (known) {
+      async function replay() {
+        const known = await readRecord(body);
+        if (!known) return null;
         if (!matches(known, body) || known.requestHash !== requestHash)
-          return { disposition: "rejected", reason: "id-conflict" };
+          return { disposition: "rejected" as const, reason: "id-conflict" };
         return receipt(known);
       }
+      const known = await replay();
+      if (known) return known;
       const attachments = body.attachments ?? [];
       const text =
         attachments.length && !body.text.trim() ? IMAGE_ONLY_BOOTSTRAP_PROMPT : body.text;
       const existing = await projected(body);
       if (existing !== undefined)
-        return existing === text && attachments.length === 0
-          ? { disposition: "started" }
-          : { disposition: "rejected", reason: "id-conflict" };
+        return (
+          (await replay()) ??
+          (existing === text && attachments.length === 0
+            ? { disposition: "started" }
+            : { disposition: "rejected", reason: "id-conflict" })
+        );
 
       if (!thread || thread.archivedAt !== null)
         return { disposition: "rejected", reason: "thread-unavailable" };
@@ -237,7 +252,7 @@ export function makeMobileReplies(options: {
         let total = 0;
         for (const upload of uploads) {
           if (!upload || upload.kind !== "image")
-            return { disposition: "rejected", reason: "image-unavailable" };
+            return (await replay()) ?? { disposition: "rejected", reason: "image-unavailable" };
           total += upload.sizeBytes;
           if (upload.sizeBytes > limits.maxImageBytes || total > limits.maxImagesBytes)
             return { disposition: "rejected", reason: "image-limit" };

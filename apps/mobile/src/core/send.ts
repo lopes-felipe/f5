@@ -1,5 +1,6 @@
 import {
   MobileReplyReceipt,
+  MobileStartConversation,
   MobileSubmitReply,
   MobileUploadId,
 } from "@t3tools/contracts/mobile/v1";
@@ -14,6 +15,7 @@ export const ReplyDraft = Schema.Struct({
     Schema.Array(Schema.Struct({ uploadId: MobileUploadId, sizeBytes: Schema.Number })),
   ),
   pending: Schema.optionalKey(MobileSubmitReply),
+  newConversation: Schema.optionalKey(MobileStartConversation),
 });
 export type ReplyDraft = typeof ReplyDraft.Type;
 export const emptyDraft: ReplyDraft = { text: "" };

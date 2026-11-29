@@ -1,0 +1,3 @@
+- Keep phone drafts recoverable across queue holds, rejected sends, and storage errors. Reject stale steering without turning it into a new send.
+- Prevent plan-authored links from granting transcript access when implementing a proposal.
+- Preserve unsaved phone names and improve unread completion tracking and Markdown rendering.

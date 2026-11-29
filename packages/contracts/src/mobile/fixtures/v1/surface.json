@@ -83,6 +83,44 @@
               "maxLength": 128
             }
           ]
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["upload"]
+              },
+              "uploadId": {
+                "type": "string",
+                "allOf": [
+                  {
+                    "pattern": "^[a-f0-9-]{36}$"
+                  }
+                ]
+              }
+            },
+            "required": ["type", "uploadId"],
+            "additionalProperties": false
+          },
+          "allOf": [
+            {
+              "maxItems": 20
+            }
+          ]
+        },
+        "implementationRevision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
         }
       },
       "required": [
@@ -520,6 +558,12 @@
           },
           "required": ["maxCount", "maxImageBytes", "maxImagesBytes"],
           "additionalProperties": false
+        },
+        "newConversations": {
+          "type": "boolean"
+        },
+        "devicePreferences": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -642,6 +686,17 @@
               },
               "completed": {
                 "type": "boolean"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "imageCount": {
+                "type": "integer",
+                "allOf": [
+                  {
+                    "minimum": 0
+                  }
+                ]
               }
             },
             "required": [
@@ -1411,6 +1466,17 @@
                     },
                     "completed": {
                       "type": "boolean"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "imageCount": {
+                      "type": "integer",
+                      "allOf": [
+                        {
+                          "minimum": 0
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -1546,6 +1612,12 @@
           },
           "required": ["maxCount", "maxImageBytes", "maxImagesBytes"],
           "additionalProperties": false
+        },
+        "newConversations": {
+          "type": "boolean"
+        },
+        "devicePreferences": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1604,6 +1676,9 @@
               },
               "name": {
                 "type": "string"
+              },
+              "canStartConversation": {
+                "type": "boolean"
               }
             },
             "required": ["id", "name"],
@@ -1949,6 +2024,17 @@
               },
               "createdAt": {
                 "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "imageCount": {
+                "type": "integer",
+                "allOf": [
+                  {
+                    "minimum": 0
+                  }
+                ]
               }
             },
             "required": ["messageId", "role", "text", "streaming", "createdAt"],
@@ -1998,6 +2084,15 @@
                     }
                   ]
                 }
+              },
+              "description": {
+                "type": "string"
+              },
+              "decisionReason": {
+                "type": "string"
+              },
+              "defaultToNo": {
+                "type": "boolean"
               }
             },
             "required": ["requestId", "kind", "title", "decisions"],
@@ -2132,11 +2227,81 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "executionId": {
+                "type": "string",
+                "allOf": [
+                  {
+                    "minLength": 1
+                  },
+                  {
+                    "maxLength": 128
+                  }
+                ]
               }
             },
             "required": ["id", "createdAt", "kind", "summary"],
             "additionalProperties": false
           }
+        },
+        "replyRevision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "replyModel": {
+          "type": "string"
+        },
+        "replyImageLimits": {
+          "type": "object",
+          "properties": {
+            "maxCount": {
+              "type": "integer",
+              "allOf": [
+                {
+                  "minimum": 0
+                }
+              ]
+            },
+            "maxImageBytes": {
+              "type": "integer",
+              "allOf": [
+                {
+                  "minimum": 0
+                }
+              ]
+            },
+            "maxImagesBytes": {
+              "type": "integer",
+              "allOf": [
+                {
+                  "minimum": 0
+                }
+              ]
+            }
+          },
+          "required": ["maxCount", "maxImageBytes", "maxImagesBytes"],
+          "additionalProperties": false
+        },
+        "implementationRevision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "hasOlderMessages": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2191,6 +2356,17 @@
               },
               "createdAt": {
                 "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "imageCount": {
+                "type": "integer",
+                "allOf": [
+                  {
+                    "minimum": 0
+                  }
+                ]
               }
             },
             "required": ["messageId", "role", "text", "streaming", "createdAt"],
@@ -2492,6 +2668,321 @@
         }
       },
       "required": ["updated"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "request.getNewConversationDefaults": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        }
+      },
+      "required": ["projectId"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "result.getNewConversationDefaults": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "runtimeMode": {
+          "type": "string"
+        },
+        "interactionMode": {
+          "type": "string"
+        }
+      },
+      "required": ["revision", "model", "runtimeMode", "interactionMode"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "request.startConversation": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "submissionId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "projectId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "text": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 10000
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "defaultsRevision": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "overrides": {
+          "type": "object",
+          "properties": {
+            "interactionMode": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["default"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["plan"]
+                }
+              ]
+            }
+          },
+          "required": ["interactionMode"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "threadId",
+        "submissionId",
+        "messageId",
+        "projectId",
+        "text",
+        "createdAt",
+        "defaultsRevision"
+      ],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "result.startConversation": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["unknown"]
+            },
+            {
+              "type": "string",
+              "enum": ["started"]
+            },
+            {
+              "type": "string",
+              "enum": ["queued"]
+            },
+            {
+              "type": "string",
+              "enum": ["paused"]
+            },
+            {
+              "type": "string",
+              "enum": ["steered"]
+            },
+            {
+              "type": "string",
+              "enum": ["rejected"]
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["disposition"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "request.getDevicePreferences": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "array"
+        }
+      ]
+    },
+    "definitions": {}
+  },
+  "result.getDevicePreferences": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        },
+        "notifications": {
+          "type": "object",
+          "properties": {
+            "approval": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "boolean"
+            },
+            "failed": {
+              "type": "boolean"
+            },
+            "plan-ready": {
+              "type": "boolean"
+            },
+            "completed": {
+              "type": "boolean"
+            },
+            "previews": {
+              "type": "boolean"
+            }
+          },
+          "required": ["approval", "input", "failed", "plan-ready", "completed", "previews"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "notifications"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "request.renameDevice": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "definitions": {}
+  },
+  "result.renameDevice": {
+    "dialect": "draft-2020-12",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
+        }
+      },
+      "required": ["name"],
       "additionalProperties": false
     },
     "definitions": {}

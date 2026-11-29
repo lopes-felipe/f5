@@ -3,7 +3,7 @@ import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { uuid } from "expo";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { useMobileModel } from "./core/model";
 import { readReplyDraft, ReplyDraftChanged, writeReplyDraft } from "./core/replyStorage";
@@ -64,7 +64,6 @@ export function ReplyComposer({
   implementationRevision,
   runningTurn,
   steerTurnId,
-  stop,
   ready,
   bottom,
 }: {
@@ -75,7 +74,6 @@ export function ReplyComposer({
   implementationRevision: string | undefined;
   runningTurn: string | null;
   steerTurnId: string | null;
-  stop: ReactNode;
   ready: boolean;
   bottom: number;
 }) {
@@ -263,7 +261,13 @@ export function ReplyComposer({
       if (!mounted.current || generation !== focus.current) return;
       if (!isSelected()) throw new Error("Host connection unavailable");
       const upload = await mobileSync.uploadReplyImage(threadId, bytes);
-      if (generation !== focus.current || !isSelected()) return;
+      if (generation !== focus.current || !isSelected()) {
+        if (useMobileModel.getState().server?.deviceId === deviceId)
+          void mobileSync
+            .rpc("releaseReplyImage", { threadId, uploadId: upload.uploadId })
+            .catch(() => {});
+        return;
+      }
       const next = {
         ...before,
         images: [...images, { uploadId: upload.uploadId, sizeBytes: upload.sizeBytes }],
@@ -297,6 +301,8 @@ export function ReplyComposer({
       await persist(next, before);
       current.current = next;
       if (mounted.current) setDraft(next);
+      if (useMobileModel.getState().server?.deviceId === deviceId)
+        void mobileSync.rpc("releaseReplyImage", { threadId, uploadId }).catch(() => {});
     } catch (error) {
       if (error instanceof ReplyDraftChanged) load();
       if (mounted.current) setNotice("Could not remove the photo from the draft.");
@@ -483,7 +489,6 @@ export function ReplyComposer({
           onPress={() => (runningTurn === null ? submit("auto") : setOptionsTurn(runningTurn))}
         />
       )}
-      {stop}
       {implementationRevision && !draft.pending && runningTurn === null && (
         <Action
           label="Implement plan"
