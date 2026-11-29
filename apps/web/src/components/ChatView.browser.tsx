@@ -8653,6 +8653,92 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it("queues the exact Claude /compact command during a running turn", async () => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const model = "claude-sonnet-4-6";
+    const idle = createSnapshotForTargetUser({
+      targetMessageId: "compact-while-running" as MessageId,
+      targetText: "Existing conversation",
+      fillerPairCount: 1,
+      targetPairIndex: 0,
+    });
+    const snapshot = {
+      ...idle,
+      threads: idle.threads.map((thread) => ({
+        ...thread,
+        model,
+        modelSelection: { instanceId, model },
+        session: {
+          ...thread.session!,
+          providerName: "claudeAgent" as const,
+          providerInstanceId: instanceId,
+        },
+      })),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (fixture) => {
+        fixture.serverConfig = {
+          ...fixture.serverConfig,
+          providers: [
+            createTestServerProvider("claudeAgent", {
+              checkedAt: NOW_ISO,
+              models: [
+                { slug: model, name: "Claude Sonnet 4.6", isCustom: false, capabilities: null },
+              ],
+              slashCommands: [
+                { name: "autocompact", description: "Configure automatic compaction" },
+                { name: "compact", description: "Compact this conversation" },
+              ],
+            }),
+          ],
+        };
+      },
+    });
+    try {
+      const editor = page.elementLocator(await waitForComposerEditor());
+      const compact = page.getByRole("option", { name: /^\/compact\b/ });
+      await editor.fill("/compa");
+      await expect.element(compact).toBeVisible();
+
+      useStore.getState().syncServerReadModel({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          session: {
+            ...thread.session,
+            status: "running",
+            activeTurnId: TurnId.makeUnsafe("compact-running-turn"),
+          },
+        })),
+      });
+      await expect
+        .element(page.getByRole("button", { name: "Stop generation", exact: true }))
+        .toBeVisible();
+      await expect.element(compact).toBeVisible();
+      await userEvent.keyboard("ct");
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(editor).toHaveTextContent(/^\/compact\s*$/);
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(getDispatchCommandRequests("thread.turn.start")).toContainEqual(
+          expect.objectContaining({
+            _tag: WS_METHODS.nextTurnQueueSubmit,
+            intent: "auto",
+            command: expect.objectContaining({
+              message: expect.objectContaining({ text: "/compact" }),
+            }),
+          }),
+        );
+      });
+      expect(getDispatchCommandRequests("thread.compact.request")).toHaveLength(0);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("inserts a Codex skill mid-prompt with dollar syntax", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,

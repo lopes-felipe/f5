@@ -42,7 +42,7 @@ it.each([
       await expect.element(screen.getByText("First option", { exact: true })).toBeVisible();
       let root: Element | ShadowRoot = screen.getByTestId("focus-host").element();
       for (let depth = 0; depth < shadowDepth; depth++) {
-        const host = root.appendChild(document.createElement("div"));
+        const host: HTMLDivElement = root.appendChild(document.createElement("div"));
         root = host.attachShadow({ mode: "open" });
       }
       root.innerHTML = html;
