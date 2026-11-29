@@ -4,6 +4,7 @@ import {
   MessageId,
   ThreadId,
   isKnownProviderKind,
+  isProviderAvailable,
   type ModelSelection,
   type NextTurnQueueSubmitInput,
   type OrchestrationProject,
@@ -42,6 +43,7 @@ export function resolveMobileConversationDefaults(
     (provider) =>
       provider.enabled &&
       provider.installed &&
+      isProviderAvailable(provider) &&
       provider.status !== "error" &&
       (provider.status !== "disabled" ||
         providers.some((entry) => entry.instanceId === provider.instanceId && !entry.enabled)) &&

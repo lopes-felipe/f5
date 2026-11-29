@@ -366,7 +366,7 @@ export default function ThreadScreen() {
       threadId={threadId}
       turnId={activeTurn}
       disabled={disabled}
-      compact={runningTurn !== null}
+      compact
     />
   );
 
@@ -487,7 +487,6 @@ export default function ThreadScreen() {
                   ready={!disabled}
                 />
               )}
-              {runningTurn === null && stopTurn}
             </View>
           }
         />
@@ -513,10 +512,14 @@ export default function ThreadScreen() {
         implementationRevision={detail?.implementationRevision}
         runningTurn={runningTurn}
         steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
-        stop={runningTurn !== null && stopTurn}
         ready={Boolean(shell && detail && !disabled)}
-        bottom={keyboardVisible ? 8 : insets.bottom}
+        bottom={keyboardVisible || stopTurn ? 8 : insets.bottom}
       />
+      {stopTurn && (
+        <View style={{ paddingHorizontal: 16, paddingBottom: keyboardVisible ? 8 : insets.bottom }}>
+          {stopTurn}
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }

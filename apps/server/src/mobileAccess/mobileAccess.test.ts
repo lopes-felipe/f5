@@ -20,6 +20,7 @@ import {
   ProviderService,
   type ProviderServiceShape,
 } from "../provider/Services/ProviderService.ts";
+import { ProviderTurnDeliveryError } from "../provider/Errors.ts";
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
@@ -667,9 +668,22 @@ describe("Phone access", () => {
 
   it("steers only the observed active turn and delivers it once across retries", async () => {
     const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
+    const capture = h.makeTurnCapturingProviderService(sends);
     const { desktop, pairing, origin, engine } = await fixture(
       false,
-      Layer.succeed(ProviderService, h.makeTurnCapturingProviderService(sends)),
+      Layer.succeed(ProviderService, {
+        ...capture,
+        sendTurn: (input) =>
+          input.expectedTurnId === "mobile-replacement-turn"
+            ? Effect.fail(
+                new ProviderTurnDeliveryError({
+                  certainty: "not_sent",
+                  retryable: false,
+                  detail: "Turn ended.",
+                }),
+              )
+            : capture.sendTurn(input),
+      }),
     );
     const response = await fetch(origin + "/mobile/v1/pair", {
       method: "POST",
@@ -807,6 +821,18 @@ describe("Phone access", () => {
       ok: true,
       body: { disposition: "unknown" },
     });
+    expect(
+      await rpc("submitReply", { ...reply, ...held, observedTurnId: "mobile-replacement-turn" }),
+    ).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-turn" },
+    });
+    expect(await rpc("submissionStatus", held)).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-turn" },
+    });
+    const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    expect(queue.result).toMatchObject({ items: [] });
     expect(sends).toEqual([
       expect.objectContaining({
         expectedTurnId: "mobile-running-turn",

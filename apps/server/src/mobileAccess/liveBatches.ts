@@ -63,8 +63,7 @@ export function makeMobileBatches(
           event.type === "thread.interaction-mode-set" ||
           (event.type === "thread.meta-updated" &&
             (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
-          (event.type === "thread.turn-start-requested" &&
-            (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
+          event.type === "thread.turn-start-requested" ||
           event.type === "thread.proposed-plan-upserted" ||
           event.type === "thread.user-input-resolved" ||
           event.type === "thread.turn-processing-quiesced" ||
