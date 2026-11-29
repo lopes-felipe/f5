@@ -592,9 +592,13 @@ export const mcpRoutes = ({
   [MCP_APPS_WS_METHODS.updateModelContext]: (request) =>
     Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.updateModelContext(withoutTag(request))),
   [MCP_APPS_WS_METHODS.ensureSession]: (request) =>
-    Effect.flatMap(runtime, ({ providerCommandReactor }) =>
-      providerCommandReactor
-        .resumeSessionForApps(withoutTag(request).threadId)
-        .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message }))),
-    ),
+    Effect.flatMap(runtime, ({ mcpApps, providerCommandReactor }) => {
+      const input = withoutTag(request);
+      return mcpApps.resumeTarget(input).pipe(
+        Effect.flatMap((provider) =>
+          providerCommandReactor.resumeSessionForApps({ threadId: input.threadId, provider }),
+        ),
+        Effect.mapError((error) => new RouteRequestError({ message: error.message })),
+      );
+    }),
 });

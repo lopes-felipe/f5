@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Predicate } from "effect";
 import type { ThreadId } from "@t3tools/contracts";
 import {
   injectMcpAppDocumentGuard,
@@ -9,6 +8,7 @@ import {
   MCP_APP_MAX_MESSAGE_BYTES,
   MCP_APP_MAX_TOOL_RESULT_BYTES,
   mcpAppAllowAttribute,
+  mcpAppReferenceProvider,
   toMcpAppJson,
   type McpAppView,
 } from "@t3tools/shared/mcpApp";
@@ -36,21 +36,32 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 const approvalsByActivities = new WeakMap<Thread["activities"], boolean>();
 const RESUME_TIMEOUT_MS = 30_000;
 
-function isLiveAppSession(session: Thread["session"] | undefined): boolean {
-  return (
-    MCP_APP_PROVIDERS.has(session?.provider ?? "") &&
-    ["ready", "running"].includes(session?.status ?? "")
-  );
+/**
+ * The thread's session as this app sees it. "other" is another provider's session, after a
+ * handoff, which can never host the app. "none" means no session at all: only a message starts
+ * one.
+ */
+type AppSessionState = "live" | "idle" | "none" | "other";
+function appSessionState(
+  session: Thread["session"] | undefined,
+  appProvider: string,
+): AppSessionState {
+  if (!session) return "none";
+  if (!MCP_APP_PROVIDERS.has(appProvider) || session.provider !== appProvider) return "other";
+  return ["ready", "running"].includes(session.status) ? "live" : "idle";
 }
 
-/** Asks the server to resume the thread's session, then waits until the thread shows it live. */
-async function resumeAppSession(threadId: ThreadId, signal: AbortSignal): Promise<void> {
-  await ensureNativeApi().mcpApps.ensureSession({ threadId });
-  if (isLiveAppSession(selectThreadById(useStore.getState(), threadId)?.session)) return;
-  await new Promise<void>((resolve, reject) => {
+/**
+ * Asks the server to resume the thread's session for this app. The server answers once the
+ * session is live in its provider registry, so this settles on that answer, not on a store event.
+ */
+function resumeAppSession(
+  input: { threadId: ThreadId; attachmentId: string },
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
-      unsubscribe();
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve();
@@ -61,10 +72,20 @@ async function resumeAppSession(threadId: ThreadId, signal: AbortSignal): Promis
         finish(new McpAppHostRefusal("The session did not reconnect. Send a message to retry.")),
       RESUME_TIMEOUT_MS,
     );
-    const unsubscribe = useStore.subscribe((state) => {
-      if (isLiveAppSession(selectThreadById(state, threadId)?.session)) finish();
-    });
     signal.addEventListener("abort", abort, { once: true });
+    ensureNativeApi()
+      .mcpApps.ensureSession(input)
+      .then(
+        () => finish(),
+        (error: unknown) =>
+          finish(
+            new McpAppHostRefusal(
+              error instanceof Error && error.message
+                ? error.message
+                : "The session did not reconnect. Send a message to retry.",
+            ),
+          ),
+      );
   });
 }
 // Parent input also activates the page; frame focus alone can be forged by the app.
@@ -76,13 +97,13 @@ interface Approval {
 }
 export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: ThreadId }) {
   const theme = useHtmlRenderTheme();
-  const live = useStore((state) => isLiveAppSession(selectThreadById(state, threadId)?.session));
-  // An idle or unloaded session still shows its app; the first request that needs the session
+  const appProvider = mcpAppReferenceProvider(app.reference);
+  // An idle or unloaded session still shows its app; a tool call the user starts in the app
   // resumes it. Another provider's session (after a handoff) cannot host it.
-  const canHost = useStore((state) => {
-    const session = selectThreadById(state, threadId)?.session;
-    return !session || MCP_APP_PROVIDERS.has(session.provider ?? "");
-  });
+  const sessionState = useStore((state) =>
+    appSessionState(selectThreadById(state, threadId)?.session, appProvider),
+  );
+  const canHost = sessionState !== "other";
   const awaitingApproval = useStore((state) => {
     const thread = selectThreadById(state, threadId);
     if (!thread) return false;
@@ -99,6 +120,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
   const [visible, setVisible] = useState(false);
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [html, setHtml] = useState<string | null>(null);
+  const [documentScheme, setDocumentScheme] = useState(theme.appearance);
   const [failed, setFailed] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -119,8 +141,8 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       for (const type of types) window.removeEventListener(type, note, true);
     };
   }, []);
-  const current = useRef({ theme, live, width, fullscreen, awaitingApproval });
-  current.current = { theme, live, width, fullscreen, awaitingApproval };
+  const current = useRef({ theme, sessionState, width, fullscreen, awaitingApproval });
+  current.current = { theme, sessionState, width, fullscreen, awaitingApproval };
   useEffect(() => {
     if (!root.current) return;
     const observer = new IntersectionObserver(
@@ -163,8 +185,12 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
     })
       .then((response) => readBoundedResponseText(response, MCP_APP_MAX_HTML_BYTES + 8192))
       .then((value) => {
-        if (!controller.signal.aborted)
-          setHtml(injectMcpAppDocumentGuard(value, nonce, current.current.theme.appearance));
+        if (controller.signal.aborted) return;
+        // The frame keeps the scheme the guard stamped into the document. If the two disagreed
+        // after a theme change, the browser would paint an opaque backdrop behind the app.
+        const appearance = current.current.theme.appearance;
+        setDocumentScheme(appearance);
+        setHtml(injectMcpAppDocumentGuard(value, nonce, appearance));
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
@@ -198,15 +224,25 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       if (controller.signal.aborted || !(await guard.check()))
         throw new McpAppHostRefusal("This app document is no longer active.");
     };
-    // Tool calls and resource reads need the provider session; resume it once if it is idle.
+    // Tool calls need the provider session. Only a call the user starts in the app resumes an
+    // idle one, so opening a thread never starts sessions. The first such call also checks a
+    // projected live session against the server's live sessions, which can differ after a
+    // server restart.
     let resuming: Promise<void> | null = null;
-    const connected = async () => {
+    let verified = false;
+    const connected = async (userActive: boolean) => {
       await active();
-      if (current.current.live) return;
-      resuming ??= resumeAppSession(threadId, controller.signal).finally(() => {
+      const state = current.current.sessionState;
+      if (state === "live" && (verified || !userActive)) return;
+      if (state !== "live" && state !== "idle")
+        throw new McpAppHostRefusal("Not connected. Send a message to reconnect.");
+      if (!userActive && state === "idle")
+        throw new McpAppHostRefusal("Not connected. Use the app or send a message to reconnect.");
+      resuming ??= resumeAppSession(base, controller.signal).finally(() => {
         resuming = null;
       });
       await resuming;
+      verified = true;
       await active();
     };
     const confirm = async (title: string, detail: string) => {
@@ -221,12 +257,11 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       if (!allowed) throw new McpAppHostRefusal("Declined by user.");
       await active();
     };
-    const post = (message: unknown) => {
-      // A tool result can carry images; every other message keeps the smaller bound.
-      const isResult = Predicate.isObject(message) && "result" in message && !("method" in message);
+    const post = (message: unknown, options?: { readonly toolResult?: boolean }) => {
+      // A tools/call result can carry images; every other message keeps the smaller bound.
       let json = stringifyWithinBytes(
         message,
-        isResult ? MCP_APP_MAX_TOOL_RESULT_BYTES : MCP_APP_MAX_MESSAGE_BYTES,
+        options?.toolResult ? MCP_APP_MAX_TOOL_RESULT_BYTES : MCP_APP_MAX_MESSAGE_BYTES,
       );
       if (!json) {
         const id =
@@ -259,8 +294,8 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
         platform: "web",
         locale: navigator.language,
       }),
-      callTool: async (input) => {
-        await connected();
+      callTool: async (input, context) => {
+        await connected(context.userActive);
         const api = ensureNativeApi();
         const info = await api.mcpApps.toolInfo({ ...base, name: input.name });
         await active();
@@ -278,7 +313,10 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
         });
       },
       readResource: async (input) => {
-        await connected();
+        // Never resumes: an app that polls resources must not restart an idle session.
+        await active();
+        if (current.current.sessionState !== "live")
+          throw new McpAppHostRefusal("Not connected. Use the app or send a message to reconnect.");
         return ensureNativeApi().mcpApps.readResource({ ...base, ...input });
       },
       updateModelContext: async (input) => {
@@ -437,8 +475,10 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
         <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground">
           <span className="truncate">
             {app.reference.tool}
-            {!live && canHost ? (
-              <span className="ms-2">· Not connected; reconnects when the app needs it</span>
+            {sessionState === "idle" ? (
+              <span className="ms-2">· Not connected; using the app reconnects it</span>
+            ) : sessionState === "none" ? (
+              <span className="ms-2">· Not connected; send a message to reconnect</span>
             ) : null}
           </span>
           <Button
@@ -486,8 +526,8 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
             referrerPolicy="no-referrer"
             className="w-full border-0 bg-transparent"
             style={{
-              // Matches the app's scheme, so the browser paints no opaque backdrop behind it.
-              colorScheme: theme.appearance,
+              // Matches the app document's scheme, so the browser paints no opaque backdrop.
+              colorScheme: documentScheme,
               height: fullscreen ? undefined : height,
               flex: fullscreen ? "1" : undefined,
               minHeight: fullscreen ? 0 : undefined,

@@ -59,7 +59,7 @@ import {
   type TurnId,
   type WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
-import { Cause, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
+import { Cause, Data, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
 import { makeBackgroundWorker } from "../../backgroundWorker.ts";
 import { estimateMessageContextCharacters, inferProviderForModel } from "@t3tools/shared/model";
 import { getProviderTurnInputLengthIssue } from "@t3tools/shared/providerInput";
@@ -191,6 +191,16 @@ type ProviderIntentEvent = Extract<
       | "thread.archived";
   }
 >;
+
+/** Fixed messages for an MCP app reconnect; they reach the untrusted app document. */
+const APP_SESSION_UNAVAILABLE = "This thread is unavailable.";
+const APP_SESSION_OTHER_PROVIDER =
+  "This app belongs to an earlier provider session in this thread.";
+const APP_SESSION_RESUME_FAILED =
+  "The app's session could not be resumed. Send a message to reconnect.";
+class AppSessionResumeError extends Data.TaggedError("AppSessionResumeError")<{
+  readonly message: string;
+}> {}
 
 function toNonEmptyProviderInput(value: string | undefined): string | undefined {
   const normalized = value?.trim();
@@ -3565,25 +3575,38 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  const resumeSessionForApps: ProviderCommandReactorShape["resumeSessionForApps"] = (threadId) =>
-    Effect.gen(function* () {
+  const resumeSessionForApps: ProviderCommandReactorShape["resumeSessionForApps"] = ({
+    threadId,
+    provider,
+  }) => {
+    // Checked again inside the gate: an archive, delete or handoff that wins the gate first
+    // must not be undone by a queued reconnect.
+    const requireEligible = Effect.gen(function* () {
       const thread = yield* resolveThread(threadId);
       if (!thread || thread.deletedAt !== null || thread.archivedAt !== null)
-        return yield* Effect.fail(new Error("This thread is unavailable."));
-      const providerName = thread.session?.providerName;
-      if (!providerName || !MCP_APP_PROVIDERS.has(providerName))
-        return yield* Effect.fail(
-          new Error("This thread's provider cannot run MCP apps. Send a message to reconnect."),
-        );
-      if (thread.session?.status === "ready" || thread.session?.status === "running") return;
+        return yield* new AppSessionResumeError({ message: APP_SESSION_UNAVAILABLE });
+      if (!MCP_APP_PROVIDERS.has(provider) || thread.session?.providerName !== provider)
+        return yield* new AppSessionResumeError({ message: APP_SESSION_OTHER_PROVIDER });
+    });
+    // The live registry decides, not the projected status: a saved `ready` session whose
+    // provider process is gone after a restart must still be resumed.
+    const isLive = providerService
+      .listSessions()
+      .pipe(
+        Effect.map((sessions) =>
+          sessions.some((session) => session.threadId === threadId && session.status !== "closed"),
+        ),
+      );
+    return Effect.gen(function* () {
+      yield* requireEligible;
+      if (yield* isLive) return;
       // Same session start as turn delivery: the thread's own workspace and worktree, with the
       // binding's resume cursor, and no turn.
       yield* withThreadTurnGate(
         threadId,
         Effect.gen(function* () {
-          const current = yield* resolveThread(threadId);
-          if (current?.session?.status === "ready" || current?.session?.status === "running")
-            return;
+          yield* requireEligible;
+          if (yield* isLive) return;
           yield* ensureSessionForThread(threadId, new Date().toISOString(), {
             keepWorkflowExecutionProfile: true,
             reportWorkspaceFailure: false,
@@ -3591,12 +3614,17 @@ const make = Effect.gen(function* () {
         }),
       );
     }).pipe(
-      Effect.mapError((cause) =>
-        cause instanceof Error && cause.message
-          ? cause
-          : new Error("The app's session could not be resumed. Send a message to reconnect."),
+      // The message reaches an untrusted app document: details stay in the server log.
+      Effect.catch((cause) =>
+        cause instanceof AppSessionResumeError
+          ? Effect.fail(new Error(cause.message))
+          : Effect.logWarning("could not resume a provider session for MCP apps", {
+              threadId,
+              cause,
+            }).pipe(Effect.andThen(Effect.fail(new Error(APP_SESSION_RESUME_FAILED)))),
       ),
     );
+  };
 
   const applyMcpConfigToLiveSessions: ProviderCommandReactorShape["applyMcpConfigToLiveSessions"] =
     (input) =>

@@ -7219,17 +7219,35 @@ describe("ProviderCommandReactor", () => {
           createdAt: at,
         }),
       );
+    const resume = (provider: string) =>
+      Effect.runPromise(harness.reactor.resumeSessionForApps({ threadId, provider }));
     await setSession("stopped", "cursor");
-    await expect(Effect.runPromise(harness.reactor.resumeSessionForApps(threadId))).rejects.toThrow(
-      "cannot run MCP apps",
-    );
+    await expect(resume("cursor")).rejects.toThrow("earlier provider session");
     expect(harness.startSession).not.toHaveBeenCalled();
 
-    await setSession("stopped", "codex");
-    await Effect.runPromise(harness.reactor.resumeSessionForApps(threadId));
+    // A saved `ready` session with no live provider (after a server restart) is resumed.
+    await setSession("ready", "codex");
+    expect(harness.runtimeSessions).toHaveLength(0);
+    await resume("codex");
     expect(harness.startSession).toHaveBeenCalledTimes(1);
     expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ cwd: harness.workspaceRoot });
     expect(harness.sendTurn).not.toHaveBeenCalled();
+    // Live now: nothing starts again.
+    await resume("codex");
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+
+    // An app captured on another app-capable provider never starts this session.
+    await expect(resume("claudeAgent")).rejects.toThrow("earlier provider session");
+
+    // Start failures reach the untrusted app only as a fixed message.
+    harness.runtimeSessions.splice(0);
+    harness.startSession.mockImplementationOnce(
+      (_: unknown, __: unknown) =>
+        Effect.fail(new Error("spawn failed in /Users/someone/secret-worktree")) as never,
+    );
+    const failure = await resume("codex").catch((error: unknown) => error);
+    expect(String(failure)).toContain("could not be resumed. Send a message to reconnect.");
+    expect(String(failure)).not.toContain("secret-worktree");
 
     await Effect.runPromise(
       harness.engine.dispatch({
@@ -7239,8 +7257,6 @@ describe("ProviderCommandReactor", () => {
         createdAt: at,
       }),
     );
-    await expect(Effect.runPromise(harness.reactor.resumeSessionForApps(threadId))).rejects.toThrow(
-      "This thread is unavailable.",
-    );
+    await expect(resume("codex")).rejects.toThrow("This thread is unavailable.");
   });
 });

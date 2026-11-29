@@ -394,6 +394,9 @@ it.effect("refuses an app captured under another provider after a handoff", () =
         .pipe(Effect.flip);
       assert.include(refused.message, "earlier provider session");
       assert.equal(f.state.calls, 0);
+      // A reconnect for it is refused before any session starts.
+      const resume = yield* f.service.resumeTarget(codexApp).pipe(Effect.flip);
+      assert.include(resume.message, "earlier provider session");
       // Its saved model context is not delivered to the Claude turn either.
       session.providerName = "codex";
       yield* f.service.updateModelContext({ ...codexApp, structuredContent: { from: "codex" } });

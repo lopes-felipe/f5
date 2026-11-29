@@ -106,6 +106,7 @@ const pending=new Map();let next=1;
 const request=(method,params)=>new Promise(resolve=>{const id=next++;pending.set(id,resolve);parent.postMessage({jsonrpc:'2.0',id,method,params},'*');});
 window.addEventListener('message',event=>{if(event.source===parent&&event.data?.jsonrpc==='2.0'&&pending.has(event.data.id)){pending.get(event.data.id)(event.data);pending.delete(event.data.id);}});
 const ready=request('ui/initialize',{protocolVersion:'2026-01-26'}).then((reply)=>{parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');parent.postMessage({mcpProbe:'ready',hostContext:reply.result?.hostContext},'*');});
+if(${JSON.stringify(mode)}==='init-tool')ready.then(async()=>{const reply=await request('tools/call',{name:'forecast',arguments:{}});parent.postMessage({mcpProbe:'init',reply},'*');});
 const fullscreenMode=${JSON.stringify(mode)}==='fullscreen';
 let displayMode='inline';
 const askFullscreen=async(source,mode='fullscreen')=>{
@@ -356,15 +357,87 @@ it("loads an idle session's app and resumes the session on its first tool call",
   });
   await mount();
   await expect
-    .element(page.getByText("Not connected; reconnects when the app needs it", { exact: false }))
+    .element(page.getByText("Not connected; using the app reconnects it", { exact: false }))
     .toBeVisible();
   await ready();
   expect(api.ensureSession).not.toHaveBeenCalled();
+  // Past the parent-input window, so the click activates the page itself.
+  skew += 5_000;
   await page.getByTitle("forecast app", { exact: true }).click();
   await expect.poll(() => api.ensureSession.mock.calls.length).toBe(1);
-  expect(api.ensureSession).toHaveBeenCalledWith({ threadId });
+  expect(api.ensureSession).toHaveBeenCalledWith({
+    threadId,
+    attachmentId: app.reference.attachmentId,
+  });
   await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
+});
+
+it("settles a reconnect on the server's answer, without waiting for a session event", async () => {
+  const idle: NonNullable<Thread["session"]> = { ...thread.session!, status: "closed" };
+  useStore.setState({ threads: [{ ...thread, session: idle }] });
+  // The server resumed the session, but no session event reaches the store.
+  api.toolInfo.mockResolvedValue({ name: "forecast", readOnlyHint: true, sessionIdentity: "s" });
+  await mount();
+  await ready();
+  skew += 5_000;
+  await page.getByTitle("forecast app", { exact: true }).click();
+  await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
+});
+
+it("reports a failed reconnect to the app and calls nothing", async () => {
+  const idle: NonNullable<Thread["session"]> = { ...thread.session!, status: "error" };
+  useStore.setState({ threads: [{ ...thread, session: idle }] });
+  api.ensureSession.mockRejectedValue(
+    new Error("The app's session could not be resumed. Send a message to reconnect."),
+  );
+  await mount();
+  await ready();
+  skew += 5_000;
+  await page.getByTitle("forecast app", { exact: true }).click();
+  await expect
+    .poll(() =>
+      JSON.stringify(
+        reports.find((report) => (report as { mcpProbe?: string }).mcpProbe === "done"),
+      ),
+    )
+    .toContain("could not be resumed");
+  expect(api.toolInfo).not.toHaveBeenCalled();
+  expect(api.callTool).not.toHaveBeenCalled();
+});
+
+it("does not resume an idle session for a tool call the app makes on load", async () => {
+  mode = "init-tool";
+  const idle: NonNullable<Thread["session"]> = { ...thread.session!, status: "closed" };
+  useStore.setState({ threads: [{ ...thread, session: idle }] });
+  await mount();
+  await expect
+    .poll(() =>
+      JSON.stringify(
+        reports.find((report) => (report as { mcpProbe?: string }).mcpProbe === "init"),
+      ),
+    )
+    .toContain("Not connected");
+  expect(api.ensureSession).not.toHaveBeenCalled();
+  expect(api.callTool).not.toHaveBeenCalled();
+});
+
+it("asks for a message when the thread has no session at all", async () => {
+  useStore.setState({ threads: [{ ...thread, session: null }] });
+  await mount();
+  await expect
+    .element(page.getByText("Not connected; send a message to reconnect", { exact: false }))
+    .toBeVisible();
+  await ready();
+  await page.getByTitle("forecast app", { exact: true }).click();
+  await expect
+    .poll(() =>
+      JSON.stringify(
+        reports.find((report) => (report as { mcpProbe?: string }).mcpProbe === "done"),
+      ),
+    )
+    .toContain("Send a message to reconnect");
+  expect(api.ensureSession).not.toHaveBeenCalled();
 });
 
 it("does not host an app that belongs to another provider's session", async () => {
@@ -377,6 +450,20 @@ it("does not host an app that belongs to another provider's session", async () =
     .toBeVisible();
   expect(document.querySelector("iframe")).toBeNull();
   expect(api.toolInfo).not.toHaveBeenCalled();
+});
+
+it("does not host a Codex app after a handoff to Claude, which can also run apps", async () => {
+  useStore.setState({
+    threads: [
+      { ...thread, session: { ...thread.session!, provider: "claudeAgent", status: "closed" } },
+    ],
+  });
+  await mount();
+  await expect
+    .element(page.getByText("This app belongs to an earlier provider session in this thread."))
+    .toBeVisible();
+  expect(document.querySelector("iframe")).toBeNull();
+  expect(api.ensureSession).not.toHaveBeenCalled();
 });
 
 it("paints in the host's color scheme before the app initializes", async () => {

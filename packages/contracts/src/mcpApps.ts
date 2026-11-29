@@ -28,8 +28,11 @@ export const McpAppUpdateModelContextInput = Schema.Struct({
   structuredContent: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });
 export type McpAppUpdateModelContextInput = typeof McpAppUpdateModelContextInput.Type;
-/** Resumes the thread's provider session for its apps, without sending a turn. */
-export const McpAppEnsureSessionInput = Schema.Struct({ threadId: ThreadId });
+/**
+ * Resumes the thread's provider session for one of its apps, without sending a turn. The app
+ * must belong to the thread's current provider.
+ */
+export const McpAppEnsureSessionInput = Schema.Struct(AppFields);
 export type McpAppEnsureSessionInput = typeof McpAppEnsureSessionInput.Type;
 export const McpAppToolInfo = Schema.Struct({
   name: Name,

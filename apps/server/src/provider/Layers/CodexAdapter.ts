@@ -1525,9 +1525,12 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           const appUri =
             asString(asObject(nativeItem?.mcpAppUi)?.resourceUri) ??
             asString(nativeItem?.mcpAppResourceUri);
-          // A failed call that still returned a result keeps its app: a write that defers to a
-          // form fails until the user completes it there.
-          const failedWithResult = nativeItem?.status === "failed" && nativeItem.result != null;
+          // A failed call that still returned structured content keeps its app: a write that
+          // defers to a form fails until the user completes it there. A plain-text error carries
+          // none and opens nothing, the same rule as Claude.
+          const failedWithResult =
+            nativeItem?.status === "failed" &&
+            asObject(nativeItem.result)?.structuredContent !== undefined;
           const eligibleApp =
             nativeItem?.type === "mcpToolCall" &&
             (nativeItem.status === "completed" || failedWithResult) &&

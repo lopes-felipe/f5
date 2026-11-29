@@ -2,6 +2,7 @@ import { formatMcpAppContextEntry, MAX_MCP_APP_CONTEXT_BYTES } from "./McpAppCon
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import type {
   McpAppCallToolInput,
+  McpAppEnsureSessionInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
   McpAppToolInfo,
@@ -209,6 +210,13 @@ export const makeMcpAppService = Effect.gen(function* () {
         }),
       );
     }).pipe(Effect.mapError((error) => (error instanceof McpAppError ? error : failure())));
-  return { toolInfo, callTool, readResource, updateModelContext };
+  /**
+   * The provider an app's session resumes on. It uses the same app lookup and provider check
+   * as a call, without the liveness check, so a reconnect never starts a session for a thread
+   * without that app, or for an app captured under an earlier provider.
+   */
+  const resumeTarget = (input: McpAppEnsureSessionInput) =>
+    authorize(input).pipe(Effect.map(({ reference }) => mcpAppReferenceProvider(reference)));
+  return { toolInfo, callTool, readResource, updateModelContext, resumeTarget };
 });
 export const McpAppServiceLive = Layer.effect(McpAppService, makeMcpAppService);
