@@ -1,3 +1,5 @@
+import { MobileNotificationPrefs, mobileResults } from "@t3tools/contracts/mobile/v1";
+import { Schema } from "effect";
 import { nativeApplicationVersion } from "expo-application";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +26,7 @@ function DevicePreferences({ deviceId, ready }: { deviceId: string; ready: boole
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const busy = useRef(false);
+  const savedName = useRef("");
   useEffect(() => {
     if (!ready) return;
     let active = true;
@@ -33,7 +36,9 @@ function DevicePreferences({ deviceId, ready }: { deviceId: string; ready: boole
         const prefs = decodePrefs(raw);
         if (!active) return;
         setSaved(prefs);
-        setName(prefs.name);
+        const priorName = savedName.current;
+        savedName.current = prefs.name;
+        setName((edited) => (edited === priorName ? prefs.name : edited));
       })
       .catch(() => {
         if (active) setNotice("Could not load phone preferences.");
@@ -55,6 +60,7 @@ function DevicePreferences({ deviceId, ready }: { deviceId: string; ready: boole
           await mobileSync.rpc("renameDevice", change, true),
         );
         setName(renamed.name);
+        savedName.current = renamed.name;
       }
       if (useMobileModel.getState().server?.deviceId === deviceId)
         setSaved({ ...saved, ...change });
@@ -210,5 +216,3 @@ export default function Settings() {
     </ScrollView>
   );
 }
-import { MobileNotificationPrefs, mobileResults } from "@t3tools/contracts/mobile/v1";
-import { Schema } from "effect";

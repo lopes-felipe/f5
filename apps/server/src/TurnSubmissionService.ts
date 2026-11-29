@@ -17,7 +17,10 @@ import { canonicalRequestHash } from "./nextTurnQueue/canonicalRequestHash.ts";
 import { NextTurnQueueIdempotencyConflictError } from "./nextTurnQueue/Errors.ts";
 import type { NextTurnQueueStoreShape } from "./nextTurnQueue/Services/NextTurnQueueStore.ts";
 import type { NextTurnQueueDispatcherShape } from "./nextTurnQueue/Services/NextTurnQueueDispatcher.ts";
-import type { OrchestrationEngineShape } from "./orchestration/Services/OrchestrationEngine.ts";
+import type {
+  OrchestrationCommandGuard,
+  OrchestrationEngineShape,
+} from "./orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectSetupScriptRunnerShape } from "./project/Services/ProjectSetupScriptRunner.ts";
 import type { WorktreeSetupShape } from "./project/Services/WorktreeSetup.ts";
 import type { GitCoreShape } from "./git/Services/GitCore.ts";
@@ -95,6 +98,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly beforeBootstrap?: (
         model: OrchestrationReadModel,
       ) => Effect.Effect<void, RouteRequestError>;
+      readonly bootstrapGuard?: OrchestrationCommandGuard;
       readonly beforeAdmission?: (
         thread: OrchestrationThread | undefined,
         model: OrchestrationReadModel,
@@ -115,7 +119,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       const settleQueued = (threadId: ThreadId, itemId: CommandId) =>
         Effect.gen(function* () {
           const waits = body.intent === "auto" || body.intent === "steer";
-          if (waits && !(body.intent === "auto" && options.resumeQueue === false)) {
+          if (waits && options.resumeQueue !== false) {
             return yield* nextTurnQueueDispatcher.submitAndSettle({
               threadId,
               itemId,
@@ -182,7 +186,19 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
               yield* options.beforeBootstrap(yield* orchestrationEngine.getReadModel());
             const dispatched = yield* runBootstrapTurnStart({
               command: fallbackCommand,
-              orchestrationEngine,
+              orchestrationEngine: options.bootstrapGuard
+                ? {
+                    ...orchestrationEngine,
+                    dispatch: (command, guard) => {
+                      if (command.type !== "thread.create" && command.type !== "thread.turn.start")
+                        return orchestrationEngine.dispatch(command, guard);
+                      return orchestrationEngine.dispatch(
+                        command,
+                        (model) => options.bootstrapGuard!(model) && (guard?.(model) ?? true),
+                      );
+                    },
+                  }
+                : orchestrationEngine,
               projectSetupScriptRunner,
               submissionSource: options.submissionSource,
             });
@@ -362,10 +378,15 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         .settleSubmission({ submissionId: body.submissionId, result })
         .pipe(Effect.mapError(mapNextTurnQueueRouteError));
       // The queue item now owns its attachment copies; retries replay by submissionId.
-      yield* releaseSentUploads(
-        options.uploadScope ?? command.threadId,
-        body.command.message.attachments,
-      );
+      if (
+        result.disposition === "started" ||
+        result.disposition === "steered" ||
+        (result.disposition === "queued" && body.intent !== "steer")
+      )
+        yield* releaseSentUploads(
+          options.uploadScope ?? command.threadId,
+          body.command.message.attachments,
+        );
       yield* nextTurnQueueDispatcher.notify(command.threadId);
       return result;
     }).pipe(Effect.mapError(toTurnSubmissionError));

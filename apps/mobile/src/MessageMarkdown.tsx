@@ -27,7 +27,61 @@ function inline(tokens: readonly Token[], depth = 0): ReactNode {
         </Text>
       );
     if (token.type === "br") return "\n";
+    if (token.type === "link" && typeof part.href === "string" && part.href !== part.text)
+      return (
+        <Text key={index}>
+          {body} ({part.href})
+        </Text>
+      );
     return <Text key={index}>{body}</Text>;
+  });
+}
+
+function blocks(tokens: readonly Token[], depth = 0): ReactNode {
+  return tokens.map((token, index) => {
+    const part = token as Tokens.Generic;
+    if (depth >= 12)
+      return (
+        <Text key={index} selectable style={styles.text}>
+          {part.raw}
+        </Text>
+      );
+    if (token.type === "blockquote" && part.tokens)
+      return (
+        <View key={index} style={{ paddingLeft: 12, gap: 4 }}>
+          {blocks(part.tokens, depth + 1)}
+        </View>
+      );
+    if (token.type === "space") return null;
+    if (token.type === "code")
+      return (
+        <Text
+          key={index}
+          selectable
+          style={[styles.text, styles.quiet, { fontFamily: "Menlo", padding: 8 }]}
+        >
+          {part.text}
+        </Text>
+      );
+    if (token.type === "list") {
+      const list = token as Tokens.List;
+      const start = typeof list.start === "number" ? list.start : 1;
+      return (
+        <View key={index} style={{ gap: 4 }}>
+          {list.items.map((item, i) => (
+            <View key={i} style={{ flexDirection: "row", gap: 6 }}>
+              <Text style={styles.text}>{list.ordered ? start + i + "." : "•"}</Text>
+              <View style={{ flex: 1, gap: 4 }}>{blocks(item.tokens, depth + 1)}</View>
+            </View>
+          ))}
+        </View>
+      );
+    }
+    return (
+      <Text key={index} selectable style={token.type === "heading" ? styles.heading : styles.text}>
+        {part.tokens ? inline(part.tokens) : (part.text ?? part.raw)}
+      </Text>
+    );
   });
 }
 
@@ -54,45 +108,5 @@ export const MessageMarkdown = memo(function MessageMarkdown({
       </Text>
     );
   }
-  return (
-    <View style={{ gap: 8 }}>
-      {tokens.map((token, index) => {
-        const part = token as Tokens.Generic;
-        if (token.type === "space") return null;
-        if (token.type === "code")
-          return (
-            <Text
-              key={index}
-              selectable
-              style={[styles.text, styles.quiet, { fontFamily: "Menlo", padding: 8 }]}
-            >
-              {part.text}
-            </Text>
-          );
-        if (token.type === "list") {
-          const list = token as Tokens.List;
-          const start = typeof list.start === "number" ? list.start : 1;
-          return (
-            <View key={index} style={{ gap: 4 }}>
-              {list.items.map((item, itemIndex) => (
-                <Text key={itemIndex} selectable style={styles.text}>
-                  {list.ordered ? start + itemIndex + ". " : "• "}
-                  {inline(item.tokens)}
-                </Text>
-              ))}
-            </View>
-          );
-        }
-        return (
-          <Text
-            key={index}
-            selectable
-            style={token.type === "heading" ? styles.heading : styles.text}
-          >
-            {part.tokens ? inline(part.tokens) : (part.text ?? part.raw)}
-          </Text>
-        );
-      })}
-    </View>
-  );
+  return <View style={{ gap: 8 }}>{blocks(tokens)}</View>;
 });

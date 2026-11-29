@@ -34,7 +34,7 @@ export function ThreadList({
   ready: boolean;
   onOpen?: (id: string) => void;
   onActions?: (thread: Thread) => void;
-  visits?: Readonly<Record<string, string>>;
+  visits?: Readonly<Record<string, string>> | null;
   onFirstLayout?: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -127,12 +127,12 @@ export function ThreadList({
       renderItem={({ item: { thread: item, project } }) => {
         const decision = attention(item);
         const unseen =
-          visits &&
+          visits?.[""] !== undefined &&
           !decision &&
           item.latestTurn?.state === "completed" &&
           hasUnseenCompletion({
             latestTurn: { ...item.latestTurn, requestedAt: item.createdAt },
-            lastVisitedAt: Object.hasOwn(visits, item.id) ? visits[item.id] : null,
+            lastVisitedAt: Object.hasOwn(visits, item.id) ? visits[item.id] : visits[""],
           });
         return (
           <Pressable

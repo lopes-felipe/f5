@@ -1001,7 +1001,7 @@ function formatRouteFailure(
   if (squashed instanceof WorkspaceRequiresNewWorktreeError)
     return { message: squashed.message, code: squashed.code };
   if (Schema.is(AttachmentIngressError)(squashed)) {
-    return { message: squashed.message };
+    return { message: squashed.message, code: "AttachmentIngressError" };
   }
   if (Schema.is(OpenError)(squashed)) {
     // Generic launch failures ("failed to spawn detached process") keep the
@@ -2656,13 +2656,14 @@ export const createServer = Effect.fn(function* (
             );
           }),
         ),
-      submit: (body, requestHash, guard) =>
+      submit: (body, requestHash, guard, bootstrapGuard) =>
         runPromise(
           submitTurnSubmission(body, {
             submissionSource: "human",
             resumeQueue: false,
             supersedeUsageResume: false,
             requestHash,
+            bootstrapGuard,
             beforeBootstrap: (model) =>
               Effect.tryPromise({
                 try: () => guard(model),
@@ -2691,12 +2692,13 @@ export const createServer = Effect.fn(function* (
               if (
                 reasonCode === "stale-defaults" ||
                 reasonCode === "thread-not-created" ||
-                reasonCode === "id-conflict"
+                reasonCode === "id-conflict" ||
+                mobileReplyRejectionReason(error.code) !== undefined
               )
                 return Effect.succeed({
                   disposition: "rejected" as const,
                   submissionId: body.submissionId,
-                  reasonCode,
+                  reasonCode: reasonCode ?? "send-rejected",
                 });
               return Effect.fail(new MobileRouteError("rejected"));
             }),
@@ -2725,7 +2727,8 @@ export const createServer = Effect.fn(function* (
           ),
         };
       },
-      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids)),
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      releaseImages: (scope, ids) => runPromise(attachmentUploads.releaseUploads(scope, ids)),
       submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
         runPromise(
           submitTurnSubmission(submission, {

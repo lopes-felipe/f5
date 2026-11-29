@@ -40,6 +40,8 @@ function receiptNotice(receipt: Receipt) {
           return "The active turn changed or can no longer be steered. Your draft was kept.";
         case "queue-full":
           return "The host queue is full. Your draft was kept.";
+        case "queue-paused":
+          return "The host queue is paused. Your draft was kept.";
         case "image-unavailable":
           return "A photo expired or is unavailable. Remove it and attach it again.";
         case "image-limit":
@@ -177,7 +179,7 @@ export function ReplyComposer({
         for (
           let wait = 500;
           kind !== "check" &&
-          receipt.disposition === "unknown" &&
+          applyReceipt(saved, receipt) === saved &&
           isSelected() &&
           Date.now() < deadline;
           wait = Math.min(2000, wait * 2)
@@ -196,7 +198,12 @@ export function ReplyComposer({
           )
             mobileSync.retry();
         }
-        if (mounted.current) setNotice(receiptNotice(receipt));
+        if (mounted.current)
+          setNotice(
+            pending.implementationRevision && receipt.reason === "stale-defaults"
+              ? "The proposed plan or conversation settings changed. Review the plan before trying again."
+              : receiptNotice(receipt),
+          );
       } catch (error) {
         if (mounted.current) {
           if (error instanceof ReplyDraftChanged) load();
@@ -213,6 +220,18 @@ export function ReplyComposer({
   useEffect(() => {
     if (ready && loaded && current.current.pending) void run("check", current.current.pending);
   }, [ready, loaded, run]);
+  useEffect(() => {
+    if (
+      !ready ||
+      !loaded ||
+      !draft.pending ||
+      (draft.pending.intent !== "steer" && !draft.pending.implementationRevision)
+    )
+      return;
+    const pending = draft.pending;
+    const timer = setInterval(() => void run("check", pending), 5000);
+    return () => clearInterval(timer);
+  }, [ready, loaded, draft.pending, run]);
 
   async function attach(source: "camera" | "library") {
     if (!imageLimits || !isSelected() || busy.current || current.current.pending) return;
@@ -226,6 +245,10 @@ export function ReplyComposer({
       if (images.length >= imageLimits.maxCount) return;
       const remaining =
         imageLimits.maxImagesBytes - images.reduce((sum, image) => sum + image.sizeBytes, 0);
+      if (remaining <= 0) {
+        setNotice("The draft has reached its photo size limit.");
+        return;
+      }
       const bytes = await prepareReplyImage(source, Math.min(remaining, imageLimits.maxImageBytes));
       if (!bytes) return;
       // A system picker or permission prompt can temporarily suspend the socket.
@@ -240,7 +263,13 @@ export function ReplyComposer({
       if (!mounted.current || generation !== focus.current) return;
       if (!isSelected()) throw new Error("Host connection unavailable");
       const upload = await mobileSync.uploadReplyImage(threadId, bytes);
-      if (generation !== focus.current || !isSelected()) return;
+      if (generation !== focus.current || !isSelected()) {
+        if (useMobileModel.getState().server?.deviceId === deviceId)
+          void mobileSync
+            .rpc("releaseReplyImage", { threadId, uploadId: upload.uploadId })
+            .catch(() => {});
+        return;
+      }
       const next = {
         ...before,
         images: [...images, { uploadId: upload.uploadId, sizeBytes: upload.sizeBytes }],
@@ -249,6 +278,7 @@ export function ReplyComposer({
       current.current = next;
       setDraft(next);
     } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
       if (mounted.current && generation === focus.current)
         setNotice(
           error instanceof Error && error.message.startsWith("Allow camera")
@@ -273,7 +303,10 @@ export function ReplyComposer({
       await persist(next, before);
       current.current = next;
       if (mounted.current) setDraft(next);
-    } catch {
+      if (useMobileModel.getState().server?.deviceId === deviceId)
+        void mobileSync.rpc("releaseReplyImage", { threadId, uploadId }).catch(() => {});
+    } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
       if (mounted.current) setNotice("Could not remove the photo from the draft.");
     } finally {
       busy.current = false;
@@ -329,7 +362,8 @@ export function ReplyComposer({
     attaching ||
     (!draft.text.trim() && !images.length) ||
     (images.length > 0 && !imageLimits);
-  const showOptions = runningTurn !== null && optionsTurn === runningTurn;
+  const showOptions =
+    runningTurn !== null && (optionsTurn === runningTurn || optionsTurn === "starting");
   return (
     <View
       style={{
@@ -414,7 +448,12 @@ export function ReplyComposer({
           <Action
             label="Retry send"
             quiet
-            disabled={working || !ready || !replyRevision}
+            disabled={
+              working ||
+              !ready ||
+              !replyRevision ||
+              (!!draft.pending.attachments?.length && !imageLimits)
+            }
             onPress={() => draft.pending && void run("retry", draft.pending)}
           />
           <Action
@@ -453,11 +492,20 @@ export function ReplyComposer({
         />
       )}
       {stop}
-      {implementationRevision && !draft.pending && (
+      {implementationRevision && !draft.pending && runningTurn === null && (
         <Action
           label="Implement plan"
           disabled={!ready || !loaded || working || attaching}
-          onPress={implement}
+          onPress={() =>
+            Alert.alert(
+              "Implement plan?",
+              "This starts a Build turn with the conversation’s current access mode.",
+              [
+                { text: "Cancel", style: "cancel" },
+                { text: "Implement", onPress: implement },
+              ],
+            )
+          }
         />
       )}
     </View>

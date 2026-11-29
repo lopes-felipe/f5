@@ -773,7 +773,7 @@ describe("Phone access", () => {
     await setActiveTurn("mobile-new-turn");
     expect(await rpc("submitReply", withPhoto)).toMatchObject({
       ok: true,
-      body: { disposition: "started" },
+      body: { disposition: "steered" },
     });
     expect(
       await rpc("submitReply", {
@@ -800,12 +800,13 @@ describe("Phone access", () => {
     await setPaused(true);
     expect(
       await rpc("submitReply", { ...reply, ...held, observedTurnId: "mobile-new-turn" }),
-    ).toMatchObject({ ok: true, body: { disposition: "paused" } });
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "queue-paused" } });
     await setActiveTurn("mobile-replacement-turn");
     await setPaused(false);
-    await expect
-      .poll(() => rpc("submissionStatus", held))
-      .toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-turn" } });
+    expect(await rpc("submissionStatus", held)).toMatchObject({
+      ok: true,
+      body: { disposition: "unknown" },
+    });
     expect(sends).toEqual([
       expect.objectContaining({
         expectedTurnId: "mobile-running-turn",

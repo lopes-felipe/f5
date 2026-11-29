@@ -818,6 +818,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               return yield* new NextTurnQueueConflictError({
                 message: "Wait for the workspace switch to finish before sending.",
               });
+            if (
+              input.command.expectedTurnId &&
+              input.command.requireCurrentSettings &&
+              (yield* readState(input.command.threadId)).paused
+            )
+              return yield* new NextTurnQueueConflictError({ message: "The queue is paused." });
 
             if (input.supersedeUsageResume) {
               const at = now();
@@ -994,7 +1000,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
         ? sql`
             UPDATE turn_submissions
             SET disposition = 'started', result_sequence = ${result.sequence},
-                reason_code = NULL, settled_at = ${now()}
+                reason_code = ${result.disposition === "steered" ? "steered" : null}, settled_at = ${now()}
             WHERE submission_id = ${submissionId}
               AND disposition IN ('pending', 'queued', 'started')
           `
@@ -1320,6 +1326,14 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                 SET disposition = 'rejected', reason_code = ${input.errorCode}, settled_at = ${at}
                 WHERE submission_id = ${item.submissionId} AND disposition IN ('pending', 'queued')
               `;
+            if (
+              input.rejectSubmission &&
+              item.command.expectedTurnId &&
+              item.command.requireCurrentSettings
+            ) {
+              yield* sql`UPDATE next_turn_queue SET deleted_at = ${at} WHERE item_id = ${item.itemId}`;
+              yield* normalizePositions(item.threadId, at);
+            }
             yield* bumpRevision(item.threadId, at);
           }),
         )
@@ -1374,10 +1388,13 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                 RETURNING item_id AS "itemId"
               `;
               if (changed.length === 1) yield* bumpRevision(item.threadId, at);
+              const strictSteer =
+                !!item.command.expectedTurnId && item.command.requireCurrentSettings === true;
               yield* sql`
                 UPDATE turn_submissions
-                SET disposition = 'started', result_sequence = ${input.sequence},
-                    reason_code = NULL, settled_at = ${at}
+                SET disposition = CASE WHEN ${strictSteer ? 1 : 0} = 1 THEN disposition ELSE 'started' END,
+                    result_sequence = ${input.sequence}, reason_code = NULL,
+                    settled_at = CASE WHEN ${strictSteer ? 1 : 0} = 1 THEN settled_at ELSE ${at} END
                 WHERE submission_id = ${item.submissionId}
                   AND disposition IN ('pending', 'queued', 'started')
               `;
@@ -1400,7 +1417,8 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             const at = now();
             yield* sql`
               UPDATE turn_submissions
-              SET disposition = 'started', settled_at = COALESCE(settled_at, ${at})
+              SET disposition = 'started', settled_at = COALESCE(settled_at, ${at}),
+                  reason_code = ${item.command.expectedTurnId ? "steered" : null}
               WHERE submission_id = ${item.submissionId}
                 AND disposition IN ('pending', 'queued', 'started')
             `;

@@ -16,19 +16,27 @@ let writes: Promise<unknown> = Promise.resolve();
 const decodeDraft = Schema.decodeUnknownSync(ReplyDraft);
 const decodeText = Schema.decodeUnknownOption(Schema.Struct({ text: Schema.String }));
 const decodeVisits = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String));
-export async function readThreadVisits(deviceId: string): Promise<Record<string, string>> {
+async function readVisits(deviceId: string): Promise<Record<string, string>> {
   const path = directory(deviceId) + "visits.json";
   if (retired.has(deviceId) || !(await getInfoAsync(path)).exists) return {};
-  return decodeVisits(JSON.parse(await readAsStringAsync(path)));
+  const contents = await readAsStringAsync(path);
+  try {
+    return decodeVisits(JSON.parse(contents));
+  } catch {
+    return {};
+  }
 }
+
+export const readThreadVisits = (deviceId: string) => serialize(() => readVisits(deviceId));
 
 export function recordThreadVisit(deviceId: string, threadId: string, at: string) {
   return serialize(async () => {
     if (retired.has(deviceId) || !(await getInfoAsync(root() + ".backup-excluded")).exists) return;
-    const visits = await readThreadVisits(deviceId);
+    const visits = await readVisits(deviceId);
     const next = Object.fromEntries(
-      [[threadId, at], ...Object.entries(visits).filter(([id]) => id !== threadId)].slice(0, 500),
+      [[threadId, at], ...Object.entries(visits).filter(([id]) => id !== threadId)].slice(0, 501),
     );
+    if (visits[""] !== undefined && threadId !== "") next[""] = visits[""];
     const folder = directory(deviceId);
     if (!(await getInfoAsync(folder)).exists)
       await makeDirectoryAsync(folder, { intermediates: true });
@@ -92,7 +100,7 @@ export function writeReplyDraft(
     if (
       current.text !== expected.text ||
       current.newConversation?.submissionId !== expected.newConversation?.submissionId ||
-      JSON.stringify(current.images) !== JSON.stringify(expected.images) ||
+      JSON.stringify(current.images ?? []) !== JSON.stringify(expected.images ?? []) ||
       current.pending?.submissionId !== expected.pending?.submissionId
     )
       throw new ReplyDraftChanged();

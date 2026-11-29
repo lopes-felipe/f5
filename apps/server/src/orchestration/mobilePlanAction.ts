@@ -20,13 +20,17 @@ export function mobilePlanAction(thread: OrchestrationThread) {
   const plan = findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
   if (
     !plan ||
-    plan.turnId !== thread.latestTurn?.turnId ||
     !hasActionableProposedPlan(plan) ||
     Buffer.byteLength(JSON.stringify(plan.planMarkdown)) > MOBILE_PLAN_BYTES
   )
     return null;
   return {
     plan,
-    revision: canonicalJsonHash([plan.id, plan.turnId, plan.updatedAt, plan.planMarkdown]),
+    revision: canonicalJsonHash([
+      plan.id,
+      thread.latestTurn?.turnId,
+      plan.updatedAt,
+      plan.planMarkdown,
+    ]),
   };
 }

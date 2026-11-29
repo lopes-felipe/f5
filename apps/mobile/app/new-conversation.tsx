@@ -9,7 +9,7 @@ import { Schema } from "effect";
 import { uuid } from "expo";
 import { useRouter } from "expo-router";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, Text, View } from "react-native";
 import { useMobileModel } from "../src/core/model";
 import { readReplyDraft, writeReplyDraft } from "../src/core/replyStorage";
 import { emptyDraft, type ReplyDraft } from "../src/core/send";
@@ -77,6 +77,8 @@ function FirstMessage({
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const current = useRef(draft);
+  const persisted = useRef(draft);
+  const writes = useRef(Promise.resolve());
   const busy = useRef(false);
   const mounted = useRef(false);
 
@@ -87,6 +89,7 @@ function FirstMessage({
       (stored) => {
         if (!active) return;
         current.current = stored;
+        persisted.current = stored;
         setDraft(stored);
         setMode(stored.newConversation?.overrides?.interactionMode ?? "default");
         setLoaded(true);
@@ -131,7 +134,16 @@ function FirstMessage({
       router.replace({ pathname: "/thread/[serverId]/[threadId]", params: { serverId, threadId } });
   }
 
-  async function send(action: "start" | "retry" | "check") {
+  async function saveDraft(next: ReplyDraft) {
+    const write = writes.current.then(async () => {
+      await writeReplyDraft(deviceId, draftKey, next, persisted.current);
+      persisted.current = next;
+    });
+    writes.current = write.catch(() => {});
+    await write;
+  }
+
+  async function send(action: "start" | "retry" | "check" | "discard") {
     const before = current.current;
     const text = before.text.trim();
     if (!ready || busy.current || !loaded) return;
@@ -158,7 +170,7 @@ function FirstMessage({
     const saved = { ...before, newConversation: attempt };
     try {
       if (action === "start") {
-        await writeReplyDraft(deviceId, draftKey, saved, before);
+        await saveDraft(saved);
         current.current = saved;
         if (mounted.current) setDraft(saved);
       }
@@ -173,22 +185,22 @@ function FirstMessage({
       const receipt =
         known?.disposition !== "unknown" && known !== null
           ? known
-          : action === "check"
+          : action === "check" || action === "discard"
             ? known
             : decodeReceipt(await mobileSync.rpc("startConversation", attempt, true));
       if (receipt?.disposition === "started") {
-        await writeReplyDraft(deviceId, draftKey, emptyDraft, saved);
+        await saveDraft(emptyDraft);
         showConversation(threadId);
-      } else if (receipt?.disposition === "rejected") {
+      } else if (receipt?.disposition === "rejected" || action === "discard") {
         const next = { text: saved.text };
-        await writeReplyDraft(deviceId, draftKey, next, saved);
+        await saveDraft(next);
         current.current = next;
         if (mounted.current) {
           setDraft(next);
           setNotice(
-            receipt.reason === "stale-defaults"
+            receipt?.reason === "stale-defaults"
               ? "Project defaults changed. Review them and send again."
-              : receipt.reason === "desktop-composer"
+              : receipt?.reason === "desktop-composer"
                 ? "Use the desktop composer for commands and skills."
                 : "The conversation could not be started. Your draft was kept.",
           );
@@ -221,6 +233,7 @@ function FirstMessage({
     <Card title={projectName}>
       {defaults ? (
         <>
+          <Text style={styles.muted}>Runs in the project checkout.</Text>
           <Text style={styles.muted}>
             {defaults.model} · {defaults.runtimeMode}
           </Text>
@@ -248,11 +261,10 @@ function FirstMessage({
         editable={loaded && !working && !draft.newConversation}
         onChangeText={(text) => {
           if (busy.current || current.current.newConversation) return;
-          const before = current.current;
           const next = { text };
           current.current = next;
           setDraft(next);
-          void writeReplyDraft(deviceId, draftKey, next, before).catch(() => {
+          void saveDraft(next).catch(() => {
             if (mounted.current) setNotice("Could not save the draft on this phone.");
           });
         }}
@@ -269,6 +281,21 @@ function FirstMessage({
             label="Retry send"
             disabled={!ready || working}
             onPress={() => void send("retry")}
+          />
+          <Action
+            label="Discard send attempt"
+            quiet
+            disabled={!ready || working}
+            onPress={() =>
+              Alert.alert(
+                "Discard this send attempt?",
+                "F5 will check the host first and keep your text.",
+                [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Discard attempt", onPress: () => void send("discard") },
+                ],
+              )
+            }
           />
         </View>
       ) : (

@@ -347,6 +347,10 @@ export function makeMobileApi(options: {
     async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
+      if (call.method === "releaseReplyImage") {
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        return options.replies.releaseImage(deviceId, call.body.threadId, call.body.uploadId);
+      }
       if (call.method === "getNewConversationDefaults")
         return options.conversations.defaults(call.body.projectId, await readModel());
       if (call.method === "startConversation")
@@ -590,6 +594,8 @@ export function mobileEventAffectsShell(event: OrchestrationEvent): boolean {
     case "thread.message-sent":
       return !event.payload.streaming;
     case "thread.session-set":
+    case "thread.runtime-mode-set":
+    case "thread.interaction-mode-set":
     case "thread.turn-start-requested":
     case "thread.user-input-resolved":
     case "thread.proposed-plan-upserted":

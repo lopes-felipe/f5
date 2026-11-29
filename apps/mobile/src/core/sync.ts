@@ -289,6 +289,7 @@ async function refreshShell(
     if (!fresh) return false;
     const existing = get().shell;
     set({ shell: subset && existing ? replaceShellEntries(existing, fresh, subset) : fresh });
+    initializeVisits();
   }
   return true;
 }
@@ -461,6 +462,17 @@ async function processBatches(link: Link) {
   }
 }
 
+function initializeVisits() {
+  const { visits, shell, server } = get();
+  if (!visits || visits[""] !== undefined || !shell || !server) return;
+  const baseline = shell.threads.reduce((latest, thread) => {
+    const completed = thread.latestTurn?.completedAt ?? "";
+    return completed > latest ? completed : latest;
+  }, "");
+  set({ visits: { ...visits, "": baseline } });
+  void recordThreadVisit(server.deviceId, "", baseline).catch(() => {});
+}
+
 export const mobileSync = {
   load() {
     loaded ??= (async () => {
@@ -472,8 +484,10 @@ export const mobileSync = {
       if (server)
         void readThreadVisits(server.deviceId)
           .then((visits) => {
-            if (identity === identityGeneration)
+            if (identity === identityGeneration) {
               set(({ visits: current }) => ({ visits: { ...visits, ...current } }));
+              initializeVisits();
+            }
           })
           .catch(() => {});
       void start();
@@ -492,7 +506,13 @@ export const mobileSync = {
     try {
       await writePairedServer(server);
       if (identityGeneration === generation) {
-        set({ ...initialModel, loaded: true, active: get().active, server });
+        set({
+          ...initialModel,
+          loaded: true,
+          active: get().active,
+          server,
+          visits: server ? {} : null,
+        });
         if (priorDevice && priorDevice !== server?.deviceId)
           void clearReplyDrafts(priorDevice).catch(() => {});
       }
@@ -552,7 +572,8 @@ export const mobileSync = {
   visit(threadId: string) {
     const { server, selected, stale, status } = get();
     if (!server || selected !== threadId || stale || status !== "ready") return;
-    const at = new Date().toISOString();
+    const at = get().shell?.threads.find(({ id }) => id === threadId)?.latestTurn?.completedAt;
+    if (!at) return;
     set(({ visits }) => ({ visits: { ...visits, [threadId]: at } }));
     void recordThreadVisit(server.deviceId, threadId, at).catch(() => {});
   },

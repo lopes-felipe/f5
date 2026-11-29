@@ -25,7 +25,8 @@ import {
   supportedRuntimeModeAtOrBelow,
 } from "@t3tools/shared/runtimeMode";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/shared/serverSettings";
+import { projectProviderSnapshots } from "@t3tools/shared/serverSettings";
+import { isDesktopInvocation } from "./replies.ts";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { MobileRouteError } from "./listener.ts";
@@ -37,23 +38,25 @@ export function resolveMobileConversationDefaults(
   settings: ServerSettings,
   providers: readonly ServerProvider[],
 ): { modelSelection: ModelSelection; runtimeMode: RuntimeMode; interactionMode: "default" } | null {
-  const ready = providers.filter(
+  const ready = projectProviderSnapshots(providers, settings, project.id).filter(
     (provider) =>
       provider.enabled &&
       provider.installed &&
       provider.status !== "error" &&
-      provider.status !== "disabled" &&
-      isKnownProviderKind(provider.driver) &&
-      resolveProjectProviderInstanceEnabled(settings, project.id, provider.instanceId),
+      (provider.status !== "disabled" ||
+        providers.some((entry) => entry.instanceId === provider.instanceId && !entry.enabled)) &&
+      isKnownProviderKind(provider.driver),
   );
   const selection = project.defaultModelSelection;
   const model = selection?.model ?? project.defaultModel;
   const preferredId =
     selection?.instanceId ?? (model ? inferProviderForModel(model, "codex") : "codex");
-  const preferred = ready.find((provider) => provider.instanceId === preferredId);
+  const legacyDriver = project.defaultModel && inferProviderForModel(project.defaultModel, "codex");
+  const exact = ready.find((provider) => provider.instanceId === preferredId);
+  const preferred = exact ?? ready.find((provider) => provider.driver === legacyDriver);
   const provider = preferred ?? ready[0];
   if (!provider || !isKnownProviderKind(provider.driver)) return null;
-  const candidate = preferred ? model : null;
+  const candidate = exact ? model : preferred ? project.defaultModel : null;
   const resolved =
     resolveSelectableModel(provider.driver, candidate, provider.models) ??
     pickPreferredModel(provider.models)?.slug ??
@@ -88,6 +91,7 @@ export function makeMobileNewConversations(options: {
     guard: (
       current: OrchestrationReadModel,
     ) => Promise<"stale-defaults" | "id-conflict" | "forbidden" | null>,
+    commitGuard: (current: OrchestrationReadModel) => boolean,
   ) => Promise<TurnSubmissionResult>;
 }) {
   async function resolve(projectId: string, model: OrchestrationReadModel) {
@@ -140,7 +144,7 @@ export function makeMobileNewConversations(options: {
           : rejected("id-conflict");
       if (!body.text.trim() || !Number.isFinite(Date.parse(body.createdAt)))
         return rejected("invalid-reply");
-      if (/^\s*[/$][\w-]+(?:\s|$)/.test(body.text)) return rejected("desktop-composer");
+      if (isDesktopInvocation(undefined, body.text)) return rejected("desktop-composer");
       const current = await resolve(body.projectId, model);
       if (!current || current.revision !== body.defaultsRevision) return rejected("stale-defaults");
       const createdAt = new Date(body.createdAt).toISOString();
@@ -180,10 +184,18 @@ export function makeMobileNewConversations(options: {
         async (latest) => {
           if (!authorized()) return "forbidden";
           if (latest.threads.some((thread) => thread.id === threadId)) return "id-conflict";
-          return (await resolve(body.projectId, latest))?.revision === current.revision
-            ? null
-            : "stale-defaults";
+          const refreshed = await resolve(body.projectId, latest);
+          if (!authorized()) return "forbidden";
+          return refreshed?.revision === current.revision ? null : "stale-defaults";
         },
+        (latest) =>
+          authorized() &&
+          latest.projects.some(
+            (project) =>
+              project.id === current.project.id &&
+              project.deletedAt === null &&
+              project.workspaceRoot === current.project.workspaceRoot,
+          ),
       );
       if (result.disposition === "started") return { disposition: "started" as const };
       if (result.disposition === "rejected") return rejected(result.reasonCode);

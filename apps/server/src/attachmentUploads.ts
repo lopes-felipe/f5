@@ -346,15 +346,21 @@ export const makeAttachmentUploads = Effect.fnUntraced(function* (attachmentsDir
     );
   });
 
-  const getUploads = Effect.fnUntraced(function* (threadId: ThreadId, ids: ReadonlyArray<string>) {
+  const getUploads = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    ids: ReadonlyArray<string>,
+    touch = true,
+  ) {
     return yield* sql.withTransaction(
       Effect.forEach(
         ids,
         (id) =>
           Effect.gen(function* () {
-            const rows =
-              yield* sql<UploadRow>`UPDATE attachment_uploads SET last_draft_touch_at=${now()},expires_at=${new Date(Date.now() + 7 * 24 * HOUR).toISOString()}
-        WHERE upload_id=${id} AND draft_thread_id=${threadId} AND content_hash<>'' AND expires_at>${now()} RETURNING *`;
+            const rows = touch
+              ? yield* sql<UploadRow>`UPDATE attachment_uploads SET last_draft_touch_at=${now()},expires_at=${new Date(Date.now() + 7 * 24 * HOUR).toISOString()}
+        WHERE upload_id=${id} AND draft_thread_id=${threadId} AND content_hash<>'' AND expires_at>${now()} RETURNING *`
+              : yield* sql<UploadRow>`SELECT * FROM attachment_uploads
+        WHERE upload_id=${id} AND draft_thread_id=${threadId} AND content_hash<>'' AND expires_at>${now()}`;
             return rows[0] ? dto(rows[0]) : null;
           }),
         { concurrency: 1 },
