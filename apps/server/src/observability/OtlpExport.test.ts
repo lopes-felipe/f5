@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { ConfigProvider, Effect, Metric } from "effect";
+import { ConfigProvider, Effect, Layer, Metric } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { makeOtlpTraceSink, otlpMetricsLayer, otlpResource } from "./OtlpExport.ts";
@@ -96,9 +96,8 @@ describe("OTLP export", () => {
             Effect.provide(
               otlpMetricsLayer(configuration.metrics, resource, {
                 exportInterval: "10 millis",
-              }),
+              }).pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
             ),
-            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
             Effect.scoped,
           ),
         );
