@@ -1,8 +1,4 @@
-import {
-  ThreadId,
-  type OrchestrationThreadActivity,
-  type TaskItem,
-} from "@t3tools/contracts";
+import { ThreadId, type OrchestrationThreadActivity, type TaskItem } from "@t3tools/contracts";
 import {
   createFileRoute,
   retainSearchParams,

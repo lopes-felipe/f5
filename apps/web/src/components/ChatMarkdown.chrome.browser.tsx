@@ -59,7 +59,9 @@ it("copies a rendered chat table through the desktop PNG clipboard", async () =>
   await view.getByRole("button", { name: "Copy table" }).click();
   await page.getByRole("menuitem", { name: "Copy as PNG" }).click();
   await vi.waitFor(() => expect(copyImage).toHaveBeenCalledOnce());
-  expect([...copyImage.mock.calls[0]![0].slice(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  expect(copyImage.mock.calls[0]![0].subarray(0, 8)).toEqual(
+    Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+  );
 });
 
 function linesOf(count: number, line: (index: number) => string) {
