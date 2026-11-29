@@ -13390,11 +13390,13 @@
     },
     {
       "createdAt": "2026-11-01T11:11:31.013Z",
-      "decidedAt": "2026-11-29T19:30:45.817Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T19:33:37.222Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-26717",
-      "status": "port",
+      "reason": "F5 uses xterm.js for its terminal and has no Ghostty WASM snapshot path where this optimization could apply.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "terminal"
