@@ -51,6 +51,15 @@ function redactFailureDetail(value: unknown, depth = 0): unknown {
 
 /** Keep ordinary conversation and tool content outside the failure redaction boundary. */
 export function redactProviderRuntimeFailure(event: ProviderRuntimeEvent): ProviderRuntimeEvent {
+  if (event.providerRetry?.status === "running") {
+    event = {
+      ...event,
+      providerRetry: {
+        ...event.providerRetry,
+        message: redactProviderFailureText(event.providerRetry.message),
+      },
+    };
+  }
   // Legacy adapters may still emit terminal notifications without a canonical payload.
   if (!event.payload) return event;
   switch (event.type) {

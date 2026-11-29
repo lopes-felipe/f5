@@ -1077,6 +1077,41 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       }),
   );
 
+  it.effect("converts the OpenCode retry timestamp to a remaining delay", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("opencode-retry");
+      yield* adapter.startSession({ threadId, provider: "opencode", runtimeMode: "full-access" });
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "work",
+        model: "anthropic/claude-sonnet-4",
+      });
+      const observed = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.providerRetry?.status === "running"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      while (!runtimeMock.state.emitEvent) yield* sleep(1);
+      const next = Date.now() + 60_000;
+      runtimeMock.state.emitEvent({
+        type: "session.status",
+        properties: {
+          sessionID: "http://127.0.0.1:9999/session",
+          status: { type: "retry", message: "Provider overloaded", attempt: 2, next },
+        },
+      });
+      const warning = Option.getOrThrow(yield* Fiber.join(observed));
+      assert.equal(warning.turnId, turn.turnId);
+      const retry = warning.providerRetry;
+      assert(retry?.status === "running");
+      assert.equal(retry.message, "Provider overloaded");
+      assert.ok(retry.delayMs <= 60_000);
+      assert.ok(retry.delayMs >= next - Date.now());
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
   for (const terminal of ["idle", "error"] as const) {
     it.effect(`records interruption when ${terminal} arrives before abort finishes`, () =>
       Effect.gen(function* () {

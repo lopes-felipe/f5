@@ -108,6 +108,8 @@ export interface ClaudeTurnState {
   readonly assistantTextBlockOrder: Array<AssistantTextBlockState>;
   readonly capturedProposedPlanKeys: Set<string>;
   nextSyntheticAssistantBlockIndex: number;
+  assistantStreamMessageId?: string;
+  assistantSnapshotUuids?: Set<string>;
   /**
    * Thinking blocks seen this turn. Ids come from this counter because block
    * indexes restart with every assistant message.
@@ -118,6 +120,7 @@ export interface ClaudeTurnState {
   /** Live `thinking_tokens` accounting, reported when a thinking block closes. */
   thinkingTokens?: ClaudeThinkingTokenAccount;
   authenticationFailureMessage?: string;
+  providerRetryRunning?: true;
   rateLimitFailure?: true;
   /**
    * The limit repeated on the latest blocked root assistant response. The CLI

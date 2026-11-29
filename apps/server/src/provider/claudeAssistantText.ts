@@ -5,6 +5,8 @@ import { Effect, Random } from "effect";
 export interface AssistantTextBlockState {
   readonly itemId: string;
   readonly blockIndex: number;
+  readonly messageId: string | undefined;
+  snapshotText?: string;
   emittedTextDelta: boolean;
   readonly emittedTextParts: string[];
   fallbackText: string;
@@ -28,11 +30,7 @@ export function extractAssistantTextBlocks(message: SDKMessage): Array<string> {
       continue;
     }
     const candidate = block as { type?: unknown; text?: unknown };
-    if (
-      candidate.type === "text" &&
-      typeof candidate.text === "string" &&
-      candidate.text.length > 0
-    ) {
+    if (candidate.type === "text" && typeof candidate.text === "string") {
       fragments.push(candidate.text);
     }
   }
@@ -45,6 +43,8 @@ interface AssistantTextTurn {
   readonly assistantTextBlocks: Map<number, AssistantTextBlockState>;
   readonly assistantTextBlockOrder: AssistantTextBlockState[];
   nextSyntheticAssistantBlockIndex: number;
+  assistantStreamMessageId?: string;
+  assistantSnapshotUuids?: Set<string>;
 }
 type TextEvent = Extract<ProviderRuntimeEvent, { type: "content.delta" | "item.completed" }>;
 type EmittedTextEvent = TextEvent extends infer E
@@ -78,7 +78,11 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
       }
 
       const existing = turnState.assistantTextBlocks.get(blockIndex);
-      if (existing && !existing.completionEmitted) {
+      if (
+        existing &&
+        !existing.completionEmitted &&
+        existing.messageId === turnState.assistantStreamMessageId
+      ) {
         if (existing.fallbackText.length === 0 && options?.fallbackText) {
           existing.fallbackText = options.fallbackText;
         }
@@ -91,6 +95,7 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
       const block: AssistantTextBlockState = {
         itemId: yield* Random.nextUUIDv4,
         blockIndex,
+        messageId: turnState.assistantStreamMessageId,
         emittedTextDelta: false,
         emittedTextParts: [],
         fallbackText: options?.fallbackText ?? "",
@@ -100,6 +105,29 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
       turnState.assistantTextBlocks.set(blockIndex, block);
       turnState.assistantTextBlockOrder.push(block);
       return { blockIndex, block };
+    });
+
+  const streamAssistantText = (
+    context: C,
+    blockIndex: number,
+    delta: string,
+    message: SDKMessage,
+    method: string,
+  ) =>
+    Effect.gen(function* () {
+      const turn = context.turnState;
+      if (!turn || delta.length === 0) return;
+      const entry = yield* ensureAssistantTextBlock(context, blockIndex);
+      if (!entry) return;
+      entry.block.emittedTextDelta = true;
+      entry.block.emittedTextParts.push(delta);
+      yield* emit(context, {
+        type: "content.delta",
+        turnId: turn.turnId,
+        itemId: RuntimeItemId.make(entry.block.itemId),
+        payload: { streamKind: "assistant_text", delta },
+        raw: { source: "claude.sdk.message", method, payload: message },
+      });
     });
 
   const createSyntheticAssistantTextBlock = (
@@ -133,11 +161,12 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
       readonly force?: boolean;
       readonly rawMethod?: string;
       readonly rawPayload?: unknown;
+      readonly correction?: boolean;
     },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       const turnState = context.turnState;
-      if (!turnState || block.completionEmitted) {
+      if (!turnState || (block.completionEmitted && !options?.correction)) {
         return;
       }
 
@@ -145,14 +174,18 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
         return;
       }
 
-      if (!block.emittedTextDelta && block.fallbackText.length > 0) {
+      const streamedText = block.emittedTextDelta
+        ? block.emittedTextParts.join("")
+        : block.fallbackText;
+      const text = block.snapshotText || streamedText;
+      if (!block.emittedTextDelta && !block.completionEmitted && text.length > 0) {
         yield* emit(context, {
           type: "content.delta",
           turnId: turnState.turnId,
           itemId: RuntimeItemId.make(block.itemId),
           payload: {
             streamKind: "assistant_text",
-            delta: block.fallbackText,
+            delta: text,
           },
           ...(options?.rawMethod || options?.rawPayload
             ? {
@@ -180,7 +213,12 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
           status: "completed",
           title: "Assistant message",
           data: {
-            text: block.emittedTextDelta ? block.emittedTextParts.join("") : block.fallbackText,
+            text,
+            ...(block.snapshotText &&
+            text !== streamedText &&
+            (block.emittedTextDelta || options?.correction)
+              ? { authoritativeSnapshot: true }
+              : {}),
           },
           ...(block.fallbackText.length > 0 ? { detail: block.fallbackText } : {}),
         },
@@ -202,7 +240,7 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       const turnState = context.turnState;
-      if (!turnState) {
+      if (!turnState || message.type !== "assistant") {
         return;
       }
 
@@ -211,34 +249,28 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
         return;
       }
 
-      const orderedBlocks = turnState.assistantTextBlockOrder.map((block) => ({
-        blockIndex: block.blockIndex,
-        block,
-      }));
+      const snapshots = (turnState.assistantSnapshotUuids ??= new Set());
+      if (snapshots.has(message.uuid)) return;
+      snapshots.add(message.uuid);
+      const orderedBlocks = turnState.assistantTextBlockOrder.filter(
+        (block) =>
+          block.snapshotText === undefined &&
+          (block.messageId === undefined || block.messageId === message.message.id),
+      );
 
       for (const [position, text] of snapshotTextBlocks.entries()) {
-        const existingEntry = orderedBlocks[position];
-        const entry =
-          existingEntry ??
-          (yield* createSyntheticAssistantTextBlock(context, text).pipe(
-            Effect.map((created) => {
-              if (!created) {
-                return undefined;
-              }
-              orderedBlocks.push(created);
-              return created;
-            }),
-          ));
-        if (!entry) {
-          continue;
-        }
-
-        if (entry.block.fallbackText.length === 0) {
-          entry.block.fallbackText = text;
-        }
-
-        if (entry.block.streamClosed && !entry.block.completionEmitted) {
-          yield* completeAssistantTextBlock(context, entry.block, {
+        const block =
+          orderedBlocks[position] ??
+          (text ? (yield* createSyntheticAssistantTextBlock(context, text))?.block : undefined);
+        if (!block) continue;
+        block.snapshotText = text;
+        const correction =
+          block.completionEmitted &&
+          text.length > 0 &&
+          text !== (block.emittedTextDelta ? block.emittedTextParts.join("") : block.fallbackText);
+        if (block.streamClosed && (!block.completionEmitted || correction)) {
+          yield* completeAssistantTextBlock(context, block, {
+            correction,
             rawMethod: "claude/assistant",
             rawPayload: message,
           });
@@ -248,7 +280,7 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
 
   return {
     ensureAssistantTextBlock,
-    createSyntheticAssistantTextBlock,
+    streamAssistantText,
     completeAssistantTextBlock,
     backfillAssistantTextBlocksFromSnapshot,
   };

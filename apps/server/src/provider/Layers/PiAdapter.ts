@@ -70,6 +70,7 @@ import { PiAssistantOutput } from "../pi/PiAssistantOutput.ts";
 import { PiNativeWake, PI_NATIVE_WAKE_ADMISSION_MS } from "../pi/PiNativeWake.ts";
 import type { ProviderContinuationRequest } from "../ProviderContinuationRequests.ts";
 import { PiTurnState, type PiTurnAction } from "../pi/PiTurnState.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import { PiUiRequests, type PendingPiUiRequest } from "../pi/PiUiRequests.ts";
 import {
   capturePiTurnTreeBoundary,
@@ -119,6 +120,7 @@ interface PiContext {
   wake: PiNativeWake | null;
   wakeTimer: Fiber.Fiber<void> | undefined;
   lastTurnId: TurnId | undefined;
+  retryTurnId?: string;
   activeCommandId: CommandId | undefined;
   lastCommandId: CommandId | undefined;
   continuationEligible: boolean;
@@ -788,6 +790,32 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           if (ctx.closed) return;
         }
         if (ctx.turns.activeTurnId) {
+          if (event.type === "auto_retry_start") {
+            ctx.retryTurnId = ctx.turns.activeTurnId;
+            const message =
+              (typeof event.errorMessage === "string" && event.errorMessage.trim()) ||
+              "Pi provider request failed.";
+            yield* emit(ctx, {
+              type: "session.state.changed",
+              providerRetry: {
+                status: "running",
+                message,
+                delayMs: providerRetryDelayMs(event.delayMs),
+              },
+              payload: { state: "running", reason: "auto_retry" },
+            });
+          } else if (
+            ctx.retryTurnId === ctx.turns.activeTurnId &&
+            (event.type === "message_update" ||
+              (event.type === "auto_retry_end" && event.success === true))
+          ) {
+            delete ctx.retryTurnId;
+            yield* emit(ctx, {
+              type: "session.state.changed",
+              providerRetry: { status: "settled" },
+              payload: { state: "running", reason: "auto_retry:recovered" },
+            });
+          }
           if (!ctx.usage.observe(event))
             return yield* stop(ctx, "Pi usage output exceeded its message limit.", true);
           const projected = ctx.output.observe(event);
@@ -1381,13 +1409,14 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           : "prompt",
       startSession,
       sendTurn,
-      interruptTurn: (threadId) =>
+      interruptTurn: (threadId, expectedTurnId) =>
         wrap(
           "interruptTurn",
           Effect.gen(function* () {
             const ctx = yield* requireSession(threadId);
             if (ctx.wake)
               return yield* stop(ctx, "Pi native continuation interrupted by the user.");
+            if (expectedTurnId && ctx.turns.activeTurnId !== expectedTurnId) return;
             const turnId = ctx.turns.activeTurnId;
             if (!turnId) return;
             const stopCompaction = Effect.suspend(() => {

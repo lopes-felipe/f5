@@ -1494,6 +1494,26 @@ export function runtimeEventToActivities(
       ? { sequence: eventWithSequence.sessionSequence }
       : {};
   })();
+  if (event.type === "session.state.changed" && event.providerRetry && event.turnId) {
+    const retry = event.providerRetry;
+    return [
+      {
+        id: EventId.makeUnsafe(`provider-retry:${event.turnId}`),
+        createdAt: event.createdAt,
+        tone: "info",
+        kind: "runtime.warning",
+        summary: retry.status === "running" ? "Provider retry" : "Provider recovered",
+        payload: {
+          message:
+            retry.status === "running"
+              ? truncateDetail(retry.message)
+              : "The provider resumed responding.",
+        },
+        turnId: event.turnId,
+        ...maybeSequence,
+      },
+    ];
+  }
   switch (event.type) {
     case "session.configured": {
       const config = event.payload.config;
