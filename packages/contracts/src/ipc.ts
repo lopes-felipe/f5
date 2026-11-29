@@ -848,6 +848,8 @@ export interface DesktopNotificationShowInput {
   /** A later notification with the same tag replaces the earlier one. */
   readonly tag?: string;
   readonly silent?: boolean;
+  /** Keep Windows notifications actionable until the user handles them. */
+  readonly requireInteraction?: boolean;
   /** A PNG data URL. Shown on Windows and Linux; macOS always shows the app icon. */
   readonly icon?: string;
   readonly target: DesktopNotificationTarget;

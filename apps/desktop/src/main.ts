@@ -454,9 +454,10 @@ function profileWindows(profileId: string): BrowserWindow[] {
   );
 }
 const desktopNotifications = new DesktopNotificationRegistry({
-  create: ({ icon, ...input }) =>
+  create: ({ icon, requireInteraction, ...input }) =>
     new Notification({
       ...input,
+      ...(requireInteraction && process.platform === "win32" ? { timeoutType: "never" } : {}),
       // macOS always shows the app icon; Windows and Linux show the status glyph.
       ...(icon && process.platform !== "darwin"
         ? { icon: nativeImage.createFromDataURL(icon) }

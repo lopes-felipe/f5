@@ -163,6 +163,17 @@ describe("DesktopNotificationRegistry", () => {
 });
 
 describe("parseDesktopNotificationInput", () => {
+  it("preserves a strict persistence request through native notification construction", () => {
+    const { registry, created } = setup();
+    const raw = { id: "persistent", title: "Completed", target: threadTarget };
+    const input = parseDesktopNotificationInput({ ...raw, requireInteraction: true })!;
+    registry.show("p1", input);
+    expect(created[0]?.input).toMatchObject({ requireInteraction: true });
+    expect(
+      parseDesktopNotificationInput({ ...raw, requireInteraction: "true" }),
+    ).not.toHaveProperty("requireInteraction");
+  });
+
   it("accepts each target kind", () => {
     for (const target of [
       threadTarget,

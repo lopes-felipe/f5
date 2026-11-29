@@ -303,6 +303,9 @@ export function notify(input: NotifyInput, env: DeliveryEnvironment = readDelive
         ...(input.os?.icon ? { icon: input.os.icon } : {}),
         // The app's sound preference and throttle decide on audio, never the OS default.
         silent: true,
+        ...(input.source === "thread" && input.threadStatus === "completed"
+          ? { requireInteraction: true }
+          : {}),
         target: input.target,
       },
       { onActivate: (target) => void host?.openTarget(target) },

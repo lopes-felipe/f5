@@ -90,6 +90,22 @@ describe("notify", () => {
     );
   });
 
+  it("requests persistent OS delivery only for thread completions", () => {
+    const background = env({ appFocused: false, preferences: threadPrefs });
+    notify({ ...threadInput, threadStatus: "completed" }, background);
+    notify({ ...threadInput, threadStatus: "awaiting-input" }, background);
+    expect(mocks.present).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ requireInteraction: true }),
+      expect.anything(),
+    );
+    expect(mocks.present).toHaveBeenNthCalledWith(
+      2,
+      expect.not.objectContaining({ requireInteraction: expect.anything() }),
+      expect.anything(),
+    );
+  });
+
   it("records a notification about the thread on screen as read", () => {
     const recorded: Array<{ read: boolean }> = [];
     const unregister = registerNotificationRecorder((input) => recorded.push(input));

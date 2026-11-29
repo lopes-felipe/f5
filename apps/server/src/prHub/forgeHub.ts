@@ -727,6 +727,7 @@ export const makeForgePrHubService = (account: ForgeAccount, provider: ForgeProv
       startMonitoring,
       getSnapshot: relevantSnapshot,
       refreshNow,
+      refreshTrackedSummary: (input) => getDetail({ ...input, mode: "force" }).pipe(Effect.asVoid),
       streamChanges: Stream.fromPubSub(changes),
       getOverview: (input) =>
         relevantSnapshot.pipe(

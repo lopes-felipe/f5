@@ -340,6 +340,43 @@ it("asks the forge again on Refresh and reports an incomplete list", async () =>
   });
 });
 
+it.each(["newer answer", "account switch"])(
+  "discards a forced checks answer after a %s",
+  async (change) => {
+    const client = new QueryClient();
+    const pending = result([check("502", "e2e", "pending")]);
+    const passing = result([check("502", "e2e", "success")]);
+    const newer = result([check("502", "e2e", "failure")], {
+      refreshedAt: "2026-01-02T00:00:01.000Z",
+    });
+    const { queryKey } = prHubChecksQueryOptions(KEY, pending.headOid);
+    api.getChecks.mockResolvedValueOnce(pending);
+    await mount({}, client);
+    const panel = page.getByRole("tabpanel", { name: "Checks" });
+    await expect.element(panel).toHaveTextContent("1 running");
+
+    let finish!: (answer: PrHubChecksResult) => void;
+    api.getChecks.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await panel.getByRole("button", { name: "Refresh checks" }).click();
+    await vi.waitFor(() =>
+      expect(api.getChecks).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "force" })),
+    );
+    if (change === "account switch") {
+      setPrHubAccount({ host: "github.com", viewerId: 2, generation: "gen-2" });
+    } else {
+      client.setQueryData(queryKey, newer);
+    }
+    finish(passing);
+    await expect.element(panel.getByRole("button", { name: "Refresh checks" })).toBeEnabled();
+    expect(client.getQueryData(queryKey)).toEqual(change === "account switch" ? pending : newer);
+  },
+);
+
 it("shows an empty state and a retry when the checks cannot be read", async () => {
   api.getChecks.mockResolvedValueOnce(result([]));
   await mount();
