@@ -1,0 +1,1 @@
+- Word documents with embedded SVG pictures can open in file previews.
