@@ -50818,9 +50818,11 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-24502",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "providers",
@@ -67531,12 +67533,14 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-27480",
       "relatedTopics": [
         "pr-27420"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -67849,12 +67853,14 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-27823",
       "relatedTopics": [
         "pr-27480"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
