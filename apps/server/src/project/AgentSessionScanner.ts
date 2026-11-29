@@ -359,11 +359,7 @@ export class AgentSessionScanner {
     });
     if (!history || transcript.source.provider !== "codex") return history;
     const { home, sharedHome } = transcript.source;
-    const title =
-      (await readCodexThreadName(home, meta.sessionId)) ??
-      (sharedHome === undefined
-        ? undefined
-        : await readCodexThreadName(sharedHome, meta.sessionId));
+    const title = await readCodexThreadName(sharedHome ?? home, meta.sessionId);
     signal.throwIfAborted();
     return title === undefined ? history : { ...history, title };
   }

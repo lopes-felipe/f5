@@ -64,7 +64,7 @@ describe("agent project discovery", () => {
     expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("New name");
   });
 
-  it("uses the shared Codex index when the shadow home has no local saved name", async () => {
+  it("uses the shared Codex index even when the shadow home has a stale copy", async () => {
     const f = await fixture();
     const sharedHome = join(f.root, "shared");
     await mkdir(sharedHome);
@@ -86,7 +86,7 @@ describe("agent project discovery", () => {
       join(f.home, "session_index.jsonl"),
       jsonl({ id: sessionId, thread_name: "Shadow title" }),
     );
-    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("Shadow title");
+    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("Shared title");
   });
 
   it("discovers projects with large first metadata records and flags records beyond the cap", async () => {

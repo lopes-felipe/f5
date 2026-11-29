@@ -448,18 +448,18 @@ const removePrivateSharedLink = Effect.fn("CodexHomeLayout.removePrivateSharedLi
   }): Effect.fn.Return<void, CodexShadowHomeError, Path.Path> {
     const path = yield* Path.Path;
     const privatePath = path.join(input.shadowPath, input.entryName);
-    const state = yield* readLinkState(input.fileSystem, privatePath);
+    const target = path.join(input.sharedPath, input.entryName);
+    const state = yield* readLinkState(input.fileSystem, privatePath, target, input.platform);
     if (state._tag === "Symlink") {
       return yield* normalizeShadowHomeError(input.fileSystem.remove(privatePath));
     }
     if (input.platform !== "win32" || state._tag === "Missing") return;
     const manifest = yield* readManagedFileManifest(input.fileSystem, input.shadowPath);
     if (!manifest.files[input.entryName]) return;
-    const owned = yield* isOwnedManagedWindowsFile({
-      ...input,
-      target: path.join(input.sharedPath, input.entryName),
-      link: privatePath,
-    });
+    // A live hard link still shares the file after writes change its saved fingerprint.
+    const owned =
+      state._tag === "HardLink" ||
+      (yield* isOwnedManagedWindowsFile({ ...input, target, link: privatePath }));
     if (owned) {
       // Codex may hold the old lock open; keep it and retry on a later setup.
       const removed = yield* input.fileSystem.remove(privatePath).pipe(

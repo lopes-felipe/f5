@@ -8,6 +8,7 @@
  * The `.gemini/skills`, `.agents/skills`, `.agent/skills` precedence applies to Antigravity
  * only; the shared project skill ranking does not change.
  */
+import { constants } from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ServerProviderSkill } from "@t3tools/contracts";
@@ -196,7 +197,10 @@ export async function discoverAntigravitySkills(input: {
    * swapped between the check and the open therefore cannot substitute another file.
    */
   const openContained = async (target: string) => {
-    const handle = await NodeFSP.open(target, "r").catch(() => undefined);
+    const handle = await NodeFSP.open(
+      target,
+      constants.O_RDONLY | (constants.O_NONBLOCK ?? 0),
+    ).catch(() => undefined);
     if (!handle) return undefined;
     try {
       const opened = await handle.stat();
