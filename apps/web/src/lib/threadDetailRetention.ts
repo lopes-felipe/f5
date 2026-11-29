@@ -249,6 +249,7 @@ export function startThreadDetailRetention(queryClient: QueryClient): () => void
   return () => {
     unsubscribe();
     if (timer !== null) clearTimeout(timer);
+    threadTimelineMemory.clear();
   };
 }
 
