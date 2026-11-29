@@ -38,6 +38,8 @@ function receiptNotice(receipt: Receipt) {
           return "The active turn changed or can no longer be steered. Your draft was kept.";
         case "queue-full":
           return "The host queue is full. Your draft was kept.";
+        case "queue-paused":
+          return "The host queue is paused. Your draft was kept.";
         case "desktop-composer":
           return "Use the desktop composer for commands and skills.";
         case "workspace-unavailable":
@@ -166,7 +168,7 @@ export function ReplyComposer({
         for (
           let wait = 500;
           kind !== "check" &&
-          receipt.disposition === "unknown" &&
+          applyReceipt(saved, receipt) === saved &&
           isSelected() &&
           Date.now() < deadline;
           wait = Math.min(2000, wait * 2)
@@ -202,6 +204,12 @@ export function ReplyComposer({
   useEffect(() => {
     if (ready && loaded && current.current.pending) void run("check", current.current.pending);
   }, [ready, loaded, run]);
+  useEffect(() => {
+    if (!ready || !loaded || draft.pending?.intent !== "steer") return;
+    const pending = draft.pending;
+    const timer = setInterval(() => void run("check", pending), 5000);
+    return () => clearInterval(timer);
+  }, [ready, loaded, draft.pending, run]);
 
   function submit(intent: "auto" | "queue-tail" | "steer", observedTurnId?: string) {
     const text = current.current.text;
@@ -221,7 +229,8 @@ export function ReplyComposer({
 
   if (!replyRevision && !draft.pending && !draft.text) return null;
   const sendDisabled = !loaded || !ready || !replyRevision || working || !draft.text.trim();
-  const showOptions = runningTurn !== null && optionsTurn === runningTurn;
+  const showOptions =
+    runningTurn !== null && (optionsTurn === runningTurn || optionsTurn === "starting");
   return (
     <View
       style={{
