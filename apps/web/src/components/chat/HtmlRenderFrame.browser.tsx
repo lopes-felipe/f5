@@ -625,6 +625,27 @@ it("keeps the chat in place when a label far from its hidden radio is clicked", 
   expect(thread.scrollTop).toBe(scrollTop);
 });
 
+it("leaves a label's control alone when the page cancels the click", async () => {
+  source = `<p>Hello</p><input id="field" aria-label="Field"><label for="field">Label</label>
+    <script>addEventListener('click',e=>e.preventDefault());
+    document.querySelector('label').addEventListener('click',()=>setTimeout(()=>parent.postMessage({test:'active:'+document.activeElement.id},'*'),50))</script>`;
+  using messages = pageMessages();
+  await mount();
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  await frame.getByText("Label", { exact: true }).click();
+  await expect.poll(() => messages.received).toContain("active:");
+});
+
+it("scrolls a slot that holds the target when a page calls scrollIntoView", async () => {
+  source = `<p>Hello</p><div id="host"><div style="height:500px"></div><p id="target">Target</p></div>
+    <script>const root=document.getElementById('host').attachShadow({mode:'open'});
+    root.innerHTML='<slot id="slot" style="display:block;height:100px;overflow:auto"></slot>';
+    setTimeout(()=>{document.getElementById('target').scrollIntoView();parent.postMessage({test:'slot:'+root.getElementById('slot').scrollTop},'*')},300)</script>`;
+  using messages = pageMessages();
+  await mountInThread();
+  await expect.poll(() => String(messages.received.at(-1) ?? "")).toMatch(/^slot:[1-9]/);
+});
+
 it("keeps a page's scrollIntoView inside an inline frame", async () => {
   source = `<p>Hello</p><div style="height:800px"></div><div id="box" style="height:100px;overflow:auto"><div style="height:500px"></div><p id="target">Target</p></div>
     <script>setTimeout(()=>{document.getElementById('target').scrollIntoView();parent.postMessage({test:'box:'+document.getElementById('box').scrollTop},'*')},300)</script>`;

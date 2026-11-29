@@ -84,6 +84,15 @@ it("rejects viewport height units in stylesheets, SVG, templates and decoded sty
     ['<div style="height:10vb">x</div>', "10vb"],
     [`<script>root.innerHTML='<div style="height:100vh"></div>'</script>`, "100vh"],
     ["<script>const css=`<style>main{height:40dvh}</style>`</script>", "40dvh"],
+    // A comparison reads as a tag, and must not hide the markup in the strings after it.
+    [
+      `<script>if (n<limit && limit<3) document.head.insertAdjacentHTML("beforeend", "<style>body{min-height:120vh}</style>")</script>`,
+      "120vh",
+    ],
+    [`<script>if (a<b) el.innerHTML = '<p style="height:30svh">x</p>'</script>`, "30svh"],
+    // The HTML parser decodes character references in an attribute a script writes out.
+    [`<script>root.innerHTML='<p style="min-height:120&#118;h">x</p>'</script>`, "120vh"],
+    [`<script>root.innerHTML='<p style="height:5&period;5vh">x</p>'</script>`, "5.5vh"],
     ["<style>main{height:calc(100% - 2*10vh)}</style>", "10vh"],
     ["<style>main{height:max(200px,50vh)}</style>", "50vh"],
     ['<svg height="100vh"><rect width="10" height="10"/></svg>', "100vh"],
@@ -121,6 +130,8 @@ it("allows viewport units outside CSS code", async () => {
     '<!-- <img src="/missing/not-read.png"> -->',
     '<script>let style = "50vh"</script>',
     '<script>const style = "min-height: 40vh"</script>',
+    // Text inside another attribute's value is not a style attribute.
+    "<script>document.body.innerHTML = `<p title=\" style='height:100vh'\">ok</p>`</script>",
   ])
     await expect(prepareHtmlRender(html, [])).resolves.toMatchObject({
       missing: { paths: [], omitted: 0 },
@@ -164,6 +175,8 @@ it("checks a 512 KiB adversarial page quickly", async () => {
     `<style>${"url(".repeat(half / 4)}</style>`,
     `<script>${"<a ".repeat(half / 3)}</script>`,
     `<script>${'<a title="'.repeat(half / 10)}</script>`,
+    `<script>"${"<a '".repeat(half / 4)}</script>`,
+    `<script>${"<a \"<a '<a ".repeat(half / 10)}</script>`,
   ]) {
     const started = performance.now();
     await prepareHtmlRender(html, []).catch(() => undefined);

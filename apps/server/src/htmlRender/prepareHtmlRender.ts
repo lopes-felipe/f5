@@ -50,7 +50,39 @@ const VIEWPORT_HEIGHT_UNIT =
 // end, so one pass over the script stays linear.
 const SCRIPT_MARKUP =
   /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|(<[a-z][\w:-]*(?=[\s/>])(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)/gi;
-const STYLE_ATTRIBUTE = /\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
+// Inside a tag, a quoted value is skipped whole, so `title=" style='…'"` is not a style
+// attribute. A JavaScript comparison such as `a<b` also reads as a tag and swallows the string
+// literals after it, so a quoted value that holds markup is scanned again; a value can't hold
+// its own quote, so this nests at most twice.
+const TAG_PARTS =
+  /(?<=[\s"'/])style\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>"']+))|"([^"]*)(?:"|$)|'([^']*)(?:'|$)/gi;
+const NAMED_REFERENCES: Readonly<Record<string, string>> = {
+  amp: "&",
+  colon: ":",
+  comma: ",",
+  lpar: "(",
+  rpar: ")",
+  period: ".",
+  plus: "+",
+  minus: "-",
+  semi: ";",
+  quot: '"',
+  apos: "'",
+  Tab: "\t",
+  NewLine: "\n",
+};
+
+/** An attribute value as the HTML parser reads it, so `120&#118;h` is `120vh`. */
+function decodeAttribute(value: string): string {
+  return value.replace(
+    /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));?/gi,
+    (match, dec, hex, name) => {
+      if (name !== undefined) return NAMED_REFERENCES[name] ?? match;
+      const point = dec !== undefined ? Number(dec) : Number.parseInt(hex, 16);
+      return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "�";
+    },
+  );
+}
 
 /** CSS without comments and quoted strings, so `/* 100vh *\/` and `content:"100vh"` pass. */
 function cssCode(css: string): string {
@@ -118,9 +150,13 @@ function rejectScriptViewportHeight(script: string): void {
   const where = " in markup a script writes out";
   for (const [, block, tag] of script.matchAll(SCRIPT_MARKUP)) {
     if (block !== undefined) rejectViewportHeight(block, where);
-    if (tag !== undefined)
-      for (const [, ...values] of tag.matchAll(STYLE_ATTRIBUTE))
-        for (const css of values) if (css !== undefined) rejectViewportHeight(css, where);
+    if (tag === undefined) continue;
+    for (const [, double, single, bare, quoted, quotedSingle] of tag.matchAll(TAG_PARTS)) {
+      const css = double ?? single ?? bare;
+      if (css !== undefined) rejectViewportHeight(decodeAttribute(css), where);
+      const value = quoted ?? quotedSingle;
+      if (value?.includes("<")) rejectScriptViewportHeight(value);
+    }
   }
 }
 

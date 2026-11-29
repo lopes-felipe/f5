@@ -55,7 +55,9 @@ scratch thread uses its own scratch folder and the attachments folder, never its
 Images must be at most 10 MiB each,
 and the prepared page must fit within 25 MiB. F5 rejects pages that use units that follow the
 viewport height (`vh`, `svh`, `lvh`, `dvh`, `vb`, `vmax`) in their styles, including style
-blocks and `style` attributes a script writes out. `vmin` and `vw` are fine. When a page is rejected, or an image path cannot
+blocks and `style` attributes that a script spells out as literal markup in its source. Styles
+a script assembles at runtime, such as `element.style.height = "100vh"`, `setAttribute` or
+markup built by joining strings, are not checked. `vmin` and `vw` are fine. When a page is rejected, or an image path cannot
 be read, the agent gets a message that names the problem and fixes the page.
 
 Remote HTTPS images, videos and scripts load only when **Load remote images in chat** is on in
