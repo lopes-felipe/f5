@@ -27,6 +27,7 @@ const config: ExpoConfig = {
         }
       : {}),
     infoPlist: {
+      ITSAppUsesNonExemptEncryption: false,
       NSLocalNetworkUsageDescription: "Connect to your F5 host over Tailscale.",
       NSAppTransportSecurity: {
         NSAllowsLocalNetworking: true,

@@ -1,0 +1,1 @@
+- Include the iOS encryption declaration in F5 builds so TestFlight can process uploads without the recurring export-compliance questionnaire.
