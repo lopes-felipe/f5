@@ -110833,11 +110833,21 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
-      "decidedAt": "2026-11-29T19:27:18.513Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T20:35:29.766Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/server/src/WorkspaceAssetAuthorizer.ts:545",
+          "apps/server/src/assetHttp.ts:22"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-43042",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "files",
@@ -115195,14 +115205,24 @@
     },
     {
       "createdAt": "2026-11-28T11:22:17.059Z",
-      "decidedAt": "2026-11-29T19:30:37.278Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T20:35:29.765Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/appSettings.ts:126",
+          "apps/web/src/components/sidebar/SidebarProjectItem.tsx:679"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-43598",
+      "reason": "Already present in f5",
       "relatedTopics": [
         "pr-42884"
       ],
-      "status": "port",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "sidebar"
@@ -121549,11 +121569,20 @@
     },
     {
       "createdAt": "2026-11-28T11:22:17.059Z",
-      "decidedAt": "2026-11-29T19:30:59.275Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T20:35:29.766Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/terminalStateStore.ts:388"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-44358",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "panels",
