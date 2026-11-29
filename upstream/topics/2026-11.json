@@ -88193,9 +88193,11 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-39408",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "security",
@@ -96291,9 +96293,13 @@
     },
     {
       "createdAt": "2026-11-22T20:32:34.048Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41005",
-      "status": "inbox",
+      "reason": "This hardens upstream's linked environments (PeerLinks and the linked-environments settings). f5 does not have these files.",
+      "reasonKey": "multi-environment",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -100898,9 +100904,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41742",
-      "status": "inbox",
+      "reason": "Custom client scope lists and linked-environment pairing are upstream-only subsystems.",
+      "reasonKey": "upstream-only:auth-scopes",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -100968,9 +100978,11 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41746",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "mcp",
@@ -100995,9 +101007,11 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41747",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -101341,9 +101355,11 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41767",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -102251,9 +102267,11 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41863",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -102277,12 +102295,14 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41865",
       "relatedTopics": [
         "pr-41742"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "security",
@@ -102377,9 +102397,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41876",
-      "status": "inbox",
+      "reason": "This tightens upstream's auth-scope model, which f5 does not have.",
+      "reasonKey": "upstream-only:auth-scopes",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -102465,9 +102489,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41884",
-      "status": "inbox",
+      "reason": "This covers pairing grants and outside-agent OAuth, which the policy files under relay-cloud.",
+      "reasonKey": "relay-cloud",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security"
@@ -102514,9 +102542,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41886",
-      "status": "inbox",
+      "reason": "f5 policy declines the secret-request card, and the change also depends on auth scopes.",
+      "reasonKey": "declined-by-policy",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security"
@@ -103022,12 +103054,14 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41972",
       "relatedTopics": [
         "pr-39601"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -103081,12 +103115,14 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41977",
       "relatedTopics": [
         "pr-38882"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "mcp",
@@ -103141,9 +103177,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41979",
-      "status": "inbox",
+      "reason": "Part of upstream's session scope model, which f5 doesn't have.",
+      "reasonKey": "upstream-only:auth-scopes",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -103167,9 +103207,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41980",
-      "status": "inbox",
+      "reason": "The change is in upstream's source-control-tanstack-source package. f5 has no TanStack Source tracker, and policy says source-control-* packages don't exist here.",
+      "reasonKey": "upstream-only:source-control-gitcafe",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "forges"
@@ -103192,9 +103236,11 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41983",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -103217,9 +103263,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41986",
-      "status": "inbox",
+      "reason": "Depends on upstream scopes, linked environments and orchestration-v2 TaskFolders, none of which f5 has.",
+      "reasonKey": "upstream-only:auth-scopes",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "worktrees",
@@ -103272,9 +103322,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41988",
-      "status": "inbox",
+      "reason": "The loopback tunnel serves upstream's remote-environment preview. f5 doesn't have LoopbackTunnel.",
+      "reasonKey": "multi-environment",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "preview-browser",
@@ -103298,12 +103352,16 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-41989",
+      "reason": "Policy classes webhook triggers as relay-cloud.",
+      "reasonKey": "relay-cloud",
       "relatedTopics": [
         "pr-38882"
       ],
-      "status": "inbox",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "server",
@@ -106001,9 +106059,13 @@
     },
     {
       "createdAt": "2026-11-25T11:13:32.025Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-42397",
-      "status": "inbox",
+      "reason": "Upstream product analytics telemetry that f5 does not have.",
+      "reasonKey": "upstream-only:analytics-feedback",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "observability",
@@ -106027,12 +106089,16 @@
     },
     {
       "createdAt": "2026-11-25T11:13:32.025Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-42398",
+      "reason": "f5 does not have the agent feedback subsystem (t3_feedback was skipped).",
+      "reasonKey": "upstream-only:analytics-feedback",
       "relatedTopics": [
         "pr-35871"
       ],
-      "status": "inbox",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "observability"
@@ -107418,9 +107484,11 @@
     },
     {
       "createdAt": "2026-11-25T11:13:32.025Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-42577",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "observability",
@@ -110280,9 +110348,11 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-42999",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "security",
@@ -110627,9 +110697,11 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43036",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "desktop",
@@ -110653,9 +110725,11 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43039",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "desktop",
@@ -110706,9 +110780,11 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43042",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "files",
@@ -114593,9 +114669,13 @@
     },
     {
       "createdAt": "2026-11-28T11:27:40.777Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43541",
-      "status": "inbox",
+      "reason": "Depends on upstream's per-RPC client scope model (clientRpcPermissions), which f5 does not have.",
+      "reasonKey": "upstream-only:auth-scopes",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -114619,9 +114699,13 @@
     },
     {
       "createdAt": "2026-11-28T11:27:40.777Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43542",
-      "status": "inbox",
+      "reason": "Guest shares are part of upstream's shared-access and T3 Connect service. f5 does not have GuestShareService.",
+      "reasonKey": "relay-cloud",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
@@ -115381,9 +115465,11 @@
     },
     {
       "createdAt": "2026-11-28T11:22:17.059Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-43646",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "forges",
@@ -122852,9 +122938,11 @@
     },
     {
       "createdAt": "2026-11-28T11:27:40.777Z",
+      "decidedAt": "2026-11-29T19:27:18.513Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-44492",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "files",
