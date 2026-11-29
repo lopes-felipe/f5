@@ -115517,11 +115517,13 @@
     },
     {
       "createdAt": "2026-11-28T11:22:17.059Z",
-      "decidedAt": "2026-11-29T19:27:18.513Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T19:32:13.489Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-43646",
-      "status": "port",
+      "reason": "F5 uses the Azure DevOps REST API, so repository names, branches, and PR references never reach the `az` CLI.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "forges",
