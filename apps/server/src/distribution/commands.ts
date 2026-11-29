@@ -115,8 +115,7 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
     await nativePreflight();
     const report = `${JSON.stringify({ version, target: cliTarget(), launcherProtocol: 1 })}\n`;
     await new Promise<void>((resolve) => process.stdout.write(report, () => resolve()));
-    // On Windows, node-pty 1.1.0 keeps its ConPTY handle and conout worker thread
-    // alive after the shell exits, so this one-shot check would otherwise never exit.
+    // Exit this one-shot check even if Windows PTY cleanup leaves native handles alive.
     process.exit(0);
   }
   const options = args.slice(1);

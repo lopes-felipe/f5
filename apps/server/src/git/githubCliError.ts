@@ -1,4 +1,26 @@
+import type { SourceControlRateLimit } from "@t3tools/contracts";
 import { GitHubCliError } from "./Errors.ts";
+
+/**
+ * The failure class of a non-2xx GitHub HTTP response. Matches the scheduler's own reading: a
+ * 429, or a 403 that carries an exhausted quota or Retry-After, is rate limiting, and a 5xx says
+ * GitHub could not serve the request.
+ */
+export function gitHubResponseErrorKind(
+  status: number,
+  rateLimit: SourceControlRateLimit,
+): NonNullable<GitHubCliError["kind"]> {
+  if (status === 401) return "unauthenticated";
+  if (status === 404) return "not_found";
+  if (
+    status === 429 ||
+    (status === 403 && (rateLimit.remaining === 0 || rateLimit.retryAfterSeconds != null))
+  )
+    return "rate_limited";
+  if (status === 403) return "forbidden";
+  if (status >= 500) return "network";
+  return "generic";
+}
 
 export function normalizeGitHubCliError(
   operation: "execute" | "stdout" | "request",

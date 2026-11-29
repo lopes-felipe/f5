@@ -186,6 +186,12 @@ import * as FS from "node:fs";
 import * as OS from "node:os";
 import * as Path from "node:path";
 import { releasePreviewCaptures } from "./preview/capture";
+import {
+  fitsConnectedDisplay,
+  persistMainWindowPlacement,
+  readMainWindowPlacement,
+  showMainWindowWhenReady,
+} from "./mainWindowBounds";
 
 import {
   app,
@@ -202,6 +208,7 @@ import {
   protocol,
   Notification,
   safeStorage,
+  screen,
   shell,
   session as electronSession,
   webContents as electronWebContents,
@@ -4765,9 +4772,21 @@ function createWindow(
   installAppFramePermissionPolicy(appSession);
   const rendererUrl = rendererUrlForThread(mainRendererUrl(), initialThreadId);
   const createdAt = performance.now();
+  const placementPath =
+    initialThreadId === null
+      ? Path.join(STATE_DIR, "main-window-" + runtime.profile.id + ".json")
+      : null;
+  const placement = placementPath ? readMainWindowPlacement(placementPath) : null;
+  const canRestorePlacement =
+    placement !== null &&
+    fitsConnectedDisplay(
+      placement.bounds,
+      screen.getAllDisplays().map((display) => display.bounds),
+    );
   const window = new BrowserWindow({
     width: 1100,
     height: 780,
+    ...(canRestorePlacement ? placement.bounds : {}),
     minWidth: 400,
     minHeight: 360,
     show: false,
@@ -4793,6 +4812,7 @@ function createWindow(
     },
   });
 
+  if (placementPath) persistMainWindowPlacement(window, placementPath, placement);
   appRendererWebContentsIds.add(window.webContents.id);
   profileByWebContentsId.set(window.webContents.id, runtime.profile.id);
   window.on("focus", () => {
@@ -4979,10 +4999,8 @@ function createWindow(
     emitUpdateState();
   });
   windowCreatedAtByWebContentsId.set(rendererWebContentsId, createdAt);
-  window.once("ready-to-show", () => {
+  showMainWindowWhenReady(window, activate, canRestorePlacement && placement.maximized, () => {
     writeDesktopLogHeader(`window first paint ms=${Math.round(performance.now() - createdAt)}`);
-    if (activate) window.show();
-    else window.showInactive();
   });
 
   void window.loadURL(rendererUrl);
