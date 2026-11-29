@@ -16,6 +16,30 @@ import {
 } from "./AcpRuntimeModel.ts";
 
 describe("AcpRuntimeModel", () => {
+  it("recognizes command monitors without treating their display titles as commands", () => {
+    const monitor = (rawOutput?: unknown) =>
+      parseSessionUpdateEvent({
+        sessionId: "session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "monitor",
+          kind: "other",
+          title: "Monitor terminal \x60build\x60",
+          rawInput: { variant: "monitor" },
+          rawOutput,
+        },
+      }).events[0];
+    expect(monitor()).toMatchObject({
+      _tag: "ToolCallUpdated",
+      toolCall: { kind: "execute" },
+    });
+    expect(monitor()).not.toHaveProperty("toolCall.command");
+    expect(monitor({ command: "bun run build" })).toHaveProperty(
+      "toolCall.command",
+      "bun run build",
+    );
+  });
+
   it("bounds notices without creating assistant content", () => {
     const result = parseSessionUpdateEvent({
       sessionId: "session",

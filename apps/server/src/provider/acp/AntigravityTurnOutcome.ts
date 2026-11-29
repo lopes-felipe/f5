@@ -9,6 +9,7 @@ export interface AntigravityTurnFailure {
   message: string;
   code?: string | null;
   retryable?: boolean;
+  resumeWith?: "continue";
   resetAt?: string | null;
   /** Absent for failures read from the session log or a typed stop reason. */
   evidence?: "message";
@@ -37,6 +38,7 @@ import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityPro
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
+const PLANNER_RESPONSE_STEP_TYPE = 15;
 // The harness error text leads the payload; a Go stack trace follows it.
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
 // The Go harness's rendering of a Google API error, as the agent's api_errors.py reads it.
@@ -85,6 +87,7 @@ const sessionLogError = (cause: unknown) => new AntigravitySessionLogError({ cau
 interface LastStep {
   readonly type: number;
   readonly payload: Uint8Array | null;
+  readonly reachedModel: boolean;
 }
 
 const readSteps = <A>(file: string, read: (database: NodeSqlite.DatabaseSync) => A) =>
@@ -122,7 +125,15 @@ const lastStepAfter =
       )
       .get(MAX_ERROR_PAYLOAD_BYTES, index);
     if (typeof row?.type !== "number") return undefined;
-    return { type: row.type, payload: row.payload instanceof Uint8Array ? row.payload : null };
+    return {
+      type: row.type,
+      payload: row.payload instanceof Uint8Array ? row.payload : null,
+      reachedModel:
+        row.type === ERROR_STEP_TYPE &&
+        database
+          .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
+          .get(index, PLANNER_RESPONSE_STEP_TYPE) !== undefined,
+    };
   };
 
 function resetAtFrom(text: string, now: DateTime.Utc): string | undefined {
@@ -297,11 +308,13 @@ function turnFailure(
   }
   const { httpStatus, message, status } = apiError;
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
+  const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
   return makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message.trim(),
     code: status,
-    retryable: rateLimited || Number(httpStatus) >= 500,
+    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    ...(transientNotFound ? { resumeWith: "continue" } : {}),
   });
 }
 

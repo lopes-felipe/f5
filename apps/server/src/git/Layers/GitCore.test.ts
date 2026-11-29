@@ -1750,6 +1750,45 @@ describe("real repositories", () => {
     return runGit(cwd, ["rev-parse", "HEAD"]);
   };
 
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "keeps a worktree with a modified %s file",
+    async (flag) => {
+      const { root, cwd } = makeRepo();
+      const file = "with spaces.txt";
+      commitFile(cwd, file);
+      const checkout = join(root, "linked");
+      runGit(cwd, ["worktree", "add", "-b", "linked", checkout]);
+      runGit(checkout, ["update-index", flag, "--", file]);
+      const core = await makeRealCore();
+      const inspect = core.inspectCheckout(checkout, { verifyHiddenTrackedChanges: true });
+      expect((await Effect.runPromise(inspect)).hasTrackedChanges).toBe(false);
+      writeFileSync(join(checkout, file), "uncommitted work\n");
+      expect(runGit(checkout, ["status", "--porcelain"])).toBe("");
+      const removal = await Effect.runPromise(
+        Effect.result(core.removeWorktree({ cwd, path: checkout })),
+      );
+      expect(removal._tag).toBe("Failure");
+      if (removal._tag === "Failure")
+        expect(removal.failure.detail).toContain("hidden from Git status");
+      expect(fs.readFileSync(join(checkout, file), "utf8")).toBe("uncommitted work\n");
+    },
+    30_000,
+  );
+
+  it("accepts missing files outside a sparse checkout", async () => {
+    const { cwd } = makeRepo();
+    mkdirSync(join(cwd, "selected"));
+    mkdirSync(join(cwd, "omitted"));
+    commitFile(cwd, "selected/a.txt");
+    commitFile(cwd, "omitted/b.txt");
+    runGit(cwd, ["sparse-checkout", "set", "selected"]);
+    const core = await makeRealCore();
+    expect(
+      (await Effect.runPromise(core.inspectCheckout(cwd, { verifyHiddenTrackedChanges: true })))
+        .hasTrackedChanges,
+    ).toBe(false);
+  }, 30_000);
+
   it("reads the current branch by name when a tag shares it", async () => {
     const { cwd } = makeRepo();
     const head = commitFile(cwd, "README.md");

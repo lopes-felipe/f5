@@ -12,9 +12,18 @@ import {
   type ToolLifecycleItemType,
   type TurnId,
 } from "@t3tools/contracts";
+import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 
 import type { AcpPermissionRequest, AcpPlanUpdate, AcpToolCallState } from "./AcpRuntimeModel.ts";
 import { acpFileChanges } from "./AcpFileChanges";
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
 
 type AcpAdapterRawSource = Extract<
   RuntimeEventRawSource,
@@ -201,6 +210,32 @@ export function makeAcpToolCallEvent(input: {
 }): ProviderRuntimeEvent {
   const runtimeStatus = runtimeItemStatusFromAcpToolStatus(input.toolCall.status);
   const changes = acpFileChanges(input.toolCall.data.content);
+  const { kind, data } = input.toolCall;
+  const rawInput = asRecord(data.rawInput);
+  const location =
+    Array.isArray(data.locations) && data.locations.length === 1
+      ? asRecord(data.locations[0])
+      : undefined;
+  const readPath =
+    kind === "read"
+      ? ([rawInput?.path, rawInput?.filePath, rawInput?.file_path, rawInput?.Path]
+          .map(asTrimmedString)
+          .find(Boolean) ?? asTrimmedString(location?.path))
+      : undefined;
+  const imagePath =
+    readPath &&
+    readPath.length <= 4096 &&
+    !/[\r\n]/.test(readPath) &&
+    !readPath.includes("\0") &&
+    !/^https:\/\//iu.test(readPath) &&
+    isWorkspaceImagePreviewPath(readPath)
+      ? readPath
+      : undefined;
+  const itemType = imagePath ? "image_view" : canonicalItemTypeFromAcpToolKind(kind);
+  const title =
+    itemType === "command_execution" && !input.toolCall.command
+      ? (asTrimmedString(data.title) ?? input.toolCall.title)
+      : input.toolCall.title;
   return {
     type:
       input.toolCall.status === "completed" || input.toolCall.status === "failed"
@@ -212,12 +247,18 @@ export function makeAcpToolCallEvent(input: {
     turnId: input.turnId,
     itemId: RuntimeItemId.make(input.toolCall.toolCallId),
     payload: {
-      itemType: canonicalItemTypeFromAcpToolKind(input.toolCall.kind),
+      itemType,
       ...(runtimeStatus ? { status: runtimeStatus } : {}),
-      ...(input.toolCall.title ? { title: input.toolCall.title } : {}),
+      ...(title ? { title } : {}),
       ...(input.toolCall.detail ? { detail: input.toolCall.detail } : {}),
       ...(Object.keys(input.toolCall.data).length > 0
-        ? { data: { ...input.toolCall.data, ...(changes.length > 0 ? { changes } : {}) } }
+        ? {
+            data: {
+              ...data,
+              ...(imagePath ? { path: imagePath } : {}),
+              ...(changes.length > 0 ? { changes } : {}),
+            },
+          }
         : {}),
     },
     raw: {

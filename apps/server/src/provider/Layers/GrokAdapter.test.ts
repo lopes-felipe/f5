@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createModelSelection } from "@t3tools/shared/model";
 import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, it as rootIt } from "@effect/vitest";
@@ -930,6 +931,95 @@ rootIt.layer(
     Layer.provideMerge(NodeServices.layer),
   ),
 )("Antigravity session control", (it) => {
+  it.effect("reports a native mid-turn 404 and continues only once", () =>
+    Effect.gen(function* () {
+      for (const scenario of ["early", "recovers", "fails-again"] as const) {
+        const message = "The model connection was lost.";
+        const { adapter, requests, events } = yield* antigravityProfileAdapter({
+          options: (dir) => {
+            const profile = path.join(dir, "profile");
+            const conversations = path.join(profile, "antigravity-acp", "conversations");
+            mkdirSync(conversations, { recursive: true });
+            let sessionId: string;
+            return {
+              antigravityProfileDirectory: profile,
+              onRuntimeReady: (_, started) =>
+                Effect.sync(() => {
+                  sessionId = started.sessionId;
+                }),
+              antigravity: {
+                accountRevision: Effect.succeed(0),
+                nativeReaders: () => Effect.succeed(true),
+              },
+              makeRuntime: (input) =>
+                GrokAcpSupport.makeGrokAcpRuntime(input).pipe(
+                  Effect.map((runtime) => ({
+                    ...runtime,
+                    prompt: (request) =>
+                      runtime.prompt(request).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            const continuing = request.prompt.some(
+                              (part) => part.type === "text" && part.text === "continue",
+                            );
+                            const database = new DatabaseSync(
+                              path.join(conversations, sessionId + ".db"),
+                            );
+                            try {
+                              database.exec(
+                                "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+                              );
+                              const append = database.prepare(
+                                "INSERT INTO steps (step_type, step_payload) VALUES (?, ?)",
+                              );
+                              if (scenario !== "early")
+                                append.run(15, Buffer.from("Partial reply"));
+                              if (!continuing || scenario === "fails-again")
+                                append.run(17, Buffer.from("NOT_FOUND (code 404): " + message));
+                            } finally {
+                              database.close();
+                            }
+                          }),
+                        ),
+                      ),
+                  })),
+                ),
+            };
+          },
+        });
+        const threadId = ThreadId.make("agy-404-" + scenario);
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({ threadId, input: "Start", attachments: [] });
+        const prompts = (yield* requests()).filter(
+          (request) => request.method === "session/prompt",
+        );
+        assert.equal(prompts.length, scenario === "early" ? 1 : 2);
+        if (scenario !== "early") {
+          assert.deepEqual(prompts[1]?.params?.prompt, [{ type: "text", text: "continue" }]);
+          const retry = events.find(
+            (event) => event.type === "runtime.warning" && event.payload.message === message,
+          );
+          assert.exists(retry);
+          assert.deepInclude(retry?.payload, { detail: { willRetry: true } });
+        }
+        const completed = events.filter((event) => event.type === "turn.completed");
+        assert.lengthOf(completed, 1);
+        assert.deepInclude(
+          completed[0]?.payload,
+          scenario === "recovers"
+            ? { state: "completed" }
+            : { state: "failed", errorMessage: message },
+        );
+        yield* adapter.stopSession(threadId);
+      }
+    }),
+  );
+
   it.effect("writes the model's thinking level, the plan mode and the context meter", () =>
     Effect.gen(function* () {
       const { adapter, requests, events } = yield* antigravityProfileAdapter({

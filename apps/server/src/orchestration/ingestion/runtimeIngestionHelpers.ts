@@ -667,17 +667,14 @@ export function extractCommandExecutionCommand(
     { type: "item.started" | "item.updated" | "item.completed" }
   >,
 ): string {
+  const command = extractRawCommandExecutionCommand(event);
+  if (command !== undefined) return command;
+  if (event.raw?.source === "acp.jsonrpc") return "";
   const payloadTitle =
     typeof event.payload.title === "string" && !isGenericCommandTitle(event.payload.title)
       ? event.payload.title
       : undefined;
-  return (
-    extractRawCommandExecutionCommand(event) ??
-    event.payload.detail ??
-    payloadTitle ??
-    event.payload.title ??
-    "[command unavailable]"
-  );
+  return event.payload.detail ?? payloadTitle ?? event.payload.title ?? "[command unavailable]";
 }
 
 export function commandExecutionLifecycleTitle(

@@ -1,0 +1,1 @@
+- ACP command cards now show a status or tool name when the agent provides no shell command.

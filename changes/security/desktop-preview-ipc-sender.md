@@ -1,0 +1,1 @@
+- Desktop preview controls now accept requests only from an authorized F5 window’s top frame.

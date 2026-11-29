@@ -2364,7 +2364,10 @@ function workingActivityLabel(
         (candidate) =>
           candidate.tone === "tool" && candidate.providerItemId === liveActivity.providerItemId,
       );
-      if (entry) return toolWorkEntryHeading(entry);
+      if (entry)
+        return entry.itemType === "command_execution" && !entry.command
+          ? liveActivity.title
+          : toolWorkEntryHeading(entry);
     }
   }
   return liveActivity.title || null;

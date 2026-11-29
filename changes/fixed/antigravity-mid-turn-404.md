@@ -1,0 +1,1 @@
+- Antigravity shows the provider error and tries to continue once when a 404 arrives after the model has replied.

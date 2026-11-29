@@ -1,0 +1,1 @@
+- Codex restores F5 instructions after a compacted turn ends, preventing repeated compaction from keeping the turn open.

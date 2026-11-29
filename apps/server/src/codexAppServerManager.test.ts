@@ -2822,6 +2822,24 @@ describe("sendTurn", () => {
     expect(sendRequest).not.toHaveBeenCalledWith(context, "thread/inject_items", expect.anything());
 
     notify("thread_1", "contextCompaction");
+    notify("thread_1", "contextCompaction");
+    const complete = (threadId: string, turnId: string) =>
+      (
+        manager as unknown as {
+          handleServerNotification: (context: unknown, notification: unknown) => void;
+        }
+      ).handleServerNotification(context, {
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    complete("child_thread", "turn_1");
+    complete("thread_1", "old_turn");
+    expect(sendRequest).not.toHaveBeenCalledWith(context, "thread/inject_items", expect.anything());
+    complete("thread_1", "turn_1");
+    complete("thread_1", "turn_1");
+    expect(sendRequest.mock.calls.filter((call) => call[1] === "thread/inject_items")).toHaveLength(
+      1,
+    );
     const injectCall = sendRequest.mock.calls.find((call) => call[1] === "thread/inject_items");
     const injected = injectCall?.[2] as {
       threadId: string;

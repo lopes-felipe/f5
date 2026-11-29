@@ -140,7 +140,7 @@ describe("deriveLiveWorkActivity", () => {
     ).toEqual({ kind: "thinking", detail: null });
   });
 
-  it("shows a tool that has only started", () => {
+  it("shows a running label when a command starts without shell input", () => {
     expect(
       deriveLiveWorkActivity(
         [
@@ -155,7 +155,7 @@ describe("deriveLiveWorkActivity", () => {
         ],
         turnId,
       ),
-    ).toEqual({ kind: "tool", providerItemId: "cmd", title: "Ran command" });
+    ).toEqual({ kind: "tool", providerItemId: "cmd", title: "Running command" });
   });
 
   it("labels a running command with its command text", () => {

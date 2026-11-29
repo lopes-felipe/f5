@@ -35,7 +35,7 @@ export function commandExecutionBackgroundStatus(
 }
 
 export function isGenericCommandTitle(title: string): boolean {
-  return /^(?:ran|running) command$|^command run$/i.test(
+  return /^(?:(?:ran|run|running) command|command(?: run)?|terminal)$/i.test(
     parseCommandExecutionTitle(title).baseTitle,
   );
 }

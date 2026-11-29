@@ -1,6 +1,6 @@
 import { ScheduledOrigin } from "../baseSchemas";
 import { OrchestrationProposedPlanId, OrchestrationProposedPlan } from "../proposedPlan";
-import { FilesystemPath } from "../baseSchemas";
+import { FilesystemPath, TrimmedString } from "../baseSchemas";
 import { ProviderRuntimeInfo } from "../runtimeInfo";
 import { RuntimeUsageLimit } from "../usageLimit";
 import { PendingUserInput } from "../userInput";
@@ -559,7 +559,8 @@ export const CommandExecutionRecordFields = {
   threadId: ThreadId,
   turnId: TurnId,
   providerItemId: Schema.NullOr(ProviderItemId),
-  command: TrimmedNonEmptyString,
+  /** Empty when the provider reports execution without exposing the command. */
+  command: TrimmedString,
   cwd: Schema.optional(FilesystemPath),
   /** Provider-authored one-line intent, e.g. Claude's Bash `description`. */
   description: Schema.optional(TrimmedNonEmptyString),

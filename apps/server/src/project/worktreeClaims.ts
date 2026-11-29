@@ -976,13 +976,22 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       : [];
     const inspected = matches
       ? yield* git
-          .inspectCheckout(
-            input.path,
-            disposablePaths.length > 0 || verifiedChildren.length > 0
+          .inspectCheckout(input.path, {
+            ...(disposablePaths.length > 0 || verifiedChildren.length > 0
               ? { changesFingerprint: true }
-              : undefined,
+              : {}),
+            verifyHiddenTrackedChanges:
+              isStorageCleanupPolicy(input.policy) ||
+              input.policy.kind === "autoCleanup" ||
+              input.policy.kind === "legacyCleanup",
+          })
+          .pipe(
+            Effect.catch((error) => {
+              if (error.operation === "GitCore.inspectCheckout.hiddenTrackedChanges")
+                blockedReasons.push(error.detail);
+              return Effect.succeed(null);
+            }),
           )
-          .pipe(Effect.orElseSucceed(() => null))
       : null;
     if (!inspected && matches) blockedReasons.push("checkout status could not be read");
     if (inspected) {

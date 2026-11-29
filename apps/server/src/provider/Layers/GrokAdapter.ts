@@ -346,6 +346,8 @@ interface GrokSessionContext {
   /** The last turn this adapter emitted `turn.completed` for. */
   completedTurnId: TurnId | undefined;
   promptsInFlight: number;
+  /** The active turn has already retried a native outcome failure. */
+  antigravityOutcomeResumed?: boolean;
   currentModelId: string | undefined;
   stopped: boolean;
   transportFailure?: string | undefined;
@@ -2714,6 +2716,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ctx.activeTurnId = turnId;
               ctx.antigravityTrailingText = undefined;
               if (steeringTurnId === undefined) {
+                ctx.antigravityOutcomeResumed = false;
                 ctx.lastPlanFingerprint = undefined;
                 ctx.antigravityPlanArtifacts.reset();
               }
@@ -2773,13 +2776,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             prepared.context.antigravityNativeReaders
               ? options.antigravityProfileDirectory
               : undefined;
-          const checkOutcome = nativeProfileDirectory
-            ? yield* watchAntigravityPromptOutcome(
-                nativeProfileDirectory,
-                prepared.context.acpSessionId,
-                { unrecognizedErrors: prepared.context.antigravityStepLayoutVerified },
-              )
-            : undefined;
+          const watchOutcome = () =>
+            nativeProfileDirectory
+              ? watchAntigravityPromptOutcome(
+                  nativeProfileDirectory,
+                  prepared.context.acpSessionId,
+                  { unrecognizedErrors: prepared.context.antigravityStepLayoutVerified },
+                )
+              : Effect.succeed(undefined);
+          const checkOutcome = yield* watchOutcome();
           const deadline =
             options?.promptInactivityTimeoutMs ??
             (PROVIDER === "antigravity" ? 15 * 60_000 : undefined);
@@ -2877,9 +2882,54 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // A steer never replaces the main prompt's acceptance, which may still be waiting.
           if (pendingAcceptance !== undefined)
             prepared.context.pendingAcceptance = pendingAcceptance;
-          const result = yield* (
-            deadline === undefined ? prompt : Effect.raceFirst(prompt, watchdog)
-          ).pipe(
+          const runPrompt = (request: typeof prompt) =>
+            (deadline === undefined ? request : Effect.raceFirst(request, watchdog)).pipe(
+              Effect.onError(() =>
+                timedOut
+                  ? withThreadLock(
+                      input.threadId,
+                      Effect.suspend(() =>
+                        sessions.get(input.threadId) === prepared.context &&
+                        !prepared.context.stopped
+                          ? stopSessionInternal(
+                              prepared.context,
+                              "Antigravity sent nothing for 15 minutes. F5 stopped the stalled agent. Send a message to continue.",
+                            )
+                          : Effect.void,
+                      ),
+                    ).pipe(Effect.uninterruptible)
+                  : Effect.void,
+              ),
+            );
+          const readOutcome = Effect.fnUntraced(function* (
+            result: EffectAcpSchema.PromptResponse,
+            check: typeof checkOutcome,
+          ) {
+            if (result.stopReason === "cancelled") return undefined;
+            // The notice arrives just before the prompt result; let the notification fiber see it.
+            if (PROVIDER === "antigravity") yield* prepared.acp.awaitEventBarrier;
+            const trailingText = prepared.context.antigravityTrailingText;
+            const notice =
+              trailingText?.turnId === prepared.turnId
+                ? { text: trailingText.text, receivedAt: trailingText.receivedAt }
+                : undefined;
+            // Without certified native readers the agent's own quota notice still explains the turn.
+            const checkedFailure = check
+              ? yield* check(result, notice)
+              : PROVIDER === "antigravity" && notice && result.stopReason === "end_turn"
+                ? parseAntigravityQuotaNotice(notice.text, notice.receivedAt)
+                : undefined;
+            // The check may have waited on the log; agent output since then means the notice did
+            // not end the turn after all, so nothing taken from it stands.
+            if (checkedFailure?.resetSource === "message") yield* prepared.acp.awaitEventBarrier;
+            return checkedFailure?.resetSource === "message" &&
+              prepared.context.antigravityTrailingText !== trailingText
+              ? checkedFailure.evidence === "message"
+                ? undefined
+                : withoutNoticeReset(checkedFailure)
+              : checkedFailure;
+          });
+          let result = yield* runPrompt(prompt).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 if (
@@ -2889,45 +2939,47 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   prepared.context.pendingAcceptance = undefined;
               }),
             ),
-            Effect.onError(() =>
-              timedOut
-                ? withThreadLock(
-                    input.threadId,
-                    Effect.suspend(() =>
-                      sessions.get(input.threadId) === prepared.context && !prepared.context.stopped
-                        ? stopSessionInternal(
-                            prepared.context,
-                            "Antigravity sent nothing for 15 minutes. F5 stopped the stalled agent. Send a message to continue.",
-                          )
-                        : Effect.void,
-                    ),
-                  ).pipe(Effect.uninterruptible)
-                : Effect.void,
-            ),
           );
-          // The notice arrives just before the prompt result; let the notification fiber see it.
-          if (PROVIDER === "antigravity") yield* prepared.acp.awaitEventBarrier;
-          const trailingText = prepared.context.antigravityTrailingText;
-          const notice =
-            trailingText?.turnId === prepared.turnId
-              ? { text: trailingText.text, receivedAt: trailingText.receivedAt }
-              : undefined;
-          // Without certified native readers the agent's own quota notice still explains the turn.
-          const checkedFailure = checkOutcome
-            ? yield* checkOutcome(result, notice)
-            : PROVIDER === "antigravity" && notice && result.stopReason === "end_turn"
-              ? parseAntigravityQuotaNotice(notice.text, notice.receivedAt)
-              : undefined;
-          // The check may have waited on the log; agent output since then means the notice did
-          // not end the turn after all, so nothing taken from it stands.
-          if (checkedFailure?.resetSource === "message") yield* prepared.acp.awaitEventBarrier;
-          const nativeFailure =
-            checkedFailure?.resetSource === "message" &&
-            prepared.context.antigravityTrailingText !== trailingText
-              ? checkedFailure.evidence === "message"
-                ? undefined
-                : withoutNoticeReset(checkedFailure)
-              : checkedFailure;
+          const promptItems = [{ prompt: prepared.promptParts, result }];
+          let nativeFailure = yield* readOutcome(result, checkOutcome);
+          const resumeWith = nativeFailure?.resumeWith;
+          if (resumeWith && nativeFailure) {
+            const failure = nativeFailure;
+            const resumeCheck = yield* watchOutcome();
+            const resumed = yield* withThreadLock(
+              input.threadId,
+              Effect.gen(function* () {
+                const ctx = sessions.get(input.threadId);
+                if (
+                  ctx !== prepared.context ||
+                  ctx.stopped ||
+                  ctx.activeTurnId !== prepared.turnId ||
+                  ctx.promptsInFlight !== 1 ||
+                  ctx.antigravityOutcomeResumed
+                )
+                  return false;
+                ctx.antigravityOutcomeResumed = true;
+                ctx.antigravityTrailingText = undefined;
+                yield* offerRuntimeEvent({
+                  type: "runtime.warning",
+                  ...(yield* makeEventStamp(ctx)),
+                  provider: PROVIDER,
+                  threadId: input.threadId,
+                  turnId: prepared.turnId,
+                  payload: { message: failure.message, detail: { willRetry: true } },
+                });
+                return true;
+              }),
+            );
+            if (resumed) {
+              const continuation: typeof prepared.promptParts = [
+                { type: "text", text: resumeWith },
+              ];
+              result = yield* runPrompt(sendPrompt(continuation));
+              promptItems.push({ prompt: continuation, result });
+              nativeFailure = yield* readOutcome(result, resumeCheck);
+            }
+          }
           const nativeChildren = nativeProfileDirectory
             ? yield* readAntigravityChildrenAtWork({
                 profileDirectory: nativeProfileDirectory,
@@ -2954,14 +3006,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     turn.id === prepared.turnId
                       ? {
                           ...turn,
-                          items: [...turn.items, { prompt: prepared.promptParts, result }],
+                          items: [...turn.items, ...promptItems],
                         }
                       : turn,
                   )
-                : [
-                    ...ctx.turns,
-                    { id: prepared.turnId, items: [{ prompt: prepared.promptParts, result }] },
-                  ];
+                : [...ctx.turns, { id: prepared.turnId, items: promptItems }];
               ctx.session = {
                 ...ctx.session,
                 activeTurnId: prepared.turnId,
