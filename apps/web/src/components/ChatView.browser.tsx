@@ -8705,6 +8705,7 @@ describe("ChatView timeline (full app)", () => {
       await userEvent.keyboard("{ArrowDown}");
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
       await userEvent.keyboard("c");
+      await expect.element(editor).toHaveTextContent(/^\/compac$/);
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
       await editor.fill("");
       await expect.element(compact).not.toBeInTheDocument();
@@ -8727,6 +8728,7 @@ describe("ChatView timeline (full app)", () => {
         .toBeVisible();
       await expect.element(compact).toBeVisible();
       await userEvent.keyboard("ct");
+      await expect.element(editor).toHaveTextContent(/^\/compact$/);
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
       await userEvent.keyboard("{Enter}");
       await expect.element(editor).toHaveTextContent(/^\/compact\s*$/);
