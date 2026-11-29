@@ -64,6 +64,7 @@ jobs:
       - name: Pair and respond to an existing approval
         id: approval-smoke
         env:
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
           F5_MOBILE_FIXTURE_ADDRESS: "100.64.0.2"
           F5_MOBILE_FIXTURE_INFO: ${{ runner.temp }}/f5-phone-fixture.json
         run: |

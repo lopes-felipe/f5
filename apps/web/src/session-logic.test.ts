@@ -1860,6 +1860,58 @@ describe("deriveWorkLogEntries", () => {
     expect(deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))).toEqual([]);
   });
 
+  it.each([
+    ["completed", false],
+    ["completed", true],
+    ["failed", true],
+    ["declined", true],
+  ] as const)(
+    "handles the draft for a %s mid-turn send with an earlier snapshot %s",
+    (status, earlier) => {
+      const entries = deriveWorkLogEntries(
+        [
+          ...(earlier
+            ? [
+                makeActivity({
+                  id: "send-message-updated",
+                  kind: "tool.updated",
+                  turnId: "turn-1",
+                  payload: {
+                    itemType: "mcp_tool_call",
+                    status: "inProgress",
+                    providerItemId: "send-message",
+                    mcpServerName: "f5_thread_2",
+                    mcpToolName: "send_to_user",
+                    mcpInput: '{"message":"The full draft"}',
+                  },
+                }),
+              ]
+            : []),
+          makeActivity({
+            id: "send-message",
+            kind: "tool.completed",
+            turnId: "turn-1",
+            payload: {
+              itemType: "mcp_tool_call",
+              status,
+              providerItemId: "send-message",
+              mcpServerName: "f5_thread_2",
+              mcpToolName: "send_to_user",
+              ...(!earlier ? { mcpInput: '{"message":"The full draft"}' } : {}),
+              mcpResult: '{"message":"Shown to the user."}',
+            },
+          }),
+        ],
+        TurnId.makeUnsafe("turn-1"),
+      );
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.mcpInput).toBe(
+        status === "completed" ? undefined : '{"message":"The full draft"}',
+      );
+      expect(entries[0]?.mcpResult).toContain("Shown to the user");
+    },
+  );
+
   it("folds an MCP call's completion into its first snapshot", () => {
     const activities = [
       makeActivity({

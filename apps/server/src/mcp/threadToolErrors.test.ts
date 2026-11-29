@@ -3,13 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ThreadId, type RuntimeMode } from "@t3tools/contracts";
-import { Effect, Fiber, Layer } from "effect";
+import {
+  ThreadId,
+  TurnId,
+  type OrchestrationCommand,
+  type OrchestrationEvent,
+  type RuntimeMode,
+} from "@t3tools/contracts";
+import { Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { makeHtmlRenderRuntime } from "../htmlRender/HtmlRenderRuntime.ts";
 import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { callThreadTool, makeThreadMcpBroker, ThreadToolError } from "./threadMcpTools.ts";
 import { makeThreadToolHandler } from "./threadToolRuntime.ts";
+import { decideOrchestrationCommand } from "../orchestration/decider.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 
 const threadId = ThreadId.makeUnsafe("runtime-thread");
 const SECRET = "secret-token-from-a-caught-exception";
@@ -24,6 +32,12 @@ const withCatalog = <A, E>(
     call: (name: string, input: unknown) => Promise<{ text: string; isError?: boolean }>,
   ) => Effect.Effect<A, E>,
   runtimeMode: RuntimeMode = "full-access",
+  turn?: {
+    state: "running" | "completed";
+    archived?: boolean;
+    changed?: "replaced" | "settled" | "archived";
+    events: Array<Omit<OrchestrationEvent, "sequence">>;
+  },
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -33,7 +47,15 @@ const withCatalog = <A, E>(
       );
       const model = {
         threads: [
-          { id: threadId, projectId: "project", deletedAt: null, archivedAt: null, runtimeMode },
+          {
+            id: threadId,
+            projectId: "project",
+            deletedAt: null,
+            archivedAt: turn?.archived ? "2026-01-01T00:00:00.000Z" : null,
+            runtimeMode,
+            messages: [],
+            latestTurn: turn ? { turnId: TurnId.makeUnsafe("running"), state: turn.state } : null,
+          },
         ],
         projects: [{ id: "project", deletedAt: null, kind: "standard", workspaceRoot: root }],
       };
@@ -47,9 +69,30 @@ const withCatalog = <A, E>(
         preview: { render: () => Effect.die("unused") } as never,
       });
       const broker = yield* makeThreadMcpBroker;
+      let delivered: unknown;
+      const sendMessage = (command: OrchestrationCommand) =>
+        Effect.gen(function* () {
+          const thread = model.threads[0]!;
+          if (turn?.changed === "replaced") thread.latestTurn!.turnId = TurnId.makeUnsafe("next");
+          if (turn?.changed === "settled") thread.latestTurn!.state = "completed";
+          if (turn?.changed === "archived") thread.archivedAt = "2026-01-01T00:00:00.000Z";
+          const result = yield* decideOrchestrationCommand({ command, readModel: model as never });
+          const events = Array.isArray(result) ? result : [result];
+          if (events.length === 0)
+            return yield* new OrchestrationCommandInvariantError({
+              commandType: command.type,
+              detail: "Command produced no events.",
+            });
+          for (const event of events) {
+            turn?.events.push(event);
+            if (event.type === "thread.message-sent") delivered = event.payload;
+          }
+          return { sequence: 1 };
+        });
       yield* broker.register(
         makeThreadToolHandler({
           engine,
+          sendMessage,
           html,
           federation: {
             parseUrl: () => Effect.die(SECRET),
@@ -63,18 +106,74 @@ const withCatalog = <A, E>(
           guides: {} as never,
           links: { getThreadLinks: () => Effect.succeed([]) } as never,
           themes: () => Effect.succeed({ updated: true }),
-          messages: {} as never,
+          messages: {
+            getByMessageId: () => Effect.succeed(Option.fromNullishOr(delivered)),
+          } as never,
           plans: {} as never,
           sql: {} as never,
         }),
       );
       return yield* use(async (name, input) => {
-        const result = await callThreadTool({ broker, threadId }, name, input);
+        const result = await callThreadTool({ broker, threadId, claudeSdk: true }, name, input);
         const text = result.content.map((block) => ("text" in block ? block.text : "")).join("");
         return { text, ...(result.isError ? { isError: true } : {}) };
       });
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SqliteClient.layerMemory()))),
   );
+
+it.effect("sends verbatim Markdown as a completed assistant message on the active turn", () => {
+  const events: Array<Omit<OrchestrationEvent, "sequence">> = [];
+  const text = "  The draft\n\n**Markdown**\n";
+  return withCatalog(
+    (call) =>
+      Effect.gen(function* () {
+        const result = yield* Effect.promise(() => call("send_to_user", { message: text }));
+        assert.isUndefined(result.isError);
+        assert.lengthOf(events, 1);
+        assert.deepInclude(events[0], { type: "thread.message-sent" });
+        assert.include(events[0]!.payload, {
+          threadId,
+          text,
+          turnId: TurnId.makeUnsafe("running"),
+          role: "assistant",
+          streaming: false,
+        });
+      }),
+    "full-access",
+    { state: "running", events },
+  );
+});
+
+it.effect("rejects missing, completed, archived, and replaced turns", () =>
+  Effect.gen(function* () {
+    for (const scenario of [
+      undefined,
+      { state: "completed" },
+      { state: "running", archived: true },
+      { state: "running", changed: "replaced" },
+      { state: "running", changed: "settled" },
+      { state: "running", changed: "archived" },
+    ] as const) {
+      const events: Array<Omit<OrchestrationEvent, "sequence">> = [];
+      yield* withCatalog(
+        (call) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.promise(() => call("send_to_user", { message: "draft" }));
+            assert.isTrue(result.isError);
+            assert.include(
+              result.text,
+              scenario && "changed" in scenario
+                ? "The active turn changed before sending."
+                : "There is no active turn to send from.",
+            );
+            assert.isEmpty(events);
+          }),
+        "full-access",
+        scenario ? { ...scenario, events } : undefined,
+      );
+    }
+  }),
+);
 
 it.effect("permits environment theme writes only in full-access mode", () =>
   Effect.gen(function* () {

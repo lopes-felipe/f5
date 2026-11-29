@@ -22,7 +22,11 @@ import {
   type McpHubAttachment,
 } from "../../mcp/hub/McpHub.ts";
 import { hubAsksForClaudeTool, hubEndpointsForClaude } from "../../mcp/hub/providerHubServers.ts";
-import { isF5ReadOnlyThreadTool, makeClaudeThreadMcpServer } from "./claudeThreadTools.ts";
+import {
+  isF5ReadOnlyThreadTool,
+  isF5SendToUserTool,
+  makeClaudeThreadMcpServer,
+} from "./claudeThreadTools.ts";
 import {
   makeClaudeAssistantText,
   extractAssistantTextBlocks,
@@ -6105,6 +6109,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               );
               if (mandatoryDenial)
                 return { behavior: "deny", message: mandatoryDenial } satisfies PermissionResult;
+              if (
+                !input.workflowExecutionProfile &&
+                threadServerName &&
+                isF5SendToUserTool(toolName, callbackOptions.mcpServer, threadServerName)
+              )
+                return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               // F5's hub asks before this call itself (Ask policy or a changed tool);
               // allowing Claude's prompt keeps it to one question. Never ahead of a check
               // that would deny it: read-only workflow stages, removal safety, and plan mode
@@ -6791,6 +6801,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         } satisfies Record<string, unknown>;
 
         const appendInstructionText = buildClaudeAssistantInstructions({
+          canSendMidTurnMessage: Boolean(
+            options?.threadMcpBroker && !input.workflowExecutionProfile,
+          ),
           ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
           ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
           ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),

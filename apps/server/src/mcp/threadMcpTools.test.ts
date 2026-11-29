@@ -269,7 +269,8 @@ it("lists only the reading tools in the read-only catalog", () => {
     READ_ONLY_CATALOG,
   );
   for (const tool of tools) assert.isTrue(tool.annotations.readOnlyHint, tool.name);
-  assert.strictEqual(threadToolDefinitions("full"), THREAD_TOOL_DEFINITIONS);
+  assert.deepStrictEqual(threadToolDefinitions("full", true), THREAD_TOOL_DEFINITIONS);
+  assert.isFalse(threadToolDefinitions("full").some((tool) => tool.name === "send_to_user"));
 });
 
 it.effect(

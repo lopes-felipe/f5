@@ -1,0 +1,1 @@
+- Terminal clients can request a smaller snapshot for their own connection. The web terminal and shared session events keep the full retained scrollback.
