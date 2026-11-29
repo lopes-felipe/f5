@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "re
 
 import { cn } from "~/lib/utils";
 import { CHAT_CONTENT_COLUMN_CLASS_NAME } from "../chatLayout";
+import { composerDockTimelineHeight } from "../../composerFooterLayout";
 
 export const COMPOSER_DOCK_HEIGHT_VAR = "--composer-dock-height";
 
@@ -13,7 +14,17 @@ const TIMELINE_SCROLLER_SELECTOR = '[data-slot="messages-scroll-container"]';
 const END_PIN_THRESHOLD_PX = 2;
 
 function publishDockHeight(host: HTMLElement, dock: HTMLElement): void {
-  host.style.setProperty(COMPOSER_DOCK_HEIGHT_VAR, `${Math.ceil(dock.offsetHeight)}px`);
+  const expansion = dock.querySelector<HTMLElement>('[data-slot="thread-notice-expansion"]');
+  const tray = expansion?.closest<HTMLElement>('[data-slot="composer-tray"]');
+  const overflow =
+    (tray ? Math.max(0, tray.scrollHeight - tray.clientHeight) : 0) +
+    Math.max(0, dock.scrollHeight - dock.clientHeight);
+  const height = composerDockTimelineHeight(
+    dock.offsetHeight,
+    expansion?.offsetHeight ?? 0,
+    overflow,
+  );
+  host.style.setProperty(COMPOSER_DOCK_HEIGHT_VAR, `${height}px`);
 }
 
 /**

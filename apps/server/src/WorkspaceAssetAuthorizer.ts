@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
+import { isHomeMediaPreviewPath } from "@t3tools/shared/filePreview";
 import { openContainedFile } from "./assetHttp";
 import { extractIcnsPng } from "./icns";
 
@@ -56,6 +58,7 @@ export type WorkspaceAssetIdentity =
   | { readonly kind: "project"; readonly projectId: string }
   | { readonly kind: "thread"; readonly threadId: string }
   | { readonly kind: "attachments" };
+type AssetReaderIdentity = WorkspaceAssetIdentity | { readonly kind: "home" };
 
 export interface WorkspaceAssetHandle {
   readonly handle: string;
@@ -63,7 +66,7 @@ export interface WorkspaceAssetHandle {
 }
 
 interface HandleRecord {
-  readonly identity: WorkspaceAssetIdentity;
+  readonly identity: AssetReaderIdentity;
   readonly grant?: "file" | "html-document";
   readonly relativePath: string;
   readonly maxBytes: number;
@@ -78,7 +81,7 @@ export interface WorkspaceAssetReader {
     grant: "file" | "html-document";
   }) => WorkspaceAssetHandle;
   readonly openFile: (relativePath: string) => ReturnType<typeof openContainedFile>;
-  readonly identity: WorkspaceAssetIdentity;
+  readonly identity: AssetReaderIdentity;
   readonly readImage: (input: {
     relativePath: string;
     maxBytes?: number;
@@ -109,6 +112,7 @@ export interface WorkspaceAssetAuthorizer {
   }>;
   readonly forProject: (projectId: string) => Promise<WorkspaceAssetReader>;
   readonly forAttachments: () => Promise<WorkspaceAssetReader>;
+  readonly forHomeMedia: () => Promise<Pick<WorkspaceAssetReader, "openFile" | "issueFileHandle">>;
   readonly forThread: (threadId: string) => Promise<WorkspaceAssetReader>;
   readonly readHandle: (handle: string) => Promise<AuthorizedWorkspaceImageAsset>;
 }
@@ -350,7 +354,7 @@ export function makeWorkspaceAssetAuthorizer(input: {
   };
 
   const forIdentity = async (
-    identity: WorkspaceAssetIdentity,
+    identity: AssetReaderIdentity,
     rootPath: string | null,
   ): Promise<WorkspaceAssetReader> => {
     if (!rootPath) {
@@ -372,6 +376,8 @@ export function makeWorkspaceAssetAuthorizer(input: {
       maxBytes?: number;
       rejectSymlink?: boolean;
     }): Promise<AuthorizedWorkspaceImageAsset> => {
+      if (identity.kind === "home")
+        throw new WorkspaceAssetAuthorizationError("invalid_path", "Home file grant required.");
       const maxBytes = normalizeMaxBytes(assetInput.maxBytes ?? WORKSPACE_IMAGE_ASSET_MAX_BYTES);
       const result = await readContainedFile({
         rootPath,
@@ -486,10 +492,28 @@ export function makeWorkspaceAssetAuthorizer(input: {
     );
 
   const forAttachments = () => forIdentity({ kind: "attachments" }, input.attachmentsRoot ?? null);
+  const forHomeMedia = async () => {
+    const reader = await forIdentity({ kind: "home" }, homedir());
+    const validate = (relativePath: string) => {
+      if (!isHomeMediaPreviewPath(relativePath))
+        throw new WorkspaceAssetAuthorizationError("invalid_path", "Home media file required.");
+    };
+    return {
+      openFile: (relativePath: string) => {
+        validate(relativePath);
+        return reader.openFile(relativePath);
+      },
+      issueFileHandle: ({ relativePath }: { relativePath: string }) => {
+        validate(relativePath);
+        return reader.issueFileHandle({ relativePath, grant: "file" });
+      },
+    };
+  };
   return {
     forProject,
     forThread,
     forAttachments,
+    forHomeMedia,
     openHandle: async (handle, subpath) => {
       const record = handles.get(handle);
       if (!record?.grant || record.expiresAt <= now()) {
@@ -526,7 +550,9 @@ export function makeWorkspaceAssetAuthorizer(input: {
           ? await forProject(record.identity.projectId)
           : record.identity.kind === "thread"
             ? await forThread(record.identity.threadId)
-            : await forAttachments();
+            : record.identity.kind === "home"
+              ? await forHomeMedia()
+              : await forAttachments();
       const file = await reader.openFile(relativePath);
       handles.delete(handle);
       handles.set(handle, record);

@@ -1,0 +1,1 @@
+- Grok background commands that finish during a reply show their result when the reply ends, including failures followed by a duplicate completion notice.

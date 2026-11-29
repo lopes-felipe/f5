@@ -364,6 +364,7 @@ import {
   type PreparedAttachmentIngress,
 } from "./attachmentIngress.ts";
 import { expandHomePath } from "./os-jank.ts";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { increment, websocketConnectionsTotal } from "./observability/Metrics.ts";
 import { observeRpcEffect } from "./observability/RpcInstrumentation.ts";
 import {
@@ -5412,8 +5413,9 @@ export const createServer = Effect.fn(function* (
       }
       case WS_METHODS.projectsListDirectory: {
         const body = stripRequestTag(request.body);
+        const cwd = yield* expandHomePath(body.cwd);
         return yield* Effect.tryPromise({
-          try: () => listWorkspaceDirectory(body),
+          try: () => listWorkspaceDirectory({ ...body, cwd }),
           catch: (cause) =>
             new RouteRequestError({
               message: `Failed to list workspace directory: ${String(cause)}`,
@@ -5700,8 +5702,19 @@ export const createServer = Effect.fn(function* (
                         attachmentId: entry.relativePath,
                       })
                     : null;
-                const relativePath = stored ? path.basename(stored) : entry.relativePath;
-                const file = await reader.openFile(relativePath);
+                const homeMedia =
+                  body.identity.kind !== "attachments" &&
+                  entry.grant === "file" &&
+                  isHomeRelativePath(entry.relativePath);
+                const relativePath = homeMedia
+                  ? entry.relativePath.slice(2)
+                  : stored
+                    ? path.basename(stored)
+                    : entry.relativePath;
+                const assetReader = homeMedia
+                  ? await workspaceAssetAuthorizer.forHomeMedia()
+                  : reader;
+                const file = await assetReader.openFile(relativePath);
                 let dimensions;
                 let fileRevision: string | undefined;
                 try {
@@ -5716,7 +5729,7 @@ export const createServer = Effect.fn(function* (
                 } finally {
                   await file.close();
                 }
-                const issued = reader.issueFileHandle({ ...entry, relativePath });
+                const issued = assetReader.issueFileHandle({ ...entry, relativePath });
                 const name = path.basename(relativePath);
                 return {
                   relativePath: entry.relativePath,
@@ -5751,8 +5764,9 @@ export const createServer = Effect.fn(function* (
 
       case WS_METHODS.projectsReadFile: {
         const body = stripRequestTag(request.body);
+        const cwd = yield* expandHomePath(body.cwd);
         const target = yield* resolveWorkspaceReadPath({
-          workspaceRoot: body.cwd,
+          workspaceRoot: cwd,
           relativePath: body.relativePath,
           path,
           fileSystem,
@@ -5795,7 +5809,7 @@ export const createServer = Effect.fn(function* (
             }),
         });
         return {
-          workspaceIdentity: yield* fileSystem.realPath(body.cwd),
+          workspaceIdentity: yield* fileSystem.realPath(cwd),
           fileIdentity: target.absolutePath,
           relativePath: target.relativePath,
           contents,
@@ -5836,16 +5850,19 @@ export const createServer = Effect.fn(function* (
 
       case WS_METHODS.shellOpenInEditor: {
         const body = stripRequestTag(request.body);
-        return yield* openInEditor(body);
+        return yield* openInEditor({ ...body, cwd: yield* expandHomePath(body.cwd) });
       }
 
       case WS_METHODS.shellRevealInFileManager: {
         const body = stripRequestTag(request.body);
+        const externalCwd = body.cwd === undefined ? undefined : yield* expandHomePath(body.cwd);
         // External previews may choose a local directory, as projects.readFile
         // already permits. Ownership checks do not make that directory project-scoped.
         if (
-          body.cwd !== undefined &&
-          (!path.isAbsolute(body.cwd) || body.kind !== "file" || /[\\/]/u.test(body.relativePath))
+          externalCwd !== undefined &&
+          (!path.isAbsolute(externalCwd) ||
+            body.kind !== "file" ||
+            /[\\/]/u.test(body.relativePath))
         ) {
           return yield* new RouteRequestError({
             message: "External file reveals require an absolute directory and a single file name.",
@@ -5866,7 +5883,7 @@ export const createServer = Effect.fn(function* (
           }
           const threadWorkspace = yield* projectionWorkspaceQuery.getThreadWorkspace(body.threadId);
           return (
-            body.cwd ??
+            externalCwd ??
             Option.match(threadWorkspace, {
               onNone: () => projectWorkspace.value.workspaceRoot,
               onSome: (thread) => thread.workspaceRoot,

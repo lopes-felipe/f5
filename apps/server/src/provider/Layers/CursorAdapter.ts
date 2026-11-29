@@ -408,6 +408,7 @@ function applyRequestedSessionConfiguration<E>(input: {
   readonly mapError: (context: {
     readonly cause: import("effect-acp/errors").AcpError;
     readonly method: "session/set_config_option" | "session/set_mode";
+    readonly selectedModel?: string | undefined;
   }) => E;
 }): Effect.Effect<void, E> {
   return Effect.gen(function* () {
@@ -416,10 +417,11 @@ function applyRequestedSessionConfiguration<E>(input: {
         runtime: input.runtime,
         model: input.modelSelection.model,
         selections: input.modelSelection.options,
-        mapError: ({ cause }) =>
+        mapError: ({ cause, step }) =>
           input.mapError({
             cause,
             method: "session/set_config_option",
+            ...(step === "set-model" ? { selectedModel: input.modelSelection?.model } : {}),
           }),
       });
     }
@@ -1591,7 +1593,7 @@ export function makeCursorAdapter(
             runtimeMode: input.runtimeMode,
             interactionMode: undefined,
             modelSelection: cursorModelSelection,
-            mapError: ({ cause, method }) =>
+            mapError: ({ cause, method, selectedModel }) =>
               mapAcpToAdapterError(
                 PROVIDER,
                 input.threadId,
@@ -1599,6 +1601,7 @@ export function makeCursorAdapter(
                 cause,
                 automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                 automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                selectedModel,
               ),
           });
 
@@ -1960,7 +1963,7 @@ export function makeCursorAdapter(
                         model,
                         options: turnModelSelection?.options,
                       },
-                mapError: ({ cause, method }) =>
+                mapError: ({ cause, method, selectedModel }) =>
                   mapAcpToAdapterError(
                     PROVIDER,
                     input.threadId,
@@ -1968,6 +1971,7 @@ export function makeCursorAdapter(
                     cause,
                     automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                     automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                    selectedModel,
                   ),
               });
             ctx.activeTurnId = turnId;

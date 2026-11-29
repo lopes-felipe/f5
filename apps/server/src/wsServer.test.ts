@@ -37,6 +37,7 @@ import {
 import { DesktopComputerHost } from "./computer/DesktopComputerHost";
 import { browserOpenSocketPath } from "./browser/BrowserOpenLauncher";
 import { type OpenShape } from "./open";
+import { homedir } from "node:os";
 import { makeSqlitePersistenceLive } from "./persistence/Layers/Sqlite";
 import { WorkspaceTransition } from "./project/Services/WorkspaceTransition.ts";
 import { WorktreePreparation } from "./project/Services/WorktreePreparation.ts";
@@ -1781,6 +1782,28 @@ describe("WebSocket Server", () => {
     expect(response).toBeDefined();
     expect(response!.error).toBeDefined();
     expect(response!.error!.message).toContain("Invalid request format");
+  });
+
+  it("hands a home-relative editor target to the launcher with its position", async () => {
+    const open = vi.fn<OpenShape["openInEditor"]>(() => Effect.void);
+    h.server = await createTestServer({
+      cwd: "/test",
+      open: { ...defaultOpenService, openInEditor: open },
+    });
+    const address = h.server.address();
+    const [ws] = await connectAndAwaitWelcome(
+      typeof address === "object" && address ? address.port : 0,
+    );
+    connections.push(ws);
+    const response = await sendRequest(ws, WS_METHODS.shellOpenInEditor, {
+      cwd: "~/reports/example.md:12:3",
+      editor: "cursor",
+    });
+    expect(response.error).toBeUndefined();
+    expect(open).toHaveBeenCalledWith({
+      cwd: path.join(homedir(), "reports", "example.md:12:3"),
+      editor: "cursor",
+    });
   });
 
   for (const constructionThrow of [false, true]) {

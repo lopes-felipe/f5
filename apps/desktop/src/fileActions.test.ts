@@ -1,5 +1,5 @@
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import * as Path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
@@ -62,6 +62,19 @@ it("opens VS Code through its native file URL, preserving positions and escaping
   await f.invoke("desktop:open-in-vscode", `${f.file}:42:7`);
   expect(f.actions.openExternal).toHaveBeenCalledWith(
     `vscode://file/${f.canonical.replaceAll("\\", "/").replace(/^\//u, "").replaceAll("%", "%25").replaceAll(" ", "%20").replaceAll("#", "%23")}:42:7`,
+  );
+});
+
+it("authorizes and resolves home-relative VS Code targets with their positions", async () => {
+  const f = await fixture();
+  const file = await mkdtemp(Path.join(homedir(), "f5-editor-home-"));
+  roots.push(file);
+  await writeFile(Path.join(file, "report.md"), "# Report");
+  const raw = "~/" + Path.basename(file) + "/report.md:4:2";
+  const token = (await f.invoke("desktop:prepare-editor-open", raw)) as string;
+  await f.invoke("desktop:open-in-vscode", raw, false, token);
+  expect(f.actions.openExternal).toHaveBeenCalledWith(
+    vscodeFileUrl((await realpath(Path.join(file, "report.md"))) + ":4:2"),
   );
 });
 
