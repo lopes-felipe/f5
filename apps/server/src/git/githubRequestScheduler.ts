@@ -210,6 +210,8 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
     result: { status: number; rateLimit: SourceControlRateLimit },
     cost = 1,
     graphql = resource === "graphql",
+    /** The request ran at interactive urgency; see the success branch below. */
+    interactive = false,
   ) => {
     const budget = budgetFor(host);
     const quotaResource = graphql ? "graphql" : resource === "write" ? null : resource;
@@ -233,37 +235,56 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
       );
     } else if (result.status >= 500) serverFailure(host);
     else if (result.status < 400) {
+      // Any answer proves the network works. Only passive work proves the endpoints a server
+      // error paused are healthy again: light interactive reads often succeed during a partial
+      // outage, and must not undo the passive backoff.
       budget.failures = 0;
-      budget.serverFailures = 0;
+      if (!interactive) budget.serverFailures = 0;
     }
   };
   const backoff = (failures: number) =>
     Math.min(900_000, 30_000 * 2 ** Math.min(5, failures - 1)) * (0.8 + random() * 0.4);
+  // A new failure can extend a pause but never shorten one already running.
   const networkFailure = (host: string) => {
     const budget = budgetFor(host);
     budget.failures++;
-    budget.networkBlockedUntil = now() + backoff(budget.failures);
+    budget.networkBlockedUntil = Math.max(
+      budget.networkBlockedUntil,
+      now() + backoff(budget.failures),
+    );
   };
   const serverFailure = (host: string) => {
     const budget = budgetFor(host);
     budget.serverFailures++;
-    budget.serverErrorUntil = now() + backoff(budget.serverFailures);
+    budget.serverErrorUntil = Math.max(
+      budget.serverErrorUntil,
+      now() + backoff(budget.serverFailures),
+    );
   };
+  /**
+   * The pause requests at this urgency face, if any. A server-error pause reads as "network" so
+   * the PR Hub status contract stays the same; the reason is whichever pause ends last.
+   */
+  const cooldownOf = (budget: Budget, interactive: boolean, timestamp: number) => {
+    const network = Math.max(budget.networkBlockedUntil, interactive ? 0 : budget.serverErrorUntil);
+    const until = Math.max(network, budget.rateLimitedUntil);
+    if (until <= timestamp) return null;
+    return {
+      until,
+      reason: budget.rateLimitedUntil >= network ? ("rate-limit" as const) : ("network" as const),
+    };
+  };
+  /** `status` reports the passive view; admission gates ask with their own urgency. */
+  const cooldown = (host: string, interactive: boolean) =>
+    cooldownOf(budgetFor(host), interactive, now());
   const status = (host: string): PrHubSchedulerState => {
     const budget = budgetFor(host);
     const timestamp = now();
     const currentWindow = timestamp - budget.windowStart < 180_000;
-    const retryAt =
-      blockedUntil(budget) > timestamp ? new Date(blockedUntil(budget)).toISOString() : null;
+    const active = cooldownOf(budget, false, timestamp);
     return {
-      retryAt,
-      // A server-error pause reads as "network" so the PR Hub status contract stays the same.
-      cooldownReason:
-        budget.networkBlockedUntil > timestamp || budget.serverErrorUntil > timestamp
-          ? "network"
-          : budget.rateLimitedUntil > timestamp
-            ? "rate-limit"
-            : null,
+      retryAt: active ? new Date(active.until).toISOString() : null,
+      cooldownReason: active?.reason ?? null,
       activeOrQueuedRequests: budget.queued,
       resources: (["rest", "search", "graphql"] as const).map((resource) => {
         const quota = budget.quota[resource];
@@ -303,22 +324,33 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
       }),
     };
   };
-  return { run, record, networkFailure, serverFailure, status };
+  return { run, record, networkFailure, serverFailure, cooldown, status };
 }
 
 export const githubRequestScheduler = makeGitHubRequestScheduler();
 
-/** Discovery loops use this before skipping work, preserving passive deferral. */
-export function githubCooldownActive(host: string) {
+/**
+ * Discovery loops use this before skipping work, preserving passive deferral. It sees the same
+ * pauses `run` would apply at the caller's urgency, so interactive refreshes are not held back by
+ * a server-error pause that only defers passive work.
+ */
+export function githubCooldownActive(
+  host: string,
+  scheduler: Pick<
+    ReturnType<typeof makeGitHubRequestScheduler>,
+    "cooldown"
+  > = githubRequestScheduler,
+) {
   return Effect.gen(function* () {
     const wait = yield* Effect.serviceOption(GitHubSyncWait);
+    const priority = yield* Effect.serviceOption(GitHubRequestPriority);
+    const interactive = Option.getOrElse(priority, () => "interactive" as const) === "interactive";
     while (true) {
-      const state = githubRequestScheduler.status(host);
-      const retryAt = state.retryAt;
-      if (!retryAt) return false;
-      if (state.cooldownReason === "network" || !Option.getOrElse(wait, () => false)) return true;
+      const active = scheduler.cooldown(host, interactive);
+      if (!active) return false;
+      if (active.reason === "network" || !Option.getOrElse(wait, () => false)) return true;
       yield* enforceGitHubRequestPolicy(
-        Effect.sleep(Math.max(1, Date.parse(retryAt) - Date.now())),
+        Effect.sleep(Math.max(1, active.until - Date.now())),
         false,
       ).pipe(Effect.catch(() => Effect.interrupt));
     }
