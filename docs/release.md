@@ -340,6 +340,57 @@ is eligibility-to-reconciliation delay. Timing API/parse failures record null
 measurements and diagnostics without invalidating verified publication or shadow
 memoization. Summary retention is 90 days.
 
+## TestFlight
+
+**Upload iOS build to TestFlight** (`.github/workflows/release-mobile-ios.yml`) reconciles
+the iPhone app with published host betas. Each run first plans on Ubuntu. It selects the
+newest published `v*-beta.N` prerelease whose tag commit is on `main`. Drafts, stable
+releases and tags outside `main` are ignored. The run then does one of three things:
+
+- **none**: the beta is already distributed, or nothing that affects the iPhone binary
+  changed since the last distributed beta. The paths are `apps/mobile`, `packages/contracts`,
+  `packages/shared`, `patches`, `bun.lock`, the root `package.json`, the app icon, the setup
+  action and the TestFlight pipeline itself. Server changes, including the mobile API, do
+  not rebuild the app.
+- **build**: the `xcode-27` job archives the tagged commit with build number
+  `github.run_number` and uploads it. Then the Ubuntu job distributes it.
+- **distribute**: an earlier run uploaded this beta but did not finish distributing it. The
+  run distributes that build without uploading again.
+
+Distribution waits up to 30 minutes for Apple to process the build. It fails if the build
+reports non-exempt encryption. It checks that `ASC_BETA_GROUP_ID` is an internal group of
+the F5 app. If the build is not already a member, it adds it once and reads the membership
+back. It also sets the build's What to Test note to the host tag and short SHA. Every job
+writes the host tag, commit, iOS version and result to the run summary.
+
+Progress is recorded in 90-day artifacts named `testflight-uploaded-<tag>` and
+`testflight-distributed-<tag>`. Only artifacts from this workflow's own runs count. The
+uploaded receipt's run number is the build number. When no distributed receipt remains, the
+next eligible beta builds once.
+
+The release event, a 30-minute cron and manual dispatch all start the same planner, and
+runs are serialized. Event and cron runs require the repository variable
+`F5_TESTFLIGHT_AUTOMATION=on`. Manual dispatch always runs. Set the variable to `off` to
+stop automatic builds.
+
+One-time setup: in the `testflight` environment, set the variable `ASC_BETA_GROUP_ID` to the
+ID of the internal **F5 M0** group. It is the last path segment of the group's URL in
+App Store Connect. The existing `ASC_*` key needs the App Manager or Admin role.
+
+Recovery:
+
+- If upload or distribution failed, use **Re-run failed jobs**. A rerun keeps the run
+  number, so the upload job finds the existing build and skips the archive. Distribution
+  treats existing membership as success.
+- To build or distribute a specific beta, dispatch the workflow with its tag. A dispatched
+  tag builds even when no iPhone files changed, unless it is already uploaded or
+  distributed.
+
+Rollout: keep the variable `off` and dispatch with the latest published beta. Confirm the
+build shows **Testing** in **F5 M0** with its What to Test note, that both receipts exist,
+and that rerunning `distribute` succeeds without changes. Then set the variable to `on`.
+Physical iPhone acceptance stays manual.
+
 ## Build and validate CLI archives
 
 The user guide for the standalone CLI is [Standalone F5 CLI](user/standalone-cli.md). Use a matching native runner and Node **26.10.0** for each target:
