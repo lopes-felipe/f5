@@ -610,6 +610,7 @@ async function createHarness(
     readonly requestSummary?: CompactionServiceShape["requestSummary"];
     readonly readEvents?: OrchestrationEngineShape["readEvents"];
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
+    readonly checkoutBranch?: string | null;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -797,6 +798,12 @@ async function createHarness(
           branchExists: () => Effect.succeed(false),
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
+          inspectCheckoutIdentity: (path: string) =>
+            Effect.succeed({
+              canonicalRoot: path,
+              commonDir: `${path}/.git`,
+              branch: options?.checkoutBranch ?? null,
+            }),
         } as unknown as GitCoreShape),
       ),
       Layer.provideMerge(Layer.succeed(ServerConfig, serverConfig)),
@@ -3509,6 +3516,7 @@ describe("WorkflowService", () => {
           }),
         ],
       }),
+      { checkoutBranch: "main" },
     );
 
     await Effect.runPromise(
@@ -3531,6 +3539,9 @@ describe("WorkflowService", () => {
     const workflowUpsert = lastWorkflowUpsert(harness.dispatched);
 
     expect(threadCreate).toBeDefined();
+    expect(threadCreate?.branch).toBe("main");
+    expect(workflowUpsert?.workflow.implementation?.branch).toBe("main");
+    expect(turnStart?.message.text).toContain("checkout assigned to this thread");
     if (!threadCreate) {
       throw new Error("Expected implementation thread.create command.");
     }
@@ -5126,6 +5137,10 @@ describe("WorkflowService", () => {
     "recovered",
     "already fits",
     "verified rename",
+    "learned local branch",
+    "unverified local branch",
+    "changed local branch",
+    "changed local worktree",
     "unverified checkout",
     "intrinsically oversized",
     "missing report",
@@ -5191,14 +5206,19 @@ describe("WorkflowService", () => {
         branch:
           scenario === "verified rename" || scenario === "unverified checkout"
             ? buildPlaceholderBranchName({ sourceText: "implement plan" })
-            : "implementation-branch",
-        worktreePath: "/tmp/project/worktrees/implementation",
+            : scenario.includes("local") && scenario !== "changed local branch"
+              ? null
+              : "implementation-branch",
+        worktreePath: scenario.includes("local") ? null : "/tmp/project/worktrees/implementation",
       }),
     });
     const implementationThread = makeThread({
       id: threadId,
-      branch: "implementation-branch",
-      worktreePath: "/tmp/project/worktrees/implementation",
+      branch: scenario === "changed local branch" ? "other-branch" : "implementation-branch",
+      worktreePath:
+        scenario.includes("local") && scenario !== "changed local worktree"
+          ? null
+          : "/tmp/project/worktrees/implementation",
       latestTurn: {
         turnId: implementationTurnId,
         state: "completed",
@@ -5219,7 +5239,11 @@ describe("WorkflowService", () => {
         updatedAt: NOW,
         modelContextWindowTokens: 200_000,
         estimatedContextTokens:
-          scenario === "already fits" || scenario === "verified rename" ? 11_567 : 195_238,
+          scenario === "already fits" ||
+          scenario === "verified rename" ||
+          scenario.includes("local")
+            ? 11_567
+            : 195_238,
         tokenUsageSource: "provider",
       },
     });
@@ -5231,16 +5255,23 @@ describe("WorkflowService", () => {
         threads: [implementationThread, ...reviews.map((review) => review.thread)],
       }),
       {
+        checkoutBranch: "implementation-branch",
         readEvents: () =>
-          scenario === "verified rename"
+          scenario === "verified rename" || scenario === "learned local branch"
             ? Stream.succeed({
                 ...makeEvent("thread.meta-updated", {
                   threadId,
                   branch: implementationThread.branch,
-                  worktreePath: implementationThread.worktreePath,
+                  ...(scenario === "verified rename"
+                    ? { worktreePath: implementationThread.worktreePath }
+                    : {}),
                   updatedAt: NOW,
                 }),
-                commandId: CommandId.makeUnsafe("server:worktree-branch-rename:test"),
+                commandId: CommandId.makeUnsafe(
+                  scenario === "verified rename"
+                    ? "server:worktree-branch-rename:test"
+                    : "server:workspace-branch:test",
+                ),
               } as OrchestrationEvent)
             : Stream.empty,
         requestSummary: (input) =>
@@ -5355,7 +5386,12 @@ describe("WorkflowService", () => {
     } else {
       expect(request).toBeUndefined();
     }
-    if (scenario === "recovered" || scenario === "already fits" || scenario === "verified rename") {
+    if (
+      scenario === "recovered" ||
+      scenario === "already fits" ||
+      scenario === "verified rename" ||
+      scenario === "learned local branch"
+    ) {
       await waitFor(() => starts().length === 1);
       expect(starts()[0]?.message.text).toContain(reportA);
       expect(starts()[0]?.message.text).toContain(reportB);
@@ -5364,7 +5400,7 @@ describe("WorkflowService", () => {
       expect(current()?.branch).toBe("implementation-branch");
       expect(
         harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
-      ).toBe("/tmp/project/worktrees/implementation");
+      ).toBe(scenario === "learned local branch" ? null : "/tmp/project/worktrees/implementation");
       const summary = summarizePlanningWorkflow(harness.getSnapshot().planningWorkflows[0]!);
       expect(summary.implementation).not.toHaveProperty("revisionCompaction");
       expect(summary.implementation).not.toHaveProperty("revisionDispatchCommandId");
@@ -5573,6 +5609,9 @@ describe("WorkflowService", () => {
       );
       const details = {
         "unverified checkout": "checkout changed",
+        "unverified local branch": "checkout changed",
+        "changed local branch": "checkout changed",
+        "changed local worktree": "checkout changed",
         "intrinsically oversized": "maximum",
         "missing report": "Reviewer 2",
         "cost limit": "cost limit",
