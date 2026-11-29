@@ -18,7 +18,11 @@ import {
   advanceAntigravityRevision,
   antigravityKeyFingerprint,
   antigravityOAuthTokenPaths,
-  reconcileAntigravityAuthState,
+  clearAntigravityRuntimeAuth,
+  AntigravityCredentialReadError,
+  observeAntigravityCredential,
+  reconciledAntigravityState,
+  isAntigravityAuthCurrent,
   redactAntigravityKey,
   updateAntigravityAuthState,
   type AntigravityAuthConfig,
@@ -26,6 +30,8 @@ import {
 
 // A healthy agent shows the Google link within seconds. Its bundled Python has no IPv4
 // fallback race, so a host with broken IPv6 waits about two minutes per Google request.
+class UnconfirmedSignIn extends Error {}
+
 const NO_RESPONSE_HINT_MS = 30_000;
 const NO_RESPONSE_MESSAGE =
   "Antigravity has not reached Google after 30 seconds. Check this machine's network connection. Broken IPv6 is a common cause.";
@@ -172,16 +178,26 @@ export function createAntigravityAccountProcess(input: {
     emit("Antigravity accepted the Gemini API key.\n");
   };
   const oauthConnect = async () => {
+    const before = await observeAntigravityCredential(profileDirectory);
     await codeLogin();
-    // Reconciliation advances the revision when the method or the signed-in account changed;
-    // signing in again to the same account keeps it.
-    await reconcileAntigravityAuthState(profileDirectory, ANTIGRAVITY_PERSONAL_AUTH);
-    await updateAntigravityAuthState(profileDirectory, (state) => ({
-      ...state,
-      method: "oauth-personal",
-      verified: true,
-      discoveryRequested: true,
-    }));
+    const after = await observeAntigravityCredential(profileDirectory);
+    if (!after || before?.material === after.material) throw new UnconfirmedSignIn();
+    await updateAntigravityAuthState(profileDirectory, (state) => {
+      controller.signal.throwIfAborted();
+      if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+        throw new UnconfirmedSignIn();
+      const reconciled = reconciledAntigravityState(state, auth, after);
+      return {
+        ...reconciled,
+        revision:
+          !after.identity && reconciled.revision === state.revision
+            ? state.revision + 1
+            : reconciled.revision,
+        verified: true,
+        discoveryRequested: true,
+      };
+    });
+    clearAntigravityRuntimeAuth(profileDirectory);
   };
   const disconnect = async () => {
     if (auth.authMethod === "oauth-personal") {
@@ -189,6 +205,7 @@ export function createAntigravityAccountProcess(input: {
       for (const file of antigravityOAuthTokenPaths(profileDirectory))
         await fs.rm(file, { force: true });
     }
+    clearAntigravityRuntimeAuth(profileDirectory);
     // The stored key itself is cleared by the account service through settings.
     // `undefined` fields clear the merged values; JSON omits them.
     await advanceAntigravityRevision(profileDirectory, () => ({
@@ -226,8 +243,8 @@ export function createAntigravityAccountProcess(input: {
           exited = { exitCode: 0, signal: null };
         },
         async (error) => {
-          // A sign-in or sign-out may have changed credentials before failing.
-          if (action === "oauth-connect" || action === "disconnect")
+          // A failed logout may already have invalidated the old account.
+          if (action === "disconnect")
             await advanceAntigravityRevision(profileDirectory, (state) => ({
               ...state,
               verified: false,
@@ -236,11 +253,15 @@ export function createAntigravityAccountProcess(input: {
           emit(
             controller.signal.aborted
               ? "Account setup cancelled.\n"
-              : action === "install"
-                ? `Installation failed: ${error instanceof Error ? error.message : "download failed"}\n`
-                : action === "key-connect"
-                  ? "Antigravity did not accept this Gemini API key. Check the key and retry Connect.\n"
-                  : "Antigravity account setup failed. Retry sign-in, or check that the installed release can start.\n",
+              : error instanceof AntigravityCredentialReadError
+                ? error.message + "\n"
+                : error instanceof UnconfirmedSignIn
+                  ? "F5 could not confirm a new Antigravity sign-in. Retry sign-in in Settings.\n"
+                  : action === "install"
+                    ? `Installation failed: ${error instanceof Error ? error.message : "download failed"}\n`
+                    : action === "key-connect"
+                      ? "Antigravity did not accept this Gemini API key. Check the key and retry Connect.\n"
+                      : "Antigravity account setup failed. Retry sign-in, or check that the installed release can start.\n",
           );
           exited = { exitCode: 1, signal: null };
         },

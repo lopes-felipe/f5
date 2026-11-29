@@ -1,3 +1,4 @@
+import { AntigravityInstallation } from "./AntigravityInstallation.ts";
 import { acquireAccountAdmission } from "../profiles/ProviderAccountGuard.ts";
 import { AccountUsageReadError } from "../usage/accountUsageErrors.ts";
 import {
@@ -15,6 +16,7 @@ import {
 
 /** Seams for tests; production uses the real guard, auth state, installation and process. */
 export interface AntigravityUsageRunDependencies {
+  readonly currentVersion: (stateDir: string) => Promise<string | null>;
   readonly acquireAdmission: typeof acquireAccountAdmission;
   readonly isAuthCurrent: typeof isAntigravityAuthCurrent;
   readonly readiness: typeof antigravityReadiness;
@@ -25,6 +27,11 @@ export interface AntigravityUsageRunDependencies {
 }
 
 const defaults: AntigravityUsageRunDependencies = {
+  currentVersion: (stateDir) =>
+    new AntigravityInstallation(stateDir).resolve().then(
+      (result) => result.version,
+      () => null,
+    ),
   acquireAdmission: acquireAccountAdmission,
   isAuthCurrent: isAntigravityAuthCurrent,
   readiness: antigravityReadiness,
@@ -68,9 +75,8 @@ export function makeAntigravityUsageRun(input: {
         auth,
         keyUnavailable: input.keyUnavailable,
       });
+      if (readiness.readFailed) throw new AccountUsageReadError("temporary-failure");
       if (!readiness.ready) throw new AccountUsageReadError("authentication-required");
-      const before = await deps.revision(profileDirectory);
-      const account = await deps.accountKey(profileDirectory);
       let prepared: Awaited<ReturnType<typeof prepareAntigravityProfile>>;
       try {
         prepared = await deps.prepare({
@@ -78,10 +84,13 @@ export function makeAntigravityUsageRun(input: {
           instanceId,
           environment: input.environment,
           auth,
+          readiness,
         });
       } catch {
         throw new AccountUsageReadError("process-unavailable");
       }
+      const before = prepared.revision ?? (await deps.revision(profileDirectory));
+      const account = await deps.accountKey(profileDirectory, { credential: readiness.credential });
       const environment = antigravityEnvironment(
         input.environment,
         prepared.home,
@@ -105,7 +114,17 @@ export function makeAntigravityUsageRun(input: {
             }),
       });
       // Admission keeps account jobs out; a revision change here means the state moved anyway.
-      if ((await deps.revision(profileDirectory)) !== before)
+      const latest = await deps.readiness({
+        profileDirectory,
+        auth,
+        keyUnavailable: input.keyUnavailable,
+      });
+      if (
+        !latest.ready ||
+        latest.credential?.identity !== readiness.credential?.identity ||
+        (await deps.currentVersion(stateDir)) !== prepared.executable.version ||
+        (await deps.revision(profileDirectory)) !== before
+      )
         throw new AccountUsageReadError("temporary-failure");
       return value;
     } finally {

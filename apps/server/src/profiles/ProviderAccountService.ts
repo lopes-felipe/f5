@@ -1,3 +1,7 @@
+import {
+  AntigravityInstallation,
+  AntigravityUpdateRequiredError,
+} from "../provider/AntigravityInstallation.ts";
 import { beginAccountChange } from "./ProviderAccountGuard.ts";
 import { createAntigravityAccountProcess } from "./AntigravityAccountProcess.ts";
 import {
@@ -246,9 +250,22 @@ export class ProviderAccountService {
       const config = Schema.decodeUnknownSync(AntigravitySettings)(
         antigravityInstance.config ?? {},
       );
+      try {
+        await new AntigravityInstallation(this.config.stateDir).resolve();
+      } catch (error) {
+        await this.refresh(instanceId);
+        return {
+          status: "unauthenticated",
+          detail:
+            error instanceof AntigravityUpdateRequiredError
+              ? error.message
+              : "Install or update Antigravity in Settings → Providers.",
+        };
+      }
       const readiness = await antigravityReadiness({
         profileDirectory: antigravityProfileDirectory(this.config.stateDir, instanceId),
         auth: antigravityAuthConfig(config),
+        displayName: antigravityInstance.displayName || "Antigravity",
         keyUnavailable: isProviderSecretUnavailable(
           PROVIDER_INSTANCE_SECRET_FIELDS.antigravity,
           config,

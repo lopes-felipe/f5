@@ -128,7 +128,11 @@ import {
   assertReadOnlyProjectConfig,
   findAntigravityProjectHooksConflict,
 } from "../readOnlyProjectConfig.ts";
-import { acpPermissionOutcome, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import {
+  acpPermissionOutcome,
+  isAntigravityReconnectError,
+  mapAcpToAdapterError,
+} from "../acp/AcpAdapterSupport.ts";
 import {
   type AcpSessionRuntimeShape,
   type AcpSessionRuntimeStartResult,
@@ -1200,6 +1204,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
           const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
             grokSettings,
+            ...(PROVIDER === "antigravity" ? { expectedAccountRevision: accountRevision } : {}),
             runtimeMode: startRuntimeMode,
             // Only sessions started for read-only workflow turns may take workflow turns, so the
             // sandbox is decided here, once, at launch. A policy-enforced stage runs without it:
@@ -1235,14 +1240,21 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             hasSensitiveConfiguration: catalogs.hasSensitiveConfiguration,
           }).pipe(
             Effect.provideService(Scope.Scope, sessionScope),
-            Effect.mapError(
-              (error) =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
-                  cause: undefined,
-                }),
+            Effect.mapError((error) =>
+              isAntigravityReconnectError(error)
+                ? mapAcpToAdapterError(
+                    PROVIDER,
+                    input.threadId,
+                    "session/start",
+                    error,
+                    catalogs.scrubDiagnostic,
+                  )
+                : new ProviderAdapterProcessError({
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
+                    cause: undefined,
+                  }),
             ),
           );
           // Certification belongs to the executable this session actually launched, not to the

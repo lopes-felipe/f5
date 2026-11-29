@@ -15,6 +15,7 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
   const events: Array<string> = [];
   let revision = 4;
   const dependencies: Partial<AntigravityUsageRunDependencies> = {
+    currentVersion: async () => "1.5.15",
     acquireAdmission: () => {
       events.push("admit");
       return () => events.push("release");
@@ -36,6 +37,8 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
         browser: "browser",
       }) as unknown as Awaited<ReturnType<typeof prepareAntigravityProfile>>,
     runCommand: async (input) => {
+      expect(input.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+      expect(input.environment.agy_cli_force_file_token_storage).toBeUndefined();
       events.push(`spawn ${input.executablePath} ${input.profileDirectory}`);
       return ok;
     },
@@ -47,7 +50,7 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
     profileDirectory: "/profile",
     auth: ANTIGRAVITY_PERSONAL_AUTH,
     keyUnavailable: false,
-    environment: { PATH: "/usr/bin" },
+    environment: { PATH: "/usr/bin", agy_cli_force_file_token_storage: "0" },
     dependencies,
   });
   return {
@@ -137,6 +140,13 @@ describe("makeAntigravityUsageRun", () => {
       ),
     ).toBe("temporary-failure");
     expect(events.at(-1)).toBe("release");
+  });
+
+  it("discards results when an update replaces the executable", async () => {
+    const { run } = setup({ currentVersion: async () => "1.5.19" });
+    expect(await code(run(new AbortController().signal, async ({ spawn }) => spawn()))).toBe(
+      "temporary-failure",
+    );
   });
 
   it("reports a missing install and a failed spawn as process-unavailable", async () => {

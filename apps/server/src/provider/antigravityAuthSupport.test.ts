@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  beginAntigravityAuthAttempt,
+  clearAntigravityRuntimeAuth,
+  observeAntigravityCredential,
   advanceAntigravityRevision,
   antigravityAccountKey,
   antigravityKeyFingerprint,
@@ -105,6 +108,29 @@ describe("Antigravity launch environment", () => {
     // agy only treats the literal "true" as set; "1" leaves auto-update on.
     expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
   });
+  it("canonicalizes the personal selector after merging conflicting settings", () => {
+    const base = {
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+      agy_cli_force_file_token_storage: "0",
+      ssh_connection: "actual ssh",
+      AGY_CLI_CUSTOM: "keep",
+    };
+    for (const authMethod of ["oauth-personal", "gemini-api-key"] as const) {
+      const env = antigravityLaunchEnvironment({
+        base,
+        home: "/profile",
+        browserCommand: "helper",
+        harness: undefined,
+        auth: { authMethod, apiKey: KEY },
+      });
+      expect(env.agy_cli_force_file_token_storage).toBeUndefined();
+      expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe(
+        authMethod === "oauth-personal" ? "1" : undefined,
+      );
+      if (authMethod === "oauth-personal") expect(env.SSH_CONNECTION).toBe("actual ssh");
+      expect(env.AGY_CLI_CUSTOM).toBe("keep");
+    }
+  });
   it("names the method in settings.json without any credential", () => {
     const text = antigravityProfileSettings({ authMethod: "gemini-api-key", apiKey: KEY });
     expect(JSON.parse(text)).toEqual({ auth: { type: "gemini-api-key" } });
@@ -130,7 +156,75 @@ describe("Antigravity readiness", () => {
     await writeToken(directory, { client_id: "c" });
     expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(false);
     await writeToken(directory, { client_id: "c", refresh_token: "r" });
+    expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(false);
+    await writeCliToken(directory, { access_token: "synthetic" });
     expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(true);
+  });
+  it("keeps last-known identity separate from current usage and fences lost continuity once", async () => {
+    const directory = await profile();
+    const auth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    await writeCliToken(directory, { access_token: "first" }, { id_token_email: "A" });
+    const first = await reconcileAntigravityAuthState(directory, auth);
+    await writeCliToken(directory, { refresh_token: "second" });
+    const anonymous = await reconcileAntigravityAuthState(directory, auth);
+    expect(anonymous).toMatchObject({
+      revision: 1,
+      accountFingerprint: first.accountFingerprint,
+      unidentifiedCredential: true,
+    });
+    expect(await antigravityAccountKey(directory)).toBe(
+      `profile:${path.basename(directory)}:revision:1`,
+    );
+    await writeCliToken(directory, { refresh_token: "rotated" });
+    expect((await reconcileAntigravityAuthState(directory, auth)).revision).toBe(1);
+  });
+  it("invalidates refusals after replacement, a newer attempt or instance retirement", async () => {
+    const directory = await profile();
+    const auth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    const status = () => antigravityReadiness({ profileDirectory: directory, auth });
+    await writeCliToken(directory, { access_token: "first" });
+    const { material } = (await observeAntigravityCredential(directory))!;
+    const old = beginAntigravityAuthAttempt(directory)(material, 0);
+    const latest = beginAntigravityAuthAttempt(directory)(material, 0);
+    latest(true);
+    old(false);
+    expect((await status()).ready).toBe(false);
+    await writeCliToken(directory, { access_token: "replacement" });
+    expect((await status()).ready).toBe(true);
+    latest(true);
+    await writeCliToken(directory, { access_token: "first" });
+    expect((await status()).ready).toBe(true);
+    const retired = beginAntigravityAuthAttempt(directory)(material, 0);
+    clearAntigravityRuntimeAuth(directory);
+    retired(true);
+    expect((await status()).ready).toBe(true);
+  });
+  it("rejects flat credentials at the modern path and unsafe files", async () => {
+    const directory = await profile();
+    await writeToken(directory, { client_id: "old", refresh_token: "old" });
+    const token = path.join(directory, "antigravity-acp", "antigravity-oauth-token");
+    await fs.writeFile(token, JSON.stringify({ client_id: "old", refresh_token: "old" }));
+    expect(await observeAntigravityCredential(directory)).toBeUndefined();
+    await fs.writeFile(token, "{");
+    expect(await observeAntigravityCredential(directory)).toBeUndefined();
+    await fs.rm(token);
+    await fs.mkdir(token);
+    expect(await observeAntigravityCredential(directory)).toBeUndefined();
+    if (process.platform !== "win32") {
+      await fs.rmdir(token);
+      await fs.symlink(path.join(directory, "antigravity-acp", "acp_token.json"), token);
+      expect(await observeAntigravityCredential(directory)).toBeUndefined();
+    }
+  });
+  it("reports an unreadable credential store separately from a missing credential", async () => {
+    const directory = await profile();
+    await fs.writeFile(path.join(directory, "antigravity-acp"), "not a directory");
+    expect(
+      await antigravityReadiness({
+        profileDirectory: directory,
+        auth: { authMethod: "oauth-personal", apiKey: "" },
+      }),
+    ).toMatchObject({ ready: false, readFailed: true, action: undefined });
   });
   it("never treats a leftover token as a verified key", async () => {
     const directory = await profile();
@@ -205,15 +299,13 @@ describe("Antigravity /usage state", () => {
       `profile:${path.basename(directory)}:revision:0`,
     );
     expect(await antigravityAccountKey(other)).not.toBe(await antigravityAccountKey(directory));
-    const idToken = (sub: string) =>
-      `h.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.s`;
-    await writeToken(directory, { client_id: "c", refresh_token: "r1", id_token: idToken("u1") });
+    await writeCliToken(directory, { refresh_token: "r1" }, { id_token_email: "u1" });
     const first = await antigravityAccountKey(directory);
     expect(first).toMatch(/^v2:[0-9a-f]{64}$/);
     // A refreshed token is the same account; another subject is another account.
-    await writeToken(directory, { client_id: "c", refresh_token: "r2", id_token: idToken("u1") });
+    await writeCliToken(directory, { refresh_token: "r2" }, { id_token_email: "u1" });
     expect(await antigravityAccountKey(directory)).toBe(first);
-    await writeToken(directory, { client_id: "c", refresh_token: "r3", id_token: idToken("u2") });
+    await writeCliToken(directory, { refresh_token: "r3" }, { id_token_email: "u2" });
     expect(await antigravityAccountKey(directory)).not.toBe(first);
   });
 });
@@ -336,9 +428,9 @@ describe("Antigravity account revision", () => {
   });
   it("advances on method change, key change and OAuth account change", async () => {
     const directory = await profile();
-    await writeToken(directory, { client_id: "c", refresh_token: "r1" });
+    await writeCliToken(directory, { refresh_token: "r1" }, { id_token_email: "r1" });
     await reconcileAntigravityAuthState(directory, { authMethod: "oauth-personal", apiKey: "" });
-    await writeToken(directory, { client_id: "c", refresh_token: "r2" });
+    await writeCliToken(directory, { refresh_token: "r2" }, { id_token_email: "r2" });
     expect(
       (await reconcileAntigravityAuthState(directory, { authMethod: "oauth-personal", apiKey: "" }))
         .revision,
@@ -433,25 +525,27 @@ describe("Antigravity account revision", () => {
       method: "oauth-personal",
       accountFingerprint: "legacy-hash",
     }));
-    await writeToken(directory, { client_id: "c", refresh_token: "account-a" });
+    await writeCliToken(directory, { refresh_token: "account-a" }, { id_token_email: "account-a" });
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(3);
     // Antigravity writing project_id after the first session is not a new account.
-    await writeToken(directory, { client_id: "c", refresh_token: "account-a", project_id: "p" });
+    await writeCliToken(
+      directory,
+      { refresh_token: "account-a" },
+      { id_token_email: "account-a", project_id: "p" },
+    );
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(3);
     // A real account change still advances.
-    await writeToken(directory, { client_id: "c", refresh_token: "account-b" });
+    await writeCliToken(directory, { refresh_token: "account-b" }, { id_token_email: "account-b" });
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(4);
   });
-  it("prefers the id_token subject, so a rotated refresh token keeps the account", async () => {
+  it("uses the identified account, so a rotated refresh token keeps the account", async () => {
     const directory = await profile();
     const oauth = { authMethod: "oauth-personal", apiKey: "" } as const;
-    const idToken = (sub: string) =>
-      `h.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.s`;
-    await writeToken(directory, { client_id: "c", refresh_token: "r1", id_token: idToken("u1") });
+    await writeCliToken(directory, { refresh_token: "r1" }, { id_token_email: "u1" });
     await reconcileAntigravityAuthState(directory, oauth);
-    await writeToken(directory, { client_id: "c", refresh_token: "r2", id_token: idToken("u1") });
+    await writeCliToken(directory, { refresh_token: "r2" }, { id_token_email: "u1" });
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(0);
-    await writeToken(directory, { client_id: "c", refresh_token: "r3", id_token: idToken("u2") });
+    await writeCliToken(directory, { refresh_token: "r3" }, { id_token_email: "u2" });
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(1);
   });
   it("reads the 1.5.x CLI's antigravity-oauth-token, keyed by its id_token email", async () => {
@@ -498,11 +592,11 @@ describe("Antigravity account revision", () => {
   it("keeps the last account while the token is unreadable, so a new account still advances", async () => {
     const directory = await profile();
     const oauth = { authMethod: "oauth-personal", apiKey: "" } as const;
-    await writeToken(directory, { client_id: "c", refresh_token: "account-a" });
+    await writeCliToken(directory, { refresh_token: "account-a" }, { id_token_email: "account-a" });
     await reconcileAntigravityAuthState(directory, oauth);
-    await fs.rm(path.join(directory, "antigravity-acp", "acp_token.json"));
+    await fs.rm(path.join(directory, "antigravity-acp", "antigravity-oauth-token"));
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(0);
-    await writeToken(directory, { client_id: "c", refresh_token: "account-b" });
+    await writeCliToken(directory, { refresh_token: "account-b" }, { id_token_email: "account-b" });
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(1);
     // The same account coming back keeps its revision.
     expect((await reconcileAntigravityAuthState(directory, oauth)).revision).toBe(1);

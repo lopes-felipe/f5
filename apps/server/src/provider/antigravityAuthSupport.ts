@@ -57,6 +57,7 @@ const STRIPPED_VARIABLES = new Set([
   "GCLOUD_PROJECT",
   "CLOUDSDK_CORE_PROJECT",
   "GEMINI_HOME",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
   "ANTIGRAVITY_HARNESS_PATH",
   "BROWSER",
   "ELECTRON_RUN_AS_NODE",
@@ -81,6 +82,9 @@ export function antigravityLaunchEnvironment(input: {
   const inherited = Object.fromEntries(
     Object.entries(input.base).filter(([key]) => !isStripped(key)),
   );
+  const ssh = Object.entries(inherited).find(
+    ([key, value]) => key.toUpperCase() === "SSH_CONNECTION" && value,
+  )?.[1];
   return {
     ...inherited,
     ...(input.auth.authMethod === "gemini-api-key" && input.auth.apiKey
@@ -89,10 +93,9 @@ export function antigravityLaunchEnvironment(input: {
     GEMINI_HOME: input.home,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     ...(input.harness ? { ANTIGRAVITY_HARNESS_PATH: input.harness } : {}),
-    // The 1.5 CLI keeps Google sign-ins in one OS keyring entry for every profile unless it
-    // believes it runs over SSH; file storage keeps each instance's sign-in in its profile.
+    // Native CLI selects file storage explicitly. Older releases also use the SSH hint.
     ...(input.auth.authMethod === "oauth-personal"
-      ? { SSH_CONNECTION: input.base.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+      ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", SSH_CONNECTION: ssh || "127.0.0.1 0 127.0.0.1 0" }
       : {}),
     // agy only honors the literal "true"; "1" leaves self-update (and its update lookups) on.
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
@@ -138,6 +141,18 @@ export function antigravityAuthConfigFromRaw(config: unknown): AntigravityAuthCo
   return { authMethod, apiKey: typeof fields.apiKey === "string" ? fields.apiKey.trim() : "" };
 }
 
+export function antigravityProfilesDirectory(stateDir: string): string {
+  return path.join(stateDir, "providers", "antigravity", "accounts");
+}
+
+export function antigravityProfileKey(instanceId: string): string {
+  return createHash("sha256").update(instanceId).digest("hex");
+}
+
+export function antigravityProfileDirectory(stateDir: string, instanceId: string): string {
+  return path.join(antigravityProfilesDirectory(stateDir), antigravityProfileKey(instanceId));
+}
+
 // Settings record the identity they publish while holding the account guard. An instance
 // built from older settings keeps running until the registry replaces it, but refuses new work.
 const publishedIdentities = new Map<string, string>();
@@ -152,6 +167,7 @@ export function publishAntigravityAuthIdentity(
 ): () => void {
   const key = identityKey(stateDir, instanceId);
   const previous = publishedIdentities.get(key);
+  clearAntigravityRuntimeAuth(antigravityProfileDirectory(stateDir, instanceId));
   publishedIdentities.set(key, antigravityAuthIdentity(auth));
   return () => {
     if (previous === undefined) publishedIdentities.delete(key);
@@ -166,6 +182,7 @@ export function publishAntigravityAuthIdentity(
 export function retireAntigravityAuthIdentity(stateDir: string, instanceId: string): () => void {
   const key = identityKey(stateDir, instanceId);
   const previous = publishedIdentities.get(key);
+  clearAntigravityRuntimeAuth(antigravityProfileDirectory(stateDir, instanceId));
   publishedIdentities.set(key, RETIRED_IDENTITY);
   return () => {
     if (previous === undefined) publishedIdentities.delete(key);
@@ -237,6 +254,8 @@ export interface AntigravityAuthState {
   readonly verified: boolean;
   /** OAuth only: the account fingerprint seen at the last check. */
   readonly accountFingerprint?: string;
+  /** A usable credential no longer identifies the last known account. */
+  readonly unidentifiedCredential?: true;
   /** Set by a successful connect; the driver runs one model discovery and clears it. */
   readonly discoveryRequested?: boolean;
   /**
@@ -274,28 +293,23 @@ const statePath = (profileDirectory: string) =>
 /**
  * Where a Google sign-in is stored, newest format first. The 1.5.x CLI writes
  * `antigravity-oauth-token` (F5 forces file storage, so it never uses the OS keyring); earlier
- * agents wrote `acp_token.json`. The first file that exists is the sign-in.
+ * agents wrote `acp_token.json`. Explicit sign-out cleans up both.
  */
 export const ANTIGRAVITY_OAUTH_TOKEN_FILES = ["antigravity-oauth-token", "acp_token.json"] as const;
 export const antigravityOAuthTokenPaths = (profileDirectory: string) =>
   ANTIGRAVITY_OAUTH_TOKEN_FILES.map((file) => path.join(profileDirectory, "antigravity-acp", file));
 
-/** The stored sign-in's path and text, or undefined when no token file exists. */
-export async function readAntigravityOAuthToken(
-  profileDirectory: string,
-): Promise<{ readonly file: string; readonly text: string } | undefined> {
-  for (const file of antigravityOAuthTokenPaths(profileDirectory)) {
-    let stat;
-    try {
-      stat = await fs.lstat(file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (!stat.isFile() || stat.size === 0 || stat.size > 1024 * 1024) return undefined;
-    return { file, text: await fs.readFile(file, "utf8") };
+/** F5 launches the native CLI. Its store is distinct from the retired ACP server's. */
+export async function observeAntigravityCredential(profileDirectory: string) {
+  const file = path.join(profileDirectory, "antigravity-acp", ANTIGRAVITY_OAUTH_TOKEN_FILES[0]);
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || !stat.size || stat.size > 1024 * 1024) return undefined;
+    return parseAntigravityOAuthToken(await fs.readFile(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new AntigravityCredentialReadError();
   }
-  return undefined;
 }
 
 function decodeCatalog(value: unknown): Pick<AntigravityAuthState, "catalog"> {
@@ -405,6 +419,7 @@ function decodeStateOrUndefined(
         ? { keyFingerprint: fields.keyFingerprint }
         : {}),
       verified: fields.verified === true,
+      ...(fields.unidentifiedCredential === true ? { unidentifiedCredential: true as const } : {}),
       ...(typeof fields.accountFingerprint === "string"
         ? { accountFingerprint: fields.accountFingerprint }
         : {}),
@@ -456,14 +471,14 @@ const stateWrites = new Map<string, Promise<unknown>>();
 
 export function updateAntigravityAuthState(
   profileDirectory: string,
-  update: (state: AntigravityAuthState) => AntigravityAuthState,
+  update: (state: AntigravityAuthState) => AntigravityAuthState | Promise<AntigravityAuthState>,
 ): Promise<AntigravityAuthState> {
   const previous = stateWrites.get(profileDirectory) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
       const current = await readAntigravityAuthStateForUpdate(profileDirectory);
-      const updated = update(current);
+      const updated = await update(current);
       // The revision is monotonic even if an updater forgets to carry it.
       const result = { ...updated, revision: Math.max(updated.revision, current.revision) };
       if (JSON.stringify(result) === JSON.stringify(current)) return current;
@@ -507,84 +522,31 @@ export function advanceAntigravityRevision(
 /** Account identities in the state file carry this prefix; older ones are adopted, not compared. */
 const ACCOUNT_IDENTITY_PREFIX = "v2:";
 
-function idTokenSubject(idToken: string | undefined): string | undefined {
-  const payload = idToken?.split(".")[1];
-  if (!payload) return undefined;
-  try {
-    const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    const sub = (claims as Record<string, unknown> | null)?.sub;
-    return typeof sub === "string" && sub ? sub : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 const identityHash = (clientId: string, subject: string) =>
   ACCOUNT_IDENTITY_PREFIX + createHash("sha256").update(`${clientId}\0${subject}`).digest("hex");
 
 /** The client recorded for the 1.5.x CLI's token file, which stores no OAuth client of its own. */
 const CLI_TOKEN_CLIENT = "antigravity-cli";
 
-interface ParsedOAuthToken {
-  /** A stable account identity, when the file has a subject that survives token refreshes. */
-  readonly identity: string | undefined;
-}
-
-/**
- * Parse either token format, or undefined when the text holds no usable sign-in.
- *
- * - 1.5.x CLI (`antigravity-oauth-token`):
- *   `{ token: { access_token, refresh_token?, expiry? }, auth_method?, id_token_email? }`.
- *   The account is the `id_token_email`, else the refresh token. A file with only an access
- *   token is signed in but has no identity, since the access token rotates every hour.
- * - Earlier agents (`acp_token.json`): `{ client_id, refresh_token, id_token?, email? }`.
- */
-function parseAntigravityOAuthToken(tokenText: string): ParsedOAuthToken | undefined {
+function parseAntigravityOAuthToken(text: string) {
   try {
-    const value: unknown = JSON.parse(tokenText);
-    if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-    const fields = value as Record<string, unknown>;
-    const text = (entry: unknown) =>
-      typeof entry === "string" && entry.trim() ? entry.trim() : undefined;
-    const nested = fields.token;
-    if (nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
-      const token = nested as Record<string, unknown>;
-      const accessToken = text(token.access_token);
-      const refreshToken = text(token.refresh_token);
-      if (!accessToken && !refreshToken) return undefined;
-      const subject = text(fields.id_token_email) ?? refreshToken;
-      return { identity: subject ? identityHash(CLI_TOKEN_CLIENT, subject) : undefined };
-    }
-    const clientId = text(fields.client_id);
-    const refreshToken = text(fields.refresh_token);
-    if (!clientId || !refreshToken) return undefined;
-    const subject = idTokenSubject(text(fields.id_token)) ?? text(fields.email) ?? refreshToken;
-    return { identity: identityHash(clientId, subject) };
+    const fields = JSON.parse(text);
+    const nonblank = (value: unknown) =>
+      typeof value === "string" && value.trim() ? value.trim() : undefined;
+    const access = nonblank(fields?.token?.access_token);
+    const refresh = nonblank(fields?.token?.refresh_token);
+    if (!access && !refresh) return undefined;
+    const subject = nonblank(fields.id_token_email);
+    return {
+      format: "antigravity-oauth-token" as const,
+      identity: subject ? identityHash(CLI_TOKEN_CLIENT, subject) : undefined,
+      material: createHash("sha256")
+        .update(JSON.stringify([access, refresh, subject]))
+        .digest("hex"),
+    };
   } catch {
     return undefined;
   }
-}
-
-/**
- * The OAuth account for revision tracking. Unlike the usage identity it leaves out
- * `project_id`, which Antigravity can write after the first session, and prefers a stable
- * subject (`id_token` `sub` or `id_token_email`, then `email`) over the refresh token.
- */
-export function antigravityOAuthAccountIdentity(tokenText: string): string | undefined {
-  return parseAntigravityOAuthToken(tokenText)?.identity;
-}
-
-async function readOAuthToken(profileDirectory: string) {
-  try {
-    const stored = await readAntigravityOAuthToken(profileDirectory);
-    return stored ? parseAntigravityOAuthToken(stored.text) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function readOAuthAccountFingerprint(profileDirectory: string) {
-  return (await readOAuthToken(profileDirectory))?.identity;
 }
 
 /**
@@ -596,70 +558,140 @@ export function reconcileAntigravityAuthState(
   profileDirectory: string,
   auth: AntigravityAuthConfig,
 ): Promise<AntigravityAuthState> {
-  return readOAuthAccountFingerprint(profileDirectory).then((accountFingerprint) =>
-    updateAntigravityAuthState(profileDirectory, (state) => {
-      const keyFingerprint =
-        auth.authMethod === "gemini-api-key" && auth.apiKey
-          ? antigravityKeyFingerprint(auth.apiKey)
-          : undefined;
-      const oauth = auth.authMethod === "oauth-personal";
-      if (state.method === undefined)
-        return {
-          ...state,
-          method: auth.authMethod,
-          ...(keyFingerprint ? { keyFingerprint } : {}),
-          ...(oauth && accountFingerprint ? { accountFingerprint } : {}),
-        };
-      const methodChanged = state.method !== auth.authMethod;
-      const keyChanged =
-        auth.authMethod === "gemini-api-key" && state.keyFingerprint !== keyFingerprint;
-      // An identity recorded before the current format is adopted once, without a new revision.
-      const accountChanged =
-        oauth &&
-        accountFingerprint !== undefined &&
-        state.accountFingerprint?.startsWith(ACCOUNT_IDENTITY_PREFIX) === true &&
-        state.accountFingerprint !== accountFingerprint;
-      const { keyFingerprint: _key, accountFingerprint: _account, ...rest } = state;
-      // A momentarily unreadable token keeps the last known account, so a different account
-      // appearing later is still detected. Only an explicit transition clears it.
-      const knownAccount =
-        oauth && !methodChanged ? (accountFingerprint ?? state.accountFingerprint) : undefined;
-      const next: AntigravityAuthState = {
-        ...rest,
-        method: auth.authMethod,
-        ...(keyFingerprint ? { keyFingerprint } : {}),
-        ...(knownAccount ? { accountFingerprint: knownAccount } : {}),
-      };
-      if (methodChanged || keyChanged || accountChanged)
-        return { ...next, revision: state.revision + 1, verified: false };
-      return next;
-    }),
-  );
+  return updateAntigravityAuthState(profileDirectory, async (state) => {
+    const credential =
+      auth.authMethod === "oauth-personal"
+        ? await observeAntigravityCredential(profileDirectory)
+        : undefined;
+    return reconciledAntigravityState(state, auth, credential);
+  });
 }
 
-/** A token file only counts when it holds a readable OAuth credential, not merely bytes. */
+export type AntigravityCredential = Awaited<ReturnType<typeof observeAntigravityCredential>>;
+export function reconciledAntigravityState(
+  state: AntigravityAuthState,
+  auth: AntigravityAuthConfig,
+  credential: AntigravityCredential,
+): AntigravityAuthState {
+  const accountFingerprint = credential?.identity;
+  const keyFingerprint =
+    auth.authMethod === "gemini-api-key" && auth.apiKey
+      ? antigravityKeyFingerprint(auth.apiKey)
+      : undefined;
+  const oauth = auth.authMethod === "oauth-personal";
+  if (state.method === undefined)
+    return {
+      ...state,
+      method: auth.authMethod,
+      ...(keyFingerprint ? { keyFingerprint } : {}),
+      ...(oauth && accountFingerprint ? { accountFingerprint } : {}),
+      ...(oauth && credential && !accountFingerprint
+        ? { unidentifiedCredential: true as const }
+        : {}),
+    };
+  const methodChanged = state.method !== auth.authMethod;
+  const keyChanged =
+    auth.authMethod === "gemini-api-key" && state.keyFingerprint !== keyFingerprint;
+  // An identity recorded before the current format is adopted once, without a new revision.
+  const accountChanged =
+    oauth &&
+    credential !== undefined &&
+    (state.unidentifiedCredential === true
+      ? accountFingerprint !== undefined
+      : state.accountFingerprint?.startsWith(ACCOUNT_IDENTITY_PREFIX) === true &&
+        state.accountFingerprint !== accountFingerprint);
+  const {
+    keyFingerprint: _key,
+    accountFingerprint: _account,
+    unidentifiedCredential: _unidentified,
+    ...rest
+  } = state;
+  // A momentarily unreadable token keeps the last known account, so a different account
+  // appearing later is still detected. Only an explicit transition clears it.
+  const knownAccount = oauth
+    ? (accountFingerprint ?? (!methodChanged ? state.accountFingerprint : undefined))
+    : undefined;
+  const next: AntigravityAuthState = {
+    ...rest,
+    ...(oauth && !accountFingerprint && (credential || state.unidentifiedCredential)
+      ? { unidentifiedCredential: true }
+      : {}),
+    method: auth.authMethod,
+    ...(keyFingerprint ? { keyFingerprint } : {}),
+    ...(knownAccount ? { accountFingerprint: knownAccount } : {}),
+  };
+  if (methodChanged || keyChanged || accountChanged)
+    return { ...next, revision: state.revision + 1, verified: false };
+  return next;
+}
+
 /**
  * A secret-free key for the account behind a profile: the stored sign-in's identity (a hash of
- * its OAuth client and subject) when the token names one, else the last known account, else the
+ * its OAuth client and subject) when the token names one, else the
  * profile and its account revision. Usage history and quota signals are bound to it, so a sign-in
  * to another account on the same instance never inherits the previous account's data. Only a real
  * account identity is shared across profiles; the revision fallback names its profile, since two
  * unidentified sign-ins at the same revision are not the same account.
  */
-export async function antigravityAccountKey(profileDirectory: string): Promise<string> {
-  const identity = await readOAuthAccountFingerprint(profileDirectory).catch(() => undefined);
+export async function antigravityAccountKey(
+  profileDirectory: string,
+  observation?: { credential: AntigravityCredential },
+): Promise<string> {
+  const identity = (
+    observation ? observation.credential : await observeAntigravityCredential(profileDirectory)
+  )?.identity;
   if (identity) return identity;
   const state = await readAntigravityAuthState(profileDirectory);
-  if (state.accountFingerprint) return state.accountFingerprint;
   // The profile directory is named by a hash of the instance id, so it carries no secret.
   return `profile:${path.basename(profileDirectory)}:revision:${state.revision}`;
 }
 
 export async function hasAntigravityOAuthToken(profileDirectory: string): Promise<boolean> {
-  return (await readOAuthToken(profileDirectory)) !== undefined;
+  return (await observeAntigravityCredential(profileDirectory)) !== undefined;
+}
+
+export class AntigravityCredentialReadError extends Error {
+  constructor() {
+    super("Antigravity could not read the instance credential file.");
+  }
+}
+
+export class AntigravityReconnectRequired extends Error {
+  constructor(displayName?: string | undefined) {
+    super(
+      `Reconnect ${displayName || "Antigravity"} in Settings → Providers before sending a message.`,
+    );
+  }
+}
+
+// The profile path includes both the state root and instance. Object identity fences
+// late completions after reconnect, settings replacement, or a newer attempt.
+type RuntimeRefusal = { material: string; revision: number };
+interface RuntimeAuthAttempt {
+  material?: string;
+  refusal: RuntimeRefusal | undefined;
+}
+const runtimeAuth = new Map<string, RuntimeAuthAttempt>();
+export function clearAntigravityRuntimeAuth(profile: string) {
+  runtimeAuth.delete(profile);
+}
+
+export function beginAntigravityAuthAttempt(profile: string) {
+  const attempt: RuntimeAuthAttempt = { refusal: runtimeAuth.get(profile)?.refusal };
+  runtimeAuth.set(profile, attempt);
+  return (material: string, revision: number) => {
+    attempt.material = material;
+    return (refused: boolean) => {
+      if (runtimeAuth.get(profile) === attempt)
+        attempt.refusal = refused ? { material, revision } : undefined;
+    };
+  };
 }
 
 export interface AntigravityReadiness {
+  readonly credential?: NonNullable<AntigravityCredential>;
+  readonly reconnect?: true;
+  readonly readFailed?: true;
   readonly ready: boolean;
   /** Snapshot `auth.type` and `auth.label`. */
   readonly authType: AntigravityAuthMethod;
@@ -672,6 +704,8 @@ export interface AntigravityReadiness {
 export async function antigravityReadiness(input: {
   readonly profileDirectory: string;
   readonly auth: AntigravityAuthConfig;
+  readonly displayName?: string | undefined;
+  readonly retryAuthentication?: boolean;
   /** The stored key reference could not be read from the secret store. */
   readonly keyUnavailable?: boolean;
 }): Promise<AntigravityReadiness> {
@@ -685,12 +719,35 @@ export async function antigravityReadiness(input: {
       message: `${base.authLabel} sign-in is not available in F5 yet. Choose Google account or Gemini API key.`,
     };
   if (auth.authMethod === "oauth-personal") {
-    const ready = await hasAntigravityOAuthToken(input.profileDirectory);
+    let credential;
+    try {
+      credential = await observeAntigravityCredential(input.profileDirectory);
+    } catch {
+      return {
+        ...base,
+        ready: false,
+        action: undefined,
+        readFailed: true,
+        message: new AntigravityCredentialReadError().message,
+      };
+    }
+    const attempt = runtimeAuth.get(input.profileDirectory);
+    if (attempt?.material && attempt.material !== credential?.material)
+      runtimeAuth.delete(input.profileDirectory);
+    if (attempt?.refusal && attempt.refusal.material !== credential?.material)
+      attempt.refusal = undefined;
+    const refusal = attempt?.refusal;
+    const refused =
+      refusal &&
+      refusal.revision === (await readAntigravityAuthState(input.profileDirectory)).revision;
+    const ready = !!credential && (!refused || !!input.retryAuthentication);
     return {
       ...base,
+      ...(credential ? { credential } : {}),
+      ...(!ready ? { reconnect: true as const } : {}),
       ready,
       action: ready ? undefined : "Sign in",
-      message: ready ? undefined : "Sign in to Antigravity in Settings.",
+      message: ready ? undefined : new AntigravityReconnectRequired(input.displayName).message,
     };
   }
   // gemini-api-key. A leftover OAuth token never makes the key method look ready.

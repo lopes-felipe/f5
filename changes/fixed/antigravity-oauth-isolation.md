@@ -1,0 +1,1 @@
+- Antigravity keeps personal Google sign-ins in each provider instance’s credential file. Reconnect the instance in Settings → Providers if its sign-in was stored in the system keyring.

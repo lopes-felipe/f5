@@ -104,6 +104,8 @@ export interface AcpSessionRuntimeOptions {
     readonly version: string;
   };
   readonly authMethodId?: string;
+  readonly onAuthenticated?: () => void;
+  readonly mapAuthenticationError?: (error: EffectAcpErrors.AcpError) => EffectAcpErrors.AcpError;
   readonly transformStdoutLine?: (line: string) => string;
   readonly onStderr?: (chunk: string) => void;
   readonly hasSensitiveConfiguration?: () => boolean;
@@ -847,7 +849,8 @@ const makeAcpSessionRuntime = (
           "authenticate",
           authenticatePayload,
           acp.agent.authenticate(authenticatePayload),
-        );
+        ).pipe(Effect.mapError((error) => options.mapAuthenticationError?.(error) ?? error));
+        options.onAuthenticated?.();
       }
 
       let sessionId: string;

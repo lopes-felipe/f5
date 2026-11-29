@@ -116,6 +116,33 @@ it.effect("delivers cancelled tool notifications as failed through the wire deco
   }).pipe(Effect.scoped),
 );
 
+for (const framing of ["complete", "split", "unterminated"] as const) {
+  it.effect(`preserves a native JSON-RPC refusal in a ${framing} frame`, () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+      });
+      const pending = yield* transport
+        .request("authenticate", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      const request = JSON.parse(yield* Queue.take(output));
+      const message = "No browser is available here (fixture)";
+      const frame = new TextEncoder().encode(
+        JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message } }) +
+          (framing === "unterminated" ? "" : "\n"),
+      );
+      if (framing === "split") yield* Queue.offer(input, frame.subarray(0, 6));
+      yield* Queue.offer(input, framing === "split" ? frame.subarray(6) : frame);
+      if (framing === "unterminated") yield* Queue.end(input);
+      const error = yield* Fiber.join(pending);
+      assert.instanceOf(error, AcpError.AcpRequestError);
+      assert.equal(error.message, message);
+    }).pipe(Effect.scoped),
+  );
+}
+
 it("frames large fragmented lines and streaming UTF-8 without losing the tail", () => {
   const frame = AcpProtocol.makeAcpLineFramer();
   const chunk = "x".repeat(4096);

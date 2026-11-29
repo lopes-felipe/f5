@@ -13,6 +13,15 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 
+import { AntigravityReconnectRequired } from "../antigravityAuthSupport.ts";
+
+export function isAntigravityReconnectError(error: EffectAcpErrors.AcpError) {
+  return (
+    Schema.is(EffectAcpErrors.AcpTransportError)(error) &&
+    error.cause instanceof AntigravityReconnectRequired
+  );
+}
+
 const setupFailures = new WeakSet<EffectAcpErrors.AcpError>();
 export function rememberAcpSetupFailure(error: EffectAcpErrors.AcpError): void {
   setupFailures.add(error);
@@ -27,6 +36,14 @@ export function mapAcpToAdapterError(
   scrubDiagnostic: (value: string) => string = (value) => value,
   sensitiveConfiguration = false,
 ): ProviderAdapterError {
+  if (provider === "antigravity" && isAntigravityReconnectError(error))
+    return new ProviderAdapterRequestError({
+      provider,
+      method,
+      detail: scrubDiagnostic(error.message),
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: false,
+    });
   const setup =
     sensitiveConfiguration &&
     (["session/new", "session/load", "session/resume"].includes(method) ||

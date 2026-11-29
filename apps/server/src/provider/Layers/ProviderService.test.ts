@@ -83,6 +83,7 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
+import { toProviderTurnDeliveryError } from "../../orchestration/Layers/ProviderCommandReactor.ts";
 import { ServerConfig } from "../../config.ts";
 
 const providerServiceConfigLayer = ServerConfig.layerTest(
@@ -442,6 +443,73 @@ function makeProviderServiceLayerForAdapters(
     NodeServices.layer,
   );
 }
+
+it.effect("keeps an Antigravity startup refusal out of the session directory", () => {
+  const fake = makeFakeCodexAdapter("antigravity");
+  const refusal = new ProviderAdapterRequestError({
+    provider: "antigravity",
+    method: "session/start",
+    detail: "Reconnect Fixture A in Settings → Providers.",
+    deliveryCertainty: "not_sent",
+    deliveryRetryable: false,
+  });
+  const startSession = vi.fn(() => Effect.fail(refusal));
+  const layer = makeProviderServiceLayerForAdapters(
+    new Map([["antigravity", { ...fake.adapter, startSession }]]),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ProviderService;
+    const directory = yield* ProviderSessionDirectory;
+    const writes = vi.spyOn(directory, "upsert");
+    const threadId = asThreadId("fixture-auth-refusal");
+    const result = yield* service
+      .startSession(threadId, { threadId, provider: "antigravity", runtimeMode: "full-access" })
+      .pipe(Effect.flip);
+    assert.include(result.message, "Reconnect Fixture A");
+    assert.equal(startSession.mock.calls.length, 1);
+    assert.equal(fake.sendTurn.mock.calls.length, 0);
+    assert.equal((yield* directory.getBinding(threadId))._tag, "None");
+    assert.equal(writes.mock.calls.length, 0);
+    writes.mockRestore();
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("preserves a pre-prompt Antigravity refusal during recovery of a stopped session", () => {
+  const fake = makeFakeCodexAdapter("antigravity");
+  let refuse = false;
+  const rejection = new ProviderAdapterRequestError({
+    provider: "antigravity",
+    method: "session/start",
+    detail: "Reconnect Fixture A in Settings → Providers.",
+    deliveryCertainty: "not_sent",
+    deliveryRetryable: false,
+  });
+  const startSession: typeof fake.adapter.startSession = (input) =>
+    refuse ? Effect.fail(rejection) : fake.startSession(input);
+  const layer = makeProviderServiceLayerForAdapters(
+    new Map([["antigravity", { ...fake.adapter, startSession }]]),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ProviderService;
+    const threadId = asThreadId("fixture-recovery-refusal");
+    yield* service.startSession(threadId, {
+      threadId,
+      provider: "antigravity",
+      runtimeMode: "full-access",
+    });
+    yield* service.stopSession({ threadId });
+    refuse = true;
+    const error = yield* service
+      .sendTurn({ threadId, input: "fixture", attachments: [] })
+      .pipe(Effect.flip);
+    assert.deepInclude(toProviderTurnDeliveryError(error), {
+      certainty: "not_sent",
+      retryable: false,
+      detail: rejection.detail + " This message was not sent.",
+    });
+    assert.equal(fake.sendTurn.mock.calls.length, 0);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
 
 it.effect("discards a same-instance cursor when a fresh adapter start does not return one", () => {
   const codex = makeFakeCodexAdapter();
