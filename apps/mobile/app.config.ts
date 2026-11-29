@@ -45,6 +45,7 @@ const config: ExpoConfig = {
     ["expo-build-properties", { ios: { deploymentTarget: "17.0" } }],
     ...(push ? ["expo-notifications"] : []),
     "./plugins/withPushEntitlement.cjs",
+    "./plugins/withDraftBackupExclusion.cjs",
   ],
   extra: { push, pushEnvironment: development ? "sandbox" : "production" },
 };

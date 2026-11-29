@@ -1762,6 +1762,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
 
     case "thread.turn.steer":
     case "thread.turn.start": {
+      const changed = () => new ThreadSettingsChangedError({ threadId: command.threadId });
       if (
         workflowEntries(readModel).some(
           (entry) =>
@@ -1770,11 +1771,19 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             entry.threadIds.includes(command.threadId),
         )
       ) {
+        if (command.requireCurrentSettings === true) return yield* changed();
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: "Restore the owning workflow before starting a turn.",
         });
       }
+      if (
+        command.requireCurrentSettings === true &&
+        readModel.threads.some(
+          (thread) => thread.id === command.threadId && thread.archivedAt !== null,
+        )
+      )
+        return yield* changed();
       const targetThread = yield* requireThreadNotArchived({
         readModel,
         command,
@@ -1805,10 +1814,11 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command.requireCurrentSettings === true &&
         (targetThread.runtimeMode !== command.runtimeMode ||
           targetThread.interactionMode !== command.interactionMode ||
-          (command.modelSelection !== undefined &&
+          (command.model !== undefined && targetThread.model !== command.model) ||
+          ((command.model !== undefined || command.modelSelection !== undefined) &&
             canonicalJson(targetThread.modelSelection) !== canonicalJson(command.modelSelection)))
       ) {
-        return yield* new ThreadSettingsChangedError({ threadId: command.threadId });
+        return yield* changed();
       }
       const threadIsBusy =
         targetThread.latestTurn?.state === "running" ||

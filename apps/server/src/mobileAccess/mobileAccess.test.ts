@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { get } from "node:http";
-import { OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
+import { MAX_QUEUED_TURNS_PER_THREAD, OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
 import { Effect, Schema } from "effect";
@@ -306,10 +306,24 @@ describe("Phone access", () => {
       ok: true,
       body: { snapshotRequired: true },
     });
+    const setRuntime = (runtimeMode: string) =>
+      Effect.runPromise(
+        engine.dispatch(
+          Schema.decodeUnknownSync(OrchestrationCommand)({
+            type: "thread.runtime-mode.set",
+            commandId: "mobile-fixture-mode-" + runtimeMode,
+            threadId,
+            runtimeMode,
+            createdAt: new Date().toISOString(),
+          }),
+        ),
+      );
+    await setRuntime("full-access");
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50, additiveField: true });
     expect(tail).toMatchObject({
       ok: true,
       body: {
+        replyRevision: expect.any(String),
         approvals: [
           {
             requestId,
@@ -325,6 +339,102 @@ describe("Phone access", () => {
       },
     });
     expect(Buffer.byteLength(JSON.stringify(tail))).toBeLessThan(1024 * 1024);
+    const reply = {
+      threadId,
+      messageId: "mobile-text-message",
+      submissionId: "mobile-text-submission",
+      createdAt: new Date().toISOString(),
+      replyRevision: (tail.body as { replyRevision: string }).replyRevision,
+      text: "/api/v1/users and $20 are plain text",
+      intent: "auto",
+    };
+    const receiptKey = { threadId, submissionId: reply.submissionId, messageId: reply.messageId };
+    expect(await rpc("submissionStatus", receiptKey)).toMatchObject({
+      ok: true,
+      body: { disposition: "unknown" },
+    });
+    expect(await rpc("submitReply", { ...reply, text: "/plan" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "desktop-composer" },
+    });
+    const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    const pause = await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
+      threadId,
+      paused: true,
+      expectedRevision: (queue.result as { revision: number }).revision,
+    });
+    expect(pause.result).toMatchObject({ paused: true });
+    const duplicates = await Promise.all([rpc("submitReply", reply), rpc("submitReply", reply)]);
+    for (const response of duplicates) {
+      expect(response).toMatchObject({ ok: true, body: { disposition: "paused" } });
+    }
+    expect(await rpc("submissionStatus", receiptKey)).toMatchObject({
+      ok: true,
+      body: { disposition: "paused" },
+    });
+    expect(
+      await rpc("submissionStatus", { ...receiptKey, threadId: "another-thread" }),
+    ).toMatchObject({ ok: true, body: { disposition: "unknown" } });
+    expect(await rpc("submitReply", { ...reply, text: "Different message" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "id-conflict" },
+    });
+    const queued = (await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId }))
+      .result as {
+      paused: boolean;
+      items: { submissionId: string }[];
+    };
+    expect(queued.paused).toBe(true);
+    expect(queued.items.map((entry) => entry.submissionId)).toEqual([reply.submissionId]);
+    const extra = (index: number) => ({
+      ...reply,
+      submissionId: "mobile-fill-" + index,
+      messageId: "message-fill-" + index,
+      text: "$HOME is empty",
+    });
+    for (let index = 1; index < MAX_QUEUED_TURNS_PER_THREAD; index++) {
+      expect(await rpc("submitReply", extra(index))).toMatchObject({
+        ok: true,
+        body: { disposition: "paused" },
+      });
+    }
+    expect(await rpc("submitReply", extra(MAX_QUEUED_TURNS_PER_THREAD))).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "queue-full" },
+    });
+    await setRuntime("approval-required");
+    expect(await rpc("submitReply", reply)).toMatchObject({
+      ok: true,
+      body: { disposition: "paused" },
+    });
+    expect(
+      await rpc("submitReply", {
+        ...reply,
+        submissionId: "stale-reply-submission",
+        messageId: "stale-reply-message",
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-defaults" } });
+    const pausedQueue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    expect(
+      (
+        await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
+          threadId,
+          paused: false,
+          expectedRevision: (pausedQueue.result as { revision: number }).revision,
+        })
+      ).result,
+    ).toMatchObject({ paused: false });
+    await expect
+      .poll(() => rpc("submissionStatus", receiptKey), { timeout: 10_000 })
+      .toMatchObject({
+        ok: true,
+        body: { disposition: "rejected", reason: "stale-defaults" },
+      });
+    const currentThread = (await Effect.runPromise(engine.getReadModel())).threads.find(
+      ({ id }) => id === threadId,
+    );
+    expect(currentThread?.runtimeMode).toBe("approval-required");
+    expect(currentThread?.messages.some(({ id }) => id === reply.messageId)).toBe(false);
     const registration = {
       pushToken: "a".repeat(64),
       bundleId: "io.github.lopesfelipe.f5.mobile",
@@ -378,6 +488,58 @@ describe("Phone access", () => {
       next.threads.find((thread) => thread.id === threadId)?.attention.pendingApprovalRequestIds,
     ).toEqual([]);
     await expectPendingApprovalIds([]);
+    const projectId = currentThread!.projectId;
+    const workflowId = "mobile-archived-workflow";
+    const model = { provider: "codex", model: "gpt-5-codex" };
+    for (const command of [
+      {
+        type: "thread.create",
+        projectId,
+        threadId: "mobile-workflow-partner",
+        title: "Partner",
+        model: model.model,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      },
+      {
+        type: "project.workflow.create",
+        projectId,
+        workflowId,
+        title: "Mobile archive",
+        slug: "mobile-archive",
+        requirementPrompt: "Plan",
+        plansDirectory: "/tmp",
+        authorThreadIdA: threadId,
+        authorThreadIdB: "mobile-workflow-partner",
+        branchA: model,
+        branchB: model,
+        merge: model,
+        selfReviewEnabled: false,
+      },
+      { type: "project.workflow.archive", projectId, workflowId, workflowKind: "planning" },
+    ]) {
+      await Effect.runPromise(
+        engine.dispatch(
+          Schema.decodeUnknownSync(OrchestrationCommand)({
+            ...command,
+            commandId: "mobile-" + command.type,
+            createdAt: new Date().toISOString(),
+          }),
+        ),
+      );
+    }
+    const archivedTail = await rpc("getThreadTail", { threadId, messageLimit: 50 });
+    expect(archivedTail.ok).toBe(true);
+    expect(archivedTail.body).not.toHaveProperty("replyRevision");
+    expect(
+      await rpc("submitReply", {
+        ...reply,
+        submissionId: "archived-workflow-submission",
+        messageId: "archived-workflow-message",
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "thread-unavailable" } });
     const disabled = once(socket, "close");
     await sendRequest(desktop, WS_METHODS.mobileAccessSetEnabled, { enabled: false });
     expect((await disabled)[0]).toBe(MOBILE_CLOSE.disabled);
