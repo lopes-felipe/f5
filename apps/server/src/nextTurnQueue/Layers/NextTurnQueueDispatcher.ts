@@ -1909,6 +1909,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         }
         if (outcome.state === "rejected" && item?.command.expectedTurnId) {
           if (item.command.requireCurrentSettings) {
+            yield* deliveries.markAbandoned(outcome.deliveryId).pipe(Effect.mapError(storageError));
             yield* store.markFailed({
               itemId: item.itemId,
               leaseOwner: null,
