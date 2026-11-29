@@ -250,6 +250,7 @@ export interface NextTurnQueueStoreShape {
     readonly leaseOwner: string | null;
     readonly errorCode: string;
     readonly errorDetail: string;
+    readonly rejectSubmission?: true;
   }) => Effect.Effect<void, NextTurnQueueError>;
   readonly complete: (input: {
     readonly itemId: CommandId;

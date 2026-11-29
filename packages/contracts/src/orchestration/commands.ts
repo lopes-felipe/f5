@@ -815,6 +815,7 @@ export const ThreadMessageAssistantReconcileCommand = Schema.Struct({
   turnId: TurnId,
   expectedText: Schema.NullOr(Schema.String),
   expectedReasoningText: Schema.String,
+  requireRunningTurn: Schema.optional(Schema.Boolean),
   text: Schema.String,
   reasoningText: Schema.String,
   createdAt: IsoDateTime,

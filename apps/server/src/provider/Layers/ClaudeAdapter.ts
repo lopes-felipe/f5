@@ -22,12 +22,13 @@ import {
   type McpHubAttachment,
 } from "../../mcp/hub/McpHub.ts";
 import { hubAsksForClaudeTool, hubEndpointsForClaude } from "../../mcp/hub/providerHubServers.ts";
-import { isF5ReadOnlyThreadTool, makeClaudeThreadMcpServer } from "./claudeThreadTools.ts";
 import {
-  makeClaudeAssistantText,
-  extractAssistantTextBlocks,
-  type AssistantTextBlockState,
-} from "../claudeAssistantText.ts";
+  isF5ReadOnlyThreadTool,
+  isF5SendToUserTool,
+  makeClaudeThreadMcpServer,
+} from "./claudeThreadTools.ts";
+import { makeClaudeAssistantText, extractAssistantTextBlocks } from "../claudeAssistantText.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import { createClaudeQueryWithPrivateMcp } from "../claudeMcpStartup.ts";
 import { classifyMcpOwnership } from "../mcpObservation.ts";
 import { leadingSlashCommandName } from "../nativeCommandInput.ts";
@@ -1724,6 +1725,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
 
     const {
       ensureAssistantTextBlock,
+      streamAssistantText,
       completeAssistantTextBlock,
       backfillAssistantTextBlocksFromSnapshot,
     } = makeClaudeAssistantText<ClaudeSessionContext>((context, event) =>
@@ -2612,6 +2614,22 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         yield* refreshSupportedCommands(context);
       });
 
+    const settleProviderRetry = (context: ClaudeSessionContext) =>
+      Effect.gen(function* () {
+        const turn = context.turnState;
+        if (!turn?.providerRetryRunning || turn.interruptRequested) return;
+        delete turn.providerRetryRunning;
+        yield* offerRuntimeEvent({
+          ...(yield* makeEventStamp(context)),
+          type: "session.state.changed",
+          provider: PROVIDER,
+          threadId: context.session.threadId,
+          turnId: turn.turnId,
+          providerRetry: { status: "settled" },
+          payload: { state: "running", reason: "api_retry:recovered" },
+        });
+      });
+
     const handleStreamEvent = (
       context: ClaudeSessionContext,
       message: SDKMessage,
@@ -2629,6 +2647,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
 
         const { event } = message;
         if (event.type === "message_start") {
+          yield* settleProviderRetry(context);
+          if (context.turnState) context.turnState.assistantStreamMessageId = event.message.id;
           reduceClaudeTurnLifecycle(context.lifecycle, { type: "parent-activity" });
           context.streamUsageInvalidated = false;
           context.latestUsage = undefined;
@@ -2650,42 +2670,25 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
 
         if (event.type === "content_block_delta") {
-          if (
-            (event.delta.type === "text_delta" || event.delta.type === "thinking_delta") &&
-            context.turnState
-          ) {
-            const deltaText =
-              event.delta.type === "text_delta"
-                ? event.delta.text
-                : typeof event.delta.thinking === "string"
-                  ? event.delta.thinking
-                  : "";
+          if (event.delta.type === "text_delta") {
+            yield* streamAssistantText(
+              context,
+              event.index,
+              event.delta.text,
+              message,
+              "claude/stream_event/content_block_delta",
+            );
+            return;
+          }
+          if (event.delta.type === "thinking_delta" && context.turnState) {
+            const deltaText = typeof event.delta.thinking === "string" ? event.delta.thinking : "";
             if (deltaText.length === 0) {
               return;
             }
             const streamKind = streamKindFromDeltaType(event.delta.type);
-            const assistantBlockEntry =
-              event.delta.type === "text_delta"
-                ? yield* ensureAssistantTextBlock(context, event.index)
-                : context.turnState.assistantTextBlocks.get(event.index)
-                  ? {
-                      blockIndex: event.index,
-                      block: context.turnState.assistantTextBlocks.get(
-                        event.index,
-                      ) as AssistantTextBlockState,
-                    }
-                  : undefined;
-            if (assistantBlockEntry?.block && event.delta.type === "text_delta") {
-              assistantBlockEntry.block.emittedTextDelta = true;
-              assistantBlockEntry.block.emittedTextParts.push(deltaText);
-            }
             // Thinking deltas carry their block's item id so separate blocks
             // become separate reasoning sections.
-            const deltaItemId =
-              assistantBlockEntry?.block.itemId ??
-              (event.delta.type === "thinking_delta"
-                ? context.turnState.openThinkingBlocks.get(event.index)
-                : undefined);
+            const deltaItemId = context.turnState.openThinkingBlocks.get(event.index);
             const stamp = yield* makeEventStamp(context);
             yield* offerRuntimeEvent({
               type: "content.delta",
@@ -2800,9 +2803,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             });
           }
           if (block.type === "text") {
-            yield* ensureAssistantTextBlock(context, index, {
-              fallbackText: extractContentBlockText(block),
-            });
+            yield* ensureAssistantTextBlock(context, index);
+            yield* streamAssistantText(
+              context,
+              index,
+              extractContentBlockText(block) ?? "",
+              message,
+              "claude/stream_event/content_block_start",
+            );
             return;
           }
           if (block.type === "thinking" || block.type === "redacted_thinking") {
@@ -3556,6 +3564,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               if (limit) context.turnState.assistantUsageLimit = limit;
               else delete context.turnState.assistantUsageLimit;
             } else {
+              if (!message.error && message.message.model !== "<synthetic>")
+                yield* settleProviderRetry(context);
               delete context.turnState.rateLimitFailure;
               delete context.turnState.assistantUsageLimit;
             }
@@ -3836,6 +3846,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             }
             context.turnState.assistantTextBlocks.clear();
             context.turnState.assistantTextBlockOrder.length = 0;
+            delete context.turnState.assistantStreamMessageId;
             yield* updateResumeCursor(context);
             return;
           }
@@ -3951,9 +3962,16 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           case "api_retry": {
             const attempt = normalizeOptionalNumber(rawMessage.attempt);
             const maxRetries = normalizeOptionalNumber(rawMessage.max_retries);
+            const error = normalizeOptionalString(rawMessage.error)?.replaceAll("_", " ");
+            if (context.turnState) context.turnState.providerRetryRunning = true;
             yield* offerRuntimeEvent({
               ...base,
               type: "session.state.changed",
+              providerRetry: {
+                status: "running",
+                message: error ? `Claude API ${error}.` : "Claude API request failed.",
+                delayMs: providerRetryDelayMs(rawMessage.retry_delay_ms),
+              },
               payload: {
                 state: "running",
                 reason: `api_retry:${attempt ?? "?"}/${maxRetries ?? "?"}`,
@@ -5028,7 +5046,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             yield* completeTurn(context, "failed", message);
           }
         } else if (context.turnState) {
-          yield* completeTurn(context, "interrupted", "Claude runtime stream ended.");
+          const interrupted = context.turnState.interruptRequested;
+          const message = "Claude runtime stream ended before the turn completed.";
+          if (!interrupted) yield* emitRuntimeError(context, message);
+          yield* completeTurn(context, interrupted ? "interrupted" : "failed", message);
         }
 
         yield* stopSessionInternal(context, {
@@ -6105,6 +6126,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               );
               if (mandatoryDenial)
                 return { behavior: "deny", message: mandatoryDenial } satisfies PermissionResult;
+              if (
+                !input.workflowExecutionProfile &&
+                threadServerName &&
+                isF5SendToUserTool(toolName, callbackOptions.mcpServer, threadServerName)
+              )
+                return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               // F5's hub asks before this call itself (Ask policy or a changed tool);
               // allowing Claude's prompt keeps it to one question. Never ahead of a check
               // that would deny it: read-only workflow stages, removal safety, and plan mode
@@ -6791,6 +6818,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         } satisfies Record<string, unknown>;
 
         const appendInstructionText = buildClaudeAssistantInstructions({
+          canSendMidTurnMessage: Boolean(
+            options?.threadMcpBroker && !input.workflowExecutionProfile,
+          ),
           ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
           ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
           ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),
@@ -7499,6 +7529,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               if (context.streamFiber === streamFiber) {
                 context.streamFiber = undefined;
               }
+              // Fence admission before exit diagnostics or cleanup can suspend.
+              context.retiring = true;
               return handleStreamExit(context, exit);
             }),
           ),
@@ -7541,23 +7573,18 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     const queueTurnUnlocked = (input: Parameters<ClaudeAdapterShape["sendTurn"]>[0]) =>
       Effect.gen(function* () {
         const context = yield* requireSession(input.threadId);
-        const ensureLive = Effect.suspend(() =>
+        const query = context.query;
+        const turnAdmissionClosed = () =>
           context.stopped ||
           context.recovering ||
           context.retiring ||
+          context.query !== query ||
           (context.resumeSessionId &&
             isClaudeTranscriptUnderMaintenance(context.resumeSessionId)) ||
-          sessions.get(input.threadId) !== context
-            ? Effect.fail(
-                new ProviderAdapterRequestError({
-                  provider: PROVIDER,
-                  method: "turn/start",
-                  detail: "Claude session stopped while preparing the turn.",
-                  // Every ensureLive check runs before the prompt is queued.
-                  deliveryCertainty: "not_sent",
-                  deliveryRetryable: !context.resumeRejected,
-                }),
-              )
+          sessions.get(input.threadId) !== context;
+        const ensureLive = Effect.suspend(() =>
+          turnAdmissionClosed()
+            ? Effect.fail(new ClaudeQueryEndedBeforePrompt(context, undefined))
             : Effect.void,
         );
         // Control requests run before the prompt is queued. If the CLI exited
@@ -7805,38 +7832,6 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           interruptRequested: false,
         };
 
-        // A new, intentional turn supersedes the "suppress late post-interrupt
-        // output" guard. Any delayed messages from a prior interrupted turn
-        // that still haven't arrived at this point are genuinely orphaned.
-        context.interruptedTurnIds.clear();
-        reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
-
-        const updatedAt = yield* nowIso;
-        yield* ensureLive;
-        context.turnState = turnState;
-        context.chromeActivity?.turnStarted();
-        context.lastAssistantUuid = undefined;
-        context.session = {
-          ...context.session,
-          status: "running",
-          activeTurnId: turnId,
-          updatedAt,
-        };
-
-        const turnStartedStamp = yield* makeEventStamp(context);
-        yield* ensureLive;
-        yield* offerRuntimeEvent({
-          type: "turn.started",
-          ...turnStartedStamp,
-          eventId: turnStartedStamp.eventId,
-          provider: PROVIDER,
-          createdAt: turnStartedStamp.createdAt,
-          threadId: context.session.threadId,
-          turnId,
-          payload: input.model ? { model: input.model } : {},
-          providerRefs: {},
-        });
-
         const activeModel = getClaudeSessionModel(context);
         // Plan mode and read-only workflow stages deny writes, so an edit-tool
         // reminder there only invites denied tool calls. configuredBase holds
@@ -7863,21 +7858,80 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               : undefined,
         });
 
-        yield* ensureLive;
-        context.pendingPrompts.push(message);
-        context.replyOwned = undefined;
-        if (message.uuid) turnState.userMessageUuids = new Set([message.uuid]);
-        if (
-          context.processEnvironment.F5_CLAUDE_LEGACY_HOST_CONTRACT_UPDATE === "1" &&
-          !context.hostContractVersion &&
-          !context.hostContractMigrationMessageUuid &&
-          !input.input?.trimStart().startsWith("/")
-        )
-          context.hostContractMigrationMessageUuid = message.uuid;
-        yield* Queue.offer(context.promptQueue, {
-          type: "message",
-          message,
-        }).pipe(Effect.mapError((cause) => toRequestError(input.threadId, "turn/start", cause)));
+        while (true) {
+          yield* ensureLive;
+          if (context.turnState?.synthetic) {
+            // Background replies can arrive during preparation. Settle them
+            // before capturing the start timestamp and claiming the query.
+            yield* completeTurn(context, "completed");
+          }
+          const turnStarted = yield* prepareRuntimeEvent({
+            ...(yield* makeEventStamp(context)),
+            type: "turn.started",
+            provider: PROVIDER,
+            threadId: context.session.threadId,
+            turnId,
+            payload: input.model ? { model: input.model } : {},
+            providerRefs: {},
+          });
+          const claimed = yield* Effect.suspend(
+            (): Effect.Effect<boolean, ProviderAdapterError | ClaudeQueryEndedBeforePrompt> => {
+              if (turnAdmissionClosed())
+                return Effect.fail(new ClaudeQueryEndedBeforePrompt(context, undefined));
+              if (context.turnState?.synthetic) return Effect.succeed(false);
+              if (context.turnState)
+                return Effect.fail(
+                  new ProviderAdapterRequestError({
+                    provider: PROVIDER,
+                    method: "turn/start",
+                    detail: "A Claude turn became active while preparing this message.",
+                    deliveryCertainty: "not_sent",
+                    deliveryRetryable: true,
+                  }),
+                );
+
+              // Claim the live query and enqueue the start without suspending between
+              // the check and the claim. From here the stream owns turn settlement.
+              context.interruptedTurnIds.clear();
+              reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
+              context.turnState = turnState;
+              context.chromeActivity?.turnStarted();
+              context.lastAssistantUuid = undefined;
+              context.session = {
+                ...context.session,
+                status: "running",
+                activeTurnId: turnId,
+                updatedAt: turnStarted.createdAt,
+              };
+              return Queue.offer(runtimeEventQueue, turnStarted).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    if (context.stopped || context.retiring || context.turnState !== turnState)
+                      return Effect.void;
+                    context.pendingPrompts.push(message);
+                    context.replyOwned = undefined;
+                    if (message.uuid) turnState.userMessageUuids = new Set([message.uuid]);
+                    if (
+                      context.processEnvironment.F5_CLAUDE_LEGACY_HOST_CONTRACT_UPDATE === "1" &&
+                      !context.hostContractVersion &&
+                      !context.hostContractMigrationMessageUuid &&
+                      !input.input?.trimStart().startsWith("/")
+                    )
+                      context.hostContractMigrationMessageUuid = message.uuid;
+                    return Queue.offer(context.promptQueue, { type: "message", message }).pipe(
+                      Effect.mapError((cause) =>
+                        toRequestError(input.threadId, "turn/start", cause),
+                      ),
+                      Effect.asVoid,
+                    );
+                  }),
+                ),
+                Effect.as(true),
+              );
+            },
+          ).pipe(Effect.uninterruptible);
+          if (claimed) break;
+        }
 
         return {
           context,
@@ -8051,7 +8105,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         threadId,
         Effect.gen(function* () {
           const context = sessions.get(threadId);
-          if (!context || context.stopped) return;
+          if (!context || context.stopped || context.retiring) return;
           if (turnId && context.turnState && context.turnState.turnId !== turnId)
             return yield* new ProviderAdapterRequestError({
               provider: PROVIDER,
@@ -8061,6 +8115,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           if (context.turnState) context.turnState.interruptRequested = true;
           yield* settleResume(context, { outcome: "cancelled" });
           yield* settleInterruptedTurn(context);
+          if (context.retiring) return;
           // SDK interrupt only stops the foreground prompt. Closing the query also
           // stops resumed/background work; the durable resume cursor survives in
           // session.exited and the next send opens a fresh process for that session.

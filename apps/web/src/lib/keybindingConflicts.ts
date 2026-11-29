@@ -166,6 +166,8 @@ export function formatKeybindingCommandLabel(
       return "Focus previous workspace area";
     case "thread.stop":
       return "Stop active turn";
+    case "thread.regenerateTitle":
+      return "Regenerate thread title";
     case "thread.toggleSettled":
       return "Toggle thread settlement";
     case "thread.togglePin":

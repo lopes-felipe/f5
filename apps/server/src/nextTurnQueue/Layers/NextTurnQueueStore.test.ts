@@ -86,6 +86,26 @@ const insert = (store: NextTurnQueueStoreShape, index: number, threadId: ThreadI
   });
 
 layer("NextTurnQueueStore", (it) => {
+  it.effect("keeps expired receipts for live queue entries and purges them after removal", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("receipt-retention");
+      yield* seedThread(threadId);
+      yield* insert(store, 367, threadId);
+      const submissionId = CommandId.makeUnsafe("submission-367");
+      const itemId = CommandId.makeUnsafe("item-367");
+      const ageReceipt = sql`UPDATE turn_submissions
+        SET settled_at = '2000-01-01T00:00:00.000Z' WHERE submission_id = ${submissionId}`;
+      yield* ageReceipt;
+      yield* store.purgeSettledSubmissions;
+      assert.equal((yield* store.getBySubmissionId(submissionId))?.itemId, itemId);
+      yield* store.softDelete({ itemId });
+      yield* ageReceipt;
+      yield* store.purgeSettledSubmissions;
+      assert.isNull(yield* store.getBySubmissionId(submissionId));
+    }),
+  );
   it.effect(
     "a new human message releases a hold, while automation, steering and replays do not",
     () =>

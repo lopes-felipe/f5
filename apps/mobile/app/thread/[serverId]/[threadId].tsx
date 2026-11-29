@@ -4,12 +4,14 @@ import type {
   MobilePendingInput,
 } from "@t3tools/contracts/mobile/v1";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Text, View } from "react-native";
+import { FlatList, Keyboard, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
+import { ReplyComposer } from "../../../src/ReplyComposer";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -297,6 +299,16 @@ export default function ThreadScreen() {
   const { serverId, threadId } = useLocalSearchParams<{ serverId: string; threadId: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
+  const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardVisible(true));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardVisible(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
   const server = useMobileModel((state) => state.server);
   const shell = useMobileModel((state) =>
     state.shell?.threads.find((thread) => thread.id === threadId),
@@ -336,121 +348,135 @@ export default function ThreadScreen() {
   const disabled = stale || status !== "ready";
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView
+      keyboardVerticalOffset={headerHeight}
+      style={styles.screen}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
       <Stack.Screen options={{ title: shell?.title ?? "Conversation" }} />
-      <FlatList
-        ref={list}
-        data={detail?.messages ?? []}
-        keyExtractor={(message) => message.messageId}
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 16 }]}
-        keyboardShouldPersistTaps="handled"
-        maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-        scrollEventThrottle={50}
-        onScroll={({ nativeEvent }) => {
-          const remaining =
-            nativeEvent.contentSize.height -
-            nativeEvent.contentOffset.y -
-            nativeEvent.layoutMeasurement.height;
-          follows.current = remaining < 100;
-          setJump(!follows.current);
-        }}
-        onContentSizeChange={() => {
-          if (follows.current) list.current?.scrollToEnd({ animated: false });
-        }}
-        ListHeaderComponent={
-          <View style={{ gap: 10 }}>
-            {disabled && (
-              <Card>
-                <Text style={styles.muted}>
-                  {syncTimedOut
-                    ? "Still syncing"
-                    : status === "offline"
-                      ? "Host offline. Check Tailscale and make sure the host is awake."
-                      : status === "access-off"
-                        ? "Phone access is off on the host."
-                        : "Syncing this conversation…"}
-                </Text>
-                <Action label="Retry" quiet onPress={mobileSync.retry} />
-              </Card>
-            )}
-            {detail?.cursor && (
-              <Action
-                label={historyLoading ? "Loading…" : "Load earlier messages"}
-                quiet
-                disabled={historyLoading || disabled}
-                onPress={() => {
-                  follows.current = false;
-                  setHistoryLoading(true);
-                  setHistoryError(false);
-                  void mobileSync
-                    .history(threadId)
-                    .catch(() => setHistoryError(true))
-                    .finally(() => setHistoryLoading(false));
-                }}
-              />
-            )}
-            {historyError && <Text style={styles.alert}>Could not load earlier messages.</Text>}
+      <View style={{ flex: 1 }}>
+        <FlatList
+          ref={list}
+          data={detail?.messages ?? []}
+          keyExtractor={(message) => message.messageId}
+          contentContainerStyle={[styles.content, { paddingBottom: 16 }]}
+          keyboardShouldPersistTaps="handled"
+          maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+          scrollEventThrottle={50}
+          onScroll={({ nativeEvent }) => {
+            const remaining =
+              nativeEvent.contentSize.height -
+              nativeEvent.contentOffset.y -
+              nativeEvent.layoutMeasurement.height;
+            follows.current = remaining < 100;
+            setJump(!follows.current);
+          }}
+          onContentSizeChange={() => {
+            if (follows.current) list.current?.scrollToEnd({ animated: false });
+          }}
+          ListHeaderComponent={
+            <View style={{ gap: 10 }}>
+              {disabled && (
+                <Card>
+                  <Text style={styles.muted}>
+                    {syncTimedOut
+                      ? "Still syncing"
+                      : status === "offline"
+                        ? "Host offline. Check Tailscale and make sure the host is awake."
+                        : status === "access-off"
+                          ? "Phone access is off on the host."
+                          : "Syncing this conversation…"}
+                  </Text>
+                  <Action label="Retry" quiet onPress={mobileSync.retry} />
+                </Card>
+              )}
+              {detail?.cursor && (
+                <Action
+                  label={historyLoading ? "Loading…" : "Load earlier messages"}
+                  quiet
+                  disabled={historyLoading || disabled}
+                  onPress={() => {
+                    follows.current = false;
+                    setHistoryLoading(true);
+                    setHistoryError(false);
+                    void mobileSync
+                      .history(threadId)
+                      .catch(() => setHistoryError(true))
+                      .finally(() => setHistoryLoading(false));
+                  }}
+                />
+              )}
+              {historyError && <Text style={styles.alert}>Could not load earlier messages.</Text>}
+            </View>
+          }
+          renderItem={({ item }) => (
+            <Card
+              title={
+                item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
+              }
+            >
+              <Text selectable style={styles.text}>
+                {item.text || (item.streaming ? "…" : "")}
+              </Text>
+            </Card>
+          )}
+          ListFooterComponent={
+            <View style={{ gap: 12 }}>
+              {detail?.plan && (
+                <Card title="Proposed plan">
+                  <Text selectable style={styles.text}>
+                    {detail.plan}
+                  </Text>
+                </Card>
+              )}
+              {detail?.approvals.map((approval) => (
+                <ApprovalCard
+                  key={approval.requestId}
+                  approval={approval}
+                  threadId={threadId}
+                  disabled={disabled}
+                />
+              ))}
+              {detail?.pendingInputs.map((input) => (
+                <QuestionCard
+                  key={input.requestId}
+                  input={input}
+                  threadId={threadId}
+                  disabled={disabled}
+                />
+              ))}
+              {activeTurn && (
+                <StopTurnCard
+                  key={threadId + ":" + activeTurn}
+                  threadId={threadId}
+                  turnId={activeTurn}
+                  disabled={disabled}
+                />
+              )}
+            </View>
+          }
+        />
+        {jump && (
+          <View style={{ position: "absolute", right: 16, bottom: 12 }}>
+            <Action
+              label="Jump to latest"
+              onPress={() => {
+                follows.current = true;
+                setJump(false);
+                list.current?.scrollToEnd({ animated: true });
+              }}
+            />
           </View>
-        }
-        renderItem={({ item }) => (
-          <Card
-            title={
-              item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
-            }
-          >
-            <Text selectable style={styles.text}>
-              {item.text || (item.streaming ? "…" : "")}
-            </Text>
-          </Card>
         )}
-        ListFooterComponent={
-          <View style={{ gap: 12 }}>
-            {detail?.plan && (
-              <Card title="Proposed plan">
-                <Text selectable style={styles.text}>
-                  {detail.plan}
-                </Text>
-              </Card>
-            )}
-            {detail?.approvals.map((approval) => (
-              <ApprovalCard
-                key={approval.requestId}
-                approval={approval}
-                threadId={threadId}
-                disabled={disabled}
-              />
-            ))}
-            {detail?.pendingInputs.map((input) => (
-              <QuestionCard
-                key={input.requestId}
-                input={input}
-                threadId={threadId}
-                disabled={disabled}
-              />
-            ))}
-            {activeTurn && (
-              <StopTurnCard
-                key={threadId + ":" + activeTurn}
-                threadId={threadId}
-                turnId={activeTurn}
-                disabled={disabled}
-              />
-            )}
-          </View>
-        }
+      </View>
+      <ReplyComposer
+        key={server.deviceId + ":" + threadId}
+        deviceId={server.deviceId}
+        threadId={threadId}
+        replyRevision={detail?.replyRevision}
+        ready={Boolean(shell && detail && !disabled)}
+        bottom={keyboardVisible ? 8 : insets.bottom}
       />
-      {jump && (
-        <View style={{ position: "absolute", right: 16, bottom: insets.bottom + 12 }}>
-          <Action
-            label="Jump to latest"
-            onPress={() => {
-              follows.current = true;
-              setJump(false);
-              list.current?.scrollToEnd({ animated: true });
-            }}
-          />
-        </View>
-      )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }

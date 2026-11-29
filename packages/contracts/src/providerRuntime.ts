@@ -270,6 +270,16 @@ const RuntimeWarningType = Schema.Literal("runtime.warning");
 const RuntimeErrorType = Schema.Literal("runtime.error");
 
 const ProviderRuntimeEventBase = Schema.Struct({
+  providerRetry: Schema.optional(
+    Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("running"),
+        message: TrimmedNonEmptyStringSchema,
+        delayMs: NonNegativeInt,
+      }),
+      Schema.Struct({ status: Schema.Literal("settled") }),
+    ]),
+  ),
   sessionGeneration: Schema.optional(NonNegativeInt),
   eventId: EventId,
   provider: ProviderKind,

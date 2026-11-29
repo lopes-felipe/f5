@@ -10,6 +10,40 @@ import { fixture, threadId } from "../pi/PiAdapter.testkit.ts";
 import { PiRpcError } from "../pi/PiRpc.ts";
 import { makePiAdapter, parsePiResumeCursor } from "./PiAdapter.ts";
 
+it("marks Pi retries recovered as soon as streamed output resumes", async () =>
+  fixture(async ({ settings, options }) => {
+    options.environment.F5_PI_CASE = "retry";
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const adapter = yield* makePiAdapter(settings, options);
+          const observed = yield* adapter.streamEvents.pipe(
+            Stream.takeUntil((event) => event.type === "turn.completed"),
+            Stream.runCollect,
+            Effect.forkScoped,
+          );
+          yield* adapter.startSession({
+            threadId,
+            cwd: tmpdir(),
+            runtimeMode: "approval-required",
+          });
+          const turn = yield* adapter.sendTurn({ threadId, input: "Continue" });
+          const events = Array.from(yield* Fiber.join(observed));
+          const retries = events.flatMap((event) =>
+            event.providerRetry && event.turnId === turn.turnId ? [event.providerRetry] : [],
+          );
+          expect(retries).toEqual([
+            { status: "running", message: "Connection reset", delayMs: 1500 },
+            { status: "settled" },
+          ]);
+          expect(
+            events.findIndex((event) => event.providerRetry?.status === "settled"),
+          ).toBeLessThan(events.findIndex((event) => event.type === "content.delta"));
+        }),
+      ),
+    );
+  }));
+
 it("applies service tiers before prompts and resets Standard without a model turn", async () =>
   fixture(async ({ settings, options, trace }) => {
     await run(
@@ -924,42 +958,46 @@ it("adopts an exact native extension wake without another prompt and fences comp
     expect((await trace()).filter((record) => record.type === "fork")).toHaveLength(1);
   }));
 
-it("retires a declined native continuation without replaying it into a replacement session", async () =>
-  fixture(async ({ settings, options, trace }) => {
-    options.environment.F5_PI_CASE = "wake";
-    await run(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const offered = yield* Deferred.make<ProviderContinuationRequest>();
-          const adapter = yield* makePiAdapter(settings, {
-            ...options,
-            offerContinuation: (request) =>
-              Deferred.succeed(offered, request).pipe(Effect.as(true)),
-          });
-          yield* adapter.streamEvents.pipe(Stream.runDrain, Effect.forkScoped);
-          yield* adapter.startSession({
-            threadId,
-            cwd: tmpdir(),
-            runtimeMode: "approval-required",
-          });
-          yield* adapter.sendTurn({ threadId, input: "Original user prompt" });
-          const request = yield* Deferred.await(offered).pipe(Effect.timeout("5 seconds"));
-          yield* request.clearIfCurrent;
-          expect(yield* request.status).toBe("closed");
-          expect(yield* adapter.hasSession(threadId)).toBe(false);
-          yield* adapter.startSession({
-            threadId,
-            cwd: tmpdir(),
-            runtimeMode: "approval-required",
-          });
-          yield* request.clearIfCurrent;
-          expect(yield* adapter.hasSession(threadId)).toBe(true);
-          expect(Option.isNone(yield* request.dispatchIfCurrent(Effect.succeed("stale")))).toBe(
-            true,
-          );
-          yield* adapter.stopSession(threadId);
-        }),
-      ),
-    );
-    expect((await trace()).filter((record) => record.type === "prompt")).toHaveLength(1);
-  }));
+it.each(["decline", "stop"] as const)(
+  "retires a native continuation on %s without replaying it into a replacement session",
+  async (action) =>
+    fixture(async ({ settings, options, trace }) => {
+      options.environment.F5_PI_CASE = "wake";
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const offered = yield* Deferred.make<ProviderContinuationRequest>();
+            const adapter = yield* makePiAdapter(settings, {
+              ...options,
+              offerContinuation: (request) =>
+                Deferred.succeed(offered, request).pipe(Effect.as(true)),
+            });
+            yield* adapter.streamEvents.pipe(Stream.runDrain, Effect.forkScoped);
+            yield* adapter.startSession({
+              threadId,
+              cwd: tmpdir(),
+              runtimeMode: "approval-required",
+            });
+            const first = yield* adapter.sendTurn({ threadId, input: "Original user prompt" });
+            const request = yield* Deferred.await(offered).pipe(Effect.timeout("5 seconds"));
+            if (action === "stop") yield* adapter.interruptTurn(threadId, first.turnId);
+            else yield* request.clearIfCurrent;
+            expect(yield* request.status).toBe("closed");
+            expect(yield* adapter.hasSession(threadId)).toBe(false);
+            yield* adapter.startSession({
+              threadId,
+              cwd: tmpdir(),
+              runtimeMode: "approval-required",
+            });
+            yield* request.clearIfCurrent;
+            expect(yield* adapter.hasSession(threadId)).toBe(true);
+            expect(Option.isNone(yield* request.dispatchIfCurrent(Effect.succeed("stale")))).toBe(
+              true,
+            );
+            yield* adapter.stopSession(threadId);
+          }),
+        ),
+      );
+      expect((await trace()).filter((record) => record.type === "prompt")).toHaveLength(1);
+    }),
+);

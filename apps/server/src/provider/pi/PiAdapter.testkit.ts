@@ -99,8 +99,10 @@ case 'prompt':{
  if((mode==='native-rewind'&&entries.length>=4)||(mode==='native-rewind-deep'&&entries.length>=6))leafId=entries[0].id;
  if(mode==='native-switch'&&entries.length>=4)sessionFile+='.switched';
  emit({type:'agent_start'});emit({type:'message_start',message:{role:'assistant'}});
+ if(mode==='retry')emit({type:'auto_retry_start',attempt:1,maxAttempts:3,delayMs:1500,errorMessage:'Connection reset'});
  if(mode!=='final-only')emit({type:'message_update',assistantMessageEvent:{type:'text_delta',contentIndex:0,delta:'Pi reply'}});
  emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'Pi reply'}],stopReason:'stop'}});
+ if(mode==='retry')emit({type:'auto_retry_end',success:true});
  if(mode==='tool'){
   emit({type:'tool_execution_start',toolCallId:'call',toolName:'bash',args:{command:'exit 2'}});
   const toolEnd={type:'tool_execution_end',toolCallId:'call',toolName:'bash',isError:false,result:{content:[{type:'image',mimeType:'image/png',data:'aGVsbG8='},{type:'text',text:'Done'}],details:{exitCode:2},structuredContent:{count:3}}};

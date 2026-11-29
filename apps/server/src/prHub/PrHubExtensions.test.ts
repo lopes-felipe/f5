@@ -800,14 +800,15 @@ it.effect("reads the linked threads of a page of pull requests in one pass", () 
       yield* sql`CREATE TABLE projection_thread_pull_requests (link_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider TEXT NOT NULL, host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL)`;
       const thread = (id: string, createdAt: string, deletedAt: string | null = null) =>
         sql`INSERT INTO projection_threads VALUES (${id}, ${`Thread ${id}`}, ${createdAt}, ${deletedAt})`;
-      const link = (id: string, number: number) =>
-        sql`INSERT INTO projection_thread_pull_requests VALUES (${`${id}-${number}`}, ${id}, 'gitlab', 'gitlab.example', 'team/repo', ${number})`;
+      const link = (id: string, number: number, repository = "team/repo") =>
+        sql`INSERT INTO projection_thread_pull_requests VALUES (${`${id}-${number}-${repository}`}, ${id}, 'gitlab', 'gitlab.example', ${repository}, ${number})`;
       yield* thread("old", "2026-01-01");
       yield* thread("new", "2026-02-01");
       yield* thread("deleted", "2026-03-01", "2026-03-02");
       yield* thread("other", "2026-01-15");
       yield* link("old", 7);
-      yield* link("new", 7);
+      yield* link("new", 7, "TEAM/Repo");
+      yield* link("old", 7, "Team/Repo");
       yield* link("deleted", 7);
       yield* link("other", 8);
       const links = yield* engine.getThreadsForPrs([
@@ -823,6 +824,7 @@ it.effect("reads the linked threads of a page of pull requests in one pass", () 
         ],
         "gitlab:gitlab.example/team/repo#8": [{ threadId: "other", title: "Thread other" }],
       });
+      assert.deepEqual(yield* engine.getThreadsForPr(key), links[key]);
       assert.deepEqual(yield* engine.getThreadsForPrs([]), {});
     }),
   ),

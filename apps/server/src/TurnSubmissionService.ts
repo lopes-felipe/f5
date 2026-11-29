@@ -6,6 +6,8 @@ import {
   type TurnSubmissionResult,
   type ClientThreadTurnStartCommand,
   type OrchestrationCommand,
+  type OrchestrationThread,
+  type OrchestrationReadModel,
   type ThreadTurnStartCommand,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -82,10 +84,20 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
   } = deps;
   return (
     body: NextTurnQueueSubmitInput,
-    options: { readonly submissionSource: SubmissionSource; readonly resumeQueue?: boolean },
+    options: {
+      readonly submissionSource: SubmissionSource;
+      readonly resumeQueue?: boolean;
+      readonly supersedeUsageResume?: boolean;
+      readonly requestHash?: string;
+      readonly requireCurrentSettings?: true;
+      readonly beforeAdmission?: (
+        thread: OrchestrationThread | undefined,
+        model: OrchestrationReadModel,
+      ) => RouteRequestError | undefined;
+    },
   ) =>
     Effect.gen(function* () {
-      const requestHash = canonicalRequestHash(body.command);
+      const requestHash = options.requestHash ?? canonicalRequestHash(body.command);
       const existingSubmission = yield* nextTurnQueueStore
         .getBySubmissionId(body.submissionId)
         .pipe(Effect.mapError(mapNextTurnQueueRouteError));
@@ -95,6 +107,30 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         projectSetupScriptRunner,
         worktreeSetup,
       } = yield* awaitOrchestrationRuntimeForRoute;
+      const settleQueued = (threadId: ThreadId, itemId: CommandId) =>
+        Effect.gen(function* () {
+          const waits = body.intent === "auto" || body.intent === "steer";
+          if (waits && !(body.intent === "auto" && options.resumeQueue === false)) {
+            return yield* nextTurnQueueDispatcher.submitAndSettle({
+              threadId,
+              itemId,
+              submissionId: body.submissionId,
+            });
+          }
+          const snapshot = yield* nextTurnQueueDispatcher.getSnapshot(threadId);
+          if (waits && !snapshot.paused)
+            return yield* nextTurnQueueDispatcher.submitAndSettle({
+              threadId,
+              itemId,
+              submissionId: body.submissionId,
+            });
+          return {
+            disposition: "queued" as const,
+            itemId,
+            submissionId: body.submissionId,
+            snapshot,
+          };
+        }).pipe(Effect.mapError(mapNextTurnQueueRouteError));
       if (
         body.command.bootstrap?.createThread !== undefined &&
         body.command.bootstrap.prepareWorktree !== undefined &&
@@ -189,18 +225,8 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           };
         }
         if (existingSubmission.itemId !== null) {
-          if (
-            existingSubmission.disposition === "pending" &&
-            (body.intent === "auto" || body.intent === "steer")
-          ) {
-            return yield* nextTurnQueueDispatcher
-              .submitAndSettle({
-                threadId: existingSubmission.threadId,
-                itemId: existingSubmission.itemId,
-                submissionId: body.submissionId,
-              })
-              .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          }
+          if (existingSubmission.disposition === "pending")
+            return yield* settleQueued(existingSubmission.threadId, existingSubmission.itemId);
           return {
             disposition: "queued" as const,
             submissionId: body.submissionId,
@@ -222,6 +248,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         if (!project)
           return yield* new RouteRequestError({
             message: "Workspace identity cannot be verified.",
+            code: "WorkspaceUnavailable",
           });
         yield* assertWorktreeReady(
           git,
@@ -231,7 +258,12 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
             branch: workspaceThread.branch,
           },
           body.intent !== "steer",
-        ).pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new RouteRequestError({ message: error.message, code: "WorkspaceUnavailable" }),
+          ),
+        );
       }
       const command = yield* normalizeDispatchCommand({
         command: body.command,
@@ -264,18 +296,34 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       const queuedCommand = steeringThread?.session?.activeTurnId
         ? { ...command, expectedTurnId: steeringThread.session.activeTurnId }
         : command;
+      if (options.beforeAdmission) {
+        const model = yield* orchestrationEngine.getReadModel();
+        const error = options.beforeAdmission(
+          model.threads.find(
+            (thread) => thread.id === command.threadId && thread.deletedAt === null,
+          ),
+          model,
+        );
+        if (error) {
+          yield* removePersistedTurnAttachments(command);
+          return yield* error;
+        }
+      }
       const inserted = yield* nextTurnQueueStore
         .insertSubmission({
           submissionId: body.submissionId,
           requestHash,
           itemId,
-          command: queuedCommand,
+          command: options.requireCurrentSettings
+            ? { ...queuedCommand, requireCurrentSettings: true }
+            : queuedCommand,
           submissionSource: options.submissionSource,
           resumeQueue:
             options.submissionSource === "human" &&
             body.intent === "auto" &&
             options.resumeQueue !== false,
-          supersedeUsageResume: body.intent !== "queue-tail",
+          supersedeUsageResume:
+            body.intent !== "queue-tail" && options.supersedeUsageResume !== false,
           atHead: body.intent === "queue-head" || body.intent === "steer",
         })
         .pipe(
@@ -287,42 +335,12 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         // attachment set before the winning ledger transaction committed.
         // The ledger result is authoritative; discard this request's ingress files.
         yield* removePersistedTurnAttachments(command);
-        const replayItemId = inserted.submission.itemId ?? itemId;
-        if (body.intent === "auto" || body.intent === "steer") {
-          return yield* nextTurnQueueDispatcher
-            .submitAndSettle({
-              threadId: inserted.submission.threadId,
-              itemId: replayItemId,
-              submissionId: body.submissionId,
-            })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
-        return {
-          disposition: "queued" as const,
-          submissionId: body.submissionId,
-          itemId: replayItemId,
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(inserted.submission.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-        };
+        return yield* settleQueued(
+          inserted.submission.threadId,
+          inserted.submission.itemId ?? itemId,
+        );
       }
-      const result =
-        body.intent === "auto" || body.intent === "steer"
-          ? yield* nextTurnQueueDispatcher
-              .submitAndSettle({
-                threadId: command.threadId,
-                itemId,
-                submissionId: body.submissionId,
-              })
-              .pipe(Effect.mapError(mapNextTurnQueueRouteError))
-          : {
-              disposition: "queued" as const,
-              submissionId: body.submissionId,
-              itemId,
-              snapshot: yield* nextTurnQueueDispatcher
-                .getSnapshot(command.threadId)
-                .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-            };
+      const result = yield* settleQueued(command.threadId, itemId);
       yield* nextTurnQueueStore
         .settleSubmission({ submissionId: body.submissionId, result })
         .pipe(Effect.mapError(mapNextTurnQueueRouteError));

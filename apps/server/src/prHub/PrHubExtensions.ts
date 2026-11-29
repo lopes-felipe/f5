@@ -283,8 +283,8 @@ export const makePrHubExtensions = Effect.gen(function* () {
         );
       return yield* getViewedFiles(input);
     });
-  const getThreadLinks = (threadId: ThreadId) =>
-    readThreadPullRequestLinks(threadId).pipe(
+  const getThreadLinks = (threadId: ThreadId, limit: 50 | "all" = 50) =>
+    readThreadPullRequestLinks(threadId, limit).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.mapError((error) =>
         failure(
@@ -301,7 +301,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
         sql<{
           threadId: string;
           title: string;
-        }>`SELECT t.thread_id AS "threadId", t.title FROM projection_thread_pull_requests p JOIN projection_threads t ON t.thread_id=p.thread_id WHERE p.provider=${ref.provider} AND p.host=${ref.host} AND p.repository=${ref.repository} AND p.number=${ref.number} AND t.deleted_at IS NULL ORDER BY t.created_at DESC LIMIT 50`,
+        }>`SELECT DISTINCT t.thread_id AS "threadId", t.title FROM projection_thread_pull_requests p JOIN projection_threads t ON t.thread_id=p.thread_id WHERE p.provider=${ref.provider} AND p.host=${ref.host} AND p.repository=${ref.repository} COLLATE NOCASE AND p.number=${ref.number} AND t.deleted_at IS NULL ORDER BY t.created_at DESC LIMIT 50`,
       );
       return rows.map((row) => ({ ...row, threadId: ThreadId.makeUnsafe(row.threadId) }));
     });
@@ -319,11 +319,11 @@ export const makePrHubExtensions = Effect.gen(function* () {
           key: string;
           threadId: string;
           title: string;
-        }>`SELECT json_extract(k.value, '$.key') AS key, t.thread_id AS "threadId", t.title
+        }>`SELECT DISTINCT json_extract(k.value, '$.key') AS key, t.thread_id AS "threadId", t.title
           FROM json_each(${JSON.stringify(refs)}) k
           JOIN projection_thread_pull_requests p
             ON p.provider = json_extract(k.value, '$.provider') AND p.host = json_extract(k.value, '$.host')
-            AND p.repository = json_extract(k.value, '$.repository') AND p.number = json_extract(k.value, '$.number')
+            AND p.repository = json_extract(k.value, '$.repository') COLLATE NOCASE AND p.number = json_extract(k.value, '$.number')
           JOIN projection_threads t ON t.thread_id = p.thread_id
           WHERE t.deleted_at IS NULL
           ORDER BY t.created_at DESC`,

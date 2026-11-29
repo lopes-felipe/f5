@@ -2281,6 +2281,7 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
             message: "Reconnecting... 2/5",
           },
           willRetry: true,
+          retryDelayMs: 1500,
         },
       } satisfies ProviderEvent);
 
@@ -2296,6 +2297,11 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
       }
       assert.equal(firstEvent.value.turnId, "turn-1");
       assert.equal(firstEvent.value.payload.message, "Reconnecting... 2/5");
+      assert.deepEqual(firstEvent.value.providerRetry, {
+        status: "running",
+        message: "Reconnecting... 2/5",
+        delayMs: 1500,
+      });
     }),
   );
 

@@ -25,6 +25,7 @@ export interface InstructionProfile {
 }
 
 export type SharedInstructionInput = {
+  canSendMidTurnMessage?: boolean;
   readonly interactionMode?: ProviderInteractionMode;
   readonly workflowExecutionProfile?: WorkflowTurnExecutionProfile;
   /**
@@ -938,6 +939,9 @@ export function buildClaudeAssistantInstructions(input: SharedInstructionInput):
     SHARED_BASE_CONTRACT,
     CLAUDE_SUPPLEMENT,
     CLAUDE_DEFAULT_MODE_INSTRUCTIONS,
+    input.canSendMidTurnMessage
+      ? "Use send_to_user when the user needs to see Markdown before the turn ends, such as a draft they need before answering a question. Keep ordinary progress updates and final replies in the conversation."
+      : undefined,
     buildWorkflowHostContract(input.workflowExecutionProfile),
     // Claude has no sandbox for a read-only stage: F5's classifier decides every shell command.
     input.workflowExecutionProfile ? READ_ONLY_SHELL_GUIDE_WITH_REASONS : undefined,

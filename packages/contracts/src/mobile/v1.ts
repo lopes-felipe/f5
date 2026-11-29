@@ -3,6 +3,8 @@ import { Schema } from "effect";
 export const MOBILE_API_VERSION = 1;
 export const MOBILE_ROOT = "/mobile/v1";
 export const MOBILE_CLOSE = { revoked: 4401, disabled: 4403, upgradeRequired: 4426 } as const;
+// Leave room for JSON escaping and the envelope under the mobile socket's 64 KiB request cap.
+export const MOBILE_REPLY_MAX_CHARS = 10_000;
 
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -118,6 +120,7 @@ export const MobilePendingInput = Schema.Struct({
 });
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
+  replyRevision: Schema.optionalKey(Id),
   hasOlderMessages: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(MobileMessage),
   approvals: Schema.Array(MobileApproval),
@@ -171,6 +174,18 @@ export type MobileErrorCode = typeof MobileErrorCode.Type;
 
 const Thread = { threadId: Id };
 const Decision = { ...Thread, requestId: Id };
+const SubmissionKey = { ...Thread, submissionId: Id, messageId: Id };
+export const MobileSubmitReply = Schema.Struct({
+  ...SubmissionKey,
+  createdAt: Id,
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MOBILE_REPLY_MAX_CHARS)),
+  intent: Schema.String,
+  replyRevision: Id,
+});
+export const MobileReplyReceipt = Schema.Struct({
+  disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),
+  reason: Schema.optionalKey(Schema.String),
+});
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
 export const mobileMethods = {
   subscribe: Schema.Struct({
@@ -186,6 +201,8 @@ export const mobileMethods = {
     limit: PageSize,
   }),
   getCommandExecution: Schema.Struct({ ...Thread, id: Id }),
+  submitReply: MobileSubmitReply,
+  submissionStatus: Schema.Struct(SubmissionKey),
   respondToApproval: Schema.Struct({
     ...Decision,
     decision: Schema.Literals(["accept", "decline", "cancel"]),
@@ -242,6 +259,8 @@ export const mobileResults = {
   getThreadTail: MobileThreadTail,
   getThreadHistory: MobileHistory,
   getCommandExecution: MobileCommandExecution,
+  submitReply: MobileReplyReceipt,
+  submissionStatus: MobileReplyReceipt,
   respondToApproval: SequenceReceipt,
   respondToQuestion: SequenceReceipt,
   dismissQuestion: SequenceReceipt,

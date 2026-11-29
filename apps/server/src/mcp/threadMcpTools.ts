@@ -77,6 +77,14 @@ const ThreadReadInput = Schema.Struct({
 export type ThreadReadInput = typeof ThreadReadInput.Type;
 /** The largest `thread_read` result, in bytes of serialized JSON. */
 export const THREAD_READ_RESULT_MAX_BYTES = 24_000;
+const SEND_TO_USER_MAX_LENGTH = 4_000;
+const SendToUserInput = z.object({
+  message: z
+    .string()
+    .min(1)
+    .max(SEND_TO_USER_MAX_LENGTH, "Markdown must be at most 4,000 characters.")
+    .refine((value) => value.trim().length > 0),
+});
 
 export type ThreadToolRequest =
   | { readonly name: "theme_read" }
@@ -84,6 +92,7 @@ export type ThreadToolRequest =
   | { readonly name: "forge_pull_request"; readonly request: PullRequestMcpRequest }
   | { readonly name: "image_publish"; readonly path: string }
   | { readonly name: "thread_status" }
+  | { readonly name: "send_to_user"; readonly message: string }
   | { readonly name: "thread_read"; readonly input: ThreadReadInput }
   | { readonly name: "thread_settle" }
   | { readonly name: "html_render"; readonly input: HtmlRenderInput }
@@ -170,6 +179,15 @@ const annotations = (readOnlyHint: boolean) => ({
 const themeOverrides = z.record(z.string(), z.string().max(128));
 export const THREAD_TOOL_DEFINITIONS = [
   ...PULL_REQUEST_MCP_TOOLS,
+  {
+    name: "send_to_user",
+    title: "Send a message to the user",
+    description:
+      "Show Markdown verbatim in this thread before the turn ends. Use this for material the user must read in full mid-turn, such as a draft or code block they need before answering a question. Put ordinary progress updates and final replies in your normal response.",
+    shape: SendToUserInput.shape,
+    annotations: { ...annotations(false), openWorldHint: false },
+    alwaysLoad: true,
+  },
   {
     name: "theme_read",
     title: "List environment themes",
@@ -392,10 +410,13 @@ export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
 export type ThreadToolDefinition = (typeof THREAD_TOOL_DEFINITIONS)[number];
 export function threadToolDefinitions(
   access: ThreadToolAccess,
+  claudeSdk = false,
 ): ReadonlyArray<ThreadToolDefinition> {
-  return access === "full"
-    ? THREAD_TOOL_DEFINITIONS
-    : THREAD_TOOL_DEFINITIONS.filter((tool) => READ_ONLY_THREAD_TOOL_NAMES.has(tool.name));
+  return THREAD_TOOL_DEFINITIONS.filter((tool) =>
+    access === "read-only"
+      ? READ_ONLY_THREAD_TOOL_NAMES.has(tool.name)
+      : tool.name !== "send_to_user" || claudeSdk,
+  );
 }
 export function threadToolInputJsonSchema(tool: {
   readonly shape: z.ZodRawShape;
@@ -407,6 +428,7 @@ export async function callThreadTool(
     readonly broker: Pick<ThreadMcpBroker["Service"], "call">;
     readonly threadId: ThreadId;
     readonly access?: ThreadToolAccess;
+    readonly claudeSdk?: boolean;
   },
   name: string,
   arguments_: unknown,
@@ -422,6 +444,14 @@ export async function callThreadTool(
         if (input.item && (input.before !== undefined || input.limit !== undefined))
           throw new Error("item excludes before and limit");
         return { name, input };
+      }
+      if (name === "send_to_user" && context.claudeSdk) {
+        const parsed = SendToUserInput.safeParse(arguments_);
+        if (!parsed.success)
+          throw new ThreadToolError({
+            message: "Provide nonblank Markdown of at most 4,000 characters.",
+          });
+        return { name, ...parsed.data };
       }
       if (name === "image_publish")
         return {
@@ -454,7 +484,7 @@ export async function callThreadTool(
         return { name, ...Schema.decodeUnknownSync(GuideTarget)(arguments_ ?? {}) };
       throw new Error("Unknown tool");
     },
-    catch: () => new ThreadToolError({ message: "Unknown thread tool or invalid input." }),
+    catch: keepThreadToolError("Unknown thread tool or invalid input."),
   });
   const result = await Effect.runPromiseExit(
     decoded.pipe(Effect.flatMap((request) => context.broker.call(context.threadId, request))),
