@@ -42,7 +42,8 @@ const PLANNER_RESPONSE_STEP_TYPE = 15;
 // The harness error text leads the payload; a Go stack trace follows it.
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
 // The Go harness's rendering of a Google API error, as the agent's api_errors.py reads it.
-const API_ERROR = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
+const API_ERROR =
+  /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
 // Newer harnesses write `STATUS (code 429): message` as a length-delimited protobuf field, then
 // the JSON error body. Only the canonical google.rpc codes count, so a length byte that happens
 // to be a capital letter cannot join the status.
@@ -195,7 +196,7 @@ function statusFirstMessage(
 /** `{ httpStatus, message, status }` from either rendering of a Google API error. */
 function apiErrorFrom(text: string, payload: Uint8Array): ApiError | undefined {
   const goError = API_ERROR.exec(text);
-  if (goError) return { httpStatus: goError[1]!, message: goError[2]!, status: goError[3]! };
+  if (goError) return { httpStatus: goError[1]!, message: goError[2]!, status: goError[3]!.trim() };
   // Latin-1 maps each byte to one character, so match offsets are byte offsets.
   const bytes = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength).toString(
     "latin1",

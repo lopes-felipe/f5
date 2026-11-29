@@ -975,7 +975,16 @@ rootIt.layer(
                               if (scenario !== "early")
                                 append.run(15, Buffer.from("Partial reply"));
                               if (!continuing || scenario === "fails-again")
-                                append.run(17, Buffer.from("NOT_FOUND (code 404): " + message));
+                                append.run(
+                                  17,
+                                  Buffer.from(
+                                    scenario === "fails-again"
+                                      ? "NOT_FOUND (code 404): " + message
+                                      : "Error 404, Message: " +
+                                          message +
+                                          ", Status: 404 Not Found",
+                                  ),
+                                );
                             } finally {
                               database.close();
                             }

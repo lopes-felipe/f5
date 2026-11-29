@@ -38,6 +38,22 @@ describe("AcpRuntimeModel", () => {
       "toolCall.command",
       "bun run build",
     );
+    const started = monitor();
+    const update = parseSessionUpdateEvent({
+      sessionId: "session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "monitor",
+        rawOutput: { command: "bun run build" },
+      },
+    }).events[0];
+    if (started?._tag !== "ToolCallUpdated" || update?._tag !== "ToolCallUpdated")
+      throw new Error("Expected two tool updates");
+    expect(mergeToolCallState(started.toolCall, update.toolCall)).toMatchObject({
+      kind: "execute",
+      command: "bun run build",
+      data: { command: "bun run build" },
+    });
   });
 
   it("bounds notices without creating assistant content", () => {

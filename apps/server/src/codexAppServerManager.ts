@@ -1,4 +1,5 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { compareCodexCliVersions } from "@t3tools/shared/codexCliVersion";
 import { CODEX_ONE_OFF_PROMPT_TIMEOUT_MS } from "./provider/oneOffPromptTimeouts.ts";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import { findMcpAppToolPolicy } from "@t3tools/shared/mcpApp";
@@ -3343,7 +3344,12 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         if (turnId) (context.compactedTurnsAwaitingContext ??= new Set()).add(turnId);
       } else if (notification.method === "turn/completed") {
         const turnId = asString(asObject(notificationParams?.turn)?.id);
-        if (turnId && context.compactedTurnsAwaitingContext?.delete(turnId))
+        // Codex 0.171 keeps additionalContext through compaction itself.
+        if (
+          turnId &&
+          context.compactedTurnsAwaitingContext?.delete(turnId) &&
+          compareCodexCliVersions(context.cliVersion ?? "0.0.0", "0.171.0-0") < 0
+        )
           this.restoreAdditionalContext(context, notificationProviderThreadId);
       }
     }

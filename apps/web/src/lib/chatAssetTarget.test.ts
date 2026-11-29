@@ -1,6 +1,14 @@
 import { expect, it } from "vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
-import { resolveChatAssetTarget } from "./chatAssetTarget";
+import { resolveChatAssetTarget, viewedImageAssetSource } from "./chatAssetTarget";
+
+it("resolves tool image paths with literal URL punctuation", () => {
+  const projects = [{ id: ProjectId.makeUnsafe("root"), cwd: "/repo" }];
+  const path = "images/%2F#draft?.png";
+  expect(resolveChatAssetTarget(viewedImageAssetSource(path), "/repo", projects, [])?.path).toBe(
+    path,
+  );
+});
 
 it("serves imported Codex images through attachments without granting CODEX_HOME reads", () => {
   const filename = "thread-1-12345678-1234-1234-1234-123456789abc.png";

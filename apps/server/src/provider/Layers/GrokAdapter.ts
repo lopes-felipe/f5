@@ -2837,12 +2837,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               );
           // Antigravity ends its turn when a permission request is refused, which would leave a
           // read-only stage without a reply: explain the refusal and let it finish.
-          const prompt =
-            PROVIDER === "antigravity" &&
-            prepared.context.antigravityWorkflowProfile !== undefined &&
-            !prepared.steering
+          const promptWithRefusals = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>
+            PROVIDER === "antigravity" && prepared.context.antigravityWorkflowProfile !== undefined
               ? promptWithReadOnlyRefusalFollowUps({
-                  first: prepared.promptParts,
+                  first: parts,
                   send: sendPrompt,
                   followUp: (text): ReadonlyArray<EffectAcpSchema.ContentBlock> => [
                     { type: "text", text },
@@ -2867,7 +2865,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       detail: readOnlyRefusalFailureText(providerLabel, reason),
                     }),
                 })
-              : sendPrompt(prepared.promptParts);
+              : sendPrompt(parts);
           // The prompt request resolves only when the turn ends. Report the delivery accepted
           // once the agent shows progress on it; a steer joins a turn already accepted.
           const acceptance = yield* TurnAcceptanceSignal;
@@ -2882,7 +2880,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // A steer never replaces the main prompt's acceptance, which may still be waiting.
           if (pendingAcceptance !== undefined)
             prepared.context.pendingAcceptance = pendingAcceptance;
-          const runPrompt = (request: typeof prompt) =>
+          const runPrompt = (request: ReturnType<typeof promptWithRefusals>) =>
             (deadline === undefined ? request : Effect.raceFirst(request, watchdog)).pipe(
               Effect.onError(() =>
                 timedOut
@@ -2929,7 +2927,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 : withoutNoticeReset(checkedFailure)
               : checkedFailure;
           });
-          let result = yield* runPrompt(prompt).pipe(
+          let result = yield* runPrompt(
+            prepared.steering
+              ? sendPrompt(prepared.promptParts)
+              : promptWithRefusals(prepared.promptParts),
+          ).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 if (
@@ -2975,7 +2977,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               const continuation: typeof prepared.promptParts = [
                 { type: "text", text: resumeWith },
               ];
-              result = yield* runPrompt(sendPrompt(continuation));
+              result = yield* runPrompt(promptWithRefusals(continuation));
               promptItems.push({ prompt: continuation, result });
               nativeFailure = yield* readOutcome(result, resumeCheck);
             }

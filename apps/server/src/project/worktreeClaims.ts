@@ -987,13 +987,15 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
           })
           .pipe(
             Effect.catch((error) => {
-              if (error.operation === "GitCore.inspectCheckout.hiddenTrackedChanges")
-                blockedReasons.push(error.detail);
+              blockedReasons.push(
+                error.operation === "GitCore.inspectCheckout.hiddenTrackedChanges"
+                  ? error.detail
+                  : "checkout status could not be read",
+              );
               return Effect.succeed(null);
             }),
           )
       : null;
-    if (!inspected && matches) blockedReasons.push("checkout status could not be read");
     if (inspected) {
       ignoredEntries = inspected.ignoredEntries.filter((entry) => !isUnderChild(entry));
       branch = inspected.branch;

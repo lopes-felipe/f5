@@ -227,7 +227,8 @@ export function makeAcpToolCallEvent(input: {
     readPath.length <= 4096 &&
     !/[\r\n]/.test(readPath) &&
     !readPath.includes("\0") &&
-    !/^https:\/\//iu.test(readPath) &&
+    !/^[a-z][a-z0-9+.-]*:\/\//iu.test(readPath) &&
+    input.toolCall.status !== "failed" &&
     isWorkspaceImagePreviewPath(readPath)
       ? readPath
       : undefined;

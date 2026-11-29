@@ -6,6 +6,7 @@ import {
 import { isShellOperatorToken, lexShellCommand } from "./shellLexer";
 
 export type CommandExecutionBackgroundStatus = "running" | "completed" | "failed" | "stopped";
+export const COMMAND_UNAVAILABLE = "[command unavailable]";
 
 export interface ParsedCommandExecutionTitle {
   readonly baseTitle: string;
@@ -241,6 +242,7 @@ export function normalizeCommandExecutionDetail(detail: string | null | undefine
 export function resolveCommandExecutionDisplayCommand(
   execution: Pick<ComparableCommandExecutionLike, "command" | "detail">,
 ): string {
+  if (execution.command === COMMAND_UNAVAILABLE) return "";
   const detailSummary = extractCommandToolSummaryPayload(execution.detail);
   if (detailSummary) {
     const commandSummary = extractCommandToolSummaryPayload(execution.command);

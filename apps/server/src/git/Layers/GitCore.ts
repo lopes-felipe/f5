@@ -20,6 +20,7 @@ import {
   type IgnoredFilesRemovalPolicy,
 } from "../worktreeIgnoredFiles.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { parseCleanupSafetyStatus } from "../cleanupSafety.ts";
 import { basename, dirname, relative } from "node:path";
 import {
@@ -3769,19 +3770,27 @@ const makeGitCore = Effect.gen(function* () {
           mode: string;
           id: string;
           file: string;
-          skipWorktree: boolean;
         }> = [];
         const verifyHidden = options?.verifyHiddenTrackedChanges === true;
         let hiddenOverflow = false;
         const hiddenOperation = "GitCore.inspectCheckout.hiddenTrackedChanges";
+        const sparse =
+          verifyHidden &&
+          (yield* runGitStdout(hiddenOperation, cwd, [
+            "config",
+            "--type=bool",
+            "--default=false",
+            "core.sparseCheckout",
+          ])).trim() === "true";
         const indexFingerprint =
           options?.recoveryFingerprint || options?.changesFingerprint ? createHash("sha256") : null;
         const decoder = new TextDecoder();
         let pending = "";
+        let absentSparseDirectory: string | undefined;
         yield* git.execute({
           operation: "GitCore.inspectCheckout.submodules",
           cwd,
-          args: ["ls-files", "--stage", ...(verifyHidden ? ["-v", "--sparse"] : []), "-z"],
+          args: ["ls-files", "--stage", ...(verifyHidden ? ["-v"] : []), "-z"],
           onStdoutChunk: (chunk) => {
             indexFingerprint?.update(chunk);
             const records = (pending + decoder.decode(chunk, { stream: true })).split("\0");
@@ -3792,13 +3801,37 @@ const makeGitCore = Effect.gen(function* () {
               if (entry.startsWith("160000 ")) gitlinks.push(entry.slice(entry.indexOf("\t") + 1));
               else if (verifyHidden && /^[Sa-z] /.test(taggedEntry)) {
                 const match = /^(\d+) ([0-9a-f]+) 0\t(.+)$/s.exec(entry);
-                if (!match || hiddenEntries.length >= 10_000) hiddenOverflow = true;
+                if (!match) {
+                  hiddenOverflow = true;
+                  continue;
+                }
+                const file = match[3]!;
+                // Exclude absent sparse paths before they use the bounded inspection budget.
+                // Present S entries still need hashing on Git versions that keep their flags.
+                if (sparse && taggedEntry[0]?.toLowerCase() === "s" && !file.includes("\uFFFD")) {
+                  if (absentSparseDirectory && file.startsWith(absentSparseDirectory)) continue;
+                  try {
+                    if (!lstatSync(joinPath(cwd, file), { throwIfNoEntry: false })) {
+                      // Index paths are sorted, so a missing directory usually accounts for
+                      // a whole run of consecutive files.
+                      const parent = file.slice(0, file.lastIndexOf("/") + 1);
+                      if (
+                        parent &&
+                        !lstatSync(joinPath(cwd, parent.slice(0, -1)), { throwIfNoEntry: false })
+                      )
+                        absentSparseDirectory = parent;
+                      continue;
+                    }
+                  } catch {
+                    // Keep paths with inspection errors so the verification fails closed.
+                  }
+                }
+                if (hiddenEntries.length >= 10_000) hiddenOverflow = true;
                 else
                   hiddenEntries.push({
                     mode: match[1]!,
                     id: match[2]!,
-                    file: match[3]!,
-                    skipWorktree: taggedEntry[0]?.toLowerCase() === "s",
+                    file,
                   });
               }
             }
@@ -3830,17 +3863,10 @@ const makeGitCore = Effect.gen(function* () {
             hiddenOperation,
             cwd,
             [],
-            "Tracked files hidden from Git status exceed the inspection limit.",
+            "tracked files hidden from Git status exceed the inspection limit",
           );
         if (hiddenEntries.length > 0) {
           const operation = hiddenOperation;
-          const sparse =
-            (yield* runGitStdout(operation, cwd, [
-              "config",
-              "--type=bool",
-              "--default=false",
-              "core.sparseCheckout",
-            ])).trim() === "true";
           const fileMode =
             (yield* runGitStdout(operation, cwd, [
               "config",
@@ -3856,43 +3882,36 @@ const makeGitCore = Effect.gen(function* () {
               "--default=true",
               "core.symlinks",
             ])).trim() === "true";
-          yield* Effect.forEach(
+          const changed = (cause?: unknown) =>
+            createGitCommandError(
+              operation,
+              cwd,
+              [],
+              "has changes hidden from Git status or an unverifiable hidden tracked path",
+              cause,
+            );
+          const regularFiles = yield* Effect.forEach(
             hiddenEntries,
             (entry) =>
               Effect.gen(function* () {
-                const changed = (cause?: unknown) =>
-                  createGitCommandError(
-                    operation,
-                    cwd,
-                    [],
-                    "Worktree has changes hidden from Git status or a hidden tracked path could not be verified.",
-                    cause,
-                  );
                 // Git uses UTF-8 paths in this interface. An undecodable path cannot be inspected safely.
                 if (entry.file.includes("\uFFFD")) return yield* changed();
                 const path = joinPath(cwd, entry.file);
                 const info = yield* Effect.tryPromise({
-                  try: () =>
-                    inspectPath(path).catch((error: NodeJS.ErrnoException) => {
-                      if (error.code === "ENOENT") return null;
-                      throw error;
-                    }),
+                  try: () => inspectPath(path),
                   catch: changed,
                 });
-                if (!info) {
-                  if (sparse && entry.skipWorktree) return;
-                  return yield* changed();
-                }
-                let id: string;
                 if (info.isSymbolicLink() && entry.mode === "120000") {
                   const target = yield* Effect.tryPromise({
                     try: () => readlink(path, { encoding: "buffer" }),
                     catch: changed,
                   });
-                  id = createHash(entry.id.length === 64 ? "sha256" : "sha1")
+                  const id = createHash(entry.id.length === 64 ? "sha256" : "sha1")
                     .update("blob " + target.length + "\0")
                     .update(target)
                     .digest("hex");
+                  if (id !== entry.id) return yield* changed();
+                  return null;
                 } else if (info.isFile()) {
                   if (entry.mode === "120000" && symlinks) return yield* changed();
                   if (
@@ -3901,17 +3920,31 @@ const makeGitCore = Effect.gen(function* () {
                     ((info.mode & 0o100) !== 0) !== (entry.mode === "100755")
                   )
                     return yield* changed();
-                  id = (yield* runGitStdout(operation, cwd, [
-                    "hash-object",
-                    ...(entry.mode === "120000" ? ["--no-filters"] : []),
-                    "--",
-                    entry.file,
-                  ])).trim();
+                  if (/[\r\n]/.test(entry.file)) return yield* changed();
+                  return entry;
                 } else return yield* changed();
-                if (id !== entry.id) return yield* changed();
               }),
-            { concurrency: 8, discard: true },
+            { concurrency: 8 },
           );
+          for (const noFilters of [false, true]) {
+            const batch = regularFiles
+              .filter((entry) => entry !== null)
+              .filter((entry) => (entry.mode === "120000") === noFilters);
+            if (batch.length === 0) continue;
+            const result = yield* git.execute({
+              operation,
+              cwd,
+              args: ["hash-object", ...(noFilters ? ["--no-filters"] : []), "--stdin-paths"],
+              // A leading quote makes Git interpret the input as a C-quoted filename.
+              stdin:
+                batch.map(({ file }) => (file.startsWith('"') ? "./" + file : file)).join("\n") +
+                "\n",
+              maxOutputBytes: 1024 * 1024,
+            });
+            const ids = result.stdout.trimEnd().split("\n");
+            if (ids.length !== batch.length || batch.some(({ id }, index) => id !== ids[index]))
+              return yield* changed();
+          }
         }
         const { hasTrackedChanges, hasUntrackedChanges } = safety;
         const status = indexFingerprint

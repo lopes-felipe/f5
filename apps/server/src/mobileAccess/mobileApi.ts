@@ -53,6 +53,8 @@ import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/Pro
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
 import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
 import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
+import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
+import { resolveCommandExecutionSummaryText } from "@t3tools/shared/commandSummary";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import type { makeMobileNewConversations } from "./newConversations.ts";
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
@@ -199,6 +201,40 @@ export function mobileThreadShell(
 
 function encodedBytes(value: unknown) {
   return Buffer.byteLength(JSON.stringify(value));
+}
+
+type ThreadActivity = OrchestrationThread["activities"][number];
+type MobileTailActivity = ThreadActivity & {
+  kind: "tool.started" | "tool.updated" | "tool.completed" | "runtime.error";
+};
+
+function mobileTailActivities(activities: readonly ThreadActivity[]): MobileTailActivity[] {
+  // ACP may publish only updates until a call completes. Show one running row
+  // per command still open, while preserving the existing start/completion rows.
+  const seen = new Set<string>();
+  for (const item of activities) {
+    if (item.kind !== "tool.started" && item.kind !== "tool.completed") continue;
+    const id = readToolActivityPayload(item.payload)?.providerItemId;
+    if (id) seen.add(JSON.stringify([item.turnId, id]));
+  }
+  return activities
+    .toReversed()
+    .filter((item): item is MobileTailActivity => {
+      if (
+        item.kind === "tool.started" ||
+        item.kind === "tool.completed" ||
+        item.kind === "runtime.error"
+      )
+        return true;
+      if (item.kind !== "tool.updated") return false;
+      const tool = readToolActivityPayload(item.payload);
+      if (tool?.itemType !== "command_execution" || !tool.providerItemId) return false;
+      const key = JSON.stringify([item.turnId, tool.providerItemId]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return tool.status === "inProgress" || tool.status === undefined;
+    })
+    .reverse();
 }
 
 function boundedText(value: string, maxBytes: number): string {
@@ -456,13 +492,7 @@ export function makeMobileApi(options: {
             128 * 1024,
           ),
           plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
-          activity: thread.activities
-            .filter(
-              (item) =>
-                item.kind === "tool.started" ||
-                item.kind === "tool.completed" ||
-                item.kind === "runtime.error",
-            )
+          activity: mobileTailActivities(thread.activities)
             .slice(-24)
             .map(({ id, createdAt, kind, summary, payload }) => {
               const data = payload as Record<string, unknown> | undefined;
@@ -475,18 +505,34 @@ export function makeMobileApi(options: {
                 itemType === "command_execution" && providerItemId
                   ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
                   : null;
-              const display = itemType
-                ? deriveToolActivityPresentation({
-                    itemType,
-                    title: typeof data?.title === "string" ? data.title : undefined,
-                    data: data?.data,
-                    fallbackSummary: summary,
-                  }).summary
-                : summary;
+              const command =
+                itemType === "command_execution" ? readToolActivityPayload(payload) : null;
+              const display =
+                command && !command.command
+                  ? resolveCommandExecutionSummaryText({
+                      command: "",
+                      title: command.title ?? null,
+                      status:
+                        command.status === "failed"
+                          ? "failed"
+                          : command.status === "declined"
+                            ? "declined"
+                            : kind === "tool.completed"
+                              ? "completed"
+                              : "running",
+                    })
+                  : itemType
+                    ? deriveToolActivityPresentation({
+                        itemType,
+                        title: typeof data?.title === "string" ? data.title : undefined,
+                        data: data?.data,
+                        fallbackSummary: summary,
+                      }).summary
+                    : summary;
               return {
                 id,
                 createdAt,
-                kind,
+                kind: kind === "tool.updated" ? "tool.started" : kind,
                 summary: boundedText(display, 300),
                 ...(executionId && executionId.length <= 128 && { executionId }),
               };

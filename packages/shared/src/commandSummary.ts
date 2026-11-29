@@ -27,6 +27,7 @@ import {
 } from "./commandSummary/constants";
 import {
   parseCommandExecutionTitle,
+  COMMAND_UNAVAILABLE,
   commandExecutionBackgroundStatus,
   isGenericCommandTitle,
   shellBasename,
@@ -46,6 +47,7 @@ import {
 } from "./commandSummary/shellLexer";
 
 export {
+  COMMAND_UNAVAILABLE,
   type FileReadCommandMatch,
   type SearchSummaryInput,
   type ActivityDisplayHints,

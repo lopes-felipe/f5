@@ -512,7 +512,11 @@ export function mergeToolCallState(
   const kind = nextKind ?? previous?.kind;
   const title = next.title ?? previous?.title;
   const status = next.status ?? previous?.status;
-  const command = next.command ?? previous?.command;
+  const output = next.data.rawOutput;
+  const command =
+    next.command ??
+    (kind === "execute" && isRecord(output) ? normalizeCommandValue(output.command) : undefined) ??
+    previous?.command;
   const detail = next.detail ?? previous?.detail;
   return {
     toolCallId: next.toolCallId,
@@ -524,6 +528,7 @@ export function mergeToolCallState(
     data: {
       ...previous?.data,
       ...next.data,
+      ...(command ? { command } : {}),
     },
   };
 }

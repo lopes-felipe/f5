@@ -1724,14 +1724,30 @@ describe("real repositories", () => {
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
-  const makeRealCore = async () =>
-    makeCore(
-      await Effect.runPromise(
-        Effect.service(GitService).pipe(
-          Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
-        ),
+  const makeRealCore = async ({ legacyLsFiles = false } = {}) => {
+    const service = await Effect.runPromise(
+      Effect.service(GitService).pipe(
+        Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
       ),
     );
+    return makeCore(
+      legacyLsFiles
+        ? {
+            execute: (input) =>
+              input.args[0] === "ls-files" && input.args.includes("--sparse")
+                ? Effect.fail(
+                    new GitCommandError({
+                      operation: input.operation,
+                      command: "ls-files",
+                      cwd: input.cwd,
+                      detail: "unknown option 'sparse'",
+                    }),
+                  )
+                : service.execute(input),
+          }
+        : service,
+    );
+  };
   const makeRepo = (name = "local") => {
     const root = mkdtempSync(join(tmpdir(), "f5-git-core-real-"));
     roots.push(root);
@@ -1775,14 +1791,17 @@ describe("real repositories", () => {
     30_000,
   );
 
-  it("accepts missing files outside a sparse checkout", async () => {
+  it("accepts over 10,000 omitted paths in a sparse checkout on older Git", async () => {
     const { cwd } = makeRepo();
     mkdirSync(join(cwd, "selected"));
     mkdirSync(join(cwd, "omitted"));
     commitFile(cwd, "selected/a.txt");
-    commitFile(cwd, "omitted/b.txt");
-    runGit(cwd, ["sparse-checkout", "set", "selected"]);
-    const core = await makeRealCore();
+    for (let index = 0; index < 10_001; index++)
+      writeFileSync(join(cwd, "omitted", index + ".txt"), "omitted\n");
+    runGit(cwd, ["add", "omitted"]);
+    runGit(cwd, ["commit", "-m", "many omitted files"]);
+    runGit(cwd, ["sparse-checkout", "set", "--no-sparse-index", "selected"]);
+    const core = await makeRealCore({ legacyLsFiles: true });
     expect(
       (await Effect.runPromise(core.inspectCheckout(cwd, { verifyHiddenTrackedChanges: true })))
         .hasTrackedChanges,

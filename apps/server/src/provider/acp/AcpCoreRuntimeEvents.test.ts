@@ -30,9 +30,21 @@ describe("AcpCoreRuntimeEvents", () => {
     [{ rawInput: { path: "README.md" } }, undefined],
     [{ rawInput: { path: "bad\npath.png" } }, undefined],
     [{ rawInput: { path: "https://example.com/image.png" } }, undefined],
+    [{ rawInput: { path: "http://example.com/image.png" } }, undefined],
+    [{ rawInput: { path: "file:///workspace/image.png" } }, undefined],
   ])("projects ACP image reads through the existing preview payload", (data, imagePath) => {
     const event = toolEvent({ toolCallId: "read", kind: "read", status: "completed", data });
     expect(readToolActivityPayload(event.payload)?.imagePath).toBe(imagePath);
+  });
+
+  it("omits the preview of a failed ACP image read", () => {
+    const event = toolEvent({
+      toolCallId: "read",
+      kind: "read",
+      status: "failed",
+      data: { rawInput: { path: "image.png" } },
+    });
+    expect(readToolActivityPayload(event.payload)?.imagePath).toBeUndefined();
   });
 
   it("keeps a commandless execute title separate from shell input", () => {
@@ -45,7 +57,7 @@ describe("AcpCoreRuntimeEvents", () => {
     });
     expect(event.payload).toMatchObject({ itemType: "command_execution", title: "Monitor build" });
     if (event.type !== "item.updated") throw new Error("Expected a tool update");
-    expect(extractCommandExecutionCommand(event)).toBe("");
+    expect(extractCommandExecutionCommand(event)).toBe("[command unavailable]");
   });
 
   it("maps session notices to warnings without assistant message events", () => {
