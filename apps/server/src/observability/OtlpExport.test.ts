@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { Effect, Metric } from "effect";
+import { ConfigProvider, Effect, Metric } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { makeOtlpTraceSink, otlpMetricsLayer, otlpResource } from "./OtlpExport.ts";
@@ -27,15 +27,15 @@ describe("otlpResource", () => {
     expect(resource({})).toMatchObject({
       serviceName: "f5-server",
       serviceVersion: "1.2.3",
-      attributes: { "host.name": "box-1", "f5.profile.id": "profile" },
+      attributes: { "service.namespace": "f5", "host.name": "box-1", "f5.profile.id": "profile" },
     });
     expect(resource({ "host.name": "from-env" }).attributes["host.name"]).toBe("from-env");
     expect(resource({ "host.name": "" }).attributes["host.name"]).toBe("box-1");
   });
 });
-describe("bounded OTLP traces", () => {
+describe("OTLP export", () => {
   it.each(["http/json", "http/protobuf"])(
-    "sends %s to a fake collector with resource metadata",
+    "sends %s traces and metrics with a fixed service identity and custom resource labels",
     async (protocol) => {
       const received: {
         body: Buffer;
@@ -60,24 +60,24 @@ describe("bounded OTLP traces", () => {
       try {
         const address = server.address();
         if (!address || typeof address === "string") throw new Error("No collector address");
+        const env = {
+          OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+          OTEL_SERVICE_NAME: "renamed-service",
+          OTEL_RESOURCE_ATTRIBUTES:
+            "service.name=renamed-service,service.namespace=renamed-namespace,deployment.environment.name=development",
+        };
         const configuration = resolveOtlpConfiguration(
           {
             otlpTracesUrl: `http://127.0.0.1:${address.port}/v1/traces`,
             otlpMetricsUrl: `http://127.0.0.1:${address.port}/v1/metrics`,
             otlpHeaders: [{ name: "Authorization", value: "Bearer private" }],
           },
-          { OTEL_EXPORTER_OTLP_PROTOCOL: protocol },
+          env,
         );
+        const resource = otlpResource("test", "profile", configuration.attributes);
         await Effect.runPromise(
           Effect.gen(function* () {
-            const config = resolveOtlpConfiguration(
-              {
-                otlpTracesUrl: `http://127.0.0.1:${address.port}/v1/traces`,
-                otlpHeaders: [{ name: "Authorization", value: "Bearer private" }],
-              },
-              { OTEL_EXPORTER_OTLP_PROTOCOL: protocol },
-            ).traces;
-            const sink = yield* makeOtlpTraceSink(config, otlpResource("test", "profile", {}));
+            const sink = yield* makeOtlpTraceSink(configuration.traces, resource);
             sink.push(record);
             yield* sink.flush;
             expect(sink.statistics().writeFailures).toBe(0);
@@ -94,20 +94,40 @@ describe("bounded OTLP traces", () => {
             );
           }).pipe(
             Effect.provide(
-              otlpMetricsLayer(configuration.metrics, otlpResource("test", "profile", {}), {
+              otlpMetricsLayer(configuration.metrics, resource, {
                 exportInterval: "10 millis",
               }),
             ),
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
             Effect.scoped,
           ),
         );
-        expect(received.filter((entry) => entry.path === "/v1/traces")).toHaveLength(1);
-        expect(received[0]!.type).toContain(
+        const traces = received.filter((entry) => entry.path === "/v1/traces");
+        expect(traces).toHaveLength(1);
+        expect(traces[0]?.type).toContain(
           protocol === "http/json" ? "application/json" : "application/x-protobuf",
         );
-        expect(received[0]!.authorization).toBe("Bearer private");
-        for (const text of ["bounded-trace", "f5-server", "f5.profile.id", "profile"])
-          expect(received[0]!.body.includes(text)).toBe(true);
+        expect(traces[0]?.authorization).toBe("Bearer private");
+        expect(traces[0]?.body.includes("bounded-trace")).toBe(true);
+        for (const { body } of received) {
+          for (const text of [
+            "f5-server",
+            "service.namespace",
+            "f5.profile.id",
+            "profile",
+            "deployment.environment.name",
+            "development",
+          ]) {
+            expect(body.includes(text)).toBe(true);
+          }
+          expect(body.includes("renamed-service")).toBe(false);
+          expect(body.includes("renamed-namespace")).toBe(false);
+          if (protocol === "http/json") {
+            const json = body.toString();
+            expect(json).toContain('"key":"service.name","value":{"stringValue":"f5-server"}');
+            expect(json).toContain('"key":"service.namespace","value":{"stringValue":"f5"}');
+          }
+        }
       } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
