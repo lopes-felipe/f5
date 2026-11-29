@@ -70,6 +70,16 @@ export function verifyStagedLockfile(rootText: string, stagedText: string): void
 const patchedPackageName = (specifier: string) =>
   specifier.slice(0, specifier.indexOf("@", specifier.startsWith("@") ? 1 : 0));
 
+export function selectStagedPatches(
+  lockText: string,
+  patchedDependencies: Record<string, string>,
+): Record<string, string> {
+  const resolutions = new Set(Object.values(parseBunLock(lockText).packages).map(([spec]) => spec));
+  return Object.fromEntries(
+    Object.entries(patchedDependencies).filter(([spec]) => resolutions.has(spec)),
+  );
+}
+
 /**
  * Fails unless every line a patch adds is present in the installed package. Bun
  * applies `patchedDependencies` silently, and a missing key or patch file leaves

@@ -1,4 +1,14 @@
 import { defineConfig } from "tsdown";
+import { isDesktopRuntimeExternal } from "../../scripts/lib/desktop-external-packages.ts";
+
+const isElectronExternal = (id: string) =>
+  id === "electron" || id.startsWith("electron/") || isDesktopRuntimeExternal(id);
+
+const bundledRuntime = {
+  external: isElectronExternal,
+  noExternal: (id: string) => !id.startsWith("node:") && !isElectronExternal(id),
+  inlineOnly: false as const,
+};
 
 const shared = {
   format: "cjs" as const,
@@ -12,7 +22,7 @@ export default defineConfig([
     ...shared,
     entry: ["src/main.ts"],
     clean: true,
-    noExternal: (id) => id.startsWith("@t3tools/"),
+    ...bundledRuntime,
   },
   {
     ...shared,
@@ -28,6 +38,6 @@ export default defineConfig([
     ...shared,
     entry: ["src/vm/vmSupervisorEntry.ts"],
     clean: false,
-    noExternal: (id) => id.startsWith("@t3tools/"),
+    ...bundledRuntime,
   },
 ]);

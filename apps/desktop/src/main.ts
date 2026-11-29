@@ -114,6 +114,7 @@ import { captureMacWindow } from "./snapShot/MacSnapShot";
 import { profileStateDir } from "@t3tools/shared/profilePaths";
 import { closeWindowsForQuit } from "./quitPreflight";
 import { classifyQuitRequest, makeQuitStallTracker, type QuitRequestDecision } from "./quitStall";
+import { startShutdownSpan, withShutdownSpan } from "./shutdownTrace";
 import { resolveLinuxDisableFeaturesSwitch } from "./linuxColorManager";
 import { createDesktopTheme } from "./desktopTheme";
 import { installDesktopAttention } from "./desktopAttention";
@@ -3064,7 +3065,11 @@ const updateInstaller = createUpdateInstaller({
     // The installer owns this quit: repeats must not cut its cleanup short.
     isQuitting = true;
     updateInstallOwnsQuit = true;
-    if (!(await closeWindowsForQuit(BrowserWindow.getAllWindows()))) {
+    if (
+      !(await withShutdownSpan(writeDesktopLogHeader, "desktop.app.closeWindows", () =>
+        closeWindowsForQuit(BrowserWindow.getAllWindows()),
+      ))
+    ) {
       cancelQuit();
       restoreInstallWindows();
       return false;
@@ -3607,6 +3612,14 @@ function startBackend(runtime: BackendRuntime = defaultBackend): void {
   });
 
   child.on("exit", (code, signal) => {
+    if (isQuitting || runtime.stopped) {
+      const drained = startShutdownSpan(
+        writeDesktopLogHeader,
+        "desktop.backendProcess.drainOutput",
+        "pid=" + (child.pid ?? "unknown"),
+      );
+      child.once("close", () => drained());
+    }
     const current = runtime.backendProcess === child;
     if (runtime.backendProcess === child) {
       runtime.backendProcess = null;
@@ -3742,6 +3755,11 @@ async function stopBackendAndWaitForExit(
   const graceMs = backendStopGraceMs(runtime);
   // Never give up on a backend before its own grace period, plus time for the forced kill.
   const waitMs = Math.max(timeoutMs, graceMs + 3_000);
+  const endWait = startShutdownSpan(
+    writeDesktopLogHeader,
+    "desktop.backendProcess.awaitExit",
+    "pid=" + (backendChild.pid ?? "unknown"),
+  );
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -3788,7 +3806,9 @@ async function stopBackendAndWaitForExit(
     }, waitMs);
     exitTimeoutTimer.unref();
   });
-  if (backendChild.exitCode === null && backendChild.signalCode === null)
+  const exited = backendChild.exitCode !== null || backendChild.signalCode !== null;
+  endWait(exited ? "ok" : "error");
+  if (!exited)
     throw new Error(
       `The ${runtime.profile.name} backend has not exited yet. Try Stop again before reopening or removing it.`,
     );
@@ -5177,7 +5197,11 @@ function handleRepeatedQuitRequest(source: string, decision: QuitRequestDecision
   );
 }
 
-async function cleanupBeforeExit(): Promise<void> {
+function cleanupBeforeExit(): Promise<void> {
+  return withShutdownSpan(writeDesktopLogHeader, "desktop.app.shutdown", runShutdownCleanup);
+}
+
+async function runShutdownCleanup(): Promise<void> {
   writeDesktopLogHeader("cleanup: closing computer control");
   // Normal shutdown: 2 s grace, then SIGTERM and SIGKILL for registered integration groups.
   // Awaited below (exit, or persisted recovery by 5 s) so no group outlives F5 untracked.
@@ -5193,13 +5217,25 @@ async function cleanupBeforeExit(): Promise<void> {
   try {
     await Promise.race([
       Promise.allSettled([
-        ...[...backends.values()].map((runtime) => stopBackendAndWaitForExit(5000, runtime)),
-        previewRuntime.dispose(),
+        ...[...backends.values()].map((runtime) =>
+          withShutdownSpan(
+            writeDesktopLogHeader,
+            "desktop.backend.stop",
+            () => stopBackendAndWaitForExit(5000, runtime),
+            "pid=" + (runtime.backendProcess?.pid ?? "unknown"),
+          ),
+        ),
+        withShutdownSpan(writeDesktopLogHeader, "desktop.preview.shutdown", () =>
+          previewRuntime.dispose(),
+        ),
         integrationsStopped,
         keepAwake?.dispose(),
       ]),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 6000);
+        timer = setTimeout(() => {
+          writeDesktopLogHeader("desktop shutdown cleanup reached its deadline");
+          resolve();
+        }, 6000);
       }),
     ]);
   } finally {

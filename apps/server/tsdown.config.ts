@@ -1,4 +1,7 @@
 import { defineConfig } from "tsdown";
+import { isRuntimeExternalCliDependency } from "../../scripts/lib/cli-external-packages.ts";
+
+const isServerExternal = (id: string) => id === "bun:sqlite" || isRuntimeExternalCliDependency(id);
 
 export default defineConfig({
   entry: {
@@ -12,11 +15,8 @@ export default defineConfig({
   outDir: "dist",
   sourcemap: true,
   clean: true,
-  external: ["bun:sqlite"],
-  // These entries expose only the import condition. Bundle them so CommonJS
-  // never generates an unsupported require of an import-only package entry.
-  noExternal: (id) =>
-    id.startsWith("@t3tools/") || id === "@opencode-ai/sdk/v2" || id === "@pierre/diffs",
+  external: isServerExternal,
+  noExternal: (id) => !id.startsWith("node:") && !isServerExternal(id),
   inlineOnly: false,
   // Keep generated helpers out of the server entry's import cycle. Shared chunks
   // can execute before that entry initializes its own top-level variables.
