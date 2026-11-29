@@ -200,6 +200,8 @@ export interface CodexSessionContext {
   resumedContextSent: boolean;
   /** The `additionalContext` of the latest `turn/start`, restored after compaction. */
   lastAdditionalContext?: Record<string, CodexAdditionalContextEntry> | undefined;
+  /** Primary-thread turns whose compaction dropped the client context. */
+  compactedTurnsAwaitingContext?: Set<string>;
   cliVersion?: string | null;
   readState?: { firstUnread: unknown; revision: string } | null;
   readMarkInFlight?: boolean;

@@ -272,6 +272,8 @@ export interface GitCoreShape extends MoveSnapshotOperations {
       aheadOf?: string;
       statusTimeoutMs?: number;
       recoveryFingerprint?: boolean;
+      /** Refuse removal if tracked files have changes hidden by index flags. */
+      verifyHiddenTrackedChanges?: boolean;
       /** Fingerprint the changes and list untracked files individually, for exact discard. */
       changesFingerprint?: boolean;
     },

@@ -1,0 +1,1 @@
+- ACP command activity now shows a status or tool name in web chat and on iPhone when the agent provides no shell command.

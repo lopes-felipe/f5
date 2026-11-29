@@ -406,7 +406,7 @@ export const CommandTranscriptCard = memo(function CommandTranscriptCard({
   });
   const normalizedDetail = normalizeCommandExecutionDetail(detailSource.detail);
   const summaryText = resolveCommandExecutionSummaryText(execution);
-  const showCommandSection = summaryText !== displayCommand;
+  const showCommandSection = displayCommand.length > 0 && summaryText !== displayCommand;
   const showDetailSection =
     normalizedDetail !== null &&
     normalizedDetail !== (detailExecution?.output ?? fallbackOutput) &&
@@ -556,16 +556,18 @@ export const CommandTranscriptCard = memo(function CommandTranscriptCard({
             </code>
           </div>
         </button>
-        <div className="shrink-0 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
-          <CopyIconButton
-            label={isCopied ? "Copied" : "Copy command"}
-            copied={isCopied}
-            onClick={(event) => {
-              event.stopPropagation();
-              copyToClipboard(displayCommand);
-            }}
-          />
-        </div>
+        {displayCommand && (
+          <div className="shrink-0 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
+            <CopyIconButton
+              label={isCopied ? "Copied" : "Copy command"}
+              copied={isCopied}
+              onClick={(event) => {
+                event.stopPropagation();
+                copyToClipboard(displayCommand);
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {failedOutputTail.length > 0 && (

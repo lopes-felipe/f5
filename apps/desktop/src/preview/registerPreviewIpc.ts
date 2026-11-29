@@ -8,7 +8,7 @@ import type {
   PreviewAutomationWaitForInput,
   PreviewViewportSize,
 } from "@t3tools/contracts";
-import type { IpcMain } from "electron";
+import type { AppIpcRegistrar } from "../ipcRegistry";
 
 export const PREVIEW_IPC_CHANNELS = {
   getConfig: "desktop-preview:get-config",
@@ -87,27 +87,26 @@ function nonEmptyString(value: unknown, label: string): string {
 }
 
 function replaceHandler(
-  ipcMain: IpcMain,
+  handleAppIpc: AppIpcRegistrar,
   channel: string,
   operationsForSender: (senderWebContentsId: number) => PreviewIpcOperations,
   handler: (operations: PreviewIpcOperations, ...args: unknown[]) => unknown,
 ): void {
-  ipcMain.removeHandler(channel);
-  ipcMain.handle(channel, (event, ...args) =>
+  handleAppIpc(channel, "Preview controls", ({ event }, ...args: unknown[]) =>
     handler(operationsForSender(event.sender.id), ...args),
   );
 }
 
 export function registerPreviewIpc(
-  ipcMain: IpcMain,
+  handleAppIpc: AppIpcRegistrar,
   operationsForSender: (senderWebContentsId: number) => PreviewIpcOperations,
 ): void {
   const channels = PREVIEW_IPC_CHANNELS;
-  replaceHandler(ipcMain, channels.getConfig, operationsForSender, (operations) =>
+  replaceHandler(handleAppIpc, channels.getConfig, operationsForSender, (operations) =>
     operations.getConfig(),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.createTab,
     operationsForSender,
     (operations, tabId, defaults) => {
@@ -132,11 +131,11 @@ export function registerPreviewIpc(
       return operations.createTab(nonEmptyString(tabId, "Preview tab id"));
     },
   );
-  replaceHandler(ipcMain, channels.closeTab, operationsForSender, (operations, tabId) =>
+  replaceHandler(handleAppIpc, channels.closeTab, operationsForSender, (operations, tabId) =>
     operations.closeTab(nonEmptyString(tabId, "Preview tab id")),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.registerWebview,
     operationsForSender,
     (operations, tabId, webContentsId) => {
@@ -151,7 +150,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.navigate,
     operationsForSender,
     (operations, tabId, url, options) =>
@@ -177,12 +176,12 @@ export function registerPreviewIpc(
     [channels.captureScreenshot, "captureScreenshot"],
     [channels.recordingStart, "recordingStart"],
   ] as const) {
-    replaceHandler(ipcMain, channel, operationsForSender, (operations, tabId) =>
+    replaceHandler(handleAppIpc, channel, operationsForSender, (operations, tabId) =>
       operations[operationName](nonEmptyString(tabId, "Preview tab id")),
     );
   }
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setNavigationPolicy,
     operationsForSender,
     (operations, tabId, externalHosts) => {
@@ -200,7 +199,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setArtifactRetention,
     operationsForSender,
     (operations, days) => {
@@ -211,7 +210,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationSnapshot,
     operationsForSender,
     (operations, tabId, save) => {
@@ -221,7 +220,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationClick,
     operationsForSender,
     (operations, tabId, input) =>
@@ -231,7 +230,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationType,
     operationsForSender,
     (operations, tabId, input) =>
@@ -241,7 +240,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationPress,
     operationsForSender,
     (operations, tabId, input) =>
@@ -251,7 +250,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationScroll,
     operationsForSender,
     (operations, tabId, input) =>
@@ -261,7 +260,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationEvaluate,
     operationsForSender,
     (operations, tabId, input) =>
@@ -271,7 +270,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationWaitFor,
     operationsForSender,
     (operations, tabId, input) =>
@@ -281,7 +280,7 @@ export function registerPreviewIpc(
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setViewport,
     operationsForSender,
     (operations, tabId, viewport) => {
@@ -305,7 +304,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setColorScheme,
     operationsForSender,
     (operations, tabId, colorScheme) => {
@@ -319,7 +318,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.recordingAppend,
     operationsForSender,
     (operations, recordingId, chunk) => {
@@ -333,11 +332,15 @@ export function registerPreviewIpc(
       return operations.recordingAppend(nonEmptyString(recordingId, "Preview recording id"), bytes);
     },
   );
-  replaceHandler(ipcMain, channels.recordingStop, operationsForSender, (operations, recordingId) =>
-    operations.recordingStop(nonEmptyString(recordingId, "Preview recording id")),
+  replaceHandler(
+    handleAppIpc,
+    channels.recordingStop,
+    operationsForSender,
+    (operations, recordingId) =>
+      operations.recordingStop(nonEmptyString(recordingId, "Preview recording id")),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.recordingDiscard,
     operationsForSender,
     (operations, recordingId) =>

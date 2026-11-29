@@ -4128,6 +4128,11 @@ function registerIpcHandlers(): void {
   );
   // Startup diagnostics: only the first marker per main window is logged.
   ipcMain.on("desktop:startup-marker", (event, marker: unknown) => {
+    try {
+      authorizeAppMainFrame(event, "Startup diagnostics");
+    } catch {
+      return;
+    }
     const createdAt = windowCreatedAtByWebContentsId.get(event.sender.id);
     if (marker !== "composer-ready" || createdAt === undefined) return;
     windowCreatedAtByWebContentsId.delete(event.sender.id);
@@ -4605,7 +4610,7 @@ function registerIpcHandlers(): void {
       });
     }
   });
-  registerPreviewIpc(ipcMain, (ownerWebContentsId) => {
+  registerPreviewIpc(handleAppIpc, (ownerWebContentsId) => {
     const scopeTabId = (tabId: string) => scopedPreviewTabId(ownerWebContentsId, tabId);
     const requireOwnedRecording = (recordingId: string) => {
       if (previewRecordingOwnerById.get(recordingId)?.ownerWebContentsId !== ownerWebContentsId) {

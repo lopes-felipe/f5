@@ -27,6 +27,7 @@ import {
 } from "./commandSummary/constants";
 import {
   parseCommandExecutionTitle,
+  COMMAND_UNAVAILABLE,
   commandExecutionBackgroundStatus,
   isGenericCommandTitle,
   shellBasename,
@@ -46,6 +47,7 @@ import {
 } from "./commandSummary/shellLexer";
 
 export {
+  COMMAND_UNAVAILABLE,
   type FileReadCommandMatch,
   type SearchSummaryInput,
   type ActivityDisplayHints,
@@ -64,7 +66,9 @@ export {
 };
 
 export function resolveCommandExecutionSummaryText(
-  execution: Pick<ComparableCommandExecutionLike, "command" | "detail" | "title">,
+  execution: Pick<ComparableCommandExecutionLike, "command" | "detail" | "title"> & {
+    readonly status?: "running" | "completed" | "failed" | "interrupted" | "declined";
+  },
 ): string {
   const displayCommand = resolveCommandExecutionDisplayCommand(execution);
   const baseTitle = execution.title ? parseCommandExecutionTitle(execution.title).baseTitle : null;
@@ -76,7 +80,16 @@ export function resolveCommandExecutionSummaryText(
   ) {
     return baseTitle;
   }
-  return deriveSearchCommandSummary(displayCommand) ?? displayCommand;
+  if (displayCommand) return deriveSearchCommandSummary(displayCommand) ?? displayCommand;
+  return execution.status === "running"
+    ? "Running command"
+    : execution.status === "failed"
+      ? "Failed command"
+      : execution.status === "interrupted"
+        ? "Stopped command"
+        : execution.status === "declined"
+          ? "Declined command"
+          : "Ran command";
 }
 
 function parseSedFileReadCommand(command: string): FileReadCommandMatch | null {

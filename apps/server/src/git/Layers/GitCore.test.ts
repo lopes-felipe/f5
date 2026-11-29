@@ -1724,14 +1724,30 @@ describe("real repositories", () => {
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
-  const makeRealCore = async () =>
-    makeCore(
-      await Effect.runPromise(
-        Effect.service(GitService).pipe(
-          Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
-        ),
+  const makeRealCore = async ({ legacyLsFiles = false } = {}) => {
+    const service = await Effect.runPromise(
+      Effect.service(GitService).pipe(
+        Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
       ),
     );
+    return makeCore(
+      legacyLsFiles
+        ? {
+            execute: (input) =>
+              input.args[0] === "ls-files" && input.args.includes("--sparse")
+                ? Effect.fail(
+                    new GitCommandError({
+                      operation: input.operation,
+                      command: "ls-files",
+                      cwd: input.cwd,
+                      detail: "unknown option 'sparse'",
+                    }),
+                  )
+                : service.execute(input),
+          }
+        : service,
+    );
+  };
   const makeRepo = (name = "local") => {
     const root = mkdtempSync(join(tmpdir(), "f5-git-core-real-"));
     roots.push(root);
@@ -1749,6 +1765,48 @@ describe("real repositories", () => {
     runGit(cwd, ["commit", "-m", file]);
     return runGit(cwd, ["rev-parse", "HEAD"]);
   };
+
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "keeps a worktree with a modified %s file",
+    async (flag) => {
+      const { root, cwd } = makeRepo();
+      const file = "with spaces.txt";
+      commitFile(cwd, file);
+      const checkout = join(root, "linked");
+      runGit(cwd, ["worktree", "add", "-b", "linked", checkout]);
+      runGit(checkout, ["update-index", flag, "--", file]);
+      const core = await makeRealCore();
+      const inspect = core.inspectCheckout(checkout, { verifyHiddenTrackedChanges: true });
+      expect((await Effect.runPromise(inspect)).hasTrackedChanges).toBe(false);
+      writeFileSync(join(checkout, file), "uncommitted work\n");
+      expect(runGit(checkout, ["status", "--porcelain"])).toBe("");
+      const removal = await Effect.runPromise(
+        Effect.result(core.removeWorktree({ cwd, path: checkout })),
+      );
+      expect(removal._tag).toBe("Failure");
+      if (removal._tag === "Failure")
+        expect(removal.failure.detail).toContain("hidden from Git status");
+      expect(fs.readFileSync(join(checkout, file), "utf8")).toBe("uncommitted work\n");
+    },
+    30_000,
+  );
+
+  it("accepts over 10,000 omitted paths in a sparse checkout on older Git", async () => {
+    const { cwd } = makeRepo();
+    mkdirSync(join(cwd, "selected"));
+    mkdirSync(join(cwd, "omitted"));
+    commitFile(cwd, "selected/a.txt");
+    for (let index = 0; index < 10_001; index++)
+      writeFileSync(join(cwd, "omitted", index + ".txt"), "omitted\n");
+    runGit(cwd, ["add", "omitted"]);
+    runGit(cwd, ["commit", "-m", "many omitted files"]);
+    runGit(cwd, ["sparse-checkout", "set", "--no-sparse-index", "selected"]);
+    const core = await makeRealCore({ legacyLsFiles: true });
+    expect(
+      (await Effect.runPromise(core.inspectCheckout(cwd, { verifyHiddenTrackedChanges: true })))
+        .hasTrackedChanges,
+    ).toBe(false);
+  }, 30_000);
 
   it("reads the current branch by name when a tag shares it", async () => {
     const { cwd } = makeRepo();

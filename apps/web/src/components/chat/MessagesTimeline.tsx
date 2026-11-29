@@ -21,6 +21,7 @@ import { NativeFilePreview } from "./NativeFilePreview";
 import { AttachmentFileChip } from "./AttachmentFileChip";
 import { videoPreviewMimeType } from "@t3tools/shared/filePreview";
 import { ChatAssetImage } from "../ChatAssetImage";
+import { viewedImageAssetSource } from "~/lib/chatAssetTarget";
 import { readTimelineScrollAnchor, timelineScrollAnchors } from "./timelineScrollAnchors";
 import {
   type MessageId,
@@ -2364,7 +2365,10 @@ function workingActivityLabel(
         (candidate) =>
           candidate.tone === "tool" && candidate.providerItemId === liveActivity.providerItemId,
       );
-      if (entry) return toolWorkEntryHeading(entry);
+      if (entry)
+        return entry.itemType === "command_execution" && !entry.command
+          ? liveActivity.title
+          : toolWorkEntryHeading(entry);
     }
   }
   return liveActivity.title || null;
@@ -2943,7 +2947,9 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
             )}
             title={hoverText}
           >
-            {workEntry.itemType === "image_view" && workEntry.imagePath ? (
+            {workEntry.itemType === "image_view" &&
+            workEntry.imagePath &&
+            workEntry.status !== "failed" ? (
               <button
                 type="button"
                 aria-expanded={imageExpanded}
@@ -2992,9 +2998,13 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
               <span className="text-muted-foreground"> - {preview}</span>
             ) : null}
           </p>
-          {imageExpanded && workEntry.imagePath && (
+          {imageExpanded && workEntry.imagePath && workEntry.status !== "failed" && (
             <div className="mt-1 max-w-48">
-              <ChatAssetImage src={workEntry.imagePath} alt="Viewed image" cwd={workspaceRoot} />
+              <ChatAssetImage
+                src={viewedImageAssetSource(workEntry.imagePath)}
+                alt="Viewed image"
+                cwd={workspaceRoot}
+              />
             </div>
           )}
         </div>

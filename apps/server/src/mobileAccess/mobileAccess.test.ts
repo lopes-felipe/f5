@@ -328,11 +328,52 @@ describe("Phone access", () => {
         ),
       );
     await setRuntime("full-access");
+    for (const [id, kind, title] of [
+      ["commandless", "tool.started", "Ran command"],
+      ["monitor", "tool.updated", "Monitor build"],
+    ] as const) {
+      await Effect.runPromise(
+        engine.dispatch(
+          Schema.decodeUnknownSync(OrchestrationCommand)({
+            type: "thread.activity.append",
+            threadId,
+            commandId: "mobile-command-" + id,
+            createdAt: new Date().toISOString(),
+            activity: {
+              id,
+              turnId: null,
+              createdAt: new Date().toISOString(),
+              tone: "tool",
+              kind,
+              summary: title,
+              payload: {
+                itemType: "command_execution",
+                providerItemId: id,
+                status: "inProgress",
+                title,
+              },
+            },
+          }),
+        ),
+      );
+    }
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50, additiveField: true });
     expect(tail).toMatchObject({
       ok: true,
       body: {
         replyRevision: expect.any(String),
+        activity: expect.arrayContaining([
+          expect.objectContaining({
+            id: "commandless",
+            kind: "tool.started",
+            summary: "Running command",
+          }),
+          expect.objectContaining({
+            id: "monitor",
+            kind: "tool.started",
+            summary: "Monitor build",
+          }),
+        ]),
         approvals: [
           {
             requestId,
