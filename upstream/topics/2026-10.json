@@ -14656,11 +14656,22 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T00:57:56.123Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/prHub/PrLinkedPanel.tsx:44",
+          "apps/server/src/prHub/forgeHub.ts:365",
+          "apps/server/src/prHub/Layers/PrHubService.ts:749"
+        ],
+        "f5Refs": [
+          "156ccec36a64c5e463634324b7db86dbfb7e7217"
+        ]
+      },
       "id": "pr-17167",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -73357,11 +73368,22 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T00:57:56.127Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/themePalette.test.ts:189",
+          "apps/web/src/themeBoot.ts:12",
+          "apps/web/src/components/ComposerPromptEditor.tsx:1488"
+        ],
+        "f5Refs": [
+          "156ccec36a64c5e463634324b7db86dbfb7e7217"
+        ]
+      },
       "id": "pr-6000",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "settings",
