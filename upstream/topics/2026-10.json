@@ -795,9 +795,11 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "c-c38225ef1cd4",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings"
@@ -3109,12 +3111,14 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-11410",
       "relatedTopics": [
         "pr-8093"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "desktop",
@@ -4642,12 +4646,14 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-13115",
       "relatedTopics": [
         "pr-11347"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "providers",
@@ -5561,12 +5567,14 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-13699",
       "relatedTopics": [
         "pr-23973"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "observability"
@@ -9903,9 +9911,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-15577",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -11763,9 +11773,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-16214",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "providers",
@@ -17362,9 +17374,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-17948",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "git",
@@ -18166,9 +18180,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-18208",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings",
@@ -29475,9 +29491,11 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-20449",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -41416,9 +41434,11 @@
     },
     {
       "createdAt": "2026-10-26T14:35:48.824Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-22680",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -58377,9 +58397,11 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25370",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "threads",
@@ -59836,9 +59858,11 @@
     },
     {
       "createdAt": "2026-10-27T16:29:26.968Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25616",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -59966,12 +59990,14 @@
     },
     {
       "createdAt": "2026-10-27T16:29:26.968Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25651",
       "relatedTopics": [
         "pr-10705"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings"
@@ -68201,9 +68227,11 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-28041",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -70691,9 +70719,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-5036",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline"
