@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { CommandId, EventId, MessageId } from "@t3tools/contracts";
+import { planImportedSessionHistory } from "../project/importedSessionHistory";
 import { answerMessageIdFor } from "@t3tools/shared/answerDelivery";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { mobilePlanAction } from "./mobilePlanAction.ts";
@@ -281,39 +282,91 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           commandType: command.type,
           detail: "Imported history cannot create a worktree or change branches.",
         });
-      const created = yield* decideCommand({
-        command: { ...command, type: "thread.create" },
-        readModel,
-        providerInstances,
-        nativeRemovedMessageIds,
-      });
-      return [
-        ...(Array.isArray(created) ? created : [created]).map((event) =>
-          event.type === "thread.created" && command.modelSelection
-            ? { ...event, payload: { ...event.payload, modelSelection: command.modelSelection } }
-            : event,
-        ),
-        ...command.messages.map((message, index) => ({
+      const existing = readModel.threads.find((thread) => thread.id === command.threadId);
+      const { changed, hasExtraMessages, noticeId, needsNotice } = planImportedSessionHistory(
+        command.threadId,
+        existing,
+        command.messages,
+        command.truncated ?? false,
+      );
+      const messageEvents = changed.map(({ messageId, message, replace }) => ({
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: message.createdAt,
+          commandId: command.commandId,
+          metadata: { source: "agent-history-import" },
+        }),
+        type: "thread.message-sent" as const,
+        payload: {
+          threadId: command.threadId,
+          messageId,
+          role: message.role,
+          text: message.text,
+          turnId: null,
+          streaming: false,
+          createdAt: message.createdAt,
+          updatedAt: message.createdAt,
+          ...(replace ? { replace: true as const } : {}),
+        },
+      }));
+      if (existing) {
+        // Decide in the orchestration queue so a concurrent first turn protects its history.
+        if (
+          existing.deletedAt ||
+          existing.projectId !== project.id ||
+          !existing.id.startsWith("import:") ||
+          hasExtraMessages ||
+          ((changed.length > 0 || needsNotice) &&
+            (existing.latestTurn !== null || existing.session !== null))
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The imported thread has changed in F5 or contains more history.",
+          });
+        }
+      }
+      const created = existing
+        ? []
+        : yield* decideCommand({
+            command: { ...command, type: "thread.create" },
+            readModel,
+            providerInstances,
+            nativeRemovedMessageIds,
+          });
+      const events: Array<Omit<OrchestrationEvent, "sequence">> = (
+        Array.isArray(created) ? created : [created]
+      ).map((event) =>
+        event.type === "thread.created" && command.modelSelection
+          ? { ...event, payload: { ...event.payload, modelSelection: command.modelSelection } }
+          : event,
+      );
+      events.push(...messageEvents);
+      if (needsNotice) {
+        events.push({
           ...withEventBase({
             aggregateKind: "thread",
             aggregateId: command.threadId,
-            occurredAt: message.createdAt,
+            occurredAt: command.messages.at(-1)?.createdAt ?? command.createdAt,
             commandId: command.commandId,
-            metadata: { source: "agent-history-import" },
           }),
-          type: "thread.message-sent" as const,
+          type: "thread.activity-appended",
           payload: {
             threadId: command.threadId,
-            messageId: MessageId.make("import:" + command.threadId + ":" + index),
-            role: message.role,
-            text: message.text,
-            turnId: null,
-            streaming: false,
-            createdAt: message.createdAt,
-            updatedAt: message.createdAt,
+            activity: {
+              id: noticeId,
+              tone: "info",
+              kind: "history-truncated",
+              summary:
+                "Imported history was truncated. The original session transcript is unchanged.",
+              payload: null,
+              turnId: null,
+              createdAt: existing?.createdAt ?? command.createdAt,
+            },
           },
-        })),
-      ];
+        });
+      }
+      return events;
     }
     case "project.create": {
       yield* requireProjectAbsent({

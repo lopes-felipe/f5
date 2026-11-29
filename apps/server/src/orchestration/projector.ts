@@ -1055,6 +1055,9 @@ export function projectEvent(
               entry.id === message.id
                 ? {
                     ...entry,
+                    ...(event.metadata.source === "agent-history-import"
+                      ? { role: message.role, createdAt: message.createdAt }
+                      : {}),
                     text: payload.replace
                       ? message.text
                       : message.streaming

@@ -118,6 +118,7 @@ export interface WorkspacePickerProps {
     branch: string | null,
     worktreePath: string | null,
     sharedFilesystemConfirmed?: boolean,
+    automatic?: boolean,
   ) => void;
   readonly onDraftChange: (patch: WorkspaceDraftPatch) => void;
   readonly onOpenTerminal?: () => void;
@@ -251,7 +252,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
   // A draft set to a new worktree always has a base; default to the current branch.
   const needsBase = isDraft && state.kind === "newWorktree" && !state.base;
   useEffect(() => {
-    if (needsBase && currentGitBranch) onSetThreadBranch(currentGitBranch, null);
+    if (needsBase && currentGitBranch) onSetThreadBranch(currentGitBranch, null, false, true);
   }, [currentGitBranch, needsBase, onSetThreadBranch]);
 
   useEffect(() => {

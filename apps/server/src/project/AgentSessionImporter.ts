@@ -23,6 +23,7 @@ import type { ProviderSessionDirectoryShape } from "../provider/Services/Provide
 import { AgentSessionScanner, type AgentSessionHome } from "./AgentSessionScanner";
 import { readClaudeResumeCandidate } from "../provider/claudeResumeState";
 import { readResumeCursorThreadId } from "../codexAppServerManager";
+import { planImportedSessionHistory } from "./importedSessionHistory";
 
 export const resolveAgentSessionHomes = Effect.fn("resolveAgentSessionHomes")(function* (
   settings: ServerSettings,
@@ -174,12 +175,15 @@ export const importAgentSessionProject = Effect.fn("importAgentSessionProject")(
               ? readResumeCursorThreadId(binding.resumeCursor)
               : readClaudeResumeCandidate(binding.resumeCursor)) === history.providerSessionId,
         );
-        if (known) {
+        if (known && known.threadId !== threadId) {
           const existingThread = current.threads.find((thread) => thread.id === known.threadId);
           if (existingThread) return existingThread.deletedAt === null ? existingThread.id : null;
         }
         const prior = current.threads.find((thread) => thread.id === threadId);
-        if (prior) return prior.deletedAt === null ? threadId : null;
+        if (prior && (prior.deletedAt || prior.projectId !== projectId)) return null;
+        const update = prior
+          ? planImportedSessionHistory(threadId, prior, history.messages, history.truncated)
+          : null;
         const resumeCursor =
           history.source === "codex"
             ? { threadId: history.providerSessionId }
@@ -187,19 +191,27 @@ export const importAgentSessionProject = Effect.fn("importAgentSessionProject")(
         const historyImportId = randomUUID();
         // Publish the binding first. The directory's shared thread lock and
         // insert-if-absent rule prevent a retry from replacing a live session.
-        yield* input.directory.upsert(
-          {
-            threadId,
-            projectId,
-            provider: history.source,
-            providerInstanceId: home.instanceId,
-            status: "stopped",
-            runtimeMode: "approval-required",
-            resumeCursor,
-            runtimePayload: { cwd, historyImportId },
-          },
-          { onConflict: "ignore" },
-        );
+        if (known?.threadId !== threadId)
+          yield* input.directory.upsert(
+            {
+              threadId,
+              projectId,
+              provider: history.source,
+              providerInstanceId: home.instanceId,
+              status: "stopped",
+              runtimeMode: "approval-required",
+              resumeCursor,
+              runtimePayload: { cwd, historyImportId },
+            },
+            { onConflict: "ignore" },
+          );
+        if (
+          update &&
+          !update.hasExtraMessages &&
+          update.changed.length === 0 &&
+          !update.needsNotice
+        )
+          return threadId;
         const selectedModel = history.model ?? DEFAULT_MODEL_BY_PROVIDER[history.source];
         yield* input.engine
           .dispatch({
@@ -217,6 +229,7 @@ export const importAgentSessionProject = Effect.fn("importAgentSessionProject")(
             createdAt: history.createdAt,
             expectedWorkspaceRoot: existing?.workspaceRoot ?? cwd,
             messages: history.messages,
+            truncated: history.truncated,
           })
           .pipe(
             Effect.tapError((error) => {

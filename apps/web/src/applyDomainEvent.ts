@@ -231,6 +231,7 @@ function upsertInvestigationWorkflow(
 function upsertMessage(
   messages: Thread["messages"],
   payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"],
+  imported: boolean,
 ): Thread["messages"] {
   const existingIndex = messages.findIndex((entry) => entry.id === payload.messageId);
   const existing = existingIndex >= 0 ? messages[existingIndex] : undefined;
@@ -272,7 +273,7 @@ function upsertMessage(
       : {}),
     ...(payload.skillCall !== undefined ? { skillCall: payload.skillCall } : {}),
     ...(payload.turnId !== null ? { turnId: payload.turnId } : {}),
-    createdAt: existing?.createdAt ?? payload.createdAt,
+    createdAt: imported ? payload.createdAt : (existing?.createdAt ?? payload.createdAt),
     streaming: payload.streaming,
     ...(completedAt ? { completedAt } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
@@ -1283,7 +1284,11 @@ function reduceDomainEvent(
           ...(attachmentsForEstimate?.length ? { attachments: attachmentsForEstimate } : {}),
         };
         const messages = detailGate.applyDetailMutations
-          ? upsertMessage(thread.messages, event.payload)
+          ? upsertMessage(
+              thread.messages,
+              event.payload,
+              event.metadata.source === "agent-history-import",
+            )
           : thread.messages;
         const latestTurn = updateLatestTurnFromMessage(thread, event.payload);
         const nextMessage =

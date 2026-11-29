@@ -1,0 +1,1 @@
+- Re-importing a CLI session refreshes its existing thread before it has run in F5 and shows a notice if the imported history was truncated.

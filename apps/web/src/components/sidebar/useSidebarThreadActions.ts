@@ -14,7 +14,10 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { isElectron } from "../../env";
-import { useCreateProjectBackedDraftThread } from "../../hooks/useCreateProjectBackedDraftThread";
+import {
+  readPendingWorkspaceDefault,
+  useCreateProjectBackedDraftThread,
+} from "../../hooks/useCreateProjectBackedDraftThread";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStartScratchThread } from "../../hooks/useStartScratchThread";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -177,6 +180,8 @@ export function useSidebarThreadActions(input: {
           if (!intent.openInNewWindow) return;
           const openThreadInNewWindow = window.desktopBridge?.openThreadInNewWindow;
           if (!openThreadInNewWindow) return;
+          // The other window restores the persisted draft and cannot see this window's read.
+          await readPendingWorkspaceDefault(threadId);
           flushComposerDraftPersistence();
           const opened = await openThreadInNewWindow(threadId);
           if (!opened) {

@@ -483,7 +483,11 @@ import {
   selectChatViewSettings,
   selectFavoritePresets,
 } from "./chat/chatViewHelpers";
-import { useCreateProjectBackedDraftThread } from "../hooks/useCreateProjectBackedDraftThread";
+import {
+  keepDraftWorkspaceChoice,
+  readPendingWorkspaceDefault,
+  useCreateProjectBackedDraftThread,
+} from "../hooks/useCreateProjectBackedDraftThread";
 import { EMPTY_QUEUE_THREAD_STATE, useNextTurnQueueStore } from "../nextTurnQueueStore";
 const EMPTY_FAN_OUT: ReadonlyArray<FanOutModel> = [];
 
@@ -1366,6 +1370,7 @@ export default memo(function ChatView({
         .catch(() => defaultDraftRuntimeMode(activeProject.id));
       const storedDraftThread = getDraftThreadByProjectId(activeProject.id, input);
       if (storedDraftThread) {
+        keepDraftWorkspaceChoice(storedDraftThread.threadId);
         setDraftThreadContext(storedDraftThread.threadId, input);
         setProjectDraftThreadId(activeProject.id, storedDraftThread.threadId, input);
         if (storedDraftThread.threadId !== threadId) {
@@ -1384,6 +1389,7 @@ export default memo(function ChatView({
         activeDraftThread.envMode === input.envMode &&
         activeDraftThread.worktreePath === input.worktreePath
       ) {
+        keepDraftWorkspaceChoice(threadId);
         setDraftThreadContext(threadId, input);
         setProjectDraftThreadId(activeProject.id, threadId, input);
         return;
@@ -5696,6 +5702,38 @@ export default memo(function ChatView({
     }
     const threadIdForSend = activeThread.id;
     const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
+    let worktreeRequested = !sideChatCommand && isFirstMessage && envMode === "worktree";
+    let currentBranch = branchesQuery.data?.branches.find((branch) => branch.current)?.name;
+    if (
+      worktreeRequested &&
+      isLocalDraftThread &&
+      !plainWorktreeOptIn &&
+      !activeThread.worktreePath &&
+      branchesQuery.data === undefined
+    ) {
+      // A plain folder ignores the default. Resolve its Git status even on an early send.
+      const draftBeforeRead = useComposerDraftStore.getState().draftsByThreadId[threadIdForSend];
+      const draftContextBeforeRead = useComposerDraftStore
+        .getState()
+        .getDraftThread(threadIdForSend);
+      const { data } = await branchesQuery.refetch({ cancelRefetch: false });
+      const drafts = useComposerDraftStore.getState();
+      const draftNow = drafts.getDraftThread(threadIdForSend);
+      if (
+        !isMountedRef.current ||
+        router.state.location.pathname !== composerRoutePath ||
+        !draftNow ||
+        draftNow.envMode !== draftContextBeforeRead?.envMode ||
+        draftNow.worktreePath !== draftContextBeforeRead.worktreePath ||
+        draftNow.plainWorktreeOptIn !== draftContextBeforeRead.plainWorktreeOptIn ||
+        drafts.draftsByThreadId[threadIdForSend] !== draftBeforeRead
+      ) {
+        sendInFlightRef.current = false;
+        return;
+      }
+      if (data?.isRepo === false && !data.worktreeMissing) worktreeRequested = false;
+      currentBranch = draftNow.branch ?? data?.branches.find((branch) => branch.current)?.name;
+    }
     // Always request worktree preparation on the first send in worktree mode,
     // even if the client cache shows a non-null `worktreePath`. The client
     // cache can be stale after preload/restore, and the server has the
@@ -5704,16 +5742,15 @@ export default memo(function ChatView({
     // requested preparation when `!activeThread.worktreePath`, which meant a
     // stale cached value silently skipped worktree creation and caused the
     // agent to run in the project root (main branch).
-    const baseBranchForWorktree =
-      !sideChatCommand && isFirstMessage && envMode === "worktree"
-        ? plainWorktreeDraft
-          ? plainWorktreeBase.trim() || "HEAD"
-          : activeThread.branch
-        : null;
+    const baseBranchForWorktree = worktreeRequested
+      ? plainWorktreeDraft
+        ? plainWorktreeBase.trim() || "HEAD"
+        : (activeThread.branch ?? (isLocalDraftThread ? currentBranch : null) ?? null)
+      : null;
 
     // In worktree mode, require an explicit base branch so we don't silently
     // fall back to local execution when branch selection is missing.
-    const shouldCreateWorktree = !sideChatCommand && isFirstMessage && envMode === "worktree";
+    const shouldCreateWorktree = worktreeRequested;
     // setThreadError, not the store setter: these fire before a draft has a
     // server thread, and the store drops errors for threads it does not know.
     if (shouldCreateWorktree && plainWorktreePending) {
@@ -6141,7 +6178,25 @@ export default memo(function ChatView({
       sendInFlightRef.current = false;
     }
   };
-  const submitComposer = useStableCallback(onSend);
+  const sendLatest = useStableCallback(onSend);
+  const submitComposer = useStableCallback(async (...args: Parameters<typeof onSend>) => {
+    args[0]?.preventDefault();
+    if (sendInFlightRef.current) return;
+    const pending =
+      isLocalDraftThread && !wsInteractionBlocked
+        ? readPendingWorkspaceDefault(threadId)
+        : undefined;
+    if (pending) {
+      sendInFlightRef.current = true;
+      try {
+        await pending;
+      } finally {
+        sendInFlightRef.current = false;
+      }
+      if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) return;
+    }
+    return sendLatest(undefined, args[1], args[2]);
+  });
   onSendRef.current = submitComposer;
 
   const onInterrupt = useStableCallback(async () => {
@@ -7056,6 +7111,7 @@ export default memo(function ChatView({
       return;
     }
     if (isLocalDraftThread) {
+      keepDraftWorkspaceChoice(threadId);
       // A non-git folder reads its mode from the opt-in, not `envMode`
       // (the "Send in Local" recovery goes through here).
       setDraftThreadContext(threadId, {
@@ -8961,9 +9017,10 @@ export default memo(function ChatView({
                                 : "ready"
                             }
                             worktree={envMode === "worktree"}
-                            onWorktreeChange={(worktree) =>
-                              setDraftThreadContext(threadId, { plainWorktreeOptIn: worktree })
-                            }
+                            onWorktreeChange={(worktree) => {
+                              keepDraftWorkspaceChoice(threadId);
+                              setDraftThreadContext(threadId, { plainWorktreeOptIn: worktree });
+                            }}
                             repositories={worktreeRepositories}
                             selected={worktreeRepositoryPaths}
                             onSelectedChange={repositoryChoices.select}

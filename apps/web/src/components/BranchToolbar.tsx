@@ -7,6 +7,7 @@ import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { type ReactNode, useCallback } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { keepDraftWorkspaceChoice } from "../hooks/useCreateProjectBackedDraftThread";
 import { useShallow } from "zustand/react/shallow";
 
 import { useStore } from "../store";
@@ -120,7 +121,12 @@ export default function BranchToolbar({
   };
 
   const setThreadBranch = useCallback(
-    (branch: string | null, worktreePath: string | null, sharedFilesystemConfirmed = false) => {
+    (
+      branch: string | null,
+      worktreePath: string | null,
+      sharedFilesystemConfirmed = false,
+      automatic = false,
+    ) => {
       if (!activeThreadId) return;
       if (hasServerThread) {
         if (branch === activeThreadBranch && worktreePath === activeWorktreePath) return;
@@ -143,6 +149,7 @@ export default function BranchToolbar({
         currentWorktreePath: activeWorktreePath,
         effectiveEnvMode,
       });
+      if (!automatic) keepDraftWorkspaceChoice(threadId);
       setDraftThreadContext(threadId, {
         branch,
         worktreePath,
@@ -165,6 +172,7 @@ export default function BranchToolbar({
   const changeDraft = useCallback(
     (patch: WorkspaceDraftPatch) => {
       if (hasServerThread) return;
+      keepDraftWorkspaceChoice(threadId);
       setDraftThreadContext(threadId, patch);
     },
     [hasServerThread, setDraftThreadContext, threadId],

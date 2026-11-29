@@ -381,13 +381,13 @@ function estimateThreadContextTokensAfterMessageEvent(input: {
   readonly currentMessage: ProjectionThreadMessage | undefined;
   readonly payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"];
   readonly estimatedContextTokens: number;
+  readonly previousCharacters?: number | undefined;
 }): number {
   return estimateContextTokensAfterMessageUpdate({
     previousEstimatedContextTokens: input.estimatedContextTokens,
-    previousMessageCharacters: previousProjectedMessageCharacters(
-      input.currentMessage,
-      input.payload,
-    ),
+    previousMessageCharacters:
+      input.previousCharacters ??
+      previousProjectedMessageCharacters(input.currentMessage, input.payload),
     nextMessageCharacters: input.currentMessage
       ? projectionMessageCharacters(input.currentMessage)
       : 0,
@@ -470,6 +470,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   // Streaming emits a message-sent event per delta, so only the null-estimate
   // recompute may read the whole thread; verified appends use just delta lengths.
   const appendedStreamingEvents = new WeakSet<OrchestrationEvent>();
+  const replacedImportMessageCharacters = new WeakMap<OrchestrationEvent, number>();
   const streamingUpdates = makeStreamingProjectionUpdates(sql);
   const estimateContextTokensForMessageEvent = (
     event: Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
@@ -498,6 +499,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
                 currentMessage: Option.getOrUndefined(currentMessage),
                 payload,
                 estimatedContextTokens,
+                previousCharacters: replacedImportMessageCharacters.get(event),
               }),
             ),
           );
@@ -1428,6 +1430,12 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               messageId: event.payload.messageId,
             }),
           );
+          if (event.metadata.source === "agent-history-import" && event.payload.replace) {
+            replacedImportMessageCharacters.set(
+              event,
+              existingMessage ? projectionMessageCharacters(existingMessage) : 0,
+            );
+          }
           const nextMessage = resolveProjectedMessageState(existingMessage, event.payload);
           const nextAttachments =
             event.payload.attachments !== undefined
@@ -1447,7 +1455,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             ...(nextMessage.skillCall !== undefined ? { skillCall: nextMessage.skillCall } : {}),
             ...(nextAttachments !== undefined ? { attachments: [...nextAttachments] } : {}),
             isStreaming: event.payload.streaming,
-            createdAt: existingMessage?.createdAt ?? event.payload.createdAt,
+            createdAt:
+              event.metadata.source === "agent-history-import"
+                ? event.payload.createdAt
+                : (existingMessage?.createdAt ?? event.payload.createdAt),
             updatedAt: event.payload.updatedAt,
           });
           if (event.payload.role === "user") {

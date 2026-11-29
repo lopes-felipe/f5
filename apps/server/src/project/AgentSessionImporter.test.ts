@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
   CommandId,
+  MessageId,
   ThreadId,
   ProviderInstanceId,
   type OrchestrationEvent,
@@ -36,8 +37,9 @@ async function fixture() {
   const cwd = join(root, "project");
   await mkdir(join(home, "sessions"), { recursive: true });
   await mkdir(cwd);
+  const transcript = join(home, "sessions", "native.jsonl");
   await writeFile(
-    join(home, "sessions", "native.jsonl"),
+    transcript,
     [
       { type: "session_meta", payload: { id: "11111111-1111-4111-8111-111111111111", cwd } },
       {
@@ -115,7 +117,33 @@ async function fixture() {
         directory,
       }),
     );
-  return { run, request, scanner, homes, engine, directory, bindings, events, model: () => model };
+  const appendPrompts = async (prompts: string[]) => {
+    await appendFile(
+      transcript,
+      prompts
+        .map((message, index) =>
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: new Date(Date.parse(now) + (index + 1) * 1000).toISOString(),
+            payload: { type: "user_message", message },
+          }),
+        )
+        .join("\n") + "\n",
+    );
+    await scanner.scan(homes, [], join(root, "worktrees"), new AbortController().signal);
+  };
+  return {
+    run,
+    request,
+    scanner,
+    homes,
+    engine,
+    directory,
+    bindings,
+    events,
+    appendPrompts,
+    model: () => model,
+  };
 }
 describe("onboarding history import", () => {
   it("imports one thread per RPC and resumes through a snapshot-bound continuation", async () => {
@@ -231,6 +259,61 @@ describe("onboarding history import", () => {
     await expect(f.run({ expectedWorkspaceRoot: "/moved" })).rejects.toThrow(
       "Scan for projects again",
     );
+  });
+  it("refreshes imported history in place, including when the retained window shifts", async () => {
+    const f = await fixture();
+    const original = await f.run();
+    const threadId = original.threadIds[0]!;
+    await f.appendPrompts(["Continued in the CLI"]);
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
+    expect(f.model().threads[0]?.messages.map((message) => message.text)).toEqual([
+      "Original prompt",
+      "Original answer",
+      "Continued in the CLI",
+    ]);
+    await f.appendPrompts(Array.from({ length: 200 }, (_, index) => `Prompt ${index}`));
+    expect(await f.run()).toMatchObject({
+      threadIds: [threadId],
+      skippedCount: 0,
+      truncated: true,
+    });
+    const updated = f.model().threads[0]!;
+    expect(updated.messages).toHaveLength(200);
+    expect(updated.messages[0]?.text).toBe("Original prompt");
+    expect(updated.messages[1]).toMatchObject({ role: "user", text: "Prompt 1" });
+    expect(updated.messages.at(-1)?.text).toBe("Prompt 199");
+    expect(updated.activities).toEqual([expect.objectContaining({ kind: "history-truncated" })]);
+    const afterRefresh = f.events.length;
+    expect((await f.run()).threadIds).toEqual([threadId]);
+    expect(f.events).toHaveLength(afterRefresh);
+    expect(f.model().threads).toHaveLength(1);
+  });
+
+  it("preserves imported history once a turn is requested in F5", async () => {
+    const f = await fixture();
+    const {
+      threadIds: [threadId],
+    } = await f.run();
+    await Effect.runPromise(
+      f.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("first-turn"),
+        threadId: threadId!,
+        message: {
+          messageId: MessageId.make("new-prompt"),
+          role: "user",
+          text: "Continue in F5",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: now,
+      }),
+    );
+    const before = f.model().threads[0]?.messages;
+    await f.appendPrompts(["Continued in the CLI"]);
+    expect(await f.run()).toMatchObject({ threadIds: [], skippedCount: 1 });
+    expect(f.model().threads[0]?.messages).toEqual(before);
   });
   it("reuses an existing F5 conversation bound to the discovered CLI session", async () => {
     const f = await fixture();

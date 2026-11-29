@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { openInPreferredEditor } from "../../editorPreferences";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { keepDraftWorkspaceChoice } from "../../hooks/useCreateProjectBackedDraftThread";
 import { useHandleNewThread } from "../../hooks/useHandleNewThread";
 import { worktreesListQueryOptions } from "../../lib/gitReactQuery";
 import { switchConversationWorkspace } from "../../lib/workspaceTransitions";
@@ -252,6 +253,7 @@ export function WorktreesPage({
     const sharedFilesystemConfirmed = sharesCheckout(row, selectedThread);
     try {
       if (drafts[selectedThread]) {
+        keepDraftWorkspaceChoice(selectedThread);
         useComposerDraftStore.getState().setDraftThreadContext(selectedThread, {
           branch: row.branch,
           worktreePath: row.classification === "projectCheckout" ? null : row.path,

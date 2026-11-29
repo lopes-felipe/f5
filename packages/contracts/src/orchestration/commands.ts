@@ -1077,6 +1077,7 @@ export const InternalOrchestrationCommand = Schema.Union([
     type: Schema.Literal("thread.import"),
     expectedWorkspaceRoot: FilesystemPath,
     messages: ImportedSessionMessages,
+    truncated: Schema.optionalKey(Schema.Boolean),
   }),
   ProjectScratchCreateCommand,
   Schema.Struct({
