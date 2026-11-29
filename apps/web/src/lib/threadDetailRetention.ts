@@ -6,6 +6,7 @@ import { type AppState, useStore } from "../store";
 import type { Thread } from "../types";
 import { orchestrationQueryKeys } from "./orchestrationReactQuery";
 import { isThreadRunning } from "./threadRunning";
+import { threadTimelineMemory } from "../components/chat/threadTimelineMemory";
 
 /**
  * Bounds the thread detail bodies (messages, command executions, turn diffs)
@@ -236,6 +237,12 @@ export function startThreadDetailRetention(queryClient: QueryClient): () => void
     }, THREAD_DETAIL_RETENTION_DEBOUNCE_MS);
   };
   const unsubscribe = useStore.subscribe((state, previous) => {
+    if (state.backendGeneration !== previous.backendGeneration) {
+      threadTimelineMemory.clear();
+    } else if (state.threads.length !== previous.threads.length) {
+      const currentThreadIds = new Set<string>(state.threads.map((thread) => thread.id));
+      threadTimelineMemory.prune((key) => currentThreadIds.has(key));
+    }
     if (state.threads !== previous.threads) schedule();
   });
   schedule();

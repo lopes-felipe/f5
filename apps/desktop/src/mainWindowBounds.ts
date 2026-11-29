@@ -34,6 +34,27 @@ export function fitsConnectedDisplay(bounds: Rectangle, displays: readonly Recta
   );
 }
 
+export function showMainWindowWhenReady(
+  window: Pick<Electron.BrowserWindow, "show" | "showInactive" | "maximize"> & {
+    once(event: "ready-to-show" | "focus", listener: () => void): unknown;
+  },
+  activate: boolean,
+  maximized: boolean,
+  onReady: () => void,
+): void {
+  window.once("ready-to-show", () => {
+    onReady();
+    if (!activate) {
+      // Maximizing can activate a window. Restore that state when the user focuses it.
+      if (maximized) window.once("focus", () => window.maximize());
+      window.showInactive();
+      return;
+    }
+    if (maximized) window.maximize();
+    window.show();
+  });
+}
+
 type PlacementEvent =
   | "move"
   | "resize"

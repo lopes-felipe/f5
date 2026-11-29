@@ -106,6 +106,7 @@ async function returnStashToSource(stashId: string, sourceThreadId: ThreadId): P
     ),
     normalizeAbsolutePathForComparison,
     dropInvalidTerminalContexts: true,
+    keepCurrentTerminalContexts: true,
   });
   if (result.status !== "restored") return false;
   useComposerDraftStore.getState().deletePromptStash(stashId);
@@ -194,7 +195,12 @@ export async function switchDraftProject(
       toastManager.add({ type: "error", title: FAILED_TITLE, description: stashed.message });
       return "failed";
     }
-    if (stashed.status === "stored") {
+    if (stashed.status === "empty") {
+      toastManager.add({
+        type: "info",
+        title: "Terminal selections stayed in the original draft",
+      });
+    } else if (stashed.status === "stored") {
       const stashId = stashed.stash.id;
       const targetDraftThread = useComposerDraftStore.getState().getDraftThread(targetThreadId);
       const restored = await useComposerDraftStore.getState().restorePromptStash({
@@ -207,7 +213,6 @@ export async function switchDraftProject(
         ),
         normalizeAbsolutePathForComparison,
         selection: targetSelection(targetThreadId),
-        dropInvalidTerminalContexts: true,
         omitReauthorizationWarning: true,
       });
       if (restored.status === "restored") {
@@ -271,7 +276,7 @@ export async function switchDraftProject(
     });
   }
 
-  // 4. Drop the source unless something new was typed into it meanwhile.
+  // 4. Keep source-bound terminal selections and anything typed during the move.
   if (!hasSendableContent(sourceThreadId)) {
     const store = useComposerDraftStore.getState();
     store.clearThreadDraft(sourceThreadId);

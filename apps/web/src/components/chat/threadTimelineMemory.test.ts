@@ -12,6 +12,18 @@ const timeline: readonly TimelineEntry[] = [
 ];
 
 describe("thread timeline memory", () => {
+  it("enforces its byte budget and drops deleted or reset timelines", () => {
+    const memory = createThreadTimelineMemory(JSON.stringify(timeline[0]).length * 2);
+    memory.remember("evicted", timeline);
+    memory.remember("current", timeline);
+    expect(memory.resolve("evicted", true, [])).toEqual([]);
+    expect(memory.resolve("current", true, [])).toBe(timeline);
+    memory.prune((key) => key !== "current");
+    expect(memory.resolve("current", true, [])).toEqual([]);
+    memory.remember("current", timeline);
+    memory.clear();
+    expect(memory.resolve("current", true, [])).toEqual([]);
+  });
   it("uses the destination's last timeline until its new entries arrive", () => {
     const memory = createThreadTimelineMemory();
     memory.remember("first", timeline);

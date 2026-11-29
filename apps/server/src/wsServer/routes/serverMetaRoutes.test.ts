@@ -1,15 +1,19 @@
-import { DEFAULT_SERVER_SETTINGS, ProjectId, WS_METHODS } from "@t3tools/contracts";
-import { Cause, Effect, Exit, Option } from "effect";
+import { DEFAULT_SERVER_SETTINGS, ProjectId, WS_METHODS, type EditorId } from "@t3tools/contracts";
+import { it as effectIt } from "@effect/vitest";
+import { Cause, Effect, Exit, Fiber, Option } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 
 import { RouteRequestError } from "../../turnSubmissionErrors.ts";
+import { OpenError, resolveAvailableEditorsForConfig } from "../../open.ts";
 import { serverMetaRoutes } from "./serverMetaRoutes.ts";
 
 const fakeWs = {} as WebSocket;
 
 function makeRoutes(overrides?: {
+  readonly availableEditors?: Effect.Effect<ReadonlyArray<EditorId>>;
   readonly getProjectSkillSyncServiceIfReady?: Effect.Effect<Option.Option<never>>;
   readonly getInstance?: (id: string) => Effect.Effect<unknown>;
   readonly projects?: ReadonlyArray<{
@@ -23,12 +27,14 @@ function makeRoutes(overrides?: {
     serverConfig: {} as never,
     cwd: "/tmp",
     keybindingsConfigPath: "/tmp/keybindings.json",
-    availableEditors: Effect.succeed([]),
+    availableEditors: overrides?.availableEditors ?? Effect.succeed([]),
     sql: {} as SqlClient.SqlClient,
     clientDiagnosticsReporter: { report: () => Effect.void } as never,
     currentRuntimeReadiness: () => ({ phase: "ready" }) as never,
-    keybindingsManager: {} as never,
-    providerAdvisoryProjection: {} as never,
+    keybindingsManager: {
+      loadConfigState: Effect.succeed({ keybindings: [], customKeybindings: [], issues: [] }),
+    } as never,
+    providerAdvisoryProjection: { getProviders: Effect.succeed([]) } as never,
     providerInstanceRegistry: {
       getInstance: overrides?.getInstance ?? (() => Effect.void),
     } as never,
@@ -71,6 +77,32 @@ function makeRoutes(overrides?: {
 }
 
 describe("serverMetaRoutes", () => {
+  effectIt.effect("retries editor discovery on config calls after a timeout or error", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const routes = makeRoutes({
+        availableEditors: resolveAvailableEditorsForConfig(
+          Effect.suspend(() => {
+            attempts++;
+            if (attempts === 1) return Effect.never;
+            if (attempts === 2) {
+              return Effect.fail(new OpenError({ message: "Discovery unavailable" }));
+            }
+            return Effect.succeed(["vscode"] as const);
+          }),
+        ),
+      });
+      const config = routes[WS_METHODS.serverGetConfig](
+        { _tag: WS_METHODS.serverGetConfig },
+        fakeWs,
+      );
+      const first = yield* config.pipe(Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Fiber.join(first)).toMatchObject({ availableEditors: [] });
+      expect(yield* config).toMatchObject({ availableEditors: [] });
+      expect(yield* config).toMatchObject({ availableEditors: ["vscode"] });
+    }),
+  );
   it("returns empty skillScanWarnings for serverGetProjectSettings when skill sync is not ready", async () => {
     const routes = makeRoutes({
       getProjectSkillSyncServiceIfReady: Effect.succeed(Option.none()),

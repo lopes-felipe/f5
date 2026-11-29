@@ -190,6 +190,7 @@ import {
   fitsConnectedDisplay,
   persistMainWindowPlacement,
   readMainWindowPlacement,
+  showMainWindowWhenReady,
 } from "./mainWindowBounds";
 
 import {
@@ -4780,7 +4781,7 @@ function createWindow(
     placement !== null &&
     fitsConnectedDisplay(
       placement.bounds,
-      screen.getAllDisplays().map((display) => display.workArea),
+      screen.getAllDisplays().map((display) => display.bounds),
     );
   const window = new BrowserWindow({
     width: 1100,
@@ -4811,7 +4812,6 @@ function createWindow(
     },
   });
 
-  if (canRestorePlacement && placement.maximized) window.maximize();
   if (placementPath) persistMainWindowPlacement(window, placementPath, placement);
   appRendererWebContentsIds.add(window.webContents.id);
   profileByWebContentsId.set(window.webContents.id, runtime.profile.id);
@@ -4999,10 +4999,8 @@ function createWindow(
     emitUpdateState();
   });
   windowCreatedAtByWebContentsId.set(rendererWebContentsId, createdAt);
-  window.once("ready-to-show", () => {
+  showMainWindowWhenReady(window, activate, canRestorePlacement && placement.maximized, () => {
     writeDesktopLogHeader(`window first paint ms=${Math.round(performance.now() - createdAt)}`);
-    if (activate) window.show();
-    else window.showInactive();
   });
 
   void window.loadURL(rendererUrl);

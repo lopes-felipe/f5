@@ -576,6 +576,7 @@ interface ComposerDraftStoreState {
     selection?: PromptStashDraftSelection | undefined;
     replaceNonEmpty?: boolean | undefined;
     dropInvalidTerminalContexts?: boolean | undefined;
+    keepCurrentTerminalContexts?: boolean | undefined;
     warnings?: ReadonlyArray<string> | undefined;
     /** Moving a draft between projects expects re-authorization; only losses are worth reporting. */
     omitReauthorizationWarning?: boolean | undefined;
@@ -2999,7 +3000,6 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
                   sourceDraft.terminalContexts.map(() => false),
                 ),
                 terminalContexts: [],
-                replyTo: null,
               }
             : sourceDraft;
         if (!sourceDraft || !transferable || !hasSendableComposerDraftContent(transferable)) {
@@ -3080,7 +3080,6 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
                   sourceDraft.terminalContexts.length,
                 ),
                 terminalContexts: sourceDraft.terminalContexts,
-                replyTo: sourceDraft.replyTo,
               }
             : {}),
         };
@@ -3132,7 +3131,11 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         const currentDraft = get().draftsByThreadId[input.threadId];
         if (
           currentDraft &&
-          hasSendableComposerDraftContent(currentDraft) &&
+          hasSendableComposerDraftContent(
+            input.keepCurrentTerminalContexts
+              ? { ...currentDraft, terminalContexts: [] }
+              : currentDraft,
+          ) &&
           input.replaceNonEmpty !== true
         ) {
           return {
@@ -3155,9 +3158,12 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           };
         }
 
-        const terminalContexts = stash.draft.terminalContexts
-          .filter((_, index) => keepTerminalContextByIndex[index] === true)
-          .map((context) => ({ ...context, threadId: input.threadId }));
+        const terminalContexts = [
+          ...stash.draft.terminalContexts
+            .filter((_, index) => keepTerminalContextByIndex[index] === true)
+            .map((context) => ({ ...context, threadId: input.threadId })),
+          ...(input.keepCurrentTerminalContexts ? (currentDraft?.terminalContexts ?? []) : []),
+        ];
         const filteredDraft = filterComposerTerminalPlaceholders(
           stash.draft.prompt,
           stash.draft.mentions ?? [],

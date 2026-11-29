@@ -648,6 +648,13 @@ interface ChatViewProps {
 
 // Memoized: props are primitives, so streamed tokens and panel updates only re-render this
 // component when they change a prop, such as which surface owns the editor shortcut.
+function makePendingQuestionReader(
+  threadId: ThreadId,
+  request: Parameters<typeof readPendingQuestion>[1],
+) {
+  return () => readPendingQuestion(threadId, request);
+}
+
 function setThreadError(targetThreadId: ThreadId | null, error: string | null) {
   if (!targetThreadId) return;
   const nextError = sanitizeThreadErrorMessage(error);
@@ -1153,36 +1160,30 @@ export default memo(function ChatView({
     },
     [removeComposerDraftFilePath, threadId],
   );
-  const removeComposerTerminalContextFromDraft = useCallback(
-    (contextId: string) => {
-      if (pendingTurnDispatchRef.current) {
-        return;
-      }
-      const contextIndex = composerTerminalContexts.findIndex(
-        (context) => context.id === contextId,
-      );
-      if (contextIndex < 0) {
-        return;
-      }
-      const nextPrompt = removeInlineTerminalContextPlaceholder(promptRef.current, contextIndex);
-      promptRef.current = nextPrompt.prompt;
-      setPrompt(nextPrompt.prompt);
-      removeComposerDraftTerminalContext(threadId, contextId);
-      setComposerCursor(
-        collapseExpandedComposerCursor(
-          nextPrompt.prompt,
-          nextPrompt.cursor,
-          composerMentionsRef.current,
-        ),
-      );
-      setComposerTrigger(detectComposerTrigger(nextPrompt.prompt, nextPrompt.cursor));
-    },
-    [composerTerminalContexts, removeComposerDraftTerminalContext, setPrompt, threadId],
-  );
+  const removeComposerTerminalContextFromDraft = useStableCallback((contextId: string) => {
+    if (pendingTurnDispatchRef.current) {
+      return;
+    }
+    const contextIndex = composerTerminalContexts.findIndex((context) => context.id === contextId);
+    if (contextIndex < 0) {
+      return;
+    }
+    const nextPrompt = removeInlineTerminalContextPlaceholder(promptRef.current, contextIndex);
+    promptRef.current = nextPrompt.prompt;
+    setPrompt(nextPrompt.prompt);
+    removeComposerDraftTerminalContext(threadId, contextId);
+    setComposerCursor(
+      collapseExpandedComposerCursor(
+        nextPrompt.prompt,
+        nextPrompt.cursor,
+        composerMentionsRef.current,
+      ),
+    );
+    setComposerTrigger(detectComposerTrigger(nextPrompt.prompt, nextPrompt.cursor));
+  });
 
   const serverThread = useThread(threadId);
   const threadDetailLoading = serverThread !== undefined && !serverThread.detailsLoaded;
-  const backendGeneration = useStore((state) => state.backendGeneration ?? 0);
   const fallbackDraftProject = projects.find((project) => project.id === draftThread?.projectId);
   const localDraftError = serverThread ? null : (localDraftErrorsByThreadId[threadId] ?? null);
   const localDraftThread = useMemo(
@@ -1906,8 +1907,8 @@ export default memo(function ChatView({
   );
   const elicitationInputs = pendingUserInputs.filter((input) => input.elicitation);
   const activePendingUserInput = blockingUserInputs[0] ?? null;
-  const readActivePendingQuestion = useCallback(
-    () => readPendingQuestion(threadId, activePendingUserInput),
+  const readActivePendingQuestion = useMemo(
+    () => makePendingQuestionReader(threadId, activePendingUserInput),
     [threadId, activePendingUserInput],
   );
   const preservedDismissedAnswers = useRef(new Set<string>());
@@ -2412,23 +2413,22 @@ export default memo(function ChatView({
       detailsLoaded: activeThread?.detailsLoaded ?? false,
       hasRenderableMessage: timelineMessages.length > 0,
     });
-  const timelineMemoryKey = JSON.stringify([backendGeneration, threadId]);
   const displayedTimelineEntries = threadTimelineMemory.resolve(
-    timelineMemoryKey,
+    threadId,
     threadDetailLoading,
     shouldRenderTimeline ? timelineEntries : [],
   );
   const showTimelineLoading = !shouldRenderTimeline && displayedTimelineEntries.length === 0;
   useLayoutEffect(() => {
     if (serverThread?.detailsLoaded && optimisticUserMessages.length === 0 && !findMatch) {
-      threadTimelineMemory.remember(timelineMemoryKey, timelineEntries);
+      threadTimelineMemory.remember(threadId, timelineEntries);
     }
   }, [
     findMatch,
     optimisticUserMessages.length,
     serverThread?.detailsLoaded,
     timelineEntries,
-    timelineMemoryKey,
+    threadId,
   ]);
   useEffect(() => {
     if (!activeThread?.detailsLoaded || !shouldRenderTimeline) {
@@ -5317,7 +5317,14 @@ export default memo(function ChatView({
     onAdmittedCallback?: () => void,
   ): Promise<void> => {
     e?.preventDefault();
-    if (threadDetailLoading) return;
+    if (threadDetailLoading) {
+      toastManager.add({
+        type: "info",
+        title: "Messages are loading",
+        description: "You can keep editing and send when the conversation is ready.",
+      });
+      return;
+    }
     const activePendingProgress = readActivePendingQuestion()?.progress;
     const sideChatCommand = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(promptRef.current.trim());
     if (
@@ -6713,49 +6720,34 @@ export default memo(function ChatView({
   });
 
   /** Returns the model actually selected, or null when the selection was refused. */
-  const onProviderModelSelect = useCallback(
-    (
-      instanceId: ProviderInstanceId,
-      driver: ProviderDriverKind,
-      model: ModelSlug,
-    ): ModelSlug | null => {
-      if (!activeThread || isPendingTurnDispatchBlocked) return null;
-      const provider = providerKindForDriver(driver);
-      if (!provider) return null;
-      if (lockedProvider !== null && provider !== lockedProvider) {
-        scheduleComposerFocus();
-        return null;
-      }
-      if (providerLocked && instanceId !== selectedProviderInstanceId) {
-        scheduleComposerFocus();
-        return null;
-      }
-      const pickerOptions = modelOptionsByInstance.get(instanceId) ?? [];
-      const pickerResolvedModel =
-        resolveSelectableModel(driver, model, pickerOptions) ?? pickerOptions[0]?.slug;
-      if (!pickerResolvedModel) return null;
-      setComposerDraftProvider(activeThread.id, provider);
-      setComposerDraftProviderInstance(activeThread.id, instanceId);
-      setComposerDraftModel(activeThread.id, pickerResolvedModel);
-      recordModelSelection(provider, pickerResolvedModel, composerDraft.modelOptions);
-      notifyComposerModelPick(activeThread.id);
+  const onProviderModelSelect = (
+    instanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+    model: ModelSlug,
+  ): ModelSlug | null => {
+    if (!activeThread || isPendingTurnDispatchBlocked) return null;
+    const provider = providerKindForDriver(driver);
+    if (!provider) return null;
+    if (lockedProvider !== null && provider !== lockedProvider) {
       scheduleComposerFocus();
-      return pickerResolvedModel;
-    },
-    [
-      activeThread,
-      composerDraft.modelOptions,
-      providerLocked,
-      isPendingTurnDispatchBlocked,
-      lockedProvider,
-      modelOptionsByInstance,
-      scheduleComposerFocus,
-      selectedProviderInstanceId,
-      setComposerDraftModel,
-      setComposerDraftProvider,
-      setComposerDraftProviderInstance,
-    ],
-  );
+      return null;
+    }
+    if (providerLocked && instanceId !== selectedProviderInstanceId) {
+      scheduleComposerFocus();
+      return null;
+    }
+    const pickerOptions = modelOptionsByInstance.get(instanceId) ?? [];
+    const pickerResolvedModel =
+      resolveSelectableModel(driver, model, pickerOptions) ?? pickerOptions[0]?.slug;
+    if (!pickerResolvedModel) return null;
+    setComposerDraftProvider(activeThread.id, provider);
+    setComposerDraftProviderInstance(activeThread.id, instanceId);
+    setComposerDraftModel(activeThread.id, pickerResolvedModel);
+    recordModelSelection(provider, pickerResolvedModel, composerDraft.modelOptions);
+    notifyComposerModelPick(activeThread.id);
+    scheduleComposerFocus();
+    return pickerResolvedModel;
+  };
   // Multi-model fan-out: only a new thread's first message, in a git project.
   const [fanOutByThreadId, setFanOutByThreadId] = useState<
     Readonly<Record<string, ReadonlyArray<FanOutModel>>>
@@ -6778,7 +6770,7 @@ export default memo(function ChatView({
   const [lastAppliedFavoritePreset, setLastAppliedFavoritePreset] = useState<FavoritePreset | null>(
     null,
   );
-  const onComposerModelSelect = useCallback(
+  const onComposerModelSelect = useStableCallback(
     (
       instanceId: ProviderInstanceId,
       driver: ProviderDriverKind,
@@ -6806,7 +6798,6 @@ export default memo(function ChatView({
           : false;
       return { model: selected, effort: effortApplied ? (effort ?? null) : null };
     },
-    [activeThread, clearFanOut, onProviderModelSelect, providerStatuses, threadId],
   );
   const providerInstanceEntries = useMemo(
     () => deriveProviderInstanceEntries(providerStatuses),

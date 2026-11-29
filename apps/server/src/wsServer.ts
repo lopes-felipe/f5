@@ -1114,7 +1114,7 @@ export const createServer = Effect.fn(function* (
     ],
     ...(serverConfig.trustedProxies ? { trustedProxies: serverConfig.trustedProxies } : {}),
   });
-  const availableEditors = yield* Effect.cached(resolveAvailableEditorsForConfig());
+  const availableEditors = resolveAvailableEditorsForConfig();
 
   const gitManager = yield* GitManager;
   const terminalManager = yield* TerminalManager;

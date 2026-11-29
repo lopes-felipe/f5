@@ -7,6 +7,7 @@ import {
   fitsConnectedDisplay,
   persistMainWindowPlacement,
   readMainWindowPlacement,
+  showMainWindowWhenReady,
 } from "./mainWindowBounds";
 
 const bounds = { x: -1200, y: 50, width: 960, height: 720 };
@@ -14,6 +15,32 @@ const secondary = { x: -1280, y: 0, width: 1280, height: 900 };
 const primary = { x: 0, y: 0, width: 1440, height: 900 };
 
 describe("main window placement", () => {
+  it.each([true, false])("reveals only after first paint (activate: %s)", (activate) => {
+    const events = new EventEmitter();
+    const show = vi.fn();
+    const showInactive = vi.fn();
+    const maximize = vi.fn();
+    showMainWindowWhenReady(
+      { once: events.once.bind(events), show, showInactive, maximize },
+      activate,
+      true,
+      () => {},
+    );
+    expect(show).not.toHaveBeenCalled();
+    expect(showInactive).not.toHaveBeenCalled();
+    expect(maximize).not.toHaveBeenCalled();
+    events.emit("ready-to-show");
+    if (activate) {
+      expect(maximize).toHaveBeenCalledBefore(show);
+      expect(showInactive).not.toHaveBeenCalled();
+    } else {
+      expect(showInactive).toHaveBeenCalledOnce();
+      expect(show).not.toHaveBeenCalled();
+      expect(maximize).not.toHaveBeenCalled();
+      events.emit("focus");
+      expect(maximize).toHaveBeenCalledOnce();
+    }
+  });
   afterEach(() => vi.useRealTimers());
 
   it("fits a display to the left of the primary display and rejects a disconnected display", () => {

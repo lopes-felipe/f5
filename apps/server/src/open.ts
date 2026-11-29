@@ -252,9 +252,16 @@ export async function resolveAvailableEditors(
 }
 
 export function resolveAvailableEditorsForConfig(
-  discovery = Effect.promise(() => resolveAvailableEditors()),
+  discovery: Effect.Effect<ReadonlyArray<EditorId>, OpenError> = Effect.tryPromise({
+    try: () => resolveAvailableEditors(),
+    catch: (cause) => new OpenError({ message: "Editor discovery failed", cause }),
+  }),
 ) {
-  return discovery.pipe(Effect.timeoutOption("5 seconds"), Effect.map(Option.getOrElse(() => [])));
+  return discovery.pipe(
+    Effect.timeoutOption("5 seconds"),
+    Effect.map(Option.getOrElse(() => [])),
+    Effect.catch(() => Effect.succeed([])),
+  );
 }
 
 /**

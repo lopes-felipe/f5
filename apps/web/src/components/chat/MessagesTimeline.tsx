@@ -937,8 +937,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isAtEndRef.current = true;
       liveFollowEnabledRef.current = true;
       setLiveFollowEnabled(true);
-      // The first nonempty render mounts LegendList. Its initialScrollAtEnd
-      // uses measured heights; scrollToEnd would replace it with an estimate.
+      // The first rows are positioned by the initial tail-settle effect.
+      // scrollToEnd here would replace that measured position with an estimate.
       // Explicit sends jump directly to the tail even across a long history.
       if (followRequested || previousTailSignature.rowCount > 0) {
         list.scrollToEnd?.({ animated: !followRequested });
