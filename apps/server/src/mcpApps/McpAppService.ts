@@ -513,6 +513,17 @@ export const makeMcpAppService = Effect.gen(function* () {
       const messageBytes = Buffer.byteLength(message) + 1;
       yield* sql.withTransaction(
         Effect.gen(function* () {
+          // A page a newer version replaced no longer describes what the reader sees. Checked in
+          // the transaction, so it cannot race the replacement's cleanup.
+          const replaced = yield* sql`
+            SELECT 1 FROM projection_thread_activities
+            WHERE thread_id=${input.threadId} AND kind='htmlRender'
+            AND json_extract(payload_json,'$.htmlRender.replaces')=${input.attachmentId} LIMIT 1`;
+          if (replaced.length > 0)
+            return yield* new McpAppError({
+              message:
+                "A newer version replaced this page, so its state no longer reaches the agent.",
+            });
           yield* deleteStaleContext(input.threadId);
           const apps =
             (yield* sql<{ bytes: number }>`

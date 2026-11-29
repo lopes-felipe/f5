@@ -12,7 +12,7 @@ import {
 import { HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_MAX_FIT_HEIGHT } from "@t3tools/shared/htmlRender";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { threadWorkspaceCwd, type WorkspaceThread } from "@t3tools/shared/threadWorkspace";
-import { Effect, FileSystem, Path } from "effect";
+import { Cause, Effect, FileSystem, Path } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ingestActivityAttachment } from "../activityAttachments.ts";
 import { ThreadToolError } from "../mcp/threadMcpTools.ts";
@@ -95,15 +95,32 @@ export const makeHtmlRenderRuntime = (input: {
     const publish = (threadId: ThreadId, value: HtmlRenderInput) =>
       Effect.gen(function* () {
         // Checked first, so a wrong id costs the agent no preparation.
-        if (value.replaces !== undefined) {
+        let replaces = value.replaces;
+        if (replaces !== undefined) {
           const shown = yield* sql<{ found: number }>`
             SELECT 1 AS found FROM projection_thread_activities
             WHERE thread_id=${threadId} AND kind='htmlRender'
-            AND json_extract(payload_json,'$.htmlRender.attachmentId')=${value.replaces} LIMIT 1`;
+            AND json_extract(payload_json,'$.htmlRender.attachmentId')=${replaces} LIMIT 1`;
           if (shown.length === 0)
             return yield* new ThreadToolError({
-              message: `replaces must be the attachmentId of a page html_render showed in this thread; ${JSON.stringify(value.replaces.slice(0, 256))} is not one. Omit replaces to add a new page.`,
+              message: `replaces must be the attachmentId of a page html_render showed in this thread; ${JSON.stringify(replaces.slice(0, 256))} is not one. Omit replaces to add a new page.`,
             });
+          // An id from an earlier version means the newest one: one page has one current version.
+          const seen = new Set([replaces]);
+          for (;;) {
+            const newer: ReadonlyArray<{ attachmentId: string }> = yield* sql<{
+              attachmentId: string;
+            }>`
+              SELECT json_extract(payload_json,'$.htmlRender.attachmentId') AS "attachmentId"
+              FROM projection_thread_activities
+              WHERE thread_id=${threadId} AND kind='htmlRender'
+              AND json_extract(payload_json,'$.htmlRender.replaces')=${replaces}
+              ORDER BY rowid DESC LIMIT 1`;
+            const next = newer[0]?.attachmentId;
+            if (!next || seen.has(next) || seen.size > 1000) break;
+            seen.add(next);
+            replaces = next;
+          }
         }
         const { html, missing } = yield* prepare(threadId, value);
         if (missing.paths.length)
@@ -145,7 +162,7 @@ export const makeHtmlRenderRuntime = (input: {
             HTML_RENDER_MIN_REFERENCE_HEIGHT,
             Math.min(HTML_RENDER_MAX_REFERENCE_HEIGHT, value.height),
           ),
-          ...(value.replaces !== undefined ? { replaces: value.replaces } : {}),
+          ...(replaces !== undefined ? { replaces } : {}),
         };
         yield* input.engine.dispatch({
           type: "thread.activity.append",
@@ -162,12 +179,21 @@ export const makeHtmlRenderRuntime = (input: {
             createdAt,
           },
         });
-        // What the superseded page told the agent no longer describes what the reader sees.
-        if (value.replaces !== undefined)
-          yield* sql`DELETE FROM html_render_model_context WHERE thread_id=${threadId} AND attachment_id=${value.replaces}`;
+        // What the superseded page told the agent no longer describes what the reader sees. The
+        // page is already shown, so a failed cleanup must not report the publish as failed; the
+        // state write path refuses superseded pages anyway.
+        if (replaces !== undefined)
+          yield* sql`DELETE FROM html_render_model_context WHERE thread_id=${threadId} AND attachment_id=${replaces}`.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("could not clear a replaced page's state", {
+                threadId,
+                cause: Cause.pretty(cause),
+              }),
+            ),
+          );
         return {
           htmlRender: reference,
-          message: `Shown to the reader above your reply${value.replaces !== undefined ? ", replacing the earlier version" : ""}. Don't mention or describe the page; reply with only what it doesn't already say. To update this page later, call html_render with replaces: "${reference.attachmentId}".`,
+          message: `Shown to the reader above your reply${replaces !== undefined ? ", replacing the earlier version" : ""}. Don't mention or describe the page; reply with only what it doesn't already say. To update this page later, call html_render with replaces: "${reference.attachmentId}".`,
         };
       }).pipe(
         Effect.mapError((error) =>

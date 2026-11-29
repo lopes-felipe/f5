@@ -4,16 +4,29 @@ import { Button } from "../ui/button";
 
 /**
  * Each superseded page mapped to the newest page that replaces it, following chains (v1 → v2
- * → v3 maps v1 and v2 to v3). A cycle, which only a corrupt history could hold, ends where it
- * would repeat.
+ * → v3 maps v1 and v2 to v3). References come in thread order. A second page that names an
+ * already replaced page (a retry, or a race between two calls) replaces the end of its chain
+ * instead, so one page never has two current versions. A cycle, which only a corrupt history
+ * could hold, ends where it would repeat.
  */
 export function newestHtmlRenderVersions(
   references: Iterable<Pick<HtmlRenderReference, "attachmentId" | "replaces">>,
 ): ReadonlyMap<string, string> {
   const replacedBy = new Map<string, string>();
-  for (const reference of references)
-    if (reference.replaces !== undefined && reference.replaces !== reference.attachmentId)
-      replacedBy.set(reference.replaces, reference.attachmentId);
+  const chainEnd = (start: string) => {
+    const seen = new Set([start]);
+    let current = start;
+    while (replacedBy.has(current) && !seen.has(replacedBy.get(current)!)) {
+      current = replacedBy.get(current)!;
+      seen.add(current);
+    }
+    return current;
+  };
+  for (const reference of references) {
+    if (reference.replaces === undefined || reference.replaces === reference.attachmentId) continue;
+    const target = chainEnd(reference.replaces);
+    if (target !== reference.attachmentId) replacedBy.set(target, reference.attachmentId);
+  }
   const newest = new Map<string, string>();
   for (const start of replacedBy.keys()) {
     const seen = new Set([start]);

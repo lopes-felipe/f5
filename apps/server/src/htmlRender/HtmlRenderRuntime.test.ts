@@ -198,14 +198,22 @@ it("replaces only a page shown in this thread, and drops the old page's state", 
         replaces: first.htmlRender.attachmentId,
       });
       const state = yield* sql`SELECT 1 FROM html_render_model_context`;
-      return { first, refused, second, state };
+      // An id from an earlier version resolves to the newest, so the chain never splits.
+      const third = yield* runtime.publish(threadId, {
+        html: "<p>v3</p>",
+        title: "Plan",
+        height: 300,
+        replaces: first.htmlRender.attachmentId,
+      });
+      return { first, refused, second, state, third };
     }),
   );
-  const { first, refused, second, state } = result;
+  const { first, refused, second, state, third } = result;
   expect(refused.message).toContain('"not-a-page" is not one. Omit replaces to add a new page.');
   expect(second.htmlRender.replaces).toBe(first.htmlRender.attachmentId);
   expect(second.message).toContain("replacing the earlier version");
-  expect(dispatched).toHaveLength(2);
+  expect(third.htmlRender.replaces).toBe(second.htmlRender.attachmentId);
+  expect(dispatched).toHaveLength(3);
   expect(state).toEqual([]);
 });
 

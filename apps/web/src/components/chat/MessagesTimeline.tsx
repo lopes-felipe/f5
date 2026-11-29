@@ -1352,16 +1352,25 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     },
     [navigateToTimelineRow, onNavigateToEntry],
   );
-  // Pages a newer version replaced collapse to one line. Keyed by the replacements alone, so
-  // streaming rows do not re-render every page.
-  const htmlRenderReplacements = JSON.stringify(
-    rows
-      .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []))
-      .flatMap((entry) =>
-        entry.htmlRender?.replaces !== undefined
-          ? [{ replaces: entry.htmlRender.replaces, attachmentId: entry.htmlRender.attachmentId }]
-          : [],
+  // Pages a newer version replaced collapse to one line. Derived once per rows change, and keyed
+  // by the replacements alone, so streaming rows do not re-render every page.
+  const htmlRenderReplacements = useMemo(
+    () =>
+      JSON.stringify(
+        rows
+          .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []))
+          .flatMap((entry) =>
+            entry.htmlRender?.replaces !== undefined
+              ? [
+                  {
+                    replaces: entry.htmlRender.replaces,
+                    attachmentId: entry.htmlRender.attachmentId,
+                  },
+                ]
+              : [],
+          ),
       ),
+    [rows],
   );
   const showHtmlRender = useCallback(
     (attachmentId: string) => {
@@ -1867,147 +1876,158 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   return (
     <TimelineRowContext.Provider value={timelineRowContext}>
-      <RowEnteringContext value={enteringRowIds}>
-        <HtmlRenderVersionsContext value={htmlRenderVersions}>
-          <TooltipScrollDismissArea
-            ref={setTimelineSelectionRef}
-            className="relative h-full min-h-0 [&[data-selecting-text]_[data-timeline-navigation]]:pointer-events-none"
-          >
-            <LegendList<TimelineRow>
-              ref={listRef}
-              data={rows}
-              // LegendList's internal dataset tracking can miss row-shape changes
-              // during sequential live updates unless we provide an explicit version.
-              // That includes both mid-stream insertions and later layout-affecting
-              // changes like response dividers or inline file diffs becoming eligible.
-              dataVersion={legendListDataVersion}
-              keyExtractor={keyExtractor}
-              getItemType={getTimelineItemType}
-              renderItem={renderItem}
-              // LegendList caches row renders until either the backing data or
-              // extraData changes, so closure-only UI state must flow through here.
-              extraData={legendListExtraData}
-              estimatedItemSize={90}
-              drawDistance={336}
-              // Keep LegendList's bootstrap "start at end" behavior for the initial
-              // mount only. Leaving this enabled on later data updates causes the web
-              // implementation to re-arm its initial-scroll logic and jump away from
-              // historical file-change rows during optimistic sends.
-              initialScrollAtEnd={initialScrollAtEndEnabled}
-              {...(restoredAnchor && !restoredAnchor.atEnd
-                ? rows.some((row) => row.id === restoredAnchor.rowId)
-                  ? {
-                      initialScrollIndex: {
-                        index: rows.findIndex((row) => row.id === restoredAnchor.rowId),
-                        viewPosition: 0,
-                        viewOffset: restoredAnchor.top,
-                      },
-                    }
-                  : { initialScrollOffset: restoredAnchor.scroll }
-                : {})}
-              // Do not auto-pin on raw data appends. When the user is looking at a
-              // historical file-change diff near the tail of the thread, a new user
-              // turn and its first assistant progress messages should preserve that
-              // viewport instead of snapping to the latest row. We still keep
-              // size/layout-based pinning so streaming growth at the tail continues to
-              // follow when the user is already at the end.
-              maintainScrollAtEnd={
-                liveFollowEnabled && !workGroupExpansionSettling
-                  ? { on: { itemLayout: true, layout: true } }
-                  : false
-              }
-              maintainScrollAtEndThreshold={atEndThreshold}
-              // Stabilize the visible window both when rows resize and when a new user
-              // turn appends data. Without `data: true`, historical work rows can drop
-              // out of the rendered window during live chat updates even though the
-              // row data itself is still present.
-              maintainVisibleContentPosition={{
-                size: true,
-                data: true,
-                shouldRestorePosition: (row) =>
-                  expandingWorkGroupRef.current === null ||
-                  row.id === expandingWorkGroupRef.current,
-              }}
-              onScroll={handleScroll}
-              onItemSizeChanged={handleItemSizeChanged}
-              onViewableItemsChanged={handleViewableItemsChanged}
-              // Stable hook for browser tests
-              // queries — the LegendList's overflow container has inline styles that
-              // make class-based selectors fragile.
-              data-slot="messages-scroll-container"
-              className="h-full overflow-x-hidden overscroll-y-contain"
-              ListHeaderComponent={
-                <div className={CHAT_CONTENT_GUTTERS_CLASS_NAME}>
-                  <div className="h-3 sm:h-4" />
-                  {listHeaderContent}
-                </div>
-              }
-              // The follow control overlays the timeline; only the composer needs a spacer.
-              ListFooterComponent={
-                <ComposerDockSpacer
-                  className={
-                    isWorking
-                      ? "h-(--composer-dock-height)"
-                      : "h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]"
+      <TimelineRowProviders entering={enteringRowIds} htmlRenderVersions={htmlRenderVersions}>
+        <TooltipScrollDismissArea
+          ref={setTimelineSelectionRef}
+          className="relative h-full min-h-0 [&[data-selecting-text]_[data-timeline-navigation]]:pointer-events-none"
+        >
+          <LegendList<TimelineRow>
+            ref={listRef}
+            data={rows}
+            // LegendList's internal dataset tracking can miss row-shape changes
+            // during sequential live updates unless we provide an explicit version.
+            // That includes both mid-stream insertions and later layout-affecting
+            // changes like response dividers or inline file diffs becoming eligible.
+            dataVersion={legendListDataVersion}
+            keyExtractor={keyExtractor}
+            getItemType={getTimelineItemType}
+            renderItem={renderItem}
+            // LegendList caches row renders until either the backing data or
+            // extraData changes, so closure-only UI state must flow through here.
+            extraData={legendListExtraData}
+            estimatedItemSize={90}
+            drawDistance={336}
+            // Keep LegendList's bootstrap "start at end" behavior for the initial
+            // mount only. Leaving this enabled on later data updates causes the web
+            // implementation to re-arm its initial-scroll logic and jump away from
+            // historical file-change rows during optimistic sends.
+            initialScrollAtEnd={initialScrollAtEndEnabled}
+            {...(restoredAnchor && !restoredAnchor.atEnd
+              ? rows.some((row) => row.id === restoredAnchor.rowId)
+                ? {
+                    initialScrollIndex: {
+                      index: rows.findIndex((row) => row.id === restoredAnchor.rowId),
+                      viewPosition: 0,
+                      viewOffset: restoredAnchor.top,
+                    },
                   }
-                />
-              }
-            />
-            <ThreadFindHighlighter key={threadId} listRef={listRef} refreshRef={refreshFindRef} />
-            {/* Outside the virtualized list so scrolling and cell recycling never unmount it. */}
-            {ribbonOrigin && isWorking ? (
-              <LiveWorkingRibbon
-                startedAt={activeTurnStartedAt}
-                boundsElement={
-                  grabButtonRef.current?.closest<HTMLElement>("[data-working-ribbon-bounds]") ??
-                  null
+                : { initialScrollOffset: restoredAnchor.scroll }
+              : {})}
+            // Do not auto-pin on raw data appends. When the user is looking at a
+            // historical file-change diff near the tail of the thread, a new user
+            // turn and its first assistant progress messages should preserve that
+            // viewport instead of snapping to the latest row. We still keep
+            // size/layout-based pinning so streaming growth at the tail continues to
+            // follow when the user is already at the end.
+            maintainScrollAtEnd={
+              liveFollowEnabled && !workGroupExpansionSettling
+                ? { on: { itemLayout: true, layout: true } }
+                : false
+            }
+            maintainScrollAtEndThreshold={atEndThreshold}
+            // Stabilize the visible window both when rows resize and when a new user
+            // turn appends data. Without `data: true`, historical work rows can drop
+            // out of the rendered window during live chat updates even though the
+            // row data itself is still present.
+            maintainVisibleContentPosition={{
+              size: true,
+              data: true,
+              shouldRestorePosition: (row) =>
+                expandingWorkGroupRef.current === null || row.id === expandingWorkGroupRef.current,
+            }}
+            onScroll={handleScroll}
+            onItemSizeChanged={handleItemSizeChanged}
+            onViewableItemsChanged={handleViewableItemsChanged}
+            // Stable hook for browser tests
+            // queries — the LegendList's overflow container has inline styles that
+            // make class-based selectors fragile.
+            data-slot="messages-scroll-container"
+            className="h-full overflow-x-hidden overscroll-y-contain"
+            ListHeaderComponent={
+              <div className={CHAT_CONTENT_GUTTERS_CLASS_NAME}>
+                <div className="h-3 sm:h-4" />
+                {listHeaderContent}
+              </div>
+            }
+            // The follow control overlays the timeline; only the composer needs a spacer.
+            ListFooterComponent={
+              <ComposerDockSpacer
+                className={
+                  isWorking
+                    ? "h-(--composer-dock-height)"
+                    : "h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]"
                 }
-                origin={ribbonOrigin}
-                onRelease={handleRibbonRelease}
-                onOrphanedFocus={restoreRibbonFocus}
               />
-            ) : null}
-            {minimapRowIndices.length > 1 ? (
-              <TimelineMinimap
-                rows={rows}
-                markerRowIndices={minimapRowIndices}
-                activeRowIndex={activeMinimapRowIndex}
-                hasUnloadedHistory={hasOlderHistory}
-                onNavigate={(rowIndex) => navigateToRow(rowIndex, 0.3)}
-                onWheel={forwardOverlayWheel}
-              />
-            ) : null}
-            {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
-              <TimelineTurnRail
-                items={turnRailItems}
-                side="right"
-                target="user"
-                hasPersistentGutter={userRailHasPersistentGutter}
-                hitStripWidth={userRailHitStripWidth}
-                activeTickIndex={turnRailActiveTickIndex}
-                onSelect={selectNavigationTurn}
-                onWheel={forwardOverlayWheel}
-              />
-            ) : null}
-            {assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
-              <TimelineTurnRail
-                items={assistantRailItems}
-                side="left"
-                target="assistant"
-                hasPersistentGutter={turnRailHasPersistentGutter}
-                hitStripWidth={turnRailHitStripWidth}
-                activeTickIndex={assistantRailActiveTickIndex}
-                onSelect={selectNavigationTurn}
-                onWheel={forwardOverlayWheel}
-              />
-            ) : null}
-            {navigationControl}
-          </TooltipScrollDismissArea>
-        </HtmlRenderVersionsContext>
-      </RowEnteringContext>
+            }
+          />
+          <ThreadFindHighlighter key={threadId} listRef={listRef} refreshRef={refreshFindRef} />
+          {/* Outside the virtualized list so scrolling and cell recycling never unmount it. */}
+          {ribbonOrigin && isWorking ? (
+            <LiveWorkingRibbon
+              startedAt={activeTurnStartedAt}
+              boundsElement={
+                grabButtonRef.current?.closest<HTMLElement>("[data-working-ribbon-bounds]") ?? null
+              }
+              origin={ribbonOrigin}
+              onRelease={handleRibbonRelease}
+              onOrphanedFocus={restoreRibbonFocus}
+            />
+          ) : null}
+          {minimapRowIndices.length > 1 ? (
+            <TimelineMinimap
+              rows={rows}
+              markerRowIndices={minimapRowIndices}
+              activeRowIndex={activeMinimapRowIndex}
+              hasUnloadedHistory={hasOlderHistory}
+              onNavigate={(rowIndex) => navigateToRow(rowIndex, 0.3)}
+              onWheel={forwardOverlayWheel}
+            />
+          ) : null}
+          {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+            <TimelineTurnRail
+              items={turnRailItems}
+              side="right"
+              target="user"
+              hasPersistentGutter={userRailHasPersistentGutter}
+              hitStripWidth={userRailHitStripWidth}
+              activeTickIndex={turnRailActiveTickIndex}
+              onSelect={selectNavigationTurn}
+              onWheel={forwardOverlayWheel}
+            />
+          ) : null}
+          {assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+            <TimelineTurnRail
+              items={assistantRailItems}
+              side="left"
+              target="assistant"
+              hasPersistentGutter={turnRailHasPersistentGutter}
+              hitStripWidth={turnRailHitStripWidth}
+              activeTickIndex={assistantRailActiveTickIndex}
+              onSelect={selectNavigationTurn}
+              onWheel={forwardOverlayWheel}
+            />
+          ) : null}
+          {navigationControl}
+        </TooltipScrollDismissArea>
+      </TimelineRowProviders>
     </TimelineRowContext.Provider>
   );
 });
+
+/** The contexts timeline rows read besides `TimelineRowContext`. */
+function TimelineRowProviders(props: {
+  readonly entering: ReadonlyMap<string, number>;
+  readonly htmlRenderVersions: HtmlRenderVersions;
+  readonly children: ReactNode;
+}) {
+  return (
+    <RowEnteringContext value={props.entering}>
+      <HtmlRenderVersionsContext value={props.htmlRenderVersions}>
+        {props.children}
+      </HtmlRenderVersionsContext>
+    </RowEnteringContext>
+  );
+}
 
 function TimelineMinimap(props: {
   rows: ReadonlyArray<TimelineRow>;

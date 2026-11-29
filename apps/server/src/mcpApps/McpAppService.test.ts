@@ -203,13 +203,13 @@ const fixture = Effect.gen(function* () {
       .pipe(Effect.map(({ approvalToken }) => ({ ...input, approvalToken, operationId: op() })));
   let pages = 0;
   /** An html_render page this thread's agent published. */
-  const page = (title = "Trip planner") =>
+  const page = (title = "Trip planner", replaces?: string) =>
     Effect.gen(function* () {
       const attachmentId = `page-${pages++}`;
       yield* sql`INSERT INTO attachments(attachment_id,thread_id,type,name,mime_type,size_bytes,content_hash,staging_path,final_path,lifecycle,created_at,updated_at)
         VALUES(${attachmentId},${threadId},'html',${title},'text/html',1,'h',NULL,'/tmp/page.html','ready',${at},${at})`;
       yield* sql`INSERT INTO projection_thread_activities(activity_id,thread_id,turn_id,tone,kind,summary,payload_json,created_at)
-        VALUES(${`activity-${attachmentId}`},${threadId},NULL,'tool','htmlRender',${title},${JSON.stringify({ htmlRender: { attachmentId, title, height: 300 } })},${at})`;
+        VALUES(${`activity-${attachmentId}`},${threadId},NULL,'tool','htmlRender',${title},${JSON.stringify({ htmlRender: { attachmentId, title, height: 300, ...(replaces ? { replaces } : {}) } })},${at})`;
       return { threadId, attachmentId };
     });
   return { sql, service, state, capture, op, approve, page };
@@ -823,6 +823,19 @@ it.effect("interactive pages use at most half the thread's app state budget", ()
         });
       }
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
+    }),
+  ),
+);
+it.effect("a page a newer version replaced cannot write its state back", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const first = yield* f.page();
+      yield* f.page("Trip planner", first.attachmentId);
+      const refused = yield* f.service
+        .updateHtmlRenderContext({ ...first, structuredContent: { day: 1 } })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "newer version replaced this page");
       assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
     }),
   ),
