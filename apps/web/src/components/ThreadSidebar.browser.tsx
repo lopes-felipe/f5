@@ -4861,6 +4861,132 @@ describe("Thread sidebar", () => {
     }
   });
 
+  it("lists a collapsed finished workflow's running thread under its row", async () => {
+    seedAppSettings({ sidebarOlderThreadDays: 7 });
+    const at = "2026-03-11T12:00:00.000Z";
+    const slot = { provider: "codex", model: "gpt-5-codex" } as const;
+    const ids = (prefix: string) => ({
+      a: `${prefix}-branch-a` as ThreadId,
+      b: `${prefix}-branch-b` as ThreadId,
+      merge: `${prefix}-merge` as ThreadId,
+      impl: `${prefix}-impl` as ThreadId,
+      review: `${prefix}-review` as ThreadId,
+    });
+    const live = ids("live");
+    const idle = ids("idle");
+    const completedWorkflow = (id: string, title: string, threads: ReturnType<typeof ids>) =>
+      createPlanningWorkflow({
+        id,
+        title,
+        branchAThreadId: threads.a,
+        branchBThreadId: threads.b,
+        branchA: { status: "revised" },
+        branchB: { status: "revised" },
+        merge: { status: "merged", threadId: threads.merge },
+        implementation: {
+          implementationSlot: slot,
+          threadId: threads.impl,
+          implementationTurnId: null,
+          revisionTurnId: null,
+          codeReviewEnabled: true,
+          codeReviews: [
+            {
+              reviewerLabel: "Reviewer",
+              reviewerSlot: slot,
+              threadId: threads.review,
+              status: "completed",
+              error: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: at,
+            },
+          ],
+          status: "completed",
+          error: null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: at,
+        },
+      });
+    const snapshotThreads = (threads: ReturnType<typeof ids>, label: string, running: boolean) =>
+      Object.entries(threads).map(([role, id]) =>
+        createSnapshotThread({
+          id,
+          title: `${label} ${role} thread`,
+          branch: null,
+          ...(running && role === "impl"
+            ? {
+                session: {
+                  threadId: id,
+                  status: "running" as const,
+                  providerName: "codex",
+                  runtimeMode: "full-access" as const,
+                  activeTurnId: "follow-up-turn" as never,
+                  lastError: null,
+                  updatedAt: at,
+                },
+              }
+            : {}),
+        }),
+      );
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${THREAD_ID}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...snapshotThreads(live, "Live", true),
+            ...snapshotThreads(idle, "Idle", false),
+          ]),
+          planningWorkflows: [
+            completedWorkflow("workflow-live", "Live workflow", live),
+            completedWorkflow("workflow-idle", "Idle workflow", idle),
+          ],
+        };
+      },
+    });
+    const itemOf = (workflowTitle: string) =>
+      querySidebarThreadRowByTitle(workflowTitle)?.closest('[data-sidebar="menu-sub-item"]') ??
+      null;
+    const liveLineOf = (workflowTitle: string, threadId: ThreadId) =>
+      itemOf(workflowTitle)?.querySelector<HTMLButtonElement>(
+        `[data-testid="workflow-live-thread-${threadId}"]`,
+      ) ?? null;
+
+    try {
+      // Old and finished, the idle workflow folds; the running thread keeps the live one in view.
+      await waitForSidebarThreadRow("Live workflow");
+      expect(querySidebarThreadRowByTitle("Idle workflow")).toBeNull();
+      // Finished and collapsed, the workflow still says its implementation thread is running.
+      const line = await waitForElement(
+        () => liveLineOf("Live workflow", live.impl),
+        "A collapsed finished workflow should list its running thread.",
+      );
+      expect(line.textContent).toContain("Implementation · running");
+      expect(
+        itemOf("Live workflow")?.querySelector('[data-testid="workflow-finished-status"]'),
+      ).not.toBeNull();
+      // An idle finished workflow stays one line.
+      const older = await waitForElement(
+        () => document.querySelector<HTMLButtonElement>('[data-testid="sidebar-older-toggle"]'),
+        "The older row should render.",
+      );
+      older.click();
+      await waitForSidebarThreadRow("Idle workflow");
+      expect(
+        itemOf("Idle workflow")?.querySelector('[data-testid^="workflow-live-thread-"]'),
+      ).toBeNull();
+
+      line.click();
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${live.impl}`));
+      // Opening the thread expands the workflow, whose row shows the status instead.
+      await vi.waitFor(() => expect(liveLineOf("Live workflow", live.impl)).toBeNull());
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("shows a finished review's reviewed PR, never the shared folder's branch PR", async () => {
     seedAppSettings({ sidebarOlderThreadDays: 7 });
     const slot = { provider: "codex", model: "gpt-5-codex" } as const;

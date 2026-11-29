@@ -6,6 +6,7 @@ import type { WorkflowPhaseSummary } from "../workflow/workflowTimelineTypes";
 import { deriveSidebarWorkflowMeta } from "./sidebarLists";
 import {
   groupWorkflowThreadsByPhase,
+  liveWorkflowThreadLines,
   shortWorkflowStepLabel,
   workflowActivityAt,
   workflowGroupState,
@@ -435,5 +436,99 @@ describe("workflowActivityAt", () => {
 
   it("falls back to updatedAt before the workflow has threads", () => {
     expect(workflowActivityAt({ updatedAt: bumped, threads: [], finished: true })).toBe(bumped);
+  });
+});
+
+describe("liveWorkflowThreadLines", () => {
+  /** A planning workflow past merge: authors, reviews and merge done, implementation running. */
+  const phasesWith = (implementation: Step["state"]): WorkflowPhaseSummary[] => [
+    phase("authoring", "Authoring", "completed", [
+      step("Branch A", "completed", "a"),
+      step("Branch B", "completed", "b"),
+    ]),
+    phase("reviews", "Reviews", "completed", [step("Review A Cross", "completed", "rac")]),
+    phase("merge", "Merge", "completed", [step("Merge", "completed", "m")]),
+    phase("implementation", "Implementation", implementation, [
+      step("Implementation", implementation, "impl"),
+    ]),
+  ];
+  const threads = [
+    thread("a", "2026-11-01T01:00:00.000Z"),
+    thread("b", "2026-11-01T02:00:00.000Z"),
+    thread("rac", "2026-11-01T03:00:00.000Z"),
+    thread("m", "2026-11-01T04:00:00.000Z"),
+    thread("impl", "2026-11-01T05:00:00.000Z"),
+  ];
+  const lines = (input: {
+    implementation: Step["state"];
+    finished: boolean;
+    live: Record<string, "running" | "needs-attention">;
+    currentStepThreadId?: string;
+    threads?: typeof threads;
+  }) =>
+    liveWorkflowThreadLines({
+      groups: groupWorkflowThreadsByPhase(
+        phasesWith(input.implementation),
+        input.threads ?? threads,
+        () => "unused",
+      ),
+      finished: input.finished,
+      currentStepThreadId:
+        input.currentStepThreadId === undefined ? null : id(input.currentStepThreadId),
+      liveStateOf: (entry) => input.live[entry.id] ?? null,
+    }).map((line) => `${line.label}:${line.state}`);
+
+  it("lists a finished workflow's running thread under its step label", () => {
+    expect(
+      lines({ implementation: "completed", finished: true, live: { impl: "running" } }),
+    ).toEqual(["Implementation:running"]);
+  });
+
+  it("lists nothing when no thread is live", () => {
+    expect(lines({ implementation: "completed", finished: true, live: {} })).toEqual([]);
+  });
+
+  it("leaves an unfinished workflow's active steps to its current-step line", () => {
+    expect(lines({ implementation: "active", finished: false, live: { impl: "running" } })).toEqual(
+      [],
+    );
+  });
+
+  it("lists a follow-up turn in a done step of an unfinished workflow", () => {
+    expect(lines({ implementation: "pending", finished: false, live: { rac: "running" } })).toEqual(
+      ["Review A Cross:running"],
+    );
+  });
+
+  it("leaves out the current step's thread", () => {
+    expect(
+      lines({
+        implementation: "error",
+        finished: false,
+        live: { impl: "needs-attention", m: "running" },
+        currentStepThreadId: "impl",
+      }),
+    ).toEqual(["Merge:running"]);
+  });
+
+  it("leaves out threads missing from the list, like snoozed ones", () => {
+    expect(
+      lines({
+        implementation: "completed",
+        finished: true,
+        live: { impl: "running" },
+        threads: threads.filter((entry) => entry.id !== "impl"),
+      }),
+    ).toEqual([]);
+  });
+
+  it("puts threads waiting on the user first, then the newest", () => {
+    expect(
+      lines({
+        implementation: "completed",
+        finished: true,
+        live: { a: "running", impl: "running", b: "needs-attention" },
+      }),
+    ).toEqual(["Branch B:needs-attention", "Implementation:running", "Branch A:running"]);
   });
 });

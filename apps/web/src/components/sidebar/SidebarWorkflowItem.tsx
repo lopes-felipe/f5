@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId, WorkflowModelSlot } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
@@ -60,7 +60,9 @@ import {
   type WorkflowSidebarGroup,
   type WorkflowSidebarThreadlessStep,
   type WorkflowSidebarRow,
+  type WorkflowLiveThreadState,
   groupWorkflowThreadsByPhase,
+  liveWorkflowThreadLines,
   newestActivityThread,
 } from "./sidebarWorkflowGroups";
 import { WorkflowStepGlyph } from "./WorkflowStepGlyph";
@@ -274,6 +276,67 @@ function WorkflowFinishedStatus(props: {
   );
 }
 
+/** A collapsed workflow's secondary lines, under its title. */
+const WORKFLOW_SECONDARY_LINE_CLASS_NAME =
+  "-mt-0.5 mb-px flex h-5 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 pl-8 text-left text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+
+/**
+ * One line under a collapsed workflow: a step or thread label, its state, model and time.
+ * Its controls belong to the workflow row in the sidebar tree.
+ */
+function WorkflowStatusLine(props: {
+  testId: string;
+  label: string;
+  state: WorkflowCurrentStep["state"];
+  /** The state's word after the label; defaults to the state's own ("running"). */
+  word?: string | undefined;
+  model: string | undefined;
+  provider?: WorkflowModelSlot["provider"] | undefined;
+  sessionProviderName?: string | null | undefined;
+  at: string | null;
+  ownerRowId: string | null;
+  isActive: boolean;
+  onOpen: () => void;
+}) {
+  const { icon: Icon, word, className } = CURRENT_STEP_ICON[props.state];
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      {...(props.ownerRowId ? { "data-sidebar-action-for": props.ownerRowId } : {})}
+      data-thread-selection-safe
+      className={cn(WORKFLOW_SECONDARY_LINE_CLASS_NAME, props.isActive && "text-foreground")}
+      onClick={props.onOpen}
+    >
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          "size-3 shrink-0",
+          className,
+          props.state === "running" && "animate-status-pulse",
+        )}
+      />
+      <span className="min-w-0 truncate">
+        {props.label}
+        <span className="text-faint-foreground">{` · ${props.word ?? word}`}</span>
+      </span>
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {props.model ? (
+          <ModelChip
+            model={props.model}
+            provider={props.provider}
+            sessionProviderName={props.sessionProviderName}
+            iconOnly
+          />
+        ) : null}
+        {props.at ? (
+          <span className="tabular-nums">{formatRelativeTimeLabel(props.at)}</span>
+        ) : null}
+      </span>
+    </button>
+  );
+}
+
 /**
  * A collapsed, unfinished workflow's second line: the step it is on, its state, model and
  * time. Clicking opens the step's target thread, or the workflow before it has any thread.
@@ -286,47 +349,34 @@ function WorkflowCurrentStepLine(props: {
   onOpen: () => void;
 }) {
   const { step, thread } = props;
-  const { icon: Icon, word, className } = CURRENT_STEP_ICON[step.state];
-  const model = thread ? (thread.modelSelection?.model ?? thread.model) : step.modelSlot?.model;
-  const at = thread?.lastInteractionAt ?? null;
   return (
-    <button
-      type="button"
-      data-testid="workflow-current-step"
-      {...(props.ownerRowId ? { "data-sidebar-action-for": props.ownerRowId } : {})}
-      data-thread-selection-safe
-      className={cn(
-        "-mt-0.5 mb-px flex h-5 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 pl-8 text-left text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        props.isActive && "text-foreground",
-      )}
-      onClick={props.onOpen}
-    >
-      <Icon
-        aria-hidden="true"
-        className={cn(
-          "size-3 shrink-0",
-          className,
-          step.state === "running" && "animate-status-pulse",
-        )}
-      />
-      <span className="min-w-0 truncate">
-        {step.label}
-        <span className="text-faint-foreground">{` · ${word}`}</span>
-      </span>
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        {model ? (
-          <ModelChip
-            model={model}
-            provider={thread ? undefined : step.modelSlot?.provider}
-            sessionProviderName={thread?.sessionProvider}
-            iconOnly
-          />
-        ) : null}
-        {at ? <span className="tabular-nums">{formatRelativeTimeLabel(at)}</span> : null}
-      </span>
-    </button>
+    <WorkflowStatusLine
+      testId="workflow-current-step"
+      label={step.label}
+      state={step.state}
+      model={thread ? (thread.modelSelection?.model ?? thread.model) : step.modelSlot?.model}
+      provider={thread ? undefined : step.modelSlot?.provider}
+      sessionProviderName={thread?.sessionProvider}
+      at={thread?.lastInteractionAt ?? null}
+      ownerRowId={props.ownerRowId}
+      isActive={props.isActive}
+      onOpen={props.onOpen}
+    />
   );
 }
+
+/** The live thread statuses a collapsed workflow lists, with the word its line shows. */
+const LIVE_THREAD_STATUS: Partial<
+  Record<ThreadStatusPill["label"], { state: WorkflowLiveThreadState; word: string }>
+> = {
+  Working: { state: "running", word: "running" },
+  Connecting: { state: "running", word: "connecting" },
+  "Pending Approval": { state: "needs-attention", word: "pending approval" },
+  "Awaiting Input": { state: "needs-attention", word: "awaiting input" },
+};
+
+/** How many live threads a collapsed workflow lists before folding the rest into "+N more". */
+const MAX_LIVE_THREAD_LINES = 3;
 
 type WorkflowSidebarPhaseGroup = Extract<WorkflowSidebarGroup<ThreadSummary>, { kind: "phase" }>;
 
@@ -644,6 +694,20 @@ export function SidebarWorkflowItem(props: {
   const isPhaseExpanded = (group: WorkflowSidebarPhaseGroup) =>
     props.expansionOverrides?.[workflowPhaseExpansionKey(workflow.id, group.id)] ??
     defaultPhaseExpanded(group);
+  // Collapsed, the row lists threads that run or wait on the user, so a follow-up turn in a
+  // finished workflow's thread doesn't hide behind the fold.
+  const liveThreadLines = workflowCollapsed
+    ? liveWorkflowThreadLines({
+        groups,
+        finished,
+        currentStepThreadId: currentStep?.threadId ?? null,
+        liveStateOf: (thread) => {
+          const label = props.indicatorsForThread(thread).threadStatus?.label;
+          return label ? (LIVE_THREAD_STATUS[label]?.state ?? null) : null;
+        },
+      })
+    : [];
+  const hiddenLiveThreadCount = Math.max(0, liveThreadLines.length - MAX_LIVE_THREAD_LINES);
   // Shift-click ranges follow the rows on screen: grouped, collapsed phases left out.
   const visibleThreadIds = groups.flatMap((group) =>
     group.kind === "pending" ||
@@ -833,6 +897,40 @@ export function SidebarWorkflowItem(props: {
             else openWorkflow();
           }}
         />
+      ) : null}
+      {liveThreadLines.slice(0, MAX_LIVE_THREAD_LINES).map(({ thread, label }) => {
+        const status = props.indicatorsForThread(thread).threadStatus;
+        const live = status ? LIVE_THREAD_STATUS[status.label] : undefined;
+        if (!live) return null;
+        return (
+          <WorkflowStatusLine
+            key={thread.id}
+            testId={`workflow-live-thread-${thread.id}`}
+            label={label}
+            state={live.state}
+            word={live.word}
+            model={thread.modelSelection?.model ?? thread.model}
+            sessionProviderName={thread.sessionProvider}
+            at={thread.lastInteractionAt}
+            ownerRowId={isTreeRow ? workflowRowId : null}
+            isActive={thread.id === routeThreadId}
+            onOpen={() => actions.openThread(thread.id)}
+          />
+        );
+      })}
+      {hiddenLiveThreadCount > 0 ? (
+        <button
+          type="button"
+          data-testid="workflow-live-thread-more"
+          {...(isTreeRow ? { "data-sidebar-action-for": workflowRowId } : {})}
+          data-thread-selection-safe
+          aria-label={`Show ${hiddenLiveThreadCount} more active threads in ${workflow.title}`}
+          className={cn(WORKFLOW_SECONDARY_LINE_CLASS_NAME, "text-faint-foreground")}
+          onClick={() => props.onToggleCollapsed(workflow.id, defaultWorkflowExpanded)}
+        >
+          <span className="w-3 shrink-0" aria-hidden="true" />
+          {`+${hiddenLiveThreadCount} more`}
+        </button>
       ) : null}
       {!workflowCollapsed && workflowThreads.length > 0 ? (
         // Second tree level: the guide line sits under the workflow's type icon.

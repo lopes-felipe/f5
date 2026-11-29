@@ -214,6 +214,48 @@ export function workflowActivityAt<T extends ActivityThread>(input: {
   return input.finished || newest > input.updatedAt ? newest : input.updatedAt;
 }
 
+/** A workflow thread's live state, as a collapsed workflow's lines show it. */
+export type WorkflowLiveThreadState = "running" | "needs-attention";
+
+export interface WorkflowLiveThreadLine<T> {
+  thread: T;
+  /** The step's own label ("Implementation", "Review A Cross"). */
+  label: string;
+  state: WorkflowLiveThreadState;
+}
+
+/**
+ * The threads a collapsed workflow lists under its row because they are running or wait on
+ * the user, so a follow-up turn doesn't hide behind the fold. A finished workflow lists them
+ * all. An unfinished one already names its current step and shows active phases in its strip,
+ * so it lists only threads whose step isn't active (a follow-up in a done step), leaving out
+ * the current step's thread. Those waiting on the user come first, then the newest.
+ */
+export function liveWorkflowThreadLines<T extends ActivityThread>(input: {
+  readonly groups: readonly WorkflowSidebarGroup<T>[];
+  readonly finished: boolean;
+  readonly currentStepThreadId: ThreadId | null;
+  readonly liveStateOf: (thread: T) => WorkflowLiveThreadState | null;
+}): WorkflowLiveThreadLine<T>[] {
+  const lines: WorkflowLiveThreadLine<T>[] = [];
+  for (const group of input.groups) {
+    if (group.kind !== "phase") continue;
+    for (const row of group.rows) {
+      if (!input.finished) {
+        if (row.stepState === "active" || row.thread.id === input.currentStepThreadId) continue;
+      }
+      const state = input.liveStateOf(row.thread);
+      if (state === null) continue;
+      lines.push({ thread: row.thread, label: row.fullLabel, state });
+    }
+  }
+  return lines.sort((left, right) => {
+    if (left.state !== right.state) return left.state === "needs-attention" ? -1 : 1;
+    if (left.thread.lastInteractionAt === right.thread.lastInteractionAt) return 0;
+    return left.thread.lastInteractionAt > right.thread.lastInteractionAt ? -1 : 1;
+  });
+}
+
 /** The thread with the newest `lastInteractionAt`, or null when there are none. */
 export function newestActivityThread<T extends ActivityThread>(threads: readonly T[]): T | null {
   let newest: T | null = null;
