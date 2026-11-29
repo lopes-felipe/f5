@@ -607,6 +607,19 @@ describe("WebSocket Server", () => {
     });
     expect(nonMatch.status).toBe(200);
     await nonMatch.text();
+    const indexPath = path.join(staticDir, "index.html");
+    const replacementPath = path.join(staticDir, "next.html");
+    const fixedTime = new Date("2020-01-01T00:00:00Z");
+    fs.utimesSync(indexPath, fixedTime, fixedTime);
+    const beforeReplacement = await fetch(url, { method: "HEAD" });
+    fs.writeFileSync(replacementPath, "<h1>static-next</h1>", "utf8");
+    fs.utimesSync(replacementPath, fixedTime, fixedTime);
+    fs.renameSync(replacementPath, indexPath);
+    const replacement = await fetch(url, {
+      headers: { "If-None-Match": beforeReplacement.headers.get("etag")! },
+    });
+    expect(replacement.status).toBe(200);
+    expect(await replacement.text()).toContain("static-next");
     fs.writeFileSync(path.join(staticDir, "index.html"), "<h1>updated app</h1>", "utf8");
     const refreshed = await fetch(`http://127.0.0.1:${port}/index.html`, {
       headers: { "If-None-Match": etag },

@@ -1,1 +1,0 @@
-- Copy a chat table as Markdown or CSV, including from a remote F5 session served over HTTP.

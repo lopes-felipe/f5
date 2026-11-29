@@ -80,6 +80,7 @@ export class PrHubExtensions extends ServiceMap.Service<
   Effect.Success<typeof makePrHubExtensions>
 >()("t3/prHub/PrHubExtensions") {}
 export const makePrHubExtensions = Effect.gen(function* () {
+  const scope = yield* Effect.scope;
   const sql = yield* SqlClient.SqlClient;
   const federation = yield* PrHubFederation;
   const config = yield* ServerConfig;
@@ -92,6 +93,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
   const permit = yield* Semaphore.make(2);
   // A log download can hold its slot for half a minute; link previews must not wait on it.
   const checksPermit = yield* Semaphore.make(2);
+  const summaryRefreshes = new Map<string, { refreshAgain: boolean }>();
   const db = <A, E>(value: Effect.Effect<A, E>) =>
     value.pipe(Effect.mapError(() => failure("PR Hub storage is unavailable.")));
   const refFor = (key: string) => {
@@ -1334,38 +1336,47 @@ export const makePrHubExtensions = Effect.gen(function* () {
       sourceControlPullRequestKeysEqual(pr.key, key),
     )?.headRefOid ?? null;
   const getChecks = (input: PrHubChecksInput) =>
-    checksPermit.withPermits(1)(
-      resolve(input).pipe(
-        Effect.flatMap(({ runtime, ref, snapshot }) =>
-          Effect.gen(function* () {
-            const checks = yield* readChecks(
-              runtime,
-              ref,
-              input,
-              trackedHeadOf(snapshot, input.key),
-            );
-            if (
-              input.mode === "force" &&
-              runtime.hub.refreshTrackedSummary &&
-              [...snapshot.pullRequests, ...snapshot.recentlyResolved].some((pr) =>
-                sourceControlPullRequestKeysEqual(pr.key, input.key),
-              )
-            ) {
-              // Merge availability depends on the forge's branch rules and merge state as
-              // well as CI. Publish a fresh summary through the hub's normal change stream.
-              yield* runtime.hub.refreshTrackedSummary(input).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("PR Hub could not refresh the summary after reading checks", {
-                    detail: error.detail,
-                  }),
-                ),
-              );
+    Effect.gen(function* () {
+      const { runtime, ref, snapshot } = yield* resolve(input);
+      const checks = yield* checksPermit.withPermits(1)(
+        readChecks(runtime, ref, input, trackedHeadOf(snapshot, input.key)),
+      );
+      const tracked = [...snapshot.pullRequests, ...snapshot.recentlyResolved].find((pr) =>
+        sourceControlPullRequestKeysEqual(pr.key, input.key),
+      );
+      // Other forges refresh the shared summary in the detail read used by readChecks.
+      if (input.mode === "force" && runtime.github && tracked) {
+        const identity = logJobIdentity(runtime, tracked.key, "summary");
+        yield* Effect.suspend(() => {
+          const existing = summaryRefreshes.get(identity);
+          if (existing) {
+            existing.refreshAgain = true;
+            return Effect.void;
+          }
+          const job = { refreshAgain: true };
+          summaryRefreshes.set(identity, job);
+          const refresh = runtime.hub.refreshTrackedSummary(input).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("PR Hub could not refresh the summary after reading checks", {
+                detail: error.detail,
+              }),
+            ),
+          );
+          return Effect.gen(function* () {
+            while (job.refreshAgain) {
+              job.refreshAgain = false;
+              yield* refresh;
             }
-            return checks;
-          }),
-        ),
-      ),
-    );
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => summaryRefreshes.delete(identity))),
+            Effect.interruptible,
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          );
+        }).pipe(Effect.uninterruptible);
+      }
+      return checks;
+    });
   const getCheckLog = (input: PrHubCheckLogInput) =>
     checksPermit.withPermits(1)(
       Effect.gen(function* () {

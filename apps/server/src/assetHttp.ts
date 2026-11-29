@@ -202,10 +202,11 @@ export async function streamFileHandle(
   { validators = false }: { validators?: boolean } = {},
 ): Promise<void> {
   try {
-    const { size, mtime, mtimeMs } = await file.stat();
+    const { size, mtime, mtimeMs, ctimeMs, ino } = await file.stat();
     const headers: Record<string, string> = { ...headerPolicy, "Accept-Ranges": "bytes" };
     if (validators) {
-      const etag = `"${size.toString(16)}-${mtimeMs.toString(16)}"`;
+      // Package tooling can preserve mtime across builds of the same size.
+      const etag = `"${[size, mtimeMs, ctimeMs, ino].map((part) => part.toString(16)).join("-")}"`;
       headers.ETag = `W/${etag}`;
       headers["Last-Modified"] = mtime.toUTCString();
       const ifNoneMatch = req.headers["if-none-match"];

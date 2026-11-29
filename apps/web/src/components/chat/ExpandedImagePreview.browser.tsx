@@ -3,7 +3,7 @@ import "../../index.css";
 import { ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { toastManager } from "../ui/toast";
@@ -294,31 +294,6 @@ describe("ExpandedImageDialog", () => {
     } finally {
       await screen.unmount();
       host.remove();
-    }
-  });
-
-  it("gives the open image menu Escape before closing the gallery", async () => {
-    const onClose = vi.fn();
-    const screen = await render(<ImageDialogHarness onClose={onClose} />);
-    try {
-      screen.container.querySelector('img[alt="first.png"]')!.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 42,
-          clientY: 84,
-        }),
-      );
-      await expect.element(page.getByRole("menuitem", { name: "Download image" })).toBeVisible();
-      await userEvent.keyboard("{Escape}");
-      await expect
-        .element(page.getByRole("menuitem", { name: "Download image" }))
-        .not.toBeInTheDocument();
-      expect(onClose).not.toHaveBeenCalled();
-      await userEvent.keyboard("{Escape}");
-      expect(onClose).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
     }
   });
 

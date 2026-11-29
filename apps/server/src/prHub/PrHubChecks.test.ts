@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   PullRequestKey,
@@ -86,6 +86,7 @@ const LOG = [
 
 interface State {
   summaryRefreshes: string[];
+  summaryRefresh: Effect.Effect<void, SourceControlProviderError>;
   checks: unknown[];
   /** The head GitHub reports with the checks, and the head the hub tracks (null: untracked). */
   head: string;
@@ -121,6 +122,7 @@ const fixture = (options: FixtureOptions) =>
     const config = yield* ServerConfig;
     const state: State = {
       summaryRefreshes: [],
+      summaryRefresh: Effect.void,
       checks: [
         job(501, "static", "FAILURE"),
         job(502, "test", null),
@@ -177,8 +179,9 @@ const fixture = (options: FixtureOptions) =>
     } as unknown as ForgeProvider;
     const hub = {
       refreshTrackedSummary: (input: { key: string }) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           state.summaryRefreshes.push(input.key);
+          return state.summaryRefresh;
         }),
       getSnapshot: Effect.sync(() => ({
         account: { generation: account.generation },
@@ -274,7 +277,44 @@ it.effect("lists the head commit's checks and reuses a recent read until forced"
         ["success"],
       );
       assert.strictEqual(graphqlReads(state), 2);
+    }),
+  ),
+);
+
+it.effect("returns forced checks and serves logs while the summary refresh is pending", () =>
+  run(({ engine, state }) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void, SourceControlProviderError>();
+      state.summaryRefresh = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(finish)),
+      );
+      const checks = yield* engine.getChecks({ key, mode: "force" });
+      assert.strictEqual(checks.headOid, "head-1");
+      yield* Deferred.await(started);
       assert.deepStrictEqual(state.summaryRefreshes, [key]);
+      const log = yield* engine.getCheckLog({ key, checkId: "501" });
+      assert.ok(log.excerpt?.includes("unused variable"));
+      yield* Deferred.fail(
+        finish,
+        new SourceControlProviderError({
+          provider: "github",
+          operation: "prHub.test",
+          kind: "generic",
+          detail: "summary unavailable",
+        }),
+      );
+    }),
+  ),
+);
+
+it.effect("skips the summary refresh for forced checks on an untracked pull request", () =>
+  run(({ engine, state }) =>
+    Effect.gen(function* () {
+      state.trackedHead = null;
+      assert.strictEqual((yield* engine.getChecks({ key, mode: "force" })).headOid, "head-1");
+      yield* Effect.yieldNow;
+      assert.deepStrictEqual(state.summaryRefreshes, []);
     }),
   ),
 );

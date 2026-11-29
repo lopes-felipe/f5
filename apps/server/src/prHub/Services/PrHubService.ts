@@ -76,7 +76,7 @@ export interface PrHubServiceShape {
   readonly getSnapshot: Effect.Effect<PrHubSnapshot>;
   readonly refreshNow: (input: PrHubRefreshInput) => Effect.Effect<PrHubSnapshot>;
   /** Refresh a tracked PR's summary after a GitHub checks refresh. */
-  readonly refreshTrackedSummary?: (
+  readonly refreshTrackedSummary: (
     input: PrHubDetailInput,
   ) => Effect.Effect<void, SourceControlProviderError>;
   readonly streamChanges: Stream.Stream<PrHubChanged>;

@@ -51,7 +51,7 @@ import {
   parseGitHubPullRequestUrl,
   sourceControlPullRequestKeysEqual,
 } from "@t3tools/shared/sourceControl";
-import { Cache, Effect, Exit, Layer, Option, PubSub, Ref, Schema, Stream } from "effect";
+import { Cache, Effect, Exit, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
@@ -362,7 +362,11 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
       finishPrHubHydration,
       viewerRef,
     });
-    const refreshNow = yield* jobCoordinator.createRefresh((input) => fetchAndPersist(input.mode));
+    // A summary refresh must read after a running poll has finished persisting its results.
+    const summaryWriteGate = Semaphore.makeUnsafe(1);
+    const refreshNow = yield* jobCoordinator.createRefresh((input) =>
+      summaryWriteGate.withPermits(1)(fetchAndPersist(input.mode)),
+    );
 
     yield* Stream.fromPubSub(actionRefreshPubSub).pipe(
       Stream.runForEach(() =>
@@ -424,7 +428,7 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
               { aliases, priority: 2, repository: pr.repository.nameWithOwner, number: pr.number },
             ],
           ]),
-          true,
+          false,
         );
         const fresh = pullRequests.find(
           (candidate) =>
@@ -895,6 +899,7 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
       },
     });
     const operations = {
+      refreshTrackedSummary,
       getSnapshot,
       refreshNow,
       startMonitoring: jobCoordinator.startMonitoring(refreshNow),
@@ -1163,7 +1168,8 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
       });
     return {
       ...operations,
-      refreshTrackedSummary: (input) => withPrAccount(refreshTrackedSummary(input), input, false),
+      refreshTrackedSummary: (input) =>
+        summaryWriteGate.withPermits(1)(withPrAccount(refreshTrackedSummary(input), input, false)),
       claimNotifications: (input) =>
         withLocalAccount(operations.claimNotifications(input), input.accountGeneration),
       acknowledgeNotifications: (input) =>

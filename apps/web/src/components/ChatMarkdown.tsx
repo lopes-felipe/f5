@@ -44,7 +44,6 @@ import remarkGfm from "remark-gfm";
 import { useDiffWordWrap, useAppSettingsSelector } from "../appSettings";
 import { remarkMath } from "../lib/remarkMath";
 import { MarkdownMath } from "./chat/MarkdownMath";
-import { MarkdownTable } from "./chat/MarkdownTable";
 import { readSelectedMarkdownText, readSelectedMarkdownHtml } from "../lib/assistantQuoteSelection";
 import { openMarkdownFileLink } from "../lib/openMarkdownFileLink";
 import { showLocalPathContextMenu } from "../lib/localPathContextMenu";
@@ -1056,9 +1055,12 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
       },
       table({ node: _node, children, ...props }) {
         return (
-          <MarkdownTable {...props} wordWrap={wordWrap}>
-            {children}
-          </MarkdownTable>
+          <div
+            className={`chat-markdown-table-container${wordWrap ? " chat-markdown-table-wrap" : ""}`}
+            data-word-wrap={wordWrap ? "true" : "false"}
+          >
+            <table {...props}>{children}</table>
+          </div>
         );
       },
     }),

@@ -2248,7 +2248,7 @@ it.effect("refreshes the checks rollup and merge availability for just one track
     const callsBeforeRefresh = calls.graphql.length;
 
     checksPassed = true;
-    yield* service.refreshTrackedSummary!({ key: tracked.key });
+    yield* service.refreshTrackedSummary({ key: tracked.key });
     const updated = (yield* service.getSnapshot).pullRequests[0]!;
     assert.equal(updated.key, tracked.key);
     assert.equal(updated.checkRollup, "success");
