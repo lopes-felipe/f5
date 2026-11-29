@@ -41,6 +41,7 @@ import {
 import { toastManager } from "../ui/toast";
 import { PR_AGENT_ACTIONS, prPageActionAvailability, type PrRowAction } from "./prQueueModel";
 import type { PrActionFlags, PrActionHandlers, PrMergeMethod } from "./usePrActions";
+import { usePrStack } from "./PrStackSection";
 
 const MERGE_METHOD_LABELS: Record<PrMergeMethod, string> = {
   squash: "Squash and merge",
@@ -96,7 +97,10 @@ export function PrPageActions({
   const can = prPageActionAvailability(pr);
   const forge = pr.provider === "github" ? "GitHub" : "the forge";
   const mergeIsPrimary = primary?.kind === "merge";
-  const showMerge = can.canMerge || can.canMergeWhenReady;
+  const { stack, disabledReason } = usePrStack(pr);
+  const stackOwnsMerge = pr.forgeCapabilities?.stackActions && !!stack;
+  const mergeBlockedReason = pr.forgeCapabilities?.stackActions ? disabledReason : undefined;
+  const showMerge = !stackOwnsMerge && (can.canMerge || can.canMergeWhenReady);
   const reviewChoices = can.canApprove || can.canComment || can.canRequestChanges;
   const primaryIsAgent = primary !== null && PR_AGENT_ACTIONS.has(primary.kind);
   const primaryBusy = isOpeningInF5 && primaryIsAgent;
@@ -241,7 +245,16 @@ export function PrPageActions({
           <Button
             size="sm"
             variant={mergeIsPrimary ? "default" : "outline"}
-            onClick={can.canMerge ? handlers.onMerge : handlers.onMergeWhenReady}
+            aria-disabled={mergeBlockedReason ? true : undefined}
+            aria-description={mergeBlockedReason}
+            title={mergeBlockedReason}
+            onClick={
+              mergeBlockedReason
+                ? undefined
+                : can.canMerge
+                  ? handlers.onMerge
+                  : handlers.onMergeWhenReady
+            }
           >
             <GitMergeIcon /> {can.canMerge ? "Merge" : "Merge when ready"}
           </Button>
@@ -251,6 +264,8 @@ export function PrPageActions({
               render={
                 <Button
                   aria-label="Merge options"
+                  disabled={!!mergeBlockedReason}
+                  title={mergeBlockedReason}
                   size="icon-sm"
                   variant={mergeIsPrimary ? "default" : "outline"}
                 />

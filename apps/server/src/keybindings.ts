@@ -27,7 +27,6 @@ import {
   parseKeybindingShortcut,
 } from "@t3tools/shared/keybindings";
 import {
-  Array,
   Cache,
   Cause,
   Deferred,
@@ -131,16 +130,31 @@ export const ResolvedKeybindingsFromConfig = Schema.Array(ResolvedKeybindingFrom
 );
 
 const RawKeybindingsEntries = Schema.fromJsonString(Schema.Array(Schema.Unknown));
-const KeybindingsConfigJson = Schema.fromJsonString(KeybindingsConfig);
 const PrettyJsonString = SchemaGetter.parseJson<string>().compose(
   SchemaGetter.stringifyJson({ space: 2 }),
 );
-const KeybindingsConfigPrettyJson = KeybindingsConfigJson.pipe(
+const RawKeybindingsEntriesPrettyJson = RawKeybindingsEntries.pipe(
   Schema.encode({
     decode: PrettyJsonString,
     encode: PrettyJsonString,
   }),
 );
+
+interface WritableKeybindingEntry {
+  readonly value: unknown;
+  readonly rule: KeybindingRule | null;
+}
+
+function writableRule(rule: KeybindingRule): WritableKeybindingEntry {
+  return { value: rule, rule };
+}
+
+function decodeConfigRule(entry: unknown) {
+  const decoded = Schema.decodeUnknownExit(KeybindingRule)(entry);
+  if (decoded._tag === "Failure") return decoded;
+  const resolved = Schema.decodeExit(ResolvedKeybindingFromConfig)(decoded.value);
+  return resolved._tag === "Failure" ? resolved : decoded;
+}
 
 export interface KeybindingsConfigState {
   readonly keybindings: ResolvedKeybindingsConfig;
@@ -289,7 +303,7 @@ const makeKeybindings = Effect.gen(function* () {
   );
 
   const loadWritableCustomKeybindingsConfig = Effect.fn(function* (): Effect.fn.Return<
-    readonly KeybindingRule[],
+    readonly WritableKeybindingEntry[],
     KeybindingsConfigError
   > {
     if (!(yield* readConfigExists)) {
@@ -308,29 +322,10 @@ const makeKeybindings = Effect.gen(function* () {
       ),
     );
 
-    return yield* Effect.forEach(rawConfig, (entry) =>
-      Effect.gen(function* () {
-        const decodedRule = Schema.decodeUnknownExit(KeybindingRule)(entry);
-        if (decodedRule._tag === "Failure") {
-          yield* Effect.logWarning("ignoring invalid keybinding entry", {
-            path: keybindingsConfigPath,
-            entry,
-            error: Cause.pretty(decodedRule.cause),
-          });
-          return null;
-        }
-        const resolved = Schema.decodeExit(ResolvedKeybindingFromConfig)(decodedRule.value);
-        if (resolved._tag === "Failure") {
-          yield* Effect.logWarning("ignoring invalid keybinding entry", {
-            path: keybindingsConfigPath,
-            entry,
-            error: Cause.pretty(resolved.cause),
-          });
-          return null;
-        }
-        return decodedRule.value;
-      }),
-    ).pipe(Effect.map(Array.filter(Predicate.isNotNull)));
+    return rawConfig.map((value) => {
+      const decoded = decodeConfigRule(value);
+      return { value, rule: decoded._tag === "Success" ? decoded.value : null };
+    });
   });
 
   const loadRuntimeCustomKeybindingsConfig = Effect.fn(function* (): Effect.fn.Return<
@@ -357,7 +352,7 @@ const makeKeybindings = Effect.gen(function* () {
     const keybindings: KeybindingRule[] = [];
     const issues: ServerConfigIssue[] = [];
     for (const [index, entry] of decodedEntries.value.entries()) {
-      const decodedRule = Schema.decodeUnknownExit(KeybindingRule)(entry);
+      const decodedRule = decodeConfigRule(entry);
       if (decodedRule._tag === "Failure") {
         const detail = Cause.pretty(decodedRule.cause);
         issues.push(invalidEntryIssue(index, detail));
@@ -370,26 +365,14 @@ const makeKeybindings = Effect.gen(function* () {
         continue;
       }
 
-      const resolvedRule = Schema.decodeExit(ResolvedKeybindingFromConfig)(decodedRule.value);
-      if (resolvedRule._tag === "Failure") {
-        const detail = Cause.pretty(resolvedRule.cause);
-        issues.push(invalidEntryIssue(index, detail));
-        yield* Effect.logWarning("ignoring invalid keybinding entry", {
-          path: keybindingsConfigPath,
-          index,
-          entry,
-          error: detail,
-        });
-        continue;
-      }
       keybindings.push(decodedRule.value);
     }
 
     return { keybindings, issues };
   });
 
-  const writeConfigAtomically = (rules: readonly KeybindingRule[]) =>
-    Schema.encodeEffect(KeybindingsConfigPrettyJson)(rules).pipe(
+  const writeConfigAtomically = (entries: readonly unknown[]) =>
+    Schema.encodeEffect(RawKeybindingsEntriesPrettyJson)(entries).pipe(
       Effect.map((encoded) => `${encoded}\n`),
       Effect.flatMap((encoded) =>
         writeFileStringAtomically({
@@ -429,24 +412,20 @@ const makeKeybindings = Effect.gen(function* () {
     issues,
   });
 
-  const capKeybindingsConfig = (rules: readonly KeybindingRule[]) =>
-    rules.length > MAX_KEYBINDINGS_COUNT ? rules.slice(-MAX_KEYBINDINGS_COUNT) : [...rules];
-
-  const persistConfigState = (
-    customKeybindings: readonly KeybindingRule[],
-    issues: readonly ServerConfigIssue[] = [],
-  ) =>
+  const persistConfigState = (entries: readonly WritableKeybindingEntry[]) =>
     Effect.gen(function* () {
-      const sanitizedConfig = sanitizeCustomKeybindings(customKeybindings);
-      const cappedConfig = capKeybindingsConfig(sanitizedConfig);
-      if (sanitizedConfig.length > MAX_KEYBINDINGS_COUNT) {
+      const sanitized = entries.filter(({ rule }) => !rule || !isLegacyPersistedDefault(rule));
+      const validCount = sanitized.filter(({ rule }) => rule !== null).length;
+      let excess = validCount - MAX_KEYBINDINGS_COUNT;
+      if (excess > 0) {
         yield* Effect.logWarning("truncating keybindings config to max entries", {
           path: keybindingsConfigPath,
           maxEntries: MAX_KEYBINDINGS_COUNT,
         });
       }
-      yield* writeConfigAtomically(cappedConfig);
-      const nextState = buildConfigState(cappedConfig, issues);
+      const retained = sanitized.filter(({ rule }) => !rule || excess-- <= 0);
+      yield* writeConfigAtomically(retained.map(({ value }) => value));
+      const nextState = yield* loadConfigStateFromDisk;
       yield* Cache.set(resolvedConfigCache, resolvedConfigCacheKey, nextState);
       yield* emitChange(nextState);
       return nextState;
@@ -588,33 +567,34 @@ const makeKeybindings = Effect.gen(function* () {
     upsertKeybindingRule: (rule) =>
       upsertSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          const preWriteState = yield* loadConfigStateFromCacheOrDisk;
           const customConfig = yield* loadWritableCustomKeybindingsConfig();
           const nextConfig = [
-            ...customConfig.filter((entry) => entry.command !== rule.command),
-            rule,
+            ...customConfig.filter((entry) => entry.rule?.command !== rule.command),
+            writableRule(rule),
           ];
-          return yield* persistConfigState(nextConfig, preWriteState.issues);
+          return yield* persistConfigState(nextConfig);
         }),
       ),
     addKeybindingRule: (rule) =>
       upsertSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          const preWriteState = yield* loadConfigStateFromCacheOrDisk;
           const customConfig = yield* loadWritableCustomKeybindingsConfig();
-          if (hasEquivalentKeybindingRule(customConfig, rule)) {
-            return buildConfigState(customConfig, preWriteState.issues);
+          if (
+            customConfig.some(
+              (entry) => entry.rule && hasEquivalentKeybindingRule([entry.rule], rule),
+            )
+          ) {
+            return yield* loadConfigStateFromDisk;
           }
-          return yield* persistConfigState([...customConfig, rule], preWriteState.issues);
+          return yield* persistConfigState([...customConfig, writableRule(rule)]);
         }),
       ),
     updateKeybindingRule: ({ target, rule }) =>
       upsertSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          const preWriteState = yield* loadConfigStateFromCacheOrDisk;
           const customConfig = yield* loadWritableCustomKeybindingsConfig();
-          const targetIndex = customConfig.findIndex((entry) =>
-            matchesKeybindingTarget(entry, target),
+          const targetIndex = customConfig.findIndex(
+            ({ rule: entry }) => entry && matchesKeybindingTarget(entry, target),
           );
           if (targetIndex === -1) {
             return yield* new KeybindingTargetNotFoundError({
@@ -623,38 +603,40 @@ const makeKeybindings = Effect.gen(function* () {
               ...(target.when !== undefined ? { when: target.when } : {}),
             });
           }
-          const nextConfig: KeybindingRule[] = [];
+          const nextConfig: WritableKeybindingEntry[] = [];
           for (const [index, entry] of customConfig.entries()) {
             if (index === targetIndex) {
-              nextConfig.push(rule);
+              nextConfig.push(writableRule(rule));
               continue;
             }
-            if (hasEquivalentKeybindingRule([entry], rule)) {
+            if (entry.rule && hasEquivalentKeybindingRule([entry.rule], rule)) {
               continue;
             }
             nextConfig.push(entry);
           }
-          return yield* persistConfigState(nextConfig, preWriteState.issues);
+          return yield* persistConfigState(nextConfig);
         }),
       ),
     removeKeybindingRule: ({ target }) =>
       upsertSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          const preWriteState = yield* loadConfigStateFromCacheOrDisk;
           const customConfig = yield* loadWritableCustomKeybindingsConfig();
           const nextConfig = customConfig.filter(
-            (entry) => !matchesKeybindingTarget(entry, target),
+            ({ rule }) => !rule || !matchesKeybindingTarget(rule, target),
           );
           if (nextConfig.length === customConfig.length) {
-            return buildConfigState(customConfig, preWriteState.issues);
+            return yield* loadConfigStateFromDisk;
           }
-          return yield* persistConfigState(nextConfig, preWriteState.issues);
+          return yield* persistConfigState(nextConfig);
         }),
       ),
     resetKeybindingRules: upsertSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const preWriteState = yield* loadConfigStateFromCacheOrDisk;
-        return yield* persistConfigState([], preWriteState.issues);
+        const state = yield* loadConfigStateFromDisk;
+        const entries = state.issues.some((issue) => issue.kind === "keybindings.malformed-config")
+          ? []
+          : yield* loadWritableCustomKeybindingsConfig();
+        return yield* persistConfigState(entries.filter(({ rule }) => !rule));
       }),
     ),
   } satisfies KeybindingsShape;

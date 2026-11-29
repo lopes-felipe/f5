@@ -600,7 +600,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
-  it.effect("returns pre-write issues for every keybinding mutation RPC operation", () =>
+  it.effect("preserves unreadable rules and reports their current positions after edits", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { keybindingsConfigPath } = yield* ServerConfig;
@@ -609,6 +609,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         JSON.stringify([
           { key: "mod+r", command: "script.run-tests.run" },
           { key: "mod+shift+d+o", command: "terminal.new" },
+          { key: "mod+k", command: "future.command", extra: { keep: true } },
         ]),
       );
 
@@ -625,19 +626,30 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         const removed = yield* keybindings.removeKeybindingRule({
           target: { key: "mod+shift+t", command: "terminal.toggle" },
         });
+        const upserted = yield* keybindings.upsertKeybindingRule({
+          key: "mod+shift+r",
+          command: "script.run-tests.run",
+        });
         const reset = yield* keybindings.resetKeybindingRules;
-        return [added, updated, removed, reset] as const;
+        return [added, updated, removed, upserted, reset] as const;
       });
 
-      for (const state of states) {
-        assert.deepEqual(state.issues, [
-          {
-            kind: "keybindings.invalid-entry",
-            index: 1,
-            message: state.issues[0]?.message ?? "",
-          },
-        ]);
-      }
+      assert.deepEqual(
+        states.map(({ issues }) =>
+          issues.map((issue) => issue.kind === "keybindings.invalid-entry" && issue.index),
+        ),
+        [
+          [1, 2],
+          [1, 2],
+          [1, 2],
+          [0, 1],
+          [0, 1],
+        ],
+      );
+      assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), [
+        { key: "mod+shift+d+o", command: "terminal.new" },
+        { key: "mod+k", command: "future.command", extra: { keep: true } },
+      ]);
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 

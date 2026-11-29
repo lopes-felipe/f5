@@ -3812,15 +3812,26 @@ export default memo(function ChatView({
     [threadId],
   );
 
+  const composerRoutePath = router.state.location.pathname;
   const restoreComposerRollback = useCallback(
     (rollback: PendingTurnDispatchRollback) => {
       const restoredImages = rollback.images.map(cloneComposerImageForRetry);
-      promptRef.current = rollback.prompt;
-      setPrompt(rollback.prompt, rollback.mentions ?? []);
-      setComposerCursor(
-        collapseExpandedComposerCursor(rollback.prompt, rollback.prompt.length, rollback.mentions),
-      );
-      setComposerTrigger(detectComposerTrigger(rollback.prompt, rollback.prompt.length));
+      const composerIsOnScreen = () =>
+        isMountedRef.current && router.state.location.pathname === composerRoutePath;
+      if (composerIsOnScreen()) {
+        promptRef.current = rollback.prompt;
+        setPrompt(rollback.prompt, rollback.mentions ?? []);
+        setComposerCursor(
+          collapseExpandedComposerCursor(
+            rollback.prompt,
+            rollback.prompt.length,
+            rollback.mentions,
+          ),
+        );
+        setComposerTrigger(detectComposerTrigger(rollback.prompt, rollback.prompt.length));
+      } else {
+        setComposerDraftPrompt(threadId, rollback.prompt, rollback.mentions ?? []);
+      }
       setComposerDraftFilePaths(threadId, rollback.filePaths);
       addComposerImagesToDraft(restoredImages);
       setComposerDraftTerminalContexts(threadId, rollback.terminalContexts);
@@ -3832,17 +3843,22 @@ export default memo(function ChatView({
           promoting: false,
         });
       }
-      setComposerHighlightedItemId(null);
-      window.requestAnimationFrame(() => {
-        focusComposer();
-      });
+      if (composerIsOnScreen()) {
+        setComposerHighlightedItemId(null);
+        window.requestAnimationFrame(() => {
+          if (composerIsOnScreen()) focusComposer();
+        });
+      }
     },
     [
       addComposerImagesToDraft,
+      composerRoutePath,
       setComposerDraftFilePaths,
       draftThread,
       focusComposer,
+      router,
       setComposerDraftInteractionMode,
+      setComposerDraftPrompt,
       setComposerDraftTerminalContexts,
       setDraftThreadContext,
       setPrompt,
@@ -6412,6 +6428,12 @@ export default memo(function ChatView({
     setComposerCursor(0);
     setComposerTrigger(null);
 
+    const restorePlanFollowUp = (failedDraft: PendingTurnDispatchRollback) => {
+      const liveDraft = useComposerDraftStore.getState().draftsByThreadId[threadIdForSend];
+      if (!liveDraft || !hasSendableComposerDraftContent(liveDraft))
+        restoreComposerRollback(failedDraft);
+    };
+
     try {
       // Keep the mode toggle and plan-follow-up banner in sync immediately
       // while the same-thread implementation turn is starting.
@@ -6479,16 +6501,7 @@ export default memo(function ChatView({
         },
         onNonTransportFailure: (message, failureRollback) => {
           removeOptimisticMessage(messageIdForSend);
-          if (composerMatchesClearedState()) {
-            restoreComposerRollback(failureRollback);
-          } else {
-            setComposerDraftInteractionMode(threadIdForSend, failureRollback.interactionMode);
-            if (draftThread) {
-              setDraftThreadContext(threadIdForSend, {
-                interactionMode: failureRollback.interactionMode,
-              });
-            }
-          }
+          restorePlanFollowUp(failureRollback);
           setThreadError(threadIdForSend, message);
         },
       });
@@ -6502,16 +6515,7 @@ export default memo(function ChatView({
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to send plan follow-up.";
       removeOptimisticMessage(messageIdForSend);
-      if (composerMatchesClearedState()) {
-        restoreComposerRollback(rollback);
-      } else {
-        setComposerDraftInteractionMode(threadIdForSend, rollback.interactionMode);
-        if (draftThread) {
-          setDraftThreadContext(threadIdForSend, {
-            interactionMode: rollback.interactionMode,
-          });
-        }
-      }
+      restorePlanFollowUp(rollback);
       setThreadError(threadIdForSend, message);
     } finally {
       sendInFlightRef.current = false;

@@ -373,7 +373,7 @@ describe("GitCore unit", () => {
 
   it("parses porcelain status and combines staged and unstaged numstat", async () => {
     const scripted = makeScriptedGitService((input) => {
-      if (argsEqual(input, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])) {
+      if (argsEqual(input, ["rev-parse", "--symbolic-full-name", "@{upstream}"])) {
         return { stdout: "\n" };
       }
       if (argsEqual(input, ["status", "--porcelain=2", "--branch", "-z"])) {
@@ -571,10 +571,8 @@ describe("GitCore unit", () => {
       const scripted = makeScriptedGitService((input) => {
         if (legacy && input.args[0] === "fetch" && input.args.includes("--no-write-fetch-head"))
           return { code: 129, stderr: "error: unknown option `no-write-fetch-head'" };
-        if (
-          argsEqual(input, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
-        ) {
-          return { stdout: "origin/feature/cache\n" };
+        if (argsEqual(input, ["rev-parse", "--symbolic-full-name", "@{upstream}"])) {
+          return { stdout: "refs/remotes/origin/feature/cache\n" };
         }
         if (argsEqual(input, ["rev-parse", "--verify", "refs/remotes/origin/feature/cache"]))
           return { stdout: `${"a".repeat(40)}\n` };
@@ -1822,5 +1820,24 @@ describe("real repositories", () => {
     expect(runGit(origin, ["rev-parse", "refs/heads/feature"])).toBe(
       runGit(cwd, ["rev-parse", "HEAD"]),
     );
+  }, 30_000);
+
+  it("pushes to the configured upstream when a local branch shadows its short name", async () => {
+    const { root, cwd } = makeRepo();
+    const first = commitFile(cwd, "README.md");
+    const origin = join(root, "origin.git");
+    runGit(root, ["init", "--bare", "--initial-branch=main", origin]);
+    runGit(cwd, ["remote", "add", "origin", origin]);
+    runGit(cwd, ["push", "-u", "origin", "main"]);
+    const head = commitFile(cwd, "change.txt");
+    runGit(cwd, ["branch", "origin/main", head]);
+    const core = await makeRealCore();
+
+    const status = await Effect.runPromise(core.statusDetails(cwd));
+    expect(status.aheadCount).toBe(1);
+    expect(runGit(origin, ["rev-parse", "refs/heads/main"])).toBe(first);
+    const result = await Effect.runPromise(core.pushCurrentBranch(cwd, null));
+    expect(result).toMatchObject({ status: "pushed", upstreamBranch: "origin/main" });
+    expect(runGit(origin, ["rev-parse", "refs/heads/main"])).toBe(head);
   }, 30_000);
 });

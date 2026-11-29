@@ -407,6 +407,8 @@ function makeWorkingTreePatch(
         const diff = yield* runGit(
           cwd,
           [
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--binary",
             "--no-color",
@@ -521,6 +523,8 @@ export function getReviewPreviewDiff(
     const diff = yield* runGit(
       cwd,
       [
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "diff",
         "--binary",
         "--no-color",

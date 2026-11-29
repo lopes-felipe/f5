@@ -401,7 +401,7 @@ describe("CheckpointStoreLive", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    const diffCall = calls.find((call) => call.args[0] === "diff");
+    const diffCall = calls.find((call) => call.args.includes("--patch"));
     expect(diffCall?.args).toContain("--ignore-all-space");
     expect(diffCall?.args).not.toContain("--ignore-blank-lines");
     expect(diffCall?.args).not.toContain("--ignore-space-change");
@@ -426,7 +426,7 @@ describe("CheckpointStoreLive", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    const diffCall = calls.find((call) => call.args[0] === "diff");
+    const diffCall = calls.find((call) => call.args.includes("--patch"));
     expect(diffCall?.args.includes("--minimal")).toBe(expected);
   });
 
@@ -931,7 +931,8 @@ describe("CheckpointStoreLive", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    const diffCall = calls.find((call) => call.args[0] === "diff");
+    const diffCall = calls.find((call) => call.args.includes("--patch"));
+    expect(diffCall?.args).toContain("diff.suppressBlankEmpty=false");
     expect(diffCall?.args).not.toContain("--ignore-all-space");
     expect(diffCall?.args).not.toContain("--ignore-blank-lines");
     expect(diffCall?.args).not.toContain("--ignore-space-change");

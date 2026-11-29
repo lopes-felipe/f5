@@ -18,6 +18,7 @@ import { PrPageContent, type PrPageContentProps } from "./PrPageContent";
 const api = vi.hoisted(() => ({
   markSeen: vi.fn(),
   getDetail: vi.fn(),
+  getStack: vi.fn(),
   getOperation: vi.fn(),
   prepareOperation: vi.fn(),
   submitOperation: vi.fn(),
@@ -179,6 +180,7 @@ beforeEach(() => {
   setPrHubAccount({ host: "github.com", viewerId: 1, generation: "gen-1" });
   api.markSeen.mockResolvedValue(undefined);
   api.getDetail.mockResolvedValue(detailResult());
+  api.getStack.mockResolvedValue(null);
   api.getOperation.mockResolvedValue(null);
   api.getThreadsForPr.mockResolvedValue([]);
   api.getChecks.mockResolvedValue({
@@ -329,6 +331,35 @@ it("offers only Merge when ready while the pull request is not ready to merge", 
   await page.getByRole("button", { name: "Merge options" }).click();
   await expect.element(page.getByRole("menuitem", { name: "Merge when ready…" })).toBeVisible();
   expect(page.getByRole("menuitem", { name: "Merge now…" }).query()).toBeNull();
+});
+
+it("keeps merge controls mounted and inert when stack membership cannot be checked", async () => {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<null>((_resolve, fail) => {
+    reject = fail;
+  });
+  api.getStack.mockReturnValue(promise);
+  await mount({
+    pr: makePr({
+      attentionState: "ready_to_merge",
+      checkRollup: "success",
+      forgeCapabilities: { ...GITHUB_FORGE_CAPABILITIES, stacks: true, stackActions: true },
+    }),
+  });
+  const merge = page.getByRole("button", { name: "Merge", exact: true });
+  const stack = page.getByRole("button", { name: "Prepare merge stack", exact: true });
+  await expect.element(merge).toHaveAccessibleDescription("Checking stack membership…");
+  await expect.element(stack).toHaveAccessibleDescription("Checking stack membership…");
+  const mergeElement = merge.element();
+  const stackElement = stack.element();
+  reject(new Error("offline"));
+  await expect.element(merge).toHaveAccessibleDescription("Couldn’t check stack membership");
+  await expect.element(stack).toHaveAccessibleDescription("Couldn’t check stack membership");
+  expect(merge.element()).toBe(mergeElement);
+  expect(stack.element()).toBe(stackElement);
+  (mergeElement as HTMLButtonElement).click();
+  (stackElement as HTMLButtonElement).click();
+  expect(api.prepareOperation).not.toHaveBeenCalled();
 });
 
 it("runs each checklist step where it belongs", async () => {

@@ -308,6 +308,14 @@ function pullRequestOf(response: unknown): {
   return { root: data, pr };
 }
 
+export function gitHubPrDetailRefusal(response: unknown): "forbidden" | "not_found" | null {
+  const errors = recordOrNull(response)?.errors;
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  const types = errors.map((error) => recordOrNull(error)?.type);
+  if (!types.every((type) => type === "FORBIDDEN" || type === "NOT_FOUND")) return null;
+  return types.includes("FORBIDDEN") ? "forbidden" : "not_found";
+}
+
 export function decodeGitHubPrDetail(
   response: unknown,
   tracked: TrackedPullRequest,

@@ -1775,10 +1775,11 @@ async function waitForURL(
   return pathname;
 }
 
-async function waitForComposerEditor(): Promise<HTMLElement> {
+async function waitForComposerEditor(timeout?: number): Promise<HTMLElement> {
   return waitForElement(
     () => document.querySelector<HTMLElement>('[contenteditable="true"]'),
     "Unable to find composer editor.",
+    timeout,
   );
 }
 
@@ -10922,6 +10923,53 @@ describe("ChatView timeline (full app)", () => {
       await mounted.cleanup();
     }
   });
+
+  it.each([
+    { nextDraft: "", leaveThread: false },
+    { nextDraft: "A newer draft", leaveThread: false },
+    { nextDraft: "", leaveThread: true },
+  ])(
+    "restores failed plan feedback only into an empty draft (draft=$nextDraft, left=$leaveThread)",
+    async ({ nextDraft, leaveThread }) => {
+      resetNativeApiForTests();
+      resetWsConnectionStateForTests();
+      const original = "Tighten the retry handling.";
+      let resolve!: (resolution: WsRequestResolution) => void;
+      const promise = new Promise<WsRequestResolution>((settle) => {
+        resolve = settle;
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createMergeWorkflowPlanFollowUpSnapshot(),
+        configureFixture: (nextFixture) => {
+          nextFixture.resolveWsRequest = (body) => (getSubmittedTurnCommand(body) ? promise : null);
+        },
+      });
+      try {
+        await page.elementLocator(await waitForComposerEditor(20_000)).fill(original);
+        (await waitForButtonByText("Refine")).click();
+        await vi.waitFor(() =>
+          expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(1),
+        );
+        useComposerDraftStore.getState().setPrompt(THREAD_ID, nextDraft);
+        if (leaveThread) await mounted.router.navigate({ to: "/" });
+        resolve({ type: "error", message: "Plan feedback was rejected." });
+        if (!leaveThread)
+          await vi.waitFor(() =>
+            expect(document.body.textContent).toContain("Plan feedback was rejected."),
+          );
+        await vi.waitFor(() =>
+          expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt).toBe(
+            nextDraft || original,
+          ),
+        );
+        if (leaveThread) expect(mounted.router.state.location.pathname).toBe("/");
+      } finally {
+        resolve({ type: "error", message: "Plan feedback was rejected." });
+        await mounted.cleanup();
+      }
+    },
+  );
 
   it("hides the merge-chat Implement button once workflow implementation exists", async () => {
     const mounted = await mountChatView({

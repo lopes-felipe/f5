@@ -285,7 +285,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       Effect.mapError((error) => (error instanceof PullRequestWatchError ? error : storageError())),
     );
 
-  const rateLimited = (cause: Cause.Cause<unknown>) => {
+  const readFailure = (cause: Cause.Cause<unknown>) => {
     const error = Cause.findErrorOption(cause);
     if (Option.isNone(error) || !error.value || typeof error.value !== "object") return null;
     const value = error.value as {
@@ -293,7 +293,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       rateLimit?: { resetAt?: string | null; retryAfterSeconds?: number | null };
       retryAfterSeconds?: number;
     };
-    return value.kind === "rate_limited" ? value : null;
+    return value;
   };
   const failedRead = (
     rows: ReadonlyArray<PullRequestWatchRow>,
@@ -302,7 +302,12 @@ export const makePullRequestWatchService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt;
-      const limit = rateLimited(cause);
+      const failure = readFailure(cause);
+      const limit = failure?.kind === "rate_limited" ? failure : null;
+      const permanent =
+        failure?.kind === "not_found" ||
+        failure?.kind === "forbidden" ||
+        failure?.kind === "unauthenticated";
       const reset = limit?.rateLimit?.resetAt ? Date.parse(limit.rateLimit.resetAt) : NaN;
       const retryAt = Math.max(
         now + 120_000,
@@ -311,12 +316,12 @@ export const makePullRequestWatchService = Effect.gen(function* () {
           : now + (limit?.rateLimit?.retryAfterSeconds ?? limit?.retryAfterSeconds ?? 120) * 1000,
       );
       for (const row of rows) {
-        if (!limit && row.readFailures >= 7) {
+        if (permanent && row.readFailures >= 7) {
           if (yield* removeWatch(row)) {
             yield* changed(row.threadId);
             yield* notice(
               row,
-              "Stopped watching the PR after eight failed reads. Check the forge and restart the watch to try again.",
+              "Stopped watching the PR after eight access or not-found errors. Check the forge and restart the watch to try again.",
             );
           }
         } else
@@ -324,7 +329,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
             row,
             new Date(now).toISOString(),
             new Date(retryAt).toISOString(),
-            !!limit,
+            limit ? "rate_limited" : permanent ? "permanent" : "retryable",
           );
       }
     });
@@ -437,7 +442,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       if (
         fingerprintExit &&
         Exit.isFailure(fingerprintExit) &&
-        rateLimited(fingerprintExit.cause)
+        readFailure(fingerprintExit.cause)?.kind === "rate_limited"
       ) {
         yield* failedRead(rows, fingerprintExit.cause, now);
         return;
@@ -476,10 +481,12 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         return;
       }
       const target = { key: first.key, accountGeneration: runtime.account.generation };
-      const read = yield* Effect.all(
+      const { detail: detailRead, remarks: remarksRead } = yield* Effect.all(
         {
-          detail: runtime.hub.getDetail({ ...target, mode: "force", omitBranchPermission: true }),
-          remarks: activity
+          detail: runtime.hub
+            .getDetail({ ...target, mode: "force", omitBranchPermission: true })
+            .pipe(Effect.timeout("60 seconds"), Effect.exit),
+          remarks: (activity
             ? readPullRequestWatchRemarks({
                 hub: runtime.hub,
                 ...target,
@@ -489,26 +496,31 @@ export const makePullRequestWatchService = Effect.gen(function* () {
                   error.kind === "unsupported" ? Effect.succeed(null) : Effect.fail(error),
                 ),
               )
-            : Effect.succeed(null),
+            : Effect.succeed(null)
+          ).pipe(Effect.timeout("60 seconds"), Effect.exit),
         },
         { concurrency: 2 },
-      ).pipe(Effect.timeout("60 seconds"), Effect.exit);
-      if (Exit.isFailure(read)) {
+      );
+      if (Exit.isFailure(detailRead)) {
         lastReads.delete(key);
-        yield* failedRead(rows, read.cause, now);
+        yield* failedRead(rows, detailRead.cause, now);
         return;
       }
-      if (read.value.detail.stale) {
+      if (detailRead.value.stale) {
         lastReads.delete(key);
         yield* failedRead(
           rows,
-          Cause.fail(
-            read.value.detail.readErrorKind === "rate_limited"
-              ? { kind: "rate_limited", rateLimit: read.value.detail.rateLimit }
-              : storageError(),
-          ),
+          Cause.fail({
+            kind: detailRead.value.readErrorKind,
+            rateLimit: detailRead.value.rateLimit,
+          }),
           now,
         );
+        return;
+      }
+      if (Exit.isFailure(remarksRead)) {
+        lastReads.delete(key);
+        yield* failedRead(rows, remarksRead.cause, now);
         return;
       }
       // Revalidate the account incarnation before publishing remote facts or queued work.
@@ -517,7 +529,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         accountId: first.accountId,
         accountGeneration: runtime.account.generation,
       });
-      const detail = read.value.detail.detail;
+      const detail = detailRead.value.detail;
       if (detail.state !== "open") {
         lastReads.delete(key);
         for (const row of rows)
@@ -536,7 +548,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         inFlight:
           detail.mergeable === "unknown" ||
           detail.checks.some((check) => check.status === "pending"),
-        remarksComplete: activity ? read.value.remarks !== null : (last?.remarksComplete ?? false),
+        remarksComplete: activity ? remarksRead.value !== null : (last?.remarksComplete ?? false),
       });
       const normalized = {
         headSha: detail.providerDetails.headRefOid,
@@ -551,7 +563,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         baseBranch: detail.baseRefName,
       };
       for (const row of rows)
-        if (!(yield* recordReport(row, normalized, read.value.remarks, now))) lastReads.delete(key);
+        if (!(yield* recordReport(row, normalized, remarksRead.value, now))) lastReads.delete(key);
     }).pipe(
       Effect.provideService(GitHubRequestPriority, "cold"),
       Effect.provideService(GitHubSyncWait, false),

@@ -782,17 +782,18 @@ const makeGitCore = Effect.gen(function* () {
     GitCommandError
   > =>
     Effect.gen(function* () {
-      const upstreamRef = yield* runGitStdout(
+      const fullRef = yield* runGitStdout(
         "GitCore.resolveCurrentUpstream",
         cwd,
-        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+        ["rev-parse", "--symbolic-full-name", "@{upstream}"],
         true,
       ).pipe(Effect.map((stdout) => stdout.trim()));
 
-      if (upstreamRef.length === 0 || upstreamRef === "@{upstream}") {
+      if (!fullRef.startsWith("refs/remotes/")) {
         return null;
       }
 
+      const upstreamRef = fullRef.slice("refs/remotes/".length);
       const { remoteNames } = yield* readStatusStaticMetadata(cwd);
       const parsedRemoteRef = parseRemoteRefWithRemoteNames(upstreamRef, remoteNames);
       if (!parsedRemoteRef) {
@@ -3013,6 +3014,8 @@ const makeGitCore = Effect.gen(function* () {
           runGitStdout("GitCore.readRangeContext.diffPatch", cwd, [
             "-c",
             "diff.relative=false",
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--patch",
             "--find-renames",
