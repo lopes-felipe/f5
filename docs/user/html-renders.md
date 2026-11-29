@@ -95,6 +95,11 @@ An app's tool call that can change something asks you first, showing the exact a
   - The receipt only helps when a request is retried with the same id. When an app retries on its own, that is a new call.
   - Read-only tools keep no receipt.
 
+An app can tell the agent what it shows, such as a selection or a filter. Your next message
+carries that state once; later messages repeat it only after it changes, after the agent's
+session restarts or is handed to another provider, or after the thread is compacted. State
+an app set before you cleared the conversation's context stays behind with that context.
+
 MCP apps can request full screen only after you click or tap inside the app. On web and
 desktop, input elsewhere in F5 starts a five-second cooldown; if an app tap falls within
 that cooldown, tap again after it ends. Use **Return to conversation** or Escape to exit.

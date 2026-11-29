@@ -18,7 +18,12 @@ import { McpHub, type McpHubSessionServer } from "../mcp/hub/McpHub.ts";
 import { makeFakeMcpHub } from "../mcp/hub/testing/fakeMcpHub.ts";
 import { makeMcpAppService } from "./McpAppService.ts";
 import { snapshotMcpApp } from "./McpAppSnapshot.ts";
-import { readMcpAppModelContext } from "./McpAppContext.ts";
+import {
+  appContextSessionKey,
+  readMcpAppModelContext,
+  readPendingAppContext,
+  recordAppContextDelivered,
+} from "./McpAppContext.ts";
 const at = "2026-10-19T12:00:00.000Z";
 const threadId = ThreadId.makeUnsafe("mcp-app-thread"),
   projectId = ProjectId.makeUnsafe("mcp-app-project");
@@ -659,6 +664,39 @@ it.effect("a retried operation returns the first outcome and never calls the too
       assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 1);
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
       assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
+    }),
+  ),
+);
+it.effect("sends each app state change to a provider session once", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const sessionA = appContextSessionKey("codex", { threadId: "native-a" });
+      const sessionB = appContextSessionKey("codex", { threadId: "native-b" });
+      const pending = (sessionKey: string, resetAfter?: string) =>
+        readPendingAppContext({ threadId, provider: "codex", sessionKey, resetAfter });
+      const deliver = (sessionKey: string) =>
+        Effect.gen(function* () {
+          const next = yield* pending(sessionKey);
+          yield* recordAppContextDelivered({ threadId, sessionKey, entries: next.entries });
+          return next;
+        });
+      yield* f.service.updateModelContext({ ...app, structuredContent: { city: "Berlin" } });
+      assert.include((yield* deliver(sessionA)).text, "Berlin");
+      // Recorded in the database, so a server restart with the same session sends nothing.
+      assert.deepStrictEqual(yield* pending(sessionA), { text: "", entries: [] });
+      // A new resume id (or another provider after a handoff) has not seen it.
+      assert.include((yield* pending(sessionB)).text, "Berlin");
+      yield* f.service.updateModelContext({ ...app, structuredContent: { city: "Paris" } });
+      const changed = yield* deliver(sessionA);
+      assert.include(changed.text, "Paris");
+      assert.notInclude(changed.text, "Berlin");
+      assert.equal((yield* pending(sessionA)).text, "");
+      // A compaction after the delivery may have dropped it, so it goes again.
+      assert.include((yield* pending(sessionA, "2999-01-01T00:00:00.000Z")).text, "Paris");
+      // State written before a context reset belongs to the cleared context and is not sent.
+      yield* f.sql`INSERT INTO thread_context_boundaries(thread_id,message_id,created_at,prepared) VALUES(${threadId},'m','2999-01-01T00:00:00.000Z',1)`;
+      assert.equal((yield* pending(sessionB)).text, "");
     }),
   ),
 );

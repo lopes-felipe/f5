@@ -1,7 +1,11 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { readThreadAfterContextBoundary } from "../contextBoundary.ts";
 import { assertScheduledDeliveryAllowed } from "../../scheduledTasks/deliveryGate.ts";
-import { readMcpAppModelContext } from "../../mcpApps/McpAppContext.ts";
+import {
+  appContextSessionKey,
+  readPendingAppContext,
+  recordAppContextDelivered,
+} from "../../mcpApps/McpAppContext.ts";
 import { MCP_APP_PROVIDERS } from "@t3tools/shared/mcpApp";
 import { registerShutdown } from "../../shutdown.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -375,6 +379,13 @@ export function toPreSendDeliveryError(error: unknown): ProviderTurnDeliveryErro
 /** Room the adapters' own per-turn runtime context takes next to the request. */
 const HANDOFF_RUNTIME_CONTEXT_CHARS = 2_000;
 
+interface AppContextForTurn {
+  readonly text: string;
+  /** Records the delivery; run only after the provider accepted the turn. */
+  readonly commit: Effect.Effect<void>;
+}
+const NO_APP_CONTEXT: AppContextForTurn = { text: "", commit: Effect.void };
+
 function providerSwitchRefused(detail: string, retryable = true): ProviderTurnDeliveryError {
   return new ProviderTurnDeliveryError({ certainty: "not_sent", retryable, detail });
 }
@@ -464,13 +475,49 @@ const make = Effect.gen(function* () {
   const deliveryRepository = yield* Effect.serviceOption(ProviderTurnDeliveryRepository);
   const instanceRegistry = yield* Effect.serviceOption(ProviderInstanceRegistry);
   const backgroundWork = yield* Effect.serviceOption(ThreadBackgroundWork);
-  const appContextForTurn = (threadId: ThreadId, provider: ProviderKind | undefined) =>
-    provider !== undefined && MCP_APP_PROVIDERS.has(provider) && Option.isSome(sqlOption)
-      ? readMcpAppModelContext(threadId, provider).pipe(
-          Effect.provideService(SqlClient.SqlClient, sqlOption.value),
-        )
-      : Effect.succeed("");
   const providerSessionDirectory = yield* ProviderSessionDirectory;
+  const appSessionKey = (threadId: ThreadId, provider: ProviderKind) =>
+    providerSessionDirectory.getBinding(threadId).pipe(
+      Effect.map((binding) =>
+        appContextSessionKey(provider, Option.getOrUndefined(binding)?.resumeCursor),
+      ),
+      Effect.orElseSucceed(() => appContextSessionKey(provider, null)),
+    );
+  /**
+   * The app state this turn carries: only what the provider session has not received. `commit`
+   * records it once the turn reached the provider; a turn that never did sends it again.
+   */
+  const appContextForTurn = (threadId: ThreadId, provider: ProviderKind | undefined) => {
+    if (provider === undefined || !MCP_APP_PROVIDERS.has(provider) || Option.isNone(sqlOption))
+      return Effect.succeed<AppContextForTurn>(NO_APP_CONTEXT);
+    const sql = sqlOption.value;
+    return Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      const pending = yield* readPendingAppContext({
+        threadId,
+        provider,
+        sessionKey: yield* appSessionKey(threadId, provider),
+        resetAfter: thread?.compaction?.createdAt,
+      });
+      // The session's resume id can first appear once the turn starts, so it is read again.
+      const commit =
+        pending.entries.length === 0
+          ? Effect.void
+          : appSessionKey(threadId, provider).pipe(
+              Effect.flatMap((sessionKey) =>
+                recordAppContextDelivered({ threadId, sessionKey, entries: pending.entries }),
+              ),
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to record app context delivery", {
+                  threadId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+      return { text: pending.text, commit } satisfies AppContextForTurn;
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+  };
   const projectMcpConfigService = yield* ProjectMcpConfigService;
   const git = yield* GitCore;
   const workspaceConfig = yield* ServerConfig;
@@ -2244,10 +2291,8 @@ const make = Effect.gen(function* () {
     }
     // Nothing reaches the provider before sendTurn, so an earlier failure,
     // such as a session that cannot resume, is certainly not sent.
-    const { request, handoff, consumedWithReceipt } = yield* prepareTurnForThread(
-      input,
-      thread,
-    ).pipe(Effect.mapError(toPreSendDeliveryError));
+    const { request, handoff, consumedWithReceipt, appContextCommit } =
+      yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
     const result = yield* providerService
       .sendTurn(request)
       .pipe(
@@ -2257,6 +2302,7 @@ const make = Effect.gen(function* () {
             : Effect.fail(error),
         ),
       );
+    yield* appContextCommit;
     if (handoff?.disposition === "consumed")
       yield* recordHandoffDelivered({
         threadId: input.threadId,
@@ -2599,10 +2645,11 @@ const make = Effect.gen(function* () {
       input.provider ??
       inferProviderForModel(thread.model, "codex");
 
-    const mcpAppContext = yield* appContextForTurn(
+    const appContext = yield* appContextForTurn(
       input.threadId,
       input.submissionSource !== "automation" ? recoveryProvider : undefined,
     );
+    const mcpAppContext = appContext.text;
     yield* providerSessionDirectory.upsert({
       threadId: input.threadId,
       provider: recoveryProvider,
@@ -2679,6 +2726,7 @@ const make = Effect.gen(function* () {
       request,
       handoff: prepared?.handoff,
       consumedWithReceipt: prepared?.durable !== undefined,
+      appContextCommit: appContext.commit,
     };
   });
 
@@ -3091,14 +3139,15 @@ const make = Effect.gen(function* () {
           },
           false,
         ).pipe(Effect.mapError(toProviderTurnDeliveryError));
-      const mcpAppContext = yield* appContextForTurn(
+      const appContext = yield* appContextForTurn(
         thread.id,
         submissionSource !== "automation"
           ? providerFromSessionName(thread.session?.providerName)
           : undefined,
       );
+      const mcpAppContext = appContext.text;
       yield* requireDeliverableThread(thread.id);
-      return yield* providerService.sendTurn({
+      const steered = yield* providerService.sendTurn({
         threadId: thread.id,
         ...(mcpAppContext ? { mcpAppContext } : {}),
         ...(event.commandId ? { deliveryId: event.commandId } : {}),
@@ -3111,6 +3160,8 @@ const make = Effect.gen(function* () {
         attachments: message.attachments ?? [],
         interactionMode: event.payload.interactionMode,
       });
+      yield* appContext.commit;
+      return steered;
     }
 
     // The reference reserve is enforced where people send; here only the final input counts.
