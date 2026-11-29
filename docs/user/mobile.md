@@ -21,6 +21,8 @@ Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed
 
 Set `ASC_TEAM_ID` on the repository’s `testflight` GitHub environment. Add `ASC_KEY_ID`, `ASC_ISSUER_ID`, and the App Store Connect API private key in `ASC_KEY_P8` as environment secrets. Run **Upload iOS build to TestFlight** from the default branch. App Store Connect processes the archive before testers can install it.
 
+The iOS app declares `ITSAppUsesNonExemptEncryption = false` in its generated Info.plist. Reassess that declaration before shipping a change that adds encryption to the app or its dependencies.
+
 Create an APNs signing key from the same Apple team as the app. In **Settings → Phone access** on the host, enter the team ID, APNs key ID, and bundle ID, then upload the APNs `.p8` file and save. The APNs key is separate from the App Store Connect key. Pair the phone, grant notifications, and choose **Send test notification** beside the device after push registration appears. TestFlight uses production APNs. Self-builders use their own bundle ID and team key. Personal Team builds omit push.
 
 F5 sends generic notification text by default. Push delivery pauses while the host sleeps. **Settings → Threads → Keep the host awake while agents work** helps while a turn is running.
