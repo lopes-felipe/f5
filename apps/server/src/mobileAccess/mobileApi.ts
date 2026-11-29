@@ -545,6 +545,8 @@ export function mobileEventAffectsShell(event: OrchestrationEvent): boolean {
     case "thread.message-sent":
       return !event.payload.streaming;
     case "thread.session-set":
+    case "thread.runtime-mode-set":
+    case "thread.interaction-mode-set":
     case "thread.turn-start-requested":
     case "thread.user-input-resolved":
     case "thread.proposed-plan-upserted":

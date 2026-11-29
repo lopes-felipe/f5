@@ -1095,6 +1095,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
             rejectSubmission: true,
           });
           yield* publishSnapshotIfChanged(threadId);
+          yield* notify(threadId);
           yield* settleWaiter(item.itemId, {
             disposition: "rejected",
             submissionId: item.submissionId,
@@ -1137,6 +1138,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
             rejectSubmission: true,
           });
           yield* publishChanged(threadId);
+          yield* notify(threadId);
           yield* settleWaiter(item.itemId, {
             disposition: "rejected",
             submissionId: item.submissionId,
@@ -1906,6 +1908,24 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           return;
         }
         if (outcome.state === "rejected" && item?.command.expectedTurnId) {
+          if (item.command.requireCurrentSettings) {
+            yield* store.markFailed({
+              itemId: item.itemId,
+              leaseOwner: null,
+              errorCode: "stale-turn",
+              errorDetail: "The provider rejected steering the observed turn.",
+              rejectSubmission: true,
+            });
+            yield* settleWaiter(item.itemId, {
+              disposition: "rejected",
+              submissionId: item.submissionId,
+              reasonCode: "stale-turn",
+            });
+            yield* reconcileDeliveryPause(item.threadId);
+            yield* publishChanged(item.threadId);
+            yield* notify(item.threadId);
+            return;
+          }
           yield* store.fallbackSteer(outcome.commandId);
           yield* engine
             .dispatch({
