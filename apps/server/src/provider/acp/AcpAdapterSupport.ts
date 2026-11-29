@@ -13,12 +13,22 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 
-import { AntigravityReconnectRequired } from "../antigravityAuthSupport.ts";
+import {
+  AntigravityReconnectRequired,
+  AntigravityAccountChangedError,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+} from "../antigravityAuthSupport.ts";
+import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
 
-export function isAntigravityReconnectError(error: EffectAcpErrors.AcpError) {
+export function isAntigravityStartupError(error: EffectAcpErrors.AcpError) {
   return (
     Schema.is(EffectAcpErrors.AcpTransportError)(error) &&
-    error.cause instanceof AntigravityReconnectRequired
+    (error.cause instanceof AntigravityReconnectRequired ||
+      error.cause instanceof AntigravityAccountChangedError ||
+      error.cause instanceof AntigravityCredentialReadError ||
+      error.cause instanceof AntigravityAuthStateUnreadableError ||
+      error.cause instanceof AntigravityUpdateRequiredError)
   );
 }
 
@@ -36,13 +46,13 @@ export function mapAcpToAdapterError(
   scrubDiagnostic: (value: string) => string = (value) => value,
   sensitiveConfiguration = false,
 ): ProviderAdapterError {
-  if (provider === "antigravity" && isAntigravityReconnectError(error))
+  if (provider === "antigravity" && isAntigravityStartupError(error))
     return new ProviderAdapterRequestError({
       provider,
       method,
       detail: scrubDiagnostic(error.message),
       deliveryCertainty: "not_sent",
-      deliveryRetryable: false,
+      deliveryRetryable: error.cause instanceof AntigravityAccountChangedError,
     });
   const setup =
     sensitiveConfiguration &&

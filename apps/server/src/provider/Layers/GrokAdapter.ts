@@ -130,7 +130,7 @@ import {
 } from "../readOnlyProjectConfig.ts";
 import {
   acpPermissionOutcome,
-  isAntigravityReconnectError,
+  isAntigravityStartupError,
   mapAcpToAdapterError,
 } from "../acp/AcpAdapterSupport.ts";
 import {
@@ -276,6 +276,7 @@ export interface AntigravityCatalogObservation {
 }
 
 export interface AntigravityAdapterHooks {
+  readonly personalFileStorage?: boolean;
   /** Account revision; a resume cursor from another revision starts a fresh native session. */
   readonly accountRevision?: Effect.Effect<number>;
   /** Thread sessions report the catalog entry for the model they select. */
@@ -440,12 +441,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseGrokResume(raw: unknown): { sessionId: string; accountRevision: number } | undefined {
+function parseGrokResume(
+  raw: unknown,
+): { sessionId: string; accountRevision: number; personalFileStorage: boolean } | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.schemaVersion !== GROK_RESUME_VERSION) return undefined;
   if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return undefined;
   return {
     sessionId: raw.sessionId.trim(),
+    personalFileStorage: raw.personalFileStorage === true,
     // Cursors written before account revisions existed belong to revision zero.
     accountRevision:
       typeof raw.accountRevision === "number" && Number.isSafeInteger(raw.accountRevision)
@@ -949,10 +953,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             ? yield* options.antigravity.staleAccount
             : undefined;
           if (staleStart)
-            return yield* new ProviderAdapterValidationError({
+            return yield* new ProviderAdapterRequestError({
               provider: PROVIDER,
-              operation: "startSession",
-              issue: staleStart,
+              method: "session/start",
+              detail: staleStart,
+              deliveryCertainty: "not_sent",
+              deliveryRetryable: true,
             });
 
           const cwd = nodePath.resolve(input.cwd);
@@ -997,7 +1003,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // retained F5 history; the old account's session is never resumed.
           const resumeSessionId =
             parsedResume &&
-            (PROVIDER !== "antigravity" || parsedResume.accountRevision === accountRevision)
+            (PROVIDER !== "antigravity" ||
+              (parsedResume.accountRevision === accountRevision &&
+                (!options?.antigravity?.personalFileStorage || parsedResume.personalFileStorage)))
               ? parsedResume.sessionId
               : undefined;
           const brainRoots =
@@ -1241,7 +1249,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }).pipe(
             Effect.provideService(Scope.Scope, sessionScope),
             Effect.mapError((error) =>
-              isAntigravityReconnectError(error)
+              isAntigravityStartupError(error)
                 ? mapAcpToAdapterError(
                     PROVIDER,
                     input.threadId,
@@ -1899,6 +1907,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               sessionId: started.sessionId,
               ...(catalogs.computerCapable() ? { computerCapable: true } : {}),
               ...(PROVIDER === "antigravity" ? { accountRevision } : {}),
+              ...(options?.antigravity?.personalFileStorage ? { personalFileStorage: true } : {}),
             },
             createdAt: now,
             updatedAt: now,
@@ -2301,10 +2310,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ? yield* options.antigravity.staleAccount
               : undefined;
             if (staleTurn)
-              return yield* new ProviderAdapterValidationError({
+              return yield* new ProviderAdapterRequestError({
                 provider: PROVIDER,
-                operation: "sendTurn",
-                issue: staleTurn,
+                method: "session/prompt",
+                detail: staleTurn,
+                deliveryCertainty: "not_sent",
+                deliveryRetryable: true,
               });
             if (
               PROVIDER === "antigravity" &&

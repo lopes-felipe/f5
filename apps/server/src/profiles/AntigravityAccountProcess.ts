@@ -20,6 +20,7 @@ import {
   antigravityOAuthTokenPaths,
   clearAntigravityRuntimeAuth,
   AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
   observeAntigravityCredential,
   reconciledAntigravityState,
   isAntigravityAuthCurrent,
@@ -163,41 +164,66 @@ export function createAntigravityAccountProcess(input: {
     });
     // Reconnecting the same key keeps the revision, so threads keep their native sessions
     // (the auth-failure reconnect-and-resend flow relies on this). A new key or method advances.
-    await updateAntigravityAuthState(profileDirectory, (state) => ({
-      ...state,
-      method: "gemini-api-key",
-      keyFingerprint,
-      verified: true,
-      // A successful connect is one of the two explicit model-discovery triggers.
-      discoveryRequested: true,
-      revision:
-        state.method === "gemini-api-key" && state.keyFingerprint === keyFingerprint
-          ? state.revision
-          : state.revision + 1,
-    }));
+    await updateAntigravityAuthState(
+      profileDirectory,
+      ({
+        unidentifiedCredential: _unidentified,
+        credentialContinuity: _continuity,
+        accountFingerprint: _account,
+        ...state
+      }) => ({
+        ...state,
+        method: "gemini-api-key",
+        keyFingerprint,
+        verified: true,
+        // A successful connect is one of the two explicit model-discovery triggers.
+        discoveryRequested: true,
+        revision:
+          state.method === "gemini-api-key" && state.keyFingerprint === keyFingerprint
+            ? state.revision
+            : state.revision + 1,
+      }),
+    );
     emit("Antigravity accepted the Gemini API key.\n");
   };
   const oauthConnect = async () => {
     const before = await observeAntigravityCredential(profileDirectory);
-    await codeLogin();
-    const after = await observeAntigravityCredential(profileDirectory);
-    if (!after || before?.material === after.material) throw new UnconfirmedSignIn();
-    await updateAntigravityAuthState(profileDirectory, (state) => {
-      controller.signal.throwIfAborted();
-      if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
-        throw new UnconfirmedSignIn();
-      const reconciled = reconciledAntigravityState(state, auth, after);
-      return {
-        ...reconciled,
-        revision:
-          !after.identity && reconciled.revision === state.revision
-            ? state.revision + 1
-            : reconciled.revision,
-        verified: true,
-        discoveryRequested: true,
-      };
-    });
-    clearAntigravityRuntimeAuth(profileDirectory);
+    try {
+      await codeLogin();
+      const after = await observeAntigravityCredential(profileDirectory);
+      if (!after || before?.material === after.material) throw new UnconfirmedSignIn();
+      await updateAntigravityAuthState(profileDirectory, (state) => {
+        controller.signal.throwIfAborted();
+        if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+          throw new UnconfirmedSignIn();
+        const reconciled = reconciledAntigravityState(state, auth, after);
+        return {
+          ...reconciled,
+          revision:
+            !after.identity &&
+            before?.continuity !== after.continuity &&
+            reconciled.revision === state.revision
+              ? state.revision + 1
+              : reconciled.revision,
+          verified: true,
+          discoveryRequested: true,
+        };
+      });
+      clearAntigravityRuntimeAuth(profileDirectory);
+    } catch (error) {
+      await updateAntigravityAuthState(profileDirectory, async (state) => {
+        if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth)) return state;
+        const current = await observeAntigravityCredential(profileDirectory);
+        if (before?.material === current?.material) return state;
+        const reconciled = reconciledAntigravityState(state, auth, current);
+        return {
+          ...reconciled,
+          revision: Math.max(state.revision + 1, reconciled.revision),
+          verified: false,
+        };
+      });
+      throw error;
+    }
   };
   const disconnect = async () => {
     if (auth.authMethod === "oauth-personal") {
@@ -211,6 +237,8 @@ export function createAntigravityAccountProcess(input: {
     await advanceAntigravityRevision(profileDirectory, () => ({
       keyFingerprint: undefined,
       accountFingerprint: undefined,
+      credentialContinuity: undefined,
+      unidentifiedCredential: undefined,
       verified: false,
     }));
   };
@@ -253,7 +281,8 @@ export function createAntigravityAccountProcess(input: {
           emit(
             controller.signal.aborted
               ? "Account setup cancelled.\n"
-              : error instanceof AntigravityCredentialReadError
+              : error instanceof AntigravityCredentialReadError ||
+                  error instanceof AntigravityAuthStateUnreadableError
                 ? error.message + "\n"
                 : error instanceof UnconfirmedSignIn
                   ? "F5 could not confirm a new Antigravity sign-in. Retry sign-in in Settings.\n"

@@ -256,6 +256,8 @@ export interface AntigravityAuthState {
   readonly accountFingerprint?: string;
   /** A usable credential no longer identifies the last known account. */
   readonly unidentifiedCredential?: true;
+  /** Profile-local continuity fence. Never a shared account identity. */
+  readonly credentialContinuity?: string;
   /** Set by a successful connect; the driver runs one model discovery and clears it. */
   readonly discoveryRequested?: boolean;
   /**
@@ -382,11 +384,14 @@ function decodeUsageRefusal(value: unknown): Pick<AntigravityAuthState, "usageCo
   return { usageCommandRefused: { version, reason } };
 }
 
-class AntigravityAuthStateUnreadableError extends Error {
+export class AntigravityAuthStateUnreadableError extends Error {
   constructor(cause: unknown) {
-    super("Antigravity account state could not be read. Check the instance profile folder.", {
-      cause,
-    });
+    super(
+      "Antigravity account state could not be read. Check permissions or restore a valid f5-auth-state.json in the instance profile folder.",
+      {
+        cause,
+      },
+    );
   }
 }
 
@@ -420,6 +425,9 @@ function decodeStateOrUndefined(
         : {}),
       verified: fields.verified === true,
       ...(fields.unidentifiedCredential === true ? { unidentifiedCredential: true as const } : {}),
+      ...(typeof fields.credentialContinuity === "string"
+        ? { credentialContinuity: fields.credentialContinuity }
+        : {}),
       ...(typeof fields.accountFingerprint === "string"
         ? { accountFingerprint: fields.accountFingerprint }
         : {}),
@@ -540,6 +548,9 @@ function parseAntigravityOAuthToken(text: string) {
     return {
       format: "antigravity-oauth-token" as const,
       identity: subject ? identityHash(CLI_TOKEN_CLIENT, subject) : undefined,
+      continuity: subject
+        ? undefined
+        : identityHash(refresh ? CLI_TOKEN_CLIENT : "access-only", refresh ?? access!),
       material: createHash("sha256")
         .update(JSON.stringify([access, refresh, subject]))
         .digest("hex"),
@@ -586,7 +597,7 @@ export function reconciledAntigravityState(
       ...(keyFingerprint ? { keyFingerprint } : {}),
       ...(oauth && accountFingerprint ? { accountFingerprint } : {}),
       ...(oauth && credential && !accountFingerprint
-        ? { unidentifiedCredential: true as const }
+        ? { unidentifiedCredential: true as const, credentialContinuity: credential.continuity! }
         : {}),
     };
   const methodChanged = state.method !== auth.authMethod;
@@ -597,24 +608,35 @@ export function reconciledAntigravityState(
     oauth &&
     credential !== undefined &&
     (state.unidentifiedCredential === true
-      ? accountFingerprint !== undefined
+      ? accountFingerprint !== undefined || state.credentialContinuity !== credential.continuity
       : state.accountFingerprint?.startsWith(ACCOUNT_IDENTITY_PREFIX) === true &&
-        state.accountFingerprint !== accountFingerprint);
+        state.accountFingerprint !== (accountFingerprint ?? credential.continuity));
   const {
     keyFingerprint: _key,
     accountFingerprint: _account,
     unidentifiedCredential: _unidentified,
+    credentialContinuity: _continuity,
     ...rest
   } = state;
   // A momentarily unreadable token keeps the last known account, so a different account
   // appearing later is still detected. Only an explicit transition clears it.
   const knownAccount = oauth
-    ? (accountFingerprint ?? (!methodChanged ? state.accountFingerprint : undefined))
+    ? (accountFingerprint ??
+      (!methodChanged && state.accountFingerprint !== credential?.continuity
+        ? state.accountFingerprint
+        : undefined))
     : undefined;
   const next: AntigravityAuthState = {
     ...rest,
-    ...(oauth && !accountFingerprint && (credential || state.unidentifiedCredential)
+    ...(oauth &&
+    !accountFingerprint &&
+    (credential || (!methodChanged && state.unidentifiedCredential))
       ? { unidentifiedCredential: true }
+      : {}),
+    ...(oauth &&
+    !accountFingerprint &&
+    (credential?.continuity || (!methodChanged && state.credentialContinuity))
+      ? { credentialContinuity: credential?.continuity ?? state.credentialContinuity! }
       : {}),
     method: auth.authMethod,
     ...(keyFingerprint ? { keyFingerprint } : {}),
@@ -656,10 +678,16 @@ export class AntigravityCredentialReadError extends Error {
   }
 }
 
+export class AntigravityAccountChangedError extends Error {
+  constructor(message = "Antigravity account changed during startup. Retry the message.") {
+    super(message);
+  }
+}
+
 export class AntigravityReconnectRequired extends Error {
-  constructor(displayName?: string | undefined) {
+  constructor(displayName?: string | undefined, firstSignIn = false) {
     super(
-      `Reconnect ${displayName || "Antigravity"} in Settings → Providers before sending a message.`,
+      `${firstSignIn ? "Sign in to" : "Reconnect"} ${displayName || "Antigravity"} in Settings → Providers.`,
     );
   }
 }
@@ -668,6 +696,8 @@ export class AntigravityReconnectRequired extends Error {
 // late completions after reconnect, settings replacement, or a newer attempt.
 type RuntimeRefusal = { material: string; revision: number };
 interface RuntimeAuthAttempt {
+  issued: number;
+  completed: number;
   material?: string;
   refusal: RuntimeRefusal | undefined;
 }
@@ -677,13 +707,25 @@ export function clearAntigravityRuntimeAuth(profile: string) {
 }
 
 export function beginAntigravityAuthAttempt(profile: string) {
-  const attempt: RuntimeAuthAttempt = { refusal: runtimeAuth.get(profile)?.refusal };
+  const attempt: RuntimeAuthAttempt = runtimeAuth.get(profile) ?? {
+    issued: 0,
+    completed: 0,
+    refusal: undefined,
+  };
   runtimeAuth.set(profile, attempt);
   return (material: string, revision: number) => {
+    const id = ++attempt.issued;
+    if (attempt.material !== material) {
+      attempt.completed = id - 1;
+      attempt.refusal = undefined;
+    }
     attempt.material = material;
     return (refused: boolean) => {
-      if (runtimeAuth.get(profile) === attempt)
-        attempt.refusal = refused ? { material, revision } : undefined;
+      if (runtimeAuth.get(profile) !== attempt || id <= attempt.completed) return false;
+      attempt.completed = id;
+      const changed = !!attempt.refusal !== refused;
+      attempt.refusal = refused ? { material, revision } : undefined;
+      return changed;
     };
   };
 }
@@ -691,6 +733,7 @@ export function beginAntigravityAuthAttempt(profile: string) {
 export interface AntigravityReadiness {
   readonly credential?: NonNullable<AntigravityCredential>;
   readonly reconnect?: true;
+  readonly firstSignIn?: true;
   readonly readFailed?: true;
   readonly ready: boolean;
   /** Snapshot `auth.type` and `auth.label`. */
@@ -701,14 +744,17 @@ export interface AntigravityReadiness {
   readonly message: string | undefined;
 }
 
-export async function antigravityReadiness(input: {
-  readonly profileDirectory: string;
-  readonly auth: AntigravityAuthConfig;
-  readonly displayName?: string | undefined;
-  readonly retryAuthentication?: boolean;
-  /** The stored key reference could not be read from the secret store. */
-  readonly keyUnavailable?: boolean;
-}): Promise<AntigravityReadiness> {
+export async function antigravityReadiness(
+  input: {
+    readonly profileDirectory: string;
+    readonly auth: AntigravityAuthConfig;
+    readonly displayName?: string | undefined;
+    readonly retryAuthentication?: boolean;
+    /** The stored key reference could not be read from the secret store. */
+    readonly keyUnavailable?: boolean;
+  },
+  currentState?: AntigravityAuthState,
+): Promise<AntigravityReadiness> {
   const { auth } = input;
   const base = { authType: auth.authMethod, authLabel: antigravityAuthLabel(auth.authMethod) };
   if (!isAntigravityAuthMethodExposed(auth.authMethod))
@@ -718,7 +764,21 @@ export async function antigravityReadiness(input: {
       action: undefined,
       message: `${base.authLabel} sign-in is not available in F5 yet. Choose Google account or Gemini API key.`,
     };
+  let state: AntigravityAuthState;
+  try {
+    state = currentState ?? (await readAntigravityAuthStateForUpdate(input.profileDirectory));
+  } catch {
+    return {
+      ...base,
+      ready: false,
+      action: undefined,
+      readFailed: true,
+      message: new AntigravityAuthStateUnreadableError(undefined).message,
+    };
+  }
   if (auth.authMethod === "oauth-personal") {
+    const prior = runtimeAuth.get(input.profileDirectory);
+    const generation = prior?.issued;
     let credential;
     try {
       credential = await observeAntigravityCredential(input.profileDirectory);
@@ -732,22 +792,36 @@ export async function antigravityReadiness(input: {
       };
     }
     const attempt = runtimeAuth.get(input.profileDirectory);
-    if (attempt?.material && attempt.material !== credential?.material)
-      runtimeAuth.delete(input.profileDirectory);
-    if (attempt?.refusal && attempt.refusal.material !== credential?.material)
+    if (
+      attempt === prior &&
+      attempt?.issued === generation &&
+      attempt?.material &&
+      attempt.material !== credential?.material
+    ) {
+      attempt.completed = attempt.issued;
       attempt.refusal = undefined;
+      delete attempt.material;
+    }
     const refusal = attempt?.refusal;
     const refused =
-      refusal &&
-      refusal.revision === (await readAntigravityAuthState(input.profileDirectory)).revision;
+      refusal && refusal.material === credential?.material && refusal.revision === state.revision;
     const ready = !!credential && (!refused || !!input.retryAuthentication);
+    const firstSignIn =
+      !credential &&
+      !state.verified &&
+      !state.accountFingerprint &&
+      !state.unidentifiedCredential &&
+      state.revision === 0;
     return {
       ...base,
       ...(credential ? { credential } : {}),
+      ...(firstSignIn ? { firstSignIn: true as const } : {}),
       ...(!ready ? { reconnect: true as const } : {}),
       ready,
       action: ready ? undefined : "Sign in",
-      message: ready ? undefined : new AntigravityReconnectRequired(input.displayName).message,
+      message: ready
+        ? undefined
+        : new AntigravityReconnectRequired(input.displayName, firstSignIn).message,
     };
   }
   // gemini-api-key. A leftover OAuth token never makes the key method look ready.
@@ -765,7 +839,6 @@ export async function antigravityReadiness(input: {
       action: undefined,
       message: "Enter a Gemini API key in the Antigravity provider settings.",
     };
-  const state = await readAntigravityAuthState(input.profileDirectory);
   const ready =
     state.verified &&
     state.method === "gemini-api-key" &&

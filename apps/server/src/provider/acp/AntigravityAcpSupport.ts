@@ -37,6 +37,11 @@ import {
   antigravityReadiness,
   AntigravityReconnectRequired,
   AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+  AntigravityAccountChangedError,
+  observeAntigravityCredential,
+  isAntigravityAuthCurrent,
+  ANTIGRAVITY_STALE_AUTH_MESSAGE,
   beginAntigravityAuthAttempt,
   updateAntigravityAuthState,
   reconciledAntigravityState,
@@ -272,9 +277,10 @@ export async function prepareAntigravityProfile(input: {
     : await updateAntigravityAuthState(home, async (current) => {
         const readiness =
           input.readiness ??
-          (await antigravityReadiness({ ...input, profileDirectory: home, auth }));
+          (await antigravityReadiness({ ...input, profileDirectory: home, auth }, current));
         if (readiness.readFailed) throw new AntigravityCredentialReadError();
-        if (readiness.reconnect) throw new AntigravityReconnectRequired(input.displayName);
+        if (readiness.reconnect)
+          throw new AntigravityReconnectRequired(input.displayName, readiness.firstSignIn);
         if (!readiness.ready)
           throw new Error(readiness.message ?? "Connect Antigravity in Settings first.");
         credential = readiness.credential;
@@ -342,6 +348,7 @@ export function antigravityDriverRuntimeInput<Input extends object, Instance ext
 }
 
 export const makeAntigravityAcpRuntime = (input: {
+  onAuthTransition?: () => void;
   stateDir: string;
   instanceId: string;
   environment: NodeJS.ProcessEnv;
@@ -387,6 +394,7 @@ export const makeAntigravityAcpRuntime = (input: {
           detail:
             cause instanceof AntigravityReconnectRequired ||
             cause instanceof AntigravityCredentialReadError ||
+            cause instanceof AntigravityAuthStateUnreadableError ||
             cause instanceof AntigravityUpdateRequiredError
               ? cause.message
               : "Antigravity is not installed or its profile could not be prepared.",
@@ -399,14 +407,14 @@ export const makeAntigravityAcpRuntime = (input: {
     )
       return yield* new AcpErrors.AcpTransportError({
         detail: "Antigravity account changed during startup. Retry the message.",
-        cause: undefined,
+        cause: new AntigravityAccountChangedError(),
       });
     const recordAuth =
       prepared.credential && prepared.revision !== undefined
         ? complete?.(prepared.credential.material, prepared.revision)
         : undefined;
     const reconnect = () => {
-      recordAuth?.(true);
+      if (recordAuth?.(true)) input.onAuthTransition?.();
       const cause = new AntigravityReconnectRequired(input.displayName);
       return new AcpErrors.AcpTransportError({ detail: cause.message, cause });
     };
@@ -466,7 +474,36 @@ export const makeAntigravityAcpRuntime = (input: {
         ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
         resumeMethod: "resume",
         authMethodId: auth.authMethod,
-        onAuthenticated: () => recordAuth?.(false),
+        onAuthenticated: () =>
+          Effect.tryPromise({
+            try: async () => {
+              if (prepared.revision === undefined) return;
+              const latest = await updateAntigravityAuthState(prepared.home, async (state) => {
+                const credential =
+                  auth.authMethod === "oauth-personal"
+                    ? await observeAntigravityCredential(prepared.home)
+                    : undefined;
+                if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+                  throw new AntigravityAccountChangedError(ANTIGRAVITY_STALE_AUTH_MESSAGE);
+                if (auth.authMethod === "oauth-personal" && !credential)
+                  throw new AntigravityReconnectRequired(input.displayName);
+                return reconciledAntigravityState(state, auth, credential);
+              });
+              if (latest.revision !== prepared.revision) throw new AntigravityAccountChangedError();
+              if (recordAuth?.(false)) input.onAuthTransition?.();
+            },
+            catch: (cause) =>
+              new AcpErrors.AcpTransportError({
+                cause,
+                detail:
+                  cause instanceof AntigravityCredentialReadError ||
+                  cause instanceof AntigravityAuthStateUnreadableError ||
+                  cause instanceof AntigravityReconnectRequired ||
+                  cause instanceof AntigravityAccountChangedError
+                    ? cause.message
+                    : "Could not verify the Antigravity account after authentication.",
+              }),
+          }),
         mapAuthenticationError: (error) =>
           auth.authMethod === "oauth-personal" &&
           Schema.is(AcpErrors.AcpRequestError)(error) &&

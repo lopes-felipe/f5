@@ -19,7 +19,11 @@ function record(method) {
       method,
       args,
       selector,
-      alias: env.agy_cli_force_file_token_storage,
+      alias: Object.keys(env).find(
+        (k) =>
+          k !== "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" &&
+          k.toUpperCase() === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+      ),
       ssh: env.SSH_CONNECTION,
       identity: identity(),
       fixtureKey: env.GEMINI_API_KEY === "fixture-key-only",
@@ -39,6 +43,10 @@ if (args.includes("--login")) {
       );
     if (code === "format")
       writeFileSync(store, JSON.stringify(JSON.parse(readFileSync(store, "utf8")), null, 2));
+    if (code === "write-then-fail") {
+      writeFileSync(store, JSON.stringify({ token: { refresh_token: "fixture-failed" } }));
+      process.exit(1);
+    }
     if (code === "remove") rmSync(store, { force: true });
     if (code === "renew")
       writeFileSync(
@@ -52,7 +60,9 @@ if (args.includes("--login")) {
   console.log(
     JSON.parse(
       readFileSync(
-        path.join(env.HOME, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+        selector === "1"
+          ? path.join(env.HOME, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+          : env.FIXTURE_SHARED_STORE,
         "utf8",
       ),
     ).id_token_email,
@@ -62,6 +72,10 @@ if (args.includes("--login")) {
   for await (const line of lines) {
     const { id, method } = JSON.parse(line);
     record(method);
+    if (method === "authenticate" && env.FIXTURE_AUTH_GATE) {
+      while (!existsSync(env.FIXTURE_AUTH_GATE))
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     if (
       method === "authenticate" &&
       (env.FIXTURE_ERROR || (env.FIXTURE_REFUSAL && existsSync(env.FIXTURE_REFUSAL)))

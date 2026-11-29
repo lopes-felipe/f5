@@ -122,6 +122,7 @@ export function makeAntigravityUsageRun(input: {
       if (
         !latest.ready ||
         latest.credential?.identity !== readiness.credential?.identity ||
+        latest.credential?.continuity !== readiness.credential?.continuity ||
         (await deps.currentVersion(stateDir)) !== prepared.executable.version ||
         (await deps.revision(profileDirectory)) !== before
       )

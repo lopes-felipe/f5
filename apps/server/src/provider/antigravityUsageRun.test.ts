@@ -148,6 +148,32 @@ describe("makeAntigravityUsageRun", () => {
       "temporary-failure",
     );
   });
+  it("discards results if an unidentified credential changes during usage", async () => {
+    let continuity = "first";
+    const { run } = setup({
+      readiness: async () => ({
+        ready: true,
+        authType: "oauth-personal",
+        authLabel: "Google account",
+        action: undefined,
+        message: undefined,
+        credential: {
+          format: "antigravity-oauth-token",
+          material: continuity,
+          continuity,
+          identity: undefined,
+        },
+      }),
+    });
+    expect(
+      await code(
+        run(new AbortController().signal, async () => {
+          continuity = "second";
+          return ok;
+        }),
+      ),
+    ).toBe("temporary-failure");
+  });
 
   it("reports a missing install and a failed spawn as process-unavailable", async () => {
     const missing = setup({

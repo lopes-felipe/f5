@@ -44,6 +44,7 @@ export type AcpIncomingNotification =
     };
 
 export interface AcpPatchedProtocolOptions {
+  readonly nativeRequestErrors?: boolean;
   readonly stdio: Stdio.Stdio;
   readonly terminationError?: Effect.Effect<AcpError.AcpError>;
   readonly serverRequestMethods: ReadonlySet<string>;
@@ -119,6 +120,7 @@ export function makeAcpLineFramer() {
 function normalizeAcpWireMessages(
   data: string | Uint8Array,
   messages: ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded>,
+  nativeRequestErrors: boolean,
 ): ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded> {
   if (messages.length === 0) {
     return messages;
@@ -142,6 +144,7 @@ function normalizeAcpWireMessages(
     // Effect represents a plain JSON-RPC error as a defect. ACP methods declare
     // that same wire object as their typed failure. Preserve Effect's own tagged envelopes.
     if (
+      nativeRequestErrors &&
       message._tag === "Exit" &&
       message.exit._tag === "Failure" &&
       rawMessage &&
@@ -552,6 +555,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
                 parser.decode(complete) as ReadonlyArray<
                   RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded
                 >,
+                options.nativeRequestErrors === true,
               );
             },
             catch: (cause) =>
@@ -590,7 +594,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         const tail = frameLines();
         let messages: ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded>;
         try {
-          messages = normalizeAcpWireMessages(tail, parser.decode(tail) as typeof messages);
+          messages = normalizeAcpWireMessages(
+            tail,
+            parser.decode(tail) as typeof messages,
+            options.nativeRequestErrors === true,
+          );
         } catch (cause) {
           // A truncated final frame is better explained by the child's exit status.
           return logProtocol({

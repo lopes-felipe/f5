@@ -1,1 +1,2 @@
 - Antigravity keeps personal Google sign-ins in each provider instance’s credential file. Reconnect the instance in Settings → Providers if its sign-in was stored in the system keyring.
+- Existing personal OAuth threads keep their F5 history and start a fresh native session the first time they use isolated file storage.

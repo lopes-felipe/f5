@@ -734,6 +734,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
 const antigravityProfileAdapter = (input: {
   readonly env?: Record<string, string> | ((dir: string) => Record<string, string>);
   readonly accountRevision?: number;
+  readonly personalFileStorage?: boolean;
   readonly credentials?: ReadonlyArray<string>;
   readonly staleAccount?: () => string | undefined;
   readonly onQuotaExhausted?: (resetsAt: string | null) => void;
@@ -760,6 +761,7 @@ const antigravityProfileAdapter = (input: {
         instanceId: ProviderInstanceId.make("antigravity"),
         antigravity: {
           accountRevision: Effect.succeed(input.accountRevision ?? 0),
+          personalFileStorage: input.personalFileStorage === true,
           ...(input.credentials ? { credentials: input.credentials } : {}),
           ...(input.staleAccount ? { staleAccount: Effect.sync(input.staleAccount) } : {}),
           ...(input.onQuotaExhausted
@@ -963,6 +965,29 @@ rootIt.layer(
       assert.notInclude(methods, "session/load");
       assert.notInclude(methods, "session/resume");
       assert.deepInclude(session.resumeCursor as Record<string, unknown>, { accountRevision: 2 });
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("starts fresh for a personal OAuth cursor created before file storage was forced", () =>
+    Effect.gen(function* () {
+      const { adapter, requests } = yield* antigravityProfileAdapter({ personalFileStorage: true });
+      const threadId = ThreadId.make("old-personal-session");
+      const session = yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+        resumeCursor: { schemaVersion: 1, sessionId: "legacy", accountRevision: 0 },
+      });
+      const methods = (yield* requests()).map((r) => r.method);
+      assert.include(methods, "session/new");
+      assert.notInclude(methods, "session/resume");
+      assert.notInclude(methods, "session/load");
+      assert.deepInclude(session.resumeCursor as Record<string, unknown>, {
+        personalFileStorage: true,
+        accountRevision: 0,
+      });
       yield* adapter.stopSession(threadId);
     }).pipe(Effect.scoped),
   );

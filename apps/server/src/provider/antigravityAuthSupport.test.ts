@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -129,6 +130,17 @@ describe("Antigravity launch environment", () => {
       );
       if (authMethod === "oauth-personal") expect(env.SSH_CONNECTION).toBe("actual ssh");
       expect(env.AGY_CLI_CUSTOM).toBe("keep");
+      const selectors = execFileSync(
+        process.execPath,
+        [
+          "-e",
+          'console.log(JSON.stringify(Object.entries(process.env).filter(([k]) => k.toUpperCase() === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")))',
+        ],
+        { env: { ...env, SystemRoot: process.env.SystemRoot }, encoding: "utf8" },
+      );
+      expect(JSON.parse(selectors)).toEqual(
+        authMethod === "oauth-personal" ? [["AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"]] : [],
+      );
     }
   });
   it("names the method in settings.json without any credential", () => {
@@ -176,8 +188,63 @@ describe("Antigravity readiness", () => {
       `profile:${path.basename(directory)}:revision:1`,
     );
     await writeCliToken(directory, { refresh_token: "rotated" });
-    expect((await reconcileAntigravityAuthState(directory, auth)).revision).toBe(1);
+    expect((await reconcileAntigravityAuthState(directory, auth)).revision).toBe(2);
+    await writeCliToken(directory, { refresh_token: "rotated", access_token: "renewed" });
+    expect((await reconcileAntigravityAuthState(directory, auth)).revision).toBe(2);
   });
+  it("adopts the old refresh-derived fingerprint without changing the revision or claiming identity", async () => {
+    const directory = await profile();
+    const auth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    await writeCliToken(directory, { refresh_token: "fixture-refresh" });
+    const credential = (await observeAntigravityCredential(directory))!;
+    await updateAntigravityAuthState(directory, (state) => ({
+      ...state,
+      method: auth.authMethod,
+      revision: 4,
+      accountFingerprint: credential.continuity!,
+    }));
+    const result = await reconcileAntigravityAuthState(directory, auth);
+    expect(result.revision).toBe(4);
+    expect(result.accountFingerprint).toBeUndefined();
+    expect(await antigravityAccountKey(directory)).toContain(":revision:4");
+  });
+  it.each(["oauth-personal", "gemini-api-key"] as const)(
+    "reports a corrupt revision as unreadable for %s",
+    async (authMethod) => {
+      const directory = await profile();
+      await writeCliToken(directory, { access_token: "synthetic" });
+      await fs.writeFile(path.join(directory, "f5-auth-state.json"), "{");
+      expect(
+        await antigravityReadiness({
+          profileDirectory: directory,
+          auth: { authMethod, apiKey: KEY },
+        }),
+      ).toMatchObject({
+        ready: false,
+        readFailed: true,
+        message: expect.stringContaining("account state"),
+      });
+    },
+  );
+  it.each([true, false])(
+    "keeps an authenticating attempt's result after an abandoned preparation (%s)",
+    async (refused) => {
+      const directory = await profile();
+      await writeCliToken(directory, { access_token: "fixture" });
+      const { material } = (await observeAntigravityCredential(directory))!;
+      const record = beginAntigravityAuthAttempt(directory)(material, 0);
+      beginAntigravityAuthAttempt(directory);
+      record(refused);
+      expect(
+        (
+          await antigravityReadiness({
+            profileDirectory: directory,
+            auth: { authMethod: "oauth-personal", apiKey: "" },
+          })
+        ).ready,
+      ).toBe(!refused);
+    },
+  );
   it("invalidates refusals after replacement, a newer attempt or instance retirement", async () => {
     const directory = await profile();
     const auth = { authMethod: "oauth-personal", apiKey: "" } as const;

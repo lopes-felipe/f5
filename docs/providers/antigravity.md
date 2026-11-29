@@ -237,7 +237,10 @@ Gemini 4 Neon.
   deletes it.
 - Changing the sign-in method, the key or the Google account starts fresh Antigravity sessions on
   the next message. F5 keeps the thread history; the old account's native session is never resumed.
-  Connecting the same key again, or signing in again to the same Google account, keeps native
+  The first turn on a personal OAuth thread created before F5 enforced file storage starts a fresh
+  native session and retains the thread history. When the credential has no stable account identifier,
+  a changed refresh token (or a changed access token in an access-only file) also starts a fresh session.
+  Connecting the same key again, or signing in again to the same identified Google account, keeps native
   sessions. While new sign-in settings are being applied, new turns ask you to retry in a moment.
 - Stop running turns before changing accounts. A settings save that changes the sign-in method or
   key while the instance is working (a turn, a title or a commit message) is refused as a whole;

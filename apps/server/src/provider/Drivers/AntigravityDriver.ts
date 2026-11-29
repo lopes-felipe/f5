@@ -55,6 +55,7 @@ import { buildAccountExecutionEnvironment } from "../../providerProcessEnv.ts";
 import { isProviderSecretUnavailable } from "../../serverSettingsSecrets.ts";
 import {
   ANTIGRAVITY_STALE_AUTH_MESSAGE,
+  AntigravityAccountChangedError,
   AntigravityReconnectRequired,
   antigravityAccountKey,
   antigravityAuthConfig,
@@ -124,6 +125,7 @@ export function antigravityDiscoveryFailureClass(cause: Cause.Cause<unknown>): s
   const tag = "_tag" in record ? String(record._tag) : "";
   const detail = "detail" in record ? String(record.detail) : "";
   if (detail === ANTIGRAVITY_STALE_AUTH_MESSAGE) return "Sign-in settings changed";
+  if (detail === "Runtime changed during discovery") return detail;
   if (detail.startsWith("Account change in progress")) return "Account change in progress";
   if (tag.startsWith("Acp")) return "Agent error";
   return "Unexpected error";
@@ -224,7 +226,12 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       // Every launch (threads, metadata, discovery) refuses once newer sign-in settings exist.
       const refuseStale = Effect.flatMap(staleAccount, (reason) =>
         reason
-          ? Effect.fail(new AcpErrors.AcpTransportError({ detail: reason, cause: undefined }))
+          ? Effect.fail(
+              new AcpErrors.AcpTransportError({
+                detail: reason,
+                cause: new AntigravityAccountChangedError(reason),
+              }),
+            )
           : Effect.void,
       );
       const makeRuntime = (input: GrokAcpRuntimeInput, retryAuthentication = true) =>
@@ -236,6 +243,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                 instanceId,
                 displayName: displayName || "Antigravity",
                 retryAuthentication,
+                onAuthTransition: () =>
+                  Effect.runFork(refreshSnapshot.pipe(Effect.forkIn(instanceScope))),
                 environment: processEnv,
                 auth,
               }),
@@ -348,13 +357,18 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           childProcessSpawner,
           cwd,
         });
-        if (antigravityLaunchedVersion(runtime) !== entry.version) return;
+        const runtimeChanged = () =>
+          new AcpErrors.AcpTransportError({
+            detail: "Runtime changed during discovery",
+            cause: undefined,
+          });
+        if (antigravityLaunchedVersion(runtime) !== entry.version) return yield* runtimeChanged();
         yield* runtime.handleRequestPermission(() =>
           Effect.succeed({ outcome: { outcome: "cancelled" as const } }),
         );
         yield* runtime.start();
         releaseAdmission();
-        if ((yield* Effect.promise(currentCatalog)) !== entry) return;
+        if ((yield* Effect.promise(currentCatalog)) !== entry) return yield* runtimeChanged();
         entry.partial = true;
         const read = Effect.gen(function* () {
           const configOptions = yield* runtime.getConfigOptions;
@@ -531,6 +545,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           makeRuntime,
           normalizeModel,
           antigravity: {
+            personalFileStorage: auth.authMethod === "oauth-personal",
             accountRevision,
             observeCatalog,
             staleAccount,

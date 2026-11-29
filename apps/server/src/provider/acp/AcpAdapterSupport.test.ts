@@ -3,8 +3,29 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { acpPermissionOutcome, mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
+import {
+  AntigravityAccountChangedError,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+} from "../antigravityAuthSupport.ts";
+import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
 
 describe("AcpAdapterSupport", () => {
+  it.each([
+    [new AntigravityAccountChangedError(), true],
+    [new AntigravityCredentialReadError(), false],
+    [new AntigravityAuthStateUnreadableError(undefined), false],
+    [new AntigravityUpdateRequiredError("1", "2"), false],
+  ] as const)("carries a pre-session failure through delivery mapping (%s)", (cause, retryable) => {
+    const error = new EffectAcpErrors.AcpTransportError({ cause, detail: cause.message });
+    expect(
+      mapAcpToAdapterError("antigravity", "thread" as never, "session/start", error),
+    ).toMatchObject({
+      detail: expect.stringContaining(cause.message),
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: retryable,
+    });
+  });
   it("maps ACP approval decisions to permission outcomes", () => {
     const options = [
       { kind: "allow_once", optionId: "once-id", name: "Allow" },
