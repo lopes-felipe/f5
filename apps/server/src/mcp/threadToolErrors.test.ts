@@ -17,6 +17,7 @@ import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { callThreadTool, makeThreadMcpBroker, ThreadToolError } from "./threadMcpTools.ts";
 import { makeThreadToolHandler } from "./threadToolRuntime.ts";
 import { decideOrchestrationCommand } from "../orchestration/decider.ts";
+import { SourceControlProviderError } from "../sourceControl/SourceControlProvider.ts";
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 
 const threadId = ThreadId.makeUnsafe("runtime-thread");
@@ -38,6 +39,7 @@ const withCatalog = <A, E>(
     changed?: "replaced" | "settled" | "archived";
     events: Array<Omit<OrchestrationEvent, "sequence">>;
   },
+  forgeFailure?: SourceControlProviderError,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -94,10 +96,21 @@ const withCatalog = <A, E>(
           engine,
           sendMessage,
           html,
-          federation: {
-            parseUrl: () => Effect.die(SECRET),
-            resolve: () => Effect.die(SECRET),
-          } as never,
+          federation: (forgeFailure
+            ? {
+                parseUrl: () =>
+                  Effect.succeed({
+                    provider: "github",
+                    host: "github.com",
+                    repository: "org/repo",
+                    number: 1,
+                  }),
+                resolve: () => Effect.fail(forgeFailure),
+              }
+            : {
+                parseUrl: () => Effect.die(SECRET),
+                resolve: () => Effect.die(SECRET),
+              }) as never,
           settlement: { settleFromAgent: () => Effect.fail(new Error(SECRET)) } as never,
           watches: {
             startWatch: () => Effect.fail({ _tag: "GitHubError", message: SECRET }),
@@ -241,6 +254,66 @@ it.effect("keeps caught exceptions and defects from PR, watch and settle tools g
       });
     }),
   ),
+);
+
+it.effect("tells the agent why the forge refused, without the error's detail", () =>
+  Effect.gen(function* () {
+    const forgeError = (
+      kind: SourceControlProviderError["kind"],
+      extra: Partial<ConstructorParameters<typeof SourceControlProviderError>[0]> = {},
+    ) =>
+      new SourceControlProviderError({
+        provider: "github",
+        operation: "request",
+        kind,
+        detail: SECRET,
+        code: SECRET,
+        ...extra,
+      });
+    for (const [error, expected] of [
+      [
+        forgeError("rate_limited", {
+          operation: "schedule",
+          rateLimit: { retryAfterSeconds: 240 },
+        }),
+        "GitHub is rate limiting or recovering from errors, so F5 paused requests. Retry in about 240 seconds.",
+      ],
+      [
+        forgeError("rate_limited"),
+        "GitHub is rate limiting or recovering from errors, so F5 paused requests. Retry shortly.",
+      ],
+      [
+        forgeError("network"),
+        "The forge could not be reached or returned a server error. Retry shortly.",
+      ],
+      [
+        forgeError("unauthenticated"),
+        "The forge account for this repository needs to be reconnected in F5 settings.",
+      ],
+      [
+        forgeError("forbidden"),
+        "No connected forge account can access this pull request or repository.",
+      ],
+      [
+        forgeError("not_found"),
+        "The pull request or repository was not found with the connected account.",
+      ],
+      [forgeError("generic"), GENERIC[2]!],
+    ] as const) {
+      yield* withCatalog(
+        (call) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.promise(() =>
+              call("pull_request_review_guide_read", { pr: "https://github.com/org/repo/pull/1" }),
+            );
+            assert.deepStrictEqual(result, { text: expected, isError: true }, error.kind);
+          }),
+        "full-access",
+        undefined,
+        error,
+      );
+    }
+  }),
 );
 
 it.effect("maps a timed-out tool to the generic timeout message", () =>

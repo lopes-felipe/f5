@@ -32,8 +32,15 @@ interface Budget {
   quota: Partial<Record<Exclude<GitHubResource, "write">, SourceControlRateLimit>>;
   reserve: Partial<Record<Exclude<GitHubResource, "write">, number>>;
   rateLimitedUntil: number;
+  /** Transport failures (no answer from GitHub) pause every request to the host. */
   networkBlockedUntil: number;
   failures: number;
+  /**
+   * GitHub answered with a 5xx. Often only heavy search or GraphQL queries are timing out, so
+   * this pauses passive work but still admits interactive requests.
+   */
+  serverErrorUntil: number;
+  serverFailures: number;
   queued: number;
   schedule: ReturnType<typeof makeGitHubRequestQueue>;
 }
@@ -54,6 +61,8 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
         rateLimitedUntil: 0,
         networkBlockedUntil: 0,
         failures: 0,
+        serverErrorUntil: 0,
+        serverFailures: 0,
         queued: 0,
         schedule: makeGitHubRequestQueue(),
       };
@@ -61,8 +70,13 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
     }
     return budget;
   };
-  const blockedUntil = (budget: Budget) =>
-    Math.max(budget.rateLimitedUntil, budget.networkBlockedUntil);
+  /** When requests at this urgency may run again; interactive work skips server-error pauses. */
+  const blockedUntil = (budget: Budget, interactive = false) =>
+    Math.max(
+      budget.rateLimitedUntil,
+      budget.networkBlockedUntil,
+      interactive ? 0 : budget.serverErrorUntil,
+    );
   const deferred = (until: number, detail: string) =>
     new GitHubCliError({
       operation: DEFERRED_OPERATION,
@@ -96,9 +110,9 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
           budget.minuteStart = timestamp;
           budget.searchMinute = 0;
         }
-        if (blockedUntil(budget) > timestamp)
+        if (blockedUntil(budget, !background) > timestamp)
           return yield* deferred(
-            blockedUntil(budget),
+            blockedUntil(budget, !background),
             "GitHub requests are waiting for the retry window.",
           );
         if (resource !== "write") {
@@ -176,6 +190,7 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
               if (
                 resource === "write" ||
                 budget.networkBlockedUntil > now() ||
+                (background && budget.serverErrorUntil > now()) ||
                 !Option.getOrElse(wait, () => false) ||
                 !Number.isFinite(until)
               )
@@ -216,15 +231,23 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
         now() + (result.rateLimit.retryAfterSeconds ?? 30) * 1000,
         reset,
       );
-    } else if (result.status >= 500) networkFailure(host);
-    else if (result.status < 400) budget.failures = 0;
+    } else if (result.status >= 500) serverFailure(host);
+    else if (result.status < 400) {
+      budget.failures = 0;
+      budget.serverFailures = 0;
+    }
   };
+  const backoff = (failures: number) =>
+    Math.min(900_000, 30_000 * 2 ** Math.min(5, failures - 1)) * (0.8 + random() * 0.4);
   const networkFailure = (host: string) => {
     const budget = budgetFor(host);
     budget.failures++;
-    budget.networkBlockedUntil =
-      now() +
-      Math.min(900_000, 30_000 * 2 ** Math.min(5, budget.failures - 1)) * (0.8 + random() * 0.4);
+    budget.networkBlockedUntil = now() + backoff(budget.failures);
+  };
+  const serverFailure = (host: string) => {
+    const budget = budgetFor(host);
+    budget.serverFailures++;
+    budget.serverErrorUntil = now() + backoff(budget.serverFailures);
   };
   const status = (host: string): PrHubSchedulerState => {
     const budget = budgetFor(host);
@@ -234,8 +257,9 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
       blockedUntil(budget) > timestamp ? new Date(blockedUntil(budget)).toISOString() : null;
     return {
       retryAt,
+      // A server-error pause reads as "network" so the PR Hub status contract stays the same.
       cooldownReason:
-        budget.networkBlockedUntil > timestamp
+        budget.networkBlockedUntil > timestamp || budget.serverErrorUntil > timestamp
           ? "network"
           : budget.rateLimitedUntil > timestamp
             ? "rate-limit"
@@ -279,7 +303,7 @@ export function makeGitHubRequestScheduler(now = Date.now, random = Math.random)
       }),
     };
   };
-  return { run, record, networkFailure, status };
+  return { run, record, networkFailure, serverFailure, status };
 }
 
 export const githubRequestScheduler = makeGitHubRequestScheduler();

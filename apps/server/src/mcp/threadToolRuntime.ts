@@ -13,6 +13,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { PrHubFederationShape } from "../prHub/Layers/PrHubFederation.ts";
 import type { PrHubReviewGuideService } from "../prHub/Layers/PrHubReviewGuideService.ts";
 import type { PrHubExtensions } from "../prHub/PrHubExtensions.ts";
+import { forgeThreadToolError } from "./forgeToolErrors.ts";
 import type { makePullRequestMcpHandler } from "./pullRequestMcpRuntime";
 import {
   hasHumanThreadReferenceGrant,
@@ -169,12 +170,36 @@ export function makeThreadToolHandler(input: {
         ? input.guides.generate(target)
         : input.guides.get({ ...target, mode: "force" });
     }).pipe(
+      Effect.tapError((error) =>
+        error instanceof ThreadToolError
+          ? Effect.void
+          : Effect.logWarning("thread tool failed", failureLogFields(request, error)),
+      ),
       Effect.mapError(
-        keepThreadToolError(
-          "Thread tool failed. Check the PR target, account and current thread, then retry.",
-        ),
+        (error) =>
+          forgeThreadToolError(error) ??
+          keepThreadToolError(
+            "Thread tool failed. Check the PR target, account and current thread, then retry.",
+          )(error),
       ),
     );
+}
+
+/** Identifying fields only: an error's detail or message can carry request data. */
+function failureLogFields(request: ThreadToolRequest, error: unknown) {
+  const field = (name: string) => {
+    const value =
+      typeof error === "object" && error !== null && name in error
+        ? (error as Record<string, unknown>)[name]
+        : undefined;
+    return typeof value === "string" ? value : null;
+  };
+  return {
+    tool: request.name === "forge_pull_request" ? request.request.name : request.name,
+    tag: field("_tag"),
+    kind: field("kind"),
+    operation: field("operation"),
+  };
 }
 
 type ThreadReadRefusalReason =
