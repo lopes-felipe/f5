@@ -1414,9 +1414,9 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           "interruptTurn",
           Effect.gen(function* () {
             const ctx = yield* requireSession(threadId);
-            if (expectedTurnId && ctx.turns.activeTurnId !== expectedTurnId) return;
             if (ctx.wake)
               return yield* stop(ctx, "Pi native continuation interrupted by the user.");
+            if (expectedTurnId && ctx.turns.activeTurnId !== expectedTurnId) return;
             const turnId = ctx.turns.activeTurnId;
             if (!turnId) return;
             const stopCompaction = Effect.suspend(() => {

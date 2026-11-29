@@ -48,8 +48,8 @@ it.effect(
       assert.equal(interrupted, 0);
       yield* track({
         ...base,
-        type: "content.delta",
-        payload: { streamKind: "assistant_text", delta: "still alive" },
+        type: "thread.token-usage.updated",
+        payload: { usage: {} },
       });
       yield* TestClock.adjust("15 minutes");
       yield* track({
@@ -67,6 +67,37 @@ it.effect(
       });
     }).pipe(Effect.scoped),
 );
+
+for (const provider of ["codex", "muse", "opencode"] as const) {
+  it.effect(`leaves the recovered ${provider} turn running past the original retry deadline`, () =>
+    Effect.gen(function* () {
+      let interrupted = 0;
+      const track = makeProviderRetryWatch(yield* Effect.scope, () =>
+        Effect.sync(() => {
+          interrupted++;
+        }),
+      );
+      yield* track({ ...retry, provider });
+      yield* track({
+        ...base,
+        provider,
+        type: "content.delta",
+        payload: { streamKind: "assistant_text", delta: "We are back" },
+      });
+      yield* TestClock.adjust("16 minutes");
+      assert.equal(interrupted, 0);
+      yield* track({ ...retry, provider });
+      yield* track({
+        ...base,
+        provider,
+        type: "request.opened",
+        payload: { requestType: "command_execution_approval" },
+      });
+      yield* TestClock.adjust("16 minutes");
+      assert.equal(interrupted, 0);
+    }).pipe(Effect.scoped),
+  );
+}
 
 it.effect("cancels the retry timer on recovery or session replacement", () =>
   Effect.gen(function* () {

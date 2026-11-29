@@ -3168,99 +3168,135 @@ const durableFanout = makeProviderServiceLayer({
       if (event.type === "turn.completed") persistedTerminalFailure = event.payload.errorMessage;
     }),
 });
-it.effect("records a failed turn before the exit of a session stopped for a stalled retry", () => {
-  const codex = makeFakeCodexAdapter();
-  let terminalError: string | undefined;
-  const layer = makeProviderServiceLayerForAdapters(
-    new Map([["codex", codex.adapter]]),
-    {},
-    {},
-    undefined,
-    {
-      recordTerminalEvent: (event) =>
-        Effect.sync(() => {
-          if (event.type === "turn.completed") terminalError = event.payload.errorMessage;
-        }),
+for (const userStop of [false, true]) {
+  it.effect(
+    userStop
+      ? "keeps a user Stop in flight at the retry deadline from becoming a retry failure"
+      : "records a failed turn before the exit of a session stopped for a stalled retry",
+    () => {
+      const codex = makeFakeCodexAdapter();
+      let terminalError: string | undefined;
+      const layer = makeProviderServiceLayerForAdapters(
+        new Map([["codex", codex.adapter]]),
+        {},
+        {},
+        undefined,
+        {
+          recordTerminalEvent: (event) =>
+            Effect.sync(() => {
+              if (event.type === "turn.completed") terminalError = event.payload.errorMessage;
+            }),
+        },
+      );
+      return Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const repository = yield* ProviderSessionRuntimeRepository;
+        const threadId = asThreadId("thread-stalled-retry");
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const { turnId } = yield* provider.sendTurn({ threadId, input: "Work" });
+        const binding = yield* repository.getByThreadId({ threadId });
+        assert(Option.isSome(binding));
+        const generation = readPersistedSessionGeneration(binding.value.runtimePayload);
+        const base = { provider: "codex", threadId, createdAt: new Date().toISOString() } as const;
+        const armed = yield* Deferred.make<void>();
+        const observed = yield* provider.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId),
+          Stream.tap((event) =>
+            event.providerRetry?.status === "running"
+              ? Deferred.succeed(armed, undefined)
+              : Effect.void,
+          ),
+          Stream.takeUntil((event) =>
+            userStop ? event.type === "turn.completed" : event.type === "session.exited",
+          ),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const list = codex.listSessions.getMockImplementation()!;
+        const stop = codex.stopSession.getMockImplementation()!;
+        codex.listSessions.mockImplementation(() =>
+          list().pipe(
+            Effect.map((sessions) =>
+              sessions.map((session) =>
+                session.threadId === threadId
+                  ? { ...session, status: "running", activeTurnId: turnId }
+                  : session,
+              ),
+            ),
+          ),
+        );
+        codex.stopSession.mockImplementationOnce(() =>
+          stop(threadId).pipe(
+            Effect.andThen(
+              Effect.sync(() =>
+                codex.emit({
+                  ...base,
+                  type: "session.exited",
+                  eventId: asEventId("evt-stalled-retry-exit"),
+                  sessionGeneration: generation,
+                  payload: { reason: "Session stopped" },
+                }),
+              ),
+            ),
+          ),
+        );
+        yield* sleep(20);
+        codex.emit({
+          ...base,
+          turnId,
+          type: "runtime.warning",
+          eventId: asEventId("evt-stalled-retry"),
+          payload: { message: "Retrying" },
+          providerRetry: { status: "running", delayMs: 60_000, message: "Provider overloaded" },
+        });
+        yield* Deferred.await(armed);
+        if (userStop) {
+          yield* TestClock.adjust("959 seconds");
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          codex.interruptTurn.mockImplementationOnce(() =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          );
+          const stopping = yield* provider
+            .interruptTurn({ threadId, turnId })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust("11 seconds");
+          assert.deepEqual(codex.interruptTurn.mock.calls, [[threadId, turnId]]);
+          assert.equal(codex.stopSession.mock.calls.length, 0);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(stopping);
+          codex.emit({
+            ...base,
+            turnId,
+            type: "turn.completed",
+            eventId: asEventId("evt-user-interrupt"),
+            payload: { state: "interrupted" },
+          });
+          const events = Array.from(yield* Fiber.join(observed));
+          assert.deepEqual(events.at(-1)?.payload, { state: "interrupted" });
+          return;
+        }
+        yield* TestClock.adjust("16 minutes");
+        assert.deepEqual(codex.interruptTurn.mock.lastCall, [threadId, turnId]);
+        yield* TestClock.adjust("10 seconds");
+        const events = Array.from(yield* Fiber.join(observed));
+        const failure = events.at(-2);
+        assert.equal(failure?.type, "turn.completed");
+        assert.equal(failure?.turnId, turnId);
+        assert.deepEqual(failure?.payload, {
+          state: "failed",
+          errorMessage: "Provider overloaded",
+        });
+        assert.equal(terminalError, "Provider overloaded");
+      }).pipe(Effect.provide(layer));
     },
   );
-  return Effect.gen(function* () {
-    const provider = yield* ProviderService;
-    const repository = yield* ProviderSessionRuntimeRepository;
-    const threadId = asThreadId("thread-stalled-retry");
-    yield* provider.startSession(threadId, {
-      provider: "codex",
-      threadId,
-      runtimeMode: "full-access",
-    });
-    const { turnId } = yield* provider.sendTurn({ threadId, input: "Work" });
-    const binding = yield* repository.getByThreadId({ threadId });
-    assert(Option.isSome(binding));
-    const generation = readPersistedSessionGeneration(binding.value.runtimePayload);
-    const base = { provider: "codex", threadId, createdAt: new Date().toISOString() } as const;
-    const armed = yield* Deferred.make<void>();
-    const observed = yield* provider.streamEvents.pipe(
-      Stream.filter((event) => event.threadId === threadId),
-      Stream.tap((event) =>
-        event.providerRetry?.status === "running"
-          ? Deferred.succeed(armed, undefined)
-          : Effect.void,
-      ),
-      Stream.takeUntil((event) => event.type === "session.exited"),
-      Stream.runCollect,
-      Effect.forkChild,
-    );
-    const list = codex.listSessions.getMockImplementation()!;
-    const stop = codex.stopSession.getMockImplementation()!;
-    codex.listSessions.mockImplementation(() =>
-      list().pipe(
-        Effect.map((sessions) =>
-          sessions.map((session) =>
-            session.threadId === threadId
-              ? { ...session, status: "running", activeTurnId: turnId }
-              : session,
-          ),
-        ),
-      ),
-    );
-    codex.stopSession.mockImplementationOnce(() =>
-      stop(threadId).pipe(
-        Effect.andThen(
-          Effect.sync(() =>
-            codex.emit({
-              ...base,
-              type: "session.exited",
-              eventId: asEventId("evt-stalled-retry-exit"),
-              sessionGeneration: generation,
-              payload: { reason: "Session stopped" },
-            }),
-          ),
-        ),
-      ),
-    );
-    yield* sleep(20);
-    codex.emit({
-      ...base,
-      turnId,
-      type: "runtime.warning",
-      eventId: asEventId("evt-stalled-retry"),
-      payload: { message: "Retrying" },
-      providerRetry: { status: "running", delayMs: 60_000, message: "Provider overloaded" },
-    });
-    yield* Deferred.await(armed);
-    yield* TestClock.adjust("16 minutes");
-    assert.deepEqual(codex.interruptTurn.mock.lastCall, [threadId, turnId]);
-    yield* TestClock.adjust("10 seconds");
-    const events = Array.from(yield* Fiber.join(observed));
-    const failure = events.at(-2);
-    assert.equal(failure?.type, "turn.completed");
-    assert.equal(failure?.turnId, turnId);
-    assert.deepEqual(failure?.payload, {
-      state: "failed",
-      errorMessage: "Provider overloaded",
-    });
-    assert.equal(terminalError, "Provider overloaded");
-  }).pipe(Effect.provide(layer));
-});
+}
 
 durableFanout.layer("ProviderServiceLive durable terminal fanout", (it) => {
   it.effect("redacts terminal errors before the recovery receipt and subscriber fanout", () =>

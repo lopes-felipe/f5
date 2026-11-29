@@ -21,6 +21,7 @@ import {
   ProviderItemId,
   ProviderRuntimeEvent,
   ThreadId,
+  TurnId,
 } from "@t3tools/contracts";
 import { createModelSelection, createReportedClaudeModelCapabilities } from "@t3tools/shared/model";
 import { assert, describe, it } from "@effect/vitest";
@@ -9539,6 +9540,22 @@ describe("ClaudeAdapterLive", () => {
           retry_delay_ms: 1500,
         }),
       );
+      harness.query.emit(
+        frame({
+          type: "assistant",
+          uuid: "retry-placeholder",
+          message: { id: "retry-placeholder", model: "<synthetic>", content: [] },
+        }),
+      );
+      harness.query.emit(
+        frame({
+          type: "system",
+          subtype: "api_retry",
+          uuid: "retry-again",
+          error: "overloaded_error",
+          retry_delay_ms: 2000,
+        }),
+      );
       stream("message-start", { type: "message_start", message: { id: "msg-1" } });
       stream("block-start", {
         type: "content_block_start",
@@ -9569,12 +9586,13 @@ describe("ClaudeAdapterLive", () => {
         retry.map((event) => event.providerRetry),
         [
           { status: "running", message: "Claude API overloaded error.", delayMs: 1500 },
+          { status: "running", message: "Claude API overloaded error.", delayMs: 2000 },
           { status: "settled" },
         ],
       );
-      assert.equal(retry[1]?.turnId, turn.turnId);
+      assert.equal(retry[2]?.turnId, turn.turnId);
       assert.isBelow(
-        events.indexOf(retry[1]!),
+        events.indexOf(retry[2]!),
         events.findIndex((event) => event.type === "content.delta"),
       );
       const completions = events.flatMap((event) =>
@@ -15566,6 +15584,75 @@ describe("ClaudeAdapterLive", () => {
   });
 
   describe("interruptTurn", () => {
+    it.effect("stops an idle Claude session with a projected turn id", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "approval-required",
+        });
+        yield* adapter.interruptTurn(THREAD_ID, TurnId.make("projected-turn"));
+        assert.isFalse(yield* adapter.hasSession(THREAD_ID));
+        assert.equal(harness.query.closeCalls, 1);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("settles a background turn that starts while preparing the user turn", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const backgroundStarted = yield* Deferred.make<void>();
+        const observed = yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "turn.started" || event.type === "turn.completed",
+          ),
+          Stream.tap((event) =>
+            event.type === "turn.started"
+              ? Deferred.succeed(backgroundStarted, undefined)
+              : Effect.void,
+          ),
+          Stream.take(3),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "approval-required",
+        });
+        let release!: () => void;
+        harness.query.setModelWait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const sending = yield* adapter
+          .sendTurn({ threadId: THREAD_ID, input: "work", model: "claude-opus-5" })
+          .pipe(Effect.forkChild);
+        while (!harness.query.setModelCalls.length) yield* Effect.yieldNow;
+        harness.query.emit({
+          type: "assistant",
+          uuid: "background-reply",
+          session_id: "sdk-background",
+          parent_tool_use_id: null,
+          message: {
+            id: "background-message",
+            content: [{ type: "text", text: "Background reply" }],
+          },
+        } as unknown as SDKMessage);
+        yield* Deferred.await(backgroundStarted);
+        release();
+        const turn = yield* Fiber.join(sending);
+        const events = Array.from(yield* Fiber.join(observed));
+        assert.deepEqual(
+          events.map((event) => event.type),
+          ["turn.started", "turn.completed", "turn.started"],
+        );
+        assert.equal(events[0]?.turnId, events[1]?.turnId);
+        assert.equal(events[2]?.turnId, turn.turnId);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
     it.effect("rejects an unclaimed turn when the query exits during model setup", () => {
       const harness = makeHarness();
       return Effect.gen(function* () {

@@ -101,6 +101,36 @@ const start = (harness: Harness, threadId: ThreadId, runtimeMode = "auto-accept-
   });
 
 it.layer(HarnessLayer)("MuseAdapter", (it) => {
+  it.effect("reports the scheduled Muse retry delay and failure reason", () =>
+    Effect.gen(function* () {
+      const harness = yield* MuseHarness;
+      harness.configure = () => undefined;
+      const { events, stop } = yield* collect(harness.adapter);
+      const threadId = ThreadId.make("muse-retry");
+      yield* start(harness, threadId);
+      const host = harness.hosts.at(-1)!;
+      const turn = yield* harness.adapter.sendTurn({ threadId, input: "work" });
+      host.notify("turn/started", { turnId: turn.turnId });
+      host.notify("turn/retryScheduled", {
+        turnId: turn.turnId,
+        attempt: 1,
+        nextAttempt: 2,
+        maxAttempts: 5,
+        reason: "Provider overloaded",
+        retryDelayMs: 3200,
+      });
+      yield* tick();
+      const warning = events.find((event) => event.providerRetry);
+      assert.equal(warning?.turnId, turn.turnId);
+      assert.deepEqual(warning?.providerRetry, {
+        status: "running",
+        message: "Provider overloaded",
+        delayMs: 3200,
+      });
+      yield* stop;
+    }),
+  );
+
   it.effect("marks subscription quota stops as usage limited using account-wide reports", () =>
     Effect.gen(function* () {
       const harness = yield* MuseHarness;

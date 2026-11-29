@@ -3564,7 +3564,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               if (limit) context.turnState.assistantUsageLimit = limit;
               else delete context.turnState.assistantUsageLimit;
             } else {
-              if (!message.error) yield* settleProviderRetry(context);
+              if (!message.error && message.message.model !== "<synthetic>")
+                yield* settleProviderRetry(context);
               delete context.turnState.rateLimitFailure;
               delete context.turnState.assistantUsageLimit;
             }
@@ -7857,67 +7858,80 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               : undefined,
         });
 
-        const turnStarted = yield* prepareRuntimeEvent({
-          ...(yield* makeEventStamp(context)),
-          type: "turn.started",
-          provider: PROVIDER,
-          threadId: context.session.threadId,
-          turnId,
-          payload: input.model ? { model: input.model } : {},
-          providerRefs: {},
-        });
-        yield* Effect.suspend(
-          (): Effect.Effect<void, ProviderAdapterError | ClaudeQueryEndedBeforePrompt> => {
-            if (turnAdmissionClosed())
-              return Effect.fail(new ClaudeQueryEndedBeforePrompt(context, undefined));
-            if (context.turnState)
-              return Effect.fail(
-                new ProviderAdapterRequestError({
-                  provider: PROVIDER,
-                  method: "turn/start",
-                  detail: "Claude began background work while preparing this message.",
-                  deliveryCertainty: "not_sent",
-                  deliveryRetryable: true,
-                }),
-              );
+        while (true) {
+          yield* ensureLive;
+          if (context.turnState?.synthetic) {
+            // Background replies can arrive during preparation. Settle them
+            // before capturing the start timestamp and claiming the query.
+            yield* completeTurn(context, "completed");
+          }
+          const turnStarted = yield* prepareRuntimeEvent({
+            ...(yield* makeEventStamp(context)),
+            type: "turn.started",
+            provider: PROVIDER,
+            threadId: context.session.threadId,
+            turnId,
+            payload: input.model ? { model: input.model } : {},
+            providerRefs: {},
+          });
+          const claimed = yield* Effect.suspend(
+            (): Effect.Effect<boolean, ProviderAdapterError | ClaudeQueryEndedBeforePrompt> => {
+              if (turnAdmissionClosed())
+                return Effect.fail(new ClaudeQueryEndedBeforePrompt(context, undefined));
+              if (context.turnState?.synthetic) return Effect.succeed(false);
+              if (context.turnState)
+                return Effect.fail(
+                  new ProviderAdapterRequestError({
+                    provider: PROVIDER,
+                    method: "turn/start",
+                    detail: "A Claude turn became active while preparing this message.",
+                    deliveryCertainty: "not_sent",
+                    deliveryRetryable: true,
+                  }),
+                );
 
-            // Claim the live query and enqueue the start without suspending between
-            // the check and the claim. From here the stream owns turn settlement.
-            context.interruptedTurnIds.clear();
-            reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
-            context.turnState = turnState;
-            context.chromeActivity?.turnStarted();
-            context.lastAssistantUuid = undefined;
-            context.session = {
-              ...context.session,
-              status: "running",
-              activeTurnId: turnId,
-              updatedAt: turnStarted.createdAt,
-            };
-            return Queue.offer(runtimeEventQueue, turnStarted).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  if (context.stopped || context.retiring || context.turnState !== turnState)
-                    return Effect.void;
-                  context.pendingPrompts.push(message);
-                  context.replyOwned = undefined;
-                  if (message.uuid) turnState.userMessageUuids = new Set([message.uuid]);
-                  if (
-                    context.processEnvironment.F5_CLAUDE_LEGACY_HOST_CONTRACT_UPDATE === "1" &&
-                    !context.hostContractVersion &&
-                    !context.hostContractMigrationMessageUuid &&
-                    !input.input?.trimStart().startsWith("/")
-                  )
-                    context.hostContractMigrationMessageUuid = message.uuid;
-                  return Queue.offer(context.promptQueue, { type: "message", message }).pipe(
-                    Effect.mapError((cause) => toRequestError(input.threadId, "turn/start", cause)),
-                    Effect.asVoid,
-                  );
-                }),
-              ),
-            );
-          },
-        ).pipe(Effect.uninterruptible);
+              // Claim the live query and enqueue the start without suspending between
+              // the check and the claim. From here the stream owns turn settlement.
+              context.interruptedTurnIds.clear();
+              reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
+              context.turnState = turnState;
+              context.chromeActivity?.turnStarted();
+              context.lastAssistantUuid = undefined;
+              context.session = {
+                ...context.session,
+                status: "running",
+                activeTurnId: turnId,
+                updatedAt: turnStarted.createdAt,
+              };
+              return Queue.offer(runtimeEventQueue, turnStarted).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    if (context.stopped || context.retiring || context.turnState !== turnState)
+                      return Effect.void;
+                    context.pendingPrompts.push(message);
+                    context.replyOwned = undefined;
+                    if (message.uuid) turnState.userMessageUuids = new Set([message.uuid]);
+                    if (
+                      context.processEnvironment.F5_CLAUDE_LEGACY_HOST_CONTRACT_UPDATE === "1" &&
+                      !context.hostContractVersion &&
+                      !context.hostContractMigrationMessageUuid &&
+                      !input.input?.trimStart().startsWith("/")
+                    )
+                      context.hostContractMigrationMessageUuid = message.uuid;
+                    return Queue.offer(context.promptQueue, { type: "message", message }).pipe(
+                      Effect.mapError((cause) =>
+                        toRequestError(input.threadId, "turn/start", cause),
+                      ),
+                      Effect.asVoid,
+                    );
+                  }),
+                ),
+                Effect.as(true),
+              );
+            },
+          ).pipe(Effect.uninterruptible);
+          if (claimed) break;
+        }
 
         return {
           context,
@@ -8092,7 +8106,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         Effect.gen(function* () {
           const context = sessions.get(threadId);
           if (!context || context.stopped || context.retiring) return;
-          if (turnId && context.turnState?.turnId !== turnId)
+          if (turnId && context.turnState && context.turnState.turnId !== turnId)
             return yield* new ProviderAdapterRequestError({
               provider: PROVIDER,
               method: "turn/interrupt",

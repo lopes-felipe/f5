@@ -18,6 +18,30 @@ type RetryWatch = {
   timer?: Fiber.Fiber<void> | undefined;
 };
 
+function confirmsRetryRecovery(event: ProviderRuntimeEvent): boolean {
+  if (event.type === "request.opened" || event.type === "user-input.requested") return true;
+  // Claude and Pi report recovery from their native stream. Other runtimes
+  // prove recovery by starting a new item or delivering model output.
+  if (event.provider === "claudeAgent" || event.provider === "pi") return false;
+  switch (event.type) {
+    case "content.delta":
+      return (
+        event.payload.streamKind === "assistant_text" ||
+        event.payload.streamKind === "reasoning_text" ||
+        event.payload.streamKind === "reasoning_summary_text"
+      );
+    case "item.started":
+    case "turn.plan.updated":
+    case "turn.proposed.delta":
+    case "turn.proposed.completed":
+      return true;
+    case "item.completed":
+      return event.payload.itemType === "assistant_message";
+    default:
+      return false;
+  }
+}
+
 /** Follow announced retries in the same order as the provider event pump. */
 export function makeProviderRetryWatch<E>(
   scope: Scope.Scope,
@@ -86,7 +110,10 @@ export function makeProviderRetryWatch<E>(
         return event;
       }
       if (watch.interrupting) return event;
-      if (providerRetry?.status === "settled") {
+      if (
+        providerRetry?.status === "settled" ||
+        (providerRetry === undefined && confirmsRetryRecovery(event))
+      ) {
         yield* clear(threadId, watch);
         return event;
       }
@@ -137,19 +164,9 @@ export function makeProviderRetryWatch<E>(
           return;
         }
       }).pipe(Effect.forkIn(scope));
-    } else if (
-      watch &&
-      !watch.interrupting &&
-      (turnId === watch.turnId || turnId === undefined) &&
-      (event.type === "content.delta" ||
-        event.type === "item.started" ||
-        event.type === "item.updated" ||
-        event.type === "item.completed" ||
-        event.type === "turn.plan.updated" ||
-        event.type === "turn.reasoning-tokens.reported" ||
-        event.type === "turn.proposed.delta" ||
-        event.type === "turn.proposed.completed")
-    ) {
+    } else if (watch && !watch.interrupting) {
+      // Activity from the same session can postpone a stall, even when the
+      // provider cannot attribute it to a particular turn.
       watch.deadline = (yield* Clock.currentTimeMillis) + watch.windowMs;
     }
     return event;

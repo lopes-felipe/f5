@@ -1039,6 +1039,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (persisted && incompleteHistoryFallbacks.get(event.threadId)?.eventId === event.eventId)
           incompleteHistoryFallbacks.delete(event.threadId);
       });
+    const userInterrupts = new Map<
+      ThreadId,
+      Set<{ readonly turnId: TurnId | undefined; readonly done: Deferred.Deferred<boolean> }>
+    >();
     const trackProviderRetry = makeProviderRetryWatch(
       nativeScope,
       (target, beginInterrupt, stillInterrupting) =>
@@ -1065,7 +1069,19 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   ),
               ),
             );
-          if (!(yield* hasTurn) || !beginInterrupt()) return;
+          while (true) {
+            if (!(yield* hasTurn)) return;
+            const userInterrupt = [...(userInterrupts.get(target.threadId) ?? [])].find(
+              (request) => request.turnId === undefined || request.turnId === target.turnId,
+            );
+            if (!userInterrupt) {
+              if (!beginInterrupt()) return;
+              break;
+            }
+            // A successful Stop owns the terminal. If it fails, revalidate
+            // the turn before resuming the watchdog.
+            if (yield* Deferred.await(userInterrupt.done)) return;
+          }
           const interrupted = yield* adapter
             .interruptTurn(target.threadId, target.turnId)
             .pipe(Effect.timeout("10 seconds"), Effect.exit);
@@ -3032,7 +3048,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           payload: rawInput,
         });
         let metricProvider = "unknown";
-        return yield* Effect.gen(function* () {
+        const interrupt = Effect.gen(function* () {
           const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
           const routed = yield* resolveRoutableSession({
             threadId: input.threadId,
@@ -3074,6 +3090,22 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 operation: "interrupt",
               }),
           }),
+        );
+        return yield* Effect.acquireUseRelease(
+          Effect.gen(function* () {
+            const request = { turnId: input.turnId, done: yield* Deferred.make<boolean>() };
+            const pending = userInterrupts.get(input.threadId) ?? new Set();
+            pending.add(request);
+            userInterrupts.set(input.threadId, pending);
+            return { request, pending };
+          }),
+          () => interrupt,
+          ({ request, pending }, exit) =>
+            Effect.gen(function* () {
+              pending.delete(request);
+              if (pending.size === 0) userInterrupts.delete(input.threadId);
+              yield* Deferred.succeed(request.done, Exit.isSuccess(exit));
+            }),
         );
       });
 
