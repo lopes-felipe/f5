@@ -53,7 +53,31 @@ const tool = <const N extends string, const S extends z.ZodRawShape>(
   alwaysLoad: false,
 });
 
+const linkPullRequests = tool(
+  "link_pull_requests",
+  "Link pull requests to thread",
+  "Link several PR URLs to this thread in one call. Unrecognized URLs are returned in invalidUrls.",
+  { urls: z.array(z.string().trim().min(1)).min(1) },
+  false,
+);
+const unlinkPullRequests = tool(
+  "unlink_pull_requests",
+  "Unlink pull requests by state",
+  "Unlink every PR on this thread whose last known PR Hub state is in states. PRs with unknown state stay linked.",
+  { states: z.array(z.enum(["open", "closed", "merged"])).min(1) },
+  false,
+  true,
+);
+
 export const PULL_REQUEST_MCP_TOOLS = [
+  {
+    ...linkPullRequests,
+    annotations: { ...linkPullRequests.annotations, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    ...unlinkPullRequests,
+    annotations: { ...unlinkPullRequests.annotations, idempotentHint: true, openWorldHint: false },
+  },
   tool(
     "pull_request_read",
     "Read pull request",

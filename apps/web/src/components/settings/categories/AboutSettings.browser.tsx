@@ -2,6 +2,7 @@ import "../../../index.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
+import { APP_VERSION } from "../../../branding";
 import { AboutSettings } from "./AboutSettings";
 const mocks = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("../../../env", () => ({ isElectron: true }));
@@ -56,6 +57,36 @@ function bridge(optional = true) {
   } as unknown as DesktopBridge;
   return { check, setChannel, emit: (state: DesktopUpdateState) => emit(state) };
 }
+it("copies the version and shows confirmation immediately", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  try {
+    const screen = await render(<AboutSettings />);
+    await screen.getByRole("button", { name: `Copy version ${APP_VERSION}` }).click();
+    expect(write).toHaveBeenCalledWith(APP_VERSION);
+    await expect.element(screen.getByText("Copied!")).toBeVisible();
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it("shows an error toast if both clipboard methods fail", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Denied"));
+  const fallback = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  try {
+    const screen = await render(<AboutSettings />);
+    await screen.getByRole("button", { name: `Copy version ${APP_VERSION}` }).click();
+    await vi.waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", title: "Could not copy version" }),
+      ),
+    );
+    await expect.element(screen.getByText("Copied!")).not.toBeInTheDocument();
+  } finally {
+    fallback.mockRestore();
+    write.mockRestore();
+  }
+});
+
 it("checks manually and renders subscription state after a failed check", async () => {
   const f = bridge();
   const screen = await render(<AboutSettings />);

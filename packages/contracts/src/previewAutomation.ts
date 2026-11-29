@@ -81,26 +81,29 @@ export const PreviewAutomationStatus = Schema.Struct({
 });
 export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
-export const PreviewAutomationOpenInput = Schema.Struct({
-  url: Schema.optional(BoundedUrl),
-  show: Schema.optional(Schema.Boolean),
-  reuseExistingTab: Schema.optional(Schema.Boolean),
+export const BrowserEnvironmentPortTarget = Schema.Struct({
+  kind: Schema.Literal("environment-port"),
+  port: Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThan(65_536)),
+  protocol: Schema.optional(Schema.Literals(["http", "https"])),
+  path: Schema.optional(Schema.String),
 });
-export type PreviewAutomationOpenInput = typeof PreviewAutomationOpenInput.Type;
 
 export const BrowserNavigationTarget = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("url"),
     url: BoundedUrl,
   }),
-  Schema.Struct({
-    kind: Schema.Literal("environment-port"),
-    port: Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThan(65_536)),
-    protocol: Schema.optional(Schema.Literals(["http", "https"])),
-    path: Schema.optional(Schema.String),
-  }),
+  BrowserEnvironmentPortTarget,
 ]);
 export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
+
+export const PreviewAutomationOpenInput = Schema.Struct({
+  url: Schema.optional(BoundedUrl),
+  target: Schema.optional(BrowserEnvironmentPortTarget),
+  show: Schema.optional(Schema.Boolean),
+  reuseExistingTab: Schema.optional(Schema.Boolean),
+});
+export type PreviewAutomationOpenInput = typeof PreviewAutomationOpenInput.Type;
 
 export const PreviewAutomationNavigateInput = Schema.Struct({
   url: Schema.optional(BoundedUrl),

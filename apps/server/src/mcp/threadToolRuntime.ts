@@ -97,7 +97,10 @@ export function makeThreadToolHandler(input: {
         if (!input.pullRequests)
           return yield* new ThreadToolError({ message: "Pull request tools are unavailable." });
         const project = model.projects.find((value) => value.id === thread.projectId);
-        const links = yield* input.links.getThreadLinks(threadId);
+        const batchLinkChange =
+          request.request.name === "link_pull_requests" ||
+          request.request.name === "unlink_pull_requests";
+        const links = yield* input.links.getThreadLinks(threadId, batchLinkChange ? "all" : 50);
         return yield* input.pullRequests(thread, project, links, request.request);
       }
       if (request.name === "thread_read")

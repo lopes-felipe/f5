@@ -351,6 +351,7 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
 - `commandPalette.toggle`: open or close the command palette
 - `workspace.focusNext` / `workspace.focusPrevious`: move focus to the next or previous workspace area (`F6` / `Shift+F6` by default)
 - `help.shortcuts`: open or close the keyboard shortcuts reference (`Mod+/` by default)
+- `thread.regenerateTitle`: regenerate the focused thread's title. Assign a shortcut in **Settings → Keyboard**.
 - `palette.files`: open the command palette in project-file mode
 - `projectContentSearch.toggle`: open the command palette in project-content mode
 - `script.{id}.run`: run a project script by id (for example `script.test.run`)

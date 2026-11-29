@@ -4325,6 +4325,19 @@ export default memo(function ChatView({
         }
         return;
       }
+      if (command === "thread.regenerateTitle") {
+        if (
+          !isServerThread ||
+          wsInteractionBlocked ||
+          event.repeat ||
+          dialogFocus ||
+          isTerminalFocused()
+        )
+          return;
+        event.preventDefault();
+        void threadActionController.executeAction(activeThreadId, "regenerate-title");
+        return;
+      }
       if (command === "thread.toggleSettled") {
         if (event.repeat || dialogFocus || isTerminalFocused()) return;
         event.preventDefault();

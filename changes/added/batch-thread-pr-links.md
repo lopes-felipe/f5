@@ -1,0 +1,1 @@
+- Agents can link several pull requests to a thread or unlink all linked pull requests in selected states in one call. The work log shows how many pull requests the call handled.

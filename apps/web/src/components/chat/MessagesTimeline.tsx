@@ -125,6 +125,7 @@ import {
   resolveInlineFilePreview,
   workEntryPreview,
   workEntryIcon,
+  batchPullRequestHeading,
   formatMcpToolHeading,
   toolWorkEntryHeading,
 } from "./timeline/timelineWorkEntryHelpers";
@@ -3382,7 +3383,9 @@ const McpToolCallRow = memo(function McpToolCallRow(props: {
           {serverLabel ? (
             <span className="shrink-0 text-muted-foreground">{serverLabel} ›</span>
           ) : null}
-          <span className="min-w-0 truncate font-medium text-foreground">{toolName}</span>
+          <span className="min-w-0 truncate font-medium text-foreground">
+            {batchPullRequestHeading(workEntry) ?? toolName}
+          </span>
         </span>
         <span className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
           {duration ? (

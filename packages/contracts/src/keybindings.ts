@@ -80,6 +80,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "workspace.focusNext",
   "workspace.focusPrevious",
   "thread.stop",
+  "thread.regenerateTitle",
   "thread.togglePin",
   "project.togglePin",
   "thread.toggleSettled",

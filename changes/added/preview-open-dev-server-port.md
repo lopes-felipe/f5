@@ -1,0 +1,1 @@
+- Agents can open a browser preview directly at a development server port.

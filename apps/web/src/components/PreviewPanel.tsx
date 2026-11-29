@@ -351,7 +351,9 @@ function withPreviewAutomationTimeout<T>(
   });
 }
 
-function resolveAutomationNavigateUrl(input: PreviewAutomationNavigateInput): string {
+function resolveAutomationNavigateUrl(
+  input: Pick<PreviewAutomationNavigateInput, "url" | "target">,
+): string {
   if (input.url) return input.url;
   const target = input.target;
   if (!target) {
@@ -1419,13 +1421,16 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       }
       if (request.operation === "open") {
         const input = request.input as PreviewAutomationOpenInput;
+        const url = input.target
+          ? resolveAutomationNavigateUrl({ target: input.target })
+          : input.url;
         let session = currentSession;
         let createdSession = false;
         if (!session || input.reuseExistingTab === false) {
           const openedSession = await api.preview.open({
             threadId,
             colorScheme: previewSettings.previewDefaults.colorScheme,
-            ...(input.url ? { url: input.url } : {}),
+            ...(url ? { url } : {}),
           });
           session = openedSession;
           createdSession = true;
@@ -1447,11 +1452,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
           // A reused tab may come straight from the initial load, before its webview mounts.
           if (!createdSession) await waitForAttachedTab(session.tabId);
 
-          if (input.url) {
+          if (url) {
             const snapshot = await api.preview.navigate({
               threadId,
               tabId: session.tabId,
-              url: input.url,
+              url,
             });
             setSessions((current) =>
               applyPreviewEvent(current, {

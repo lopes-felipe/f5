@@ -506,6 +506,7 @@ export function useThreadActionController(input: {
         return;
       }
       if (actionId === "regenerate-title") {
+        if (thread.titleRegeneration) return;
         await api.orchestration
           .dispatchCommand({
             type: "thread.meta.update",

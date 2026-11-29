@@ -4,7 +4,9 @@ import {
   PullRequestKey,
   type ForgeMutationPayload,
   type OrchestrationThread,
+  type PrPullRequestState,
   type SourceControlPullRequestRef,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import {
   formatSourceControlPullRequestKey,
@@ -38,6 +40,22 @@ const failure = (message: string) => new ThreadToolError({ message });
 export const REPOSITORY_FILE_BYTE_LIMIT = 100_000;
 const REPOSITORY_DIRECTORY_ENTRY_LIMIT = 1_000;
 const limitText = (text: string, max: number) => truncateUtf8(text, max).text;
+
+function groupPullRequestNumbers(
+  refs: readonly (SourceControlPullRequestRef & { state?: PrPullRequestState })[],
+) {
+  const groups = new Map<
+    string,
+    { host: string; repository: string; state?: PrPullRequestState; numbers: number[] }
+  >();
+  for (const { provider, host, repository, number, state } of refs) {
+    const key = JSON.stringify([provider, host.toLowerCase(), repository.toLowerCase(), state]);
+    const group = groups.get(key);
+    if (group) group.numbers.push(number);
+    else groups.set(key, { host, repository, ...(state ? { state } : {}), numbers: [number] });
+  }
+  return [...groups.values()];
+}
 
 function logTail(excerpt: string, lines: number) {
   const all = excerpt.split("\n");
@@ -123,6 +141,94 @@ export function makePullRequestMcpHandler(deps: {
   ) =>
     Effect.gen(function* () {
       const { input, name } = request;
+      const dispatchLinkChange = (
+        change:
+          | { pullRequest: ThreadPullRequestLink }
+          | { pullRequestUnlink: SourceControlPullRequestRef },
+      ) =>
+        deps.engine.dispatch(
+          {
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe(randomUUID()),
+            threadId: thread.id,
+            ...change,
+          },
+          (model) =>
+            model.threads.some(
+              (current) => current.id === thread.id && current.archivedAt === null,
+            ),
+        );
+      if (name === "link_pull_requests") {
+        if (thread.archivedAt)
+          return yield* failure("Unarchive this thread before linking pull requests.");
+        const targets = new Map<string, ThreadPullRequestLink>();
+        const invalidUrls: string[] = [];
+        for (const url of input.urls) {
+          const ref = yield* deps.federation.parseUrl(url);
+          const link = ref && toThreadPullRequestLink(ref, { url });
+          if (!link) {
+            invalidUrls.push(url);
+            continue;
+          }
+          const key = formatSourceControlPullRequestKey(link).toLowerCase();
+          if (!targets.has(key)) targets.set(key, link);
+        }
+        const linked: ThreadPullRequestLink[] = [];
+        const alreadyLinked: ThreadPullRequestLink[] = [];
+        const existingKeys = new Set(
+          links.map((ref) => formatSourceControlPullRequestKey(ref).toLowerCase()),
+        );
+        for (const [key, link] of targets) {
+          if (existingKeys.has(key)) {
+            alreadyLinked.push(link);
+            continue;
+          }
+          yield* dispatchLinkChange({ pullRequest: link });
+          linked.push(link);
+        }
+        return {
+          linked: groupPullRequestNumbers(linked),
+          alreadyLinked: groupPullRequestNumbers(alreadyLinked),
+          linkedCount: targets.size,
+          ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
+        };
+      }
+      if (name === "unlink_pull_requests") {
+        if (thread.archivedAt)
+          return yield* failure("Unarchive this thread before unlinking pull requests.");
+        const snapshots = new Map<string, ReadonlyMap<string, PrPullRequestState>>();
+        const matching: Array<SourceControlPullRequestRef & { state: PrPullRequestState }> = [];
+        for (const ref of links) {
+          const key = formatSourceControlPullRequestKey(ref);
+          const runtime = yield* deps.federation.resolve({ key }).pipe(Effect.option);
+          if (runtime._tag === "None") continue;
+          const { account, hub } = runtime.value;
+          const accountKey = JSON.stringify([account.id, account.generation]);
+          let known = snapshots.get(accountKey);
+          if (!known) {
+            const snapshot = yield* hub.getSnapshot;
+            known = new Map(
+              [...snapshot.recentlyResolved, ...snapshot.pullRequests].flatMap((pr) => {
+                const ref = parseSourceControlPullRequestKey(pr.key);
+                return ref
+                  ? [[formatSourceControlPullRequestKey(ref).toLowerCase(), pr.state]]
+                  : [];
+              }),
+            );
+            snapshots.set(accountKey, known);
+          }
+          const state = known.get(key.toLowerCase());
+          if (state && input.states.includes(state)) matching.push({ ...ref, state });
+        }
+        for (const { state: _state, ...ref } of matching) {
+          yield* dispatchLinkChange({ pullRequestUnlink: ref });
+        }
+        return {
+          unlinked: groupPullRequestNumbers(matching),
+          unlinkedCount: matching.length,
+          remaining: links.length - matching.length,
+        };
+      }
       const workspace = threadWorkspaceCwd(thread, project);
       // From the remotes only (never `git status`, which can fetch and update refs), and looked
       // up at most once per call. A lookup error fails the call: treating it as "no home

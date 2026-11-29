@@ -10,6 +10,22 @@ import {
 } from "./timelineWorkEntryHelpers";
 
 describe("timelineWorkEntryHelpers", () => {
+  it.each([
+    ["link_pull_requests", '{"linkedCount":3}', "Linked 3 pull requests"],
+    ["unlink_pull_requests", '{"unlinkedCount":1}', "Unlinked 1 pull request"],
+    ["unlink_pull_requests", '{"unlinkedCount":0}', "Unlinked 0 pull requests"],
+    ["link_pull_requests", '{"linked":…', "Linked pull requests"],
+  ])("shows the batch result for %s", (mcpToolName, mcpResult, heading) => {
+    expect(
+      toolWorkEntryHeading({
+        itemType: "mcp_tool_call",
+        mcpToolName,
+        mcpResult,
+        status: "completed",
+      } as never),
+    ).toBe(`MCP Call - ${heading}`);
+  });
+
   it("parses JSON file read details and classifies work tones", () => {
     expect(
       parseFileReadDetail('{"file_path":"src/app.ts","start_line":10,"end_line":25}'),

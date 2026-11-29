@@ -1,6 +1,9 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  type OrchestrationCommand,
+  type PrPullRequestState,
+  type PullRequestKey,
   ThreadId,
   type ForgePrepareOperationInput,
   type OrchestrationThread,
@@ -9,6 +12,7 @@ import {
 import {
   formatSourceControlPullRequestKey,
   parseSourceControlPullRequestKey,
+  parseSourceControlPullRequestUrl,
 } from "@t3tools/shared/sourceControl";
 import type { PrHubAccountRuntime } from "../prHub/Layers/PrHubFederation";
 import { SourceControlProviderError } from "../sourceControl/SourceControlProvider";
@@ -44,6 +48,7 @@ function fixture(
     comments?: readonly Record<string, unknown>[];
     reviewThreads?: readonly Record<string, unknown>[];
     pullRequests?: readonly Record<string, unknown>[];
+    knownStates?: readonly { key: PullRequestKey | string; state: PrPullRequestState }[];
     /** False for a thread whose workspace has no recognized forge repository. */
     home?: boolean;
     /** The forge identity lookup fails with this error. */
@@ -56,6 +61,7 @@ function fixture(
   } = {},
 ) {
   const prepared: ForgePrepareOperationInput[] = [];
+  const dispatched: OrchestrationCommand[] = [];
   const resolved: SourceControlPullRequestRef[] = [];
   const contentReads: Array<{
     ref: SourceControlPullRequestRef;
@@ -68,6 +74,12 @@ function fixture(
   let identityLookups = 0;
   const runtime = {
     account: { generation: "forge-generation", login: "me" },
+    hub: {
+      getSnapshot: Effect.succeed({
+        pullRequests: options.knownStates ?? [],
+        recentlyResolved: [],
+      }),
+    },
     provider: {
       getDetail: () => Effect.succeed({ ...detail, raw: { labels, reviewers: [] } }),
       listReviewerCandidates: () => Effect.succeed(options.candidates),
@@ -115,9 +127,15 @@ function fixture(
       },
       branchPullRequest: never,
     },
-    engine: { dispatch: never },
+    engine: {
+      dispatch: (command) => {
+        if (command.type !== "thread.meta.update") return never();
+        dispatched.push(command);
+        return Effect.succeed({ sequence: dispatched.length });
+      },
+    },
     federation: {
-      parseUrl: never,
+      parseUrl: (url) => Effect.succeed(parseSourceControlPullRequestUrl(url)),
       resolve: ({ key }) =>
         Effect.gen(function* () {
           const target = parseSourceControlPullRequestKey(key ?? "");
@@ -170,7 +188,11 @@ function fixture(
   const call = (
     request: Parameters<typeof handler>[3],
     target: SourceControlPullRequestRef = { ...ref, provider: forge },
-  ) => Effect.runPromise(handler(thread, undefined, [target], request));
+  ) => callWithLinks(request, [target]);
+  const callWithLinks = (
+    request: Parameters<typeof handler>[3],
+    links: readonly SourceControlPullRequestRef[],
+  ) => Effect.runPromise(handler(thread, undefined, links, request));
   const merge = (expectedHeadSha: string) =>
     call({
       name: "pull_request_merge",
@@ -178,6 +200,8 @@ function fixture(
     });
   return {
     call,
+    callWithLinks,
+    dispatched,
     merge,
     prepared,
     resolved,
@@ -188,6 +212,58 @@ function fixture(
 }
 
 describe("pull request MCP routing", () => {
+  it("links unique URLs across repositories and reports already linked and invalid URLs", async () => {
+    const { call, dispatched } = fixture();
+    await expect(
+      call({
+        name: "link_pull_requests",
+        input: {
+          urls: [
+            detail.url,
+            "https://github.com/team/other/pull/14",
+            "https://github.com/TEAM/OTHER/pull/14/files",
+            "https://github.com/team/other/issues/14",
+          ],
+        },
+      }),
+    ).resolves.toEqual({
+      linked: [{ host: "github.com", repository: "team/other", numbers: [14] }],
+      alreadyLinked: [{ host: "github.com", repository: "team/repo", numbers: [12] }],
+      linkedCount: 2,
+      invalidUrls: ["https://github.com/team/other/issues/14"],
+    });
+    expect(dispatched).toMatchObject([
+      { threadId: thread.id, pullRequest: { repository: "team/other", number: 14 } },
+    ]);
+  });
+
+  it("unlinks every matching link and leaves open and unknown states alone", async () => {
+    const { callWithLinks, dispatched } = fixture({
+      knownStates: [
+        { key: "github.com/team/repo#12", state: "merged" },
+        { key: "github:github.com/team/repo#13", state: "closed" },
+        { key: "github:github.com/team/repo#14", state: "open" },
+      ],
+    });
+    await expect(
+      callWithLinks(
+        { name: "unlink_pull_requests", input: { states: ["closed", "merged"] } },
+        [12, 13, 14, 15].map((number) => ({ ...ref, number })),
+      ),
+    ).resolves.toEqual({
+      unlinked: [
+        { host: "github.com", repository: "team/repo", state: "merged", numbers: [12] },
+        { host: "github.com", repository: "team/repo", state: "closed", numbers: [13] },
+      ],
+      unlinkedCount: 2,
+      remaining: 2,
+    });
+    expect(dispatched).toMatchObject([
+      { threadId: thread.id, pullRequestUnlink: { number: 12 } },
+      { threadId: thread.id, pullRequestUnlink: { number: 13 } },
+    ]);
+  });
+
   it("hands the stack fingerprint and reviewed head to the existing atomic operation", async () => {
     const { merge, prepared } = fixture();
     await expect(merge("current-head")).resolves.toMatchObject({ number: 12 });

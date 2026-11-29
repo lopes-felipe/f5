@@ -283,8 +283,8 @@ export const makePrHubExtensions = Effect.gen(function* () {
         );
       return yield* getViewedFiles(input);
     });
-  const getThreadLinks = (threadId: ThreadId) =>
-    readThreadPullRequestLinks(threadId).pipe(
+  const getThreadLinks = (threadId: ThreadId, limit: 50 | "all" = 50) =>
+    readThreadPullRequestLinks(threadId, limit).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.mapError((error) =>
         failure(
