@@ -85,6 +85,13 @@ describe.each([
     ])
       expect(manifest.dependencies).toHaveProperty(name);
     expect(selectStagedPatches(staged, manifest.patchedDependencies)).toEqual({});
+    for (const peer of ["@anthropic-ai/sdk", "@modelcontextprotocol/sdk", "zod"]) {
+      // Bun may nest a peer when another staged package resolves a different version.
+      expect(
+        resolved["@anthropic-ai/claude-agent-sdk/" + peer] ?? resolved[peer],
+        peer,
+      ).toBeDefined();
+    }
     expect(manifest.dependencies["electron-webauthn"]).toBe(
       platform === "mac" ? desktopPackageJson.dependencies["electron-webauthn"] : undefined,
     );

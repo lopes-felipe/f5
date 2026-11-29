@@ -23,6 +23,7 @@ import {
   selectStagedPatches,
   verifyAppliedPatches,
   verifyStagedLockfile,
+  verifyWorkspaceBundlePatches,
 } from "./verify-staged-lockfile.ts";
 import { RELEASE_UPDATE_REPOSITORY, verifyAppUpdateConfig } from "./lib/app-update-config.ts";
 import {
@@ -810,6 +811,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         shell: process.platform === "win32",
       })`bun run build:desktop`,
     );
+  } else {
+    yield* Effect.try({
+      try: () => verifyWorkspaceBundlePatches(repoRoot),
+      catch: (error) =>
+        new BuildScriptError({
+          message: "Workspace dependency patch check failed: " + String(error),
+        }),
+    });
   }
 
   for (const [label, dir] of Object.entries(distDirs)) {

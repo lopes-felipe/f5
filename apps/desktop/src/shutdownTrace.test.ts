@@ -1,5 +1,21 @@
 import { expect, it, vi } from "vitest";
-import { withShutdownSpan } from "./shutdownTrace";
+import { waitForShutdownCleanup, withShutdownSpan } from "./shutdownTrace";
+
+it("reports whether shutdown cleanup succeeds, rejects, or times out", async () => {
+  vi.useFakeTimers();
+  try {
+    await expect(waitForShutdownCleanup([Promise.resolve(), undefined], 6000)).resolves.toBe("ok");
+    await expect(
+      waitForShutdownCleanup([Promise.reject(new Error("stop failed"))], 6000),
+    ).resolves.toBe("error");
+    const pending = waitForShutdownCleanup([new Promise(() => {})], 6000);
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(pending).resolves.toBe("timeout");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("logs a pending phase and its completion without changing the result", async () => {
   const log = vi.fn();
