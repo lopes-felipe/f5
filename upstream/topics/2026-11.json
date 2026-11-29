@@ -97804,14 +97804,16 @@
     },
     {
       "createdAt": "2026-11-23T11:12:01.132Z",
-      "decidedAt": "2026-11-24T00:03:28.996Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T17:45:36.577Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-41242",
+      "reason": "F5 runs Cursor CLI over ACP, which does not expose the startup phases reported by the patched Cursor SDK.",
+      "reasonKey": "not-applicable",
       "relatedTopics": [
         "pr-39526"
       ],
-      "status": "port",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "providers",
