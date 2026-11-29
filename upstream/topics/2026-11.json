@@ -104129,6 +104129,30 @@
       ]
     },
     {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-42115",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "mcp",
+          "threads"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A correctness fix in the MCP thread launch tool, which f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "A replayed launch with the same clientRequestId returns and forwards the thread's original launchedModel, not an unvalidated retry modelSelection.",
+      "title": "t3_thread_launch replay keeps the launched thread's model selection",
+      "upstreamPrs": [
+        42115
+      ]
+    },
+    {
       "createdAt": "2026-11-25T11:13:32.025Z",
       "epoch": 1,
       "id": "pr-42119",
@@ -105290,6 +105314,37 @@
       "title": "Mod+S stashes a side chat's prompt",
       "upstreamPrs": [
         42295
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "decidedAt": "2026-11-29T17:53:39.349Z",
+      "decidedBy": "llm",
+      "epoch": 1,
+      "id": "pr-42298",
+      "reason": "The symptom appears only in the mobile issue list.",
+      "reasonKey": "mobile",
+      "relatedTopics": [
+        "pr-45084"
+      ],
+      "status": "skip",
+      "suggestion": {
+        "areas": [
+          "forges"
+        ],
+        "confidence": 0.85,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The symptom appears only in the mobile issue list.",
+        "reasonKey": "mobile",
+        "status": "skip",
+        "userImpact": "none"
+      },
+      "summary": "A failed next page on the mobile Issues list waits for Try again instead of retrying on scroll. The change is in client-runtime and the mobile screen.",
+      "title": "fix(mobile): failed Issues next page waits for Try again",
+      "upstreamPrs": [
+        42298
       ]
     },
     {
@@ -131863,6 +131918,34 @@
       ]
     },
     {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "decidedAt": "2026-11-29T17:53:39.349Z",
+      "decidedBy": "llm",
+      "epoch": 1,
+      "id": "pr-45443",
+      "reason": "Concerns the T3 Connect relay and direct routes.",
+      "reasonKey": "relay-cloud",
+      "status": "skip",
+      "suggestion": {
+        "areas": [
+          "connections"
+        ],
+        "confidence": 0.85,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Concerns the T3 Connect relay and direct routes.",
+        "reasonKey": "relay-cloud",
+        "status": "skip",
+        "userImpact": "none"
+      },
+      "summary": "After a storage failure, the client-runtime connection supervisor retries saving the advertised Tailscale direct route with backoff, so T3 Connect doesn't stay on the relay.",
+      "title": "T3 Connect retries saving learned direct routes",
+      "upstreamPrs": [
+        45443
+      ]
+    },
+    {
       "createdAt": "2026-11-29T11:17:02.620Z",
       "epoch": 1,
       "id": "pr-45446",
@@ -131887,6 +131970,1218 @@
       "title": "Diff panel base-ref picker filters its rows by the search text",
       "upstreamPrs": [
         45446
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45450",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "providers"
+        ],
+        "confidence": 0.85,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The file exists in f5. Without the fix, newer Codex versions disable shadow-home provider instances.",
+        "status": "port",
+        "userImpact": "high"
+      },
+      "summary": "models_cache.<originator>.json is treated as a private shadow-home entry, so Codex instances using shadow homes no longer fail to initialize and get disabled.",
+      "title": "Partitioned Codex models_cache files no longer break shadow homes",
+      "upstreamPrs": [
+        45450
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45454",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "desktop",
+          "connections"
+        ],
+        "confidence": 0.55,
+        "f5Coverage": "partial",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Belongs to upstream's client-runtime SSH environment onboarding (multi-environment connections). f5 does not have this layer.",
+        "reasonKey": "multi-environment",
+        "status": "skip",
+        "userImpact": "low"
+      },
+      "summary": "Desktop tracks each SSH environment add against its port forward and releases abandoned claims after a failed save or a reload, so no orphaned tunnel is left running.",
+      "title": "Desktop closes the SSH tunnel when the first save of an environment fails",
+      "upstreamPrs": [
+        45454
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "decidedAt": "2026-11-29T17:53:39.349Z",
+      "decidedBy": "llm",
+      "epoch": 1,
+      "id": "pr-45455",
+      "reason": "A fix to a mobile screen only.",
+      "reasonKey": "mobile",
+      "status": "skip",
+      "suggestion": {
+        "areas": [
+          "files"
+        ],
+        "confidence": 0.85,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A fix to a mobile screen only.",
+        "reasonKey": "mobile",
+        "status": "skip",
+        "userImpact": "none"
+      },
+      "summary": "In the mobile file screen, workspace paths are treated as literal, so PDFs with # or ? in the name get the Open PDF action.",
+      "title": "fix(mobile): workspace PDFs with # or ? in the name get Open PDF",
+      "upstreamPrs": [
+        45455
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45458",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "composer",
+          "git",
+          "pr-hub"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A focus bug in the branch picker, a git surface f5 has. The fix is one line.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Choosing Checkout pull request from the composer branch selector no longer gives focus back to the composer, so typing goes into the dialog and not the blurred composer behind it.",
+      "title": "Checkout pull request dialog keeps focus when opened from the branch selector",
+      "upstreamPrs": [
+        45458
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45460",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "desktop",
+          "performance"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "all",
+        "kind": "perf",
+        "model": "claude-opus-5-5",
+        "reason": "A measurable bandwidth improvement for desktop updates. f5 has the build script.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "Web fonts and GLB assets are unpacked from app.asar on macOS, so differential updates reuse their blocks. This cuts roughly 95 MB from each update.",
+      "title": "macOS updates reuse unchanged fonts and device models",
+      "upstreamPrs": [
+        45460
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45468",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "panels",
+          "git"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A UI fix to diff review comments in the Diff panel, a surface f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The diff review comment selection is normalized when dragged upward, so the draft and the submitted comment sit below the last line, as they do for a downward drag.",
+      "title": "Upward-dragged diff comments anchor below the selected range",
+      "upstreamPrs": [
+        45468
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45469",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "worktrees",
+          "git",
+          "panels"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Prevents an unintended git checkout in an existing worktree. The file exists in f5.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "The panel branch selector receives forceNewWorktree, so it shows base-branch mode and no longer runs git checkout in the previous worktree when multi-model selection forces a new one.",
+      "title": "Thread Details branch picker respects forced new-worktree mode",
+      "upstreamPrs": [
+        45469
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45475",
+      "relatedTopics": [
+        "pr-32046"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "composer",
+          "settings"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Fixes dictation failing with large non-Latin vocabularies.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "SPEECH_MAX_OPTIONS_BYTES rises from 128 KB to 300 KB, so a maximal CJK vocabulary no longer makes dictation fail before transcription starts.",
+      "title": "Dictation accepts full dictionaries written in multibyte scripts",
+      "upstreamPrs": [
+        45475
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45478",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "pr-hub"
+        ],
+        "confidence": 0.7,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "An interaction bug in the PR hub list.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The checks popover stops click and key propagation, so using it on /pull-requests no longer opens the PR in the right panel.",
+      "title": "PR checks popover clicks and keys no longer select the row",
+      "upstreamPrs": [
+        45478
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45480",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "git"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The contract file exists in f5, and the branch pickers use this query. Porting needs GitRefName (from #41274) to be present.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "VcsListRefsInput.query uses GitRefName, so looking up branches whose names contain or begin with Unicode spaces no longer fails decoding or searches for the wrong name.",
+      "title": "Branch lookups keep Unicode whitespace in ref names",
+      "upstreamPrs": [
+        45480
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45481",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "composer",
+          "files",
+          "worktrees"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Fixes a small file-mention path bug in workspace search, which f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "findNestedWorktreeFiles strips a leading ./ from the query, as the main index search does.",
+      "title": "File mentions no longer list nested worktree files as .worktrees/x/./path",
+      "upstreamPrs": [
+        45481
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45482",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "files",
+          "server"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Fixes inconsistent workspace content search results.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The git grep fallback runs a second pass over paths that .ignore re-includes, so early content searches match the results the finished index gives.",
+      "title": "Content search covers .ignore-reincluded folders before the index is ready",
+      "upstreamPrs": [
+        45482
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45483",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "pr-hub",
+          "forges"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small UX fix in the PR hub timeline.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "ReviewVerdictEvent honors the reveal anchor, so a linked review is highlighted and held in view like a linked comment.",
+      "title": "Linked review verdicts are highlighted in the PR timeline",
+      "upstreamPrs": [
+        45483
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45485",
+      "relatedTopics": [
+        "pr-30062"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "preview-browser"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "partial",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Belongs to upstream's server headless-Chrome preview and PreviewBrowser status. f5 keeps its desktop-hosted html_preview, so this does not apply.",
+        "reasonKey": "declined-by-policy",
+        "status": "skip",
+        "userImpact": "low"
+      },
+      "summary": "ServerBrowser and the preview bridge truncate titles without splitting a surrogate pair, and the desktop bridge truncates long titles before reportStatus.",
+      "title": "Server browser preview titles no longer end in half an emoji",
+      "upstreamPrs": [
+        45485
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45492",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "terminal",
+          "server"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 has the terminal subsystem. When another workspace triggered eviction, a reconnect could falsely report a terminal as closed.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "The terminal manager no longer evicts sessions that are starting, reopening or being replaced. A reconnecting client now gets the running shell instead of being told the terminal closed.",
+      "title": "Starting terminals stay available for reattachment during eviction",
+      "upstreamPrs": [
+        45492
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "decidedAt": "2026-11-29T17:53:39.349Z",
+      "decidedBy": "llm",
+      "epoch": 1,
+      "id": "pr-45496",
+      "reason": "Only affects the mobile app.",
+      "reasonKey": "mobile",
+      "status": "skip",
+      "suggestion": {
+        "areas": [
+          "pr-hub"
+        ],
+        "confidence": 0.95,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Only affects the mobile app.",
+        "reasonKey": "mobile",
+        "status": "skip",
+        "userImpact": "none"
+      },
+      "summary": "Fixes the singular form of the mobile merge button's screen-reader label.",
+      "title": "fix(mobile): merge button reads '1 stack layer'",
+      "upstreamPrs": [
+        45496
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45497",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "sidebar"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A tiny display fix to project monograms in the sidebar.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Each initial is uppercased on its own and keeps one glyph, so ß2 shows S2 instead of SS.",
+      "title": "Project monograms keep the second initial when the first uppercases to two letters",
+      "upstreamPrs": [
+        45497
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45501",
+      "relatedTopics": [
+        "pr-45419"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "server"
+        ],
+        "confidence": 0.7,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A reliability fix in the server's external launcher. It affects headless Linux server use.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "externalLauncher turns a synchronous ENOTDIR spawn defect into a launch error, so server startup shows the 'auto-open unavailable' hint instead of dying.",
+      "title": "Opening the browser fails softly on Linux when PATH ends in a file",
+      "upstreamPrs": [
+        45501
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45506",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "terminal",
+          "server"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Connected clients in f5 can show the same stale terminal list. The fix belongs inside f5's terminal manager and storage cleanup.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "The terminal manager queues removal events when it deletes a terminal, so clients stop listing evicted terminals. Metadata subscribers get bounded queues that fall back to a snapshot on overflow. Storage cleanup reads live terminals from the manager.",
+      "title": "Evicted terminals disappear from connected clients",
+      "upstreamPrs": [
+        45506
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45508",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "threads"
+        ],
+        "confidence": 0.85,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 has the same file. The fix is small and the user can see it.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "parsePromptLinkRepository accepts ?query and #fragment after the repository name, so README-tab URLs work in repo= values.",
+      "title": "Prompt links accept GitHub repository URLs with README queries or fragments",
+      "upstreamPrs": [
+        45508
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45509",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "mcp"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Fixes malformed MCP output that agents can receive in f5.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "When textOffset lands inside a surrogate pair, the page start steps back one code unit, so MCP replies stay well-formed.",
+      "title": "t3_thread_read no longer splits a surrogate pair at textOffset",
+      "upstreamPrs": [
+        45509
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45512",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "usage"
+        ],
+        "confidence": 0.55,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "An edge case for several connected environments, in client-runtime, mobile and UsagePage code that f5 does not have.",
+        "reasonKey": "multi-environment",
+        "status": "skip",
+        "userImpact": "low"
+      },
+      "summary": "Usage → Limits refresh keys no longer join environment IDs with commas. An ID like 'lab,west' is no longer refreshed as 'lab' and 'west'. Covers mobile, client-runtime and the web UsagePage.",
+      "title": "Usage limits refresh keeps environment IDs that contain commas",
+      "upstreamPrs": [
+        45512
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45516",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "checkpoints",
+          "performance"
+        ],
+        "confidence": 0.7,
+        "f5Coverage": "none",
+        "kind": "perf",
+        "model": "claude-opus-5-5",
+        "reason": "A measurable performance improvement to storage cleanup, which f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "For up to 64 deleted scopes, storage cleanup asks Git for only the owned ref prefixes, which cuts background work.",
+      "title": "Checkpoint cleanup no longer enumerates active threads' refs",
+      "upstreamPrs": [
+        45516
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45517",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small UX fix in Settings → Appearance, which f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "In the Add theme dialog, editing the JSON clears the earlier import error alert.",
+      "title": "Editing Theme JSON clears stale import errors",
+      "upstreamPrs": [
+        45517
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45521",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Fixes wrong stored settings in a Settings surface f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Typography font family fields trim input before saving and skip unchanged saves, so blank or padded values no longer count as customizations.",
+      "title": "Font family fields trim whitespace before saving",
+      "upstreamPrs": [
+        45521
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "decidedAt": "2026-11-29T17:53:39.349Z",
+      "decidedBy": "llm",
+      "epoch": 1,
+      "id": "pr-45524",
+      "reason": "Only affects the mobile app.",
+      "reasonKey": "mobile",
+      "status": "skip",
+      "suggestion": {
+        "areas": [
+          "composer"
+        ],
+        "confidence": 0.95,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Only affects the mobile app.",
+        "reasonKey": "mobile",
+        "status": "skip",
+        "userImpact": "none"
+      },
+      "summary": "The mobile citation sheet adjusts its keyboard insets.",
+      "title": "fix(mobile): iOS Quote sheet scrolls above the keyboard",
+      "upstreamPrs": [
+        45524
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45525",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "files"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A file preview fix in a worker f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The archive preview drops rows whose payload a later unsupported member, such as a symlink, removed.",
+      "title": "TAR previews stop listing files replaced by unsupported members",
+      "upstreamPrs": [
+        45525
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45526",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings",
+          "providers"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A provider settings UX fix in a file f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Provider environment rows whose names block saving get aria-invalid, so the user can see why edits aren't saved.",
+      "title": "Invalid provider environment variable names are marked",
+      "upstreamPrs": [
+        45526
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45531",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "sidebar"
+        ],
+        "confidence": 0.45,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "SidebarHostPressureWarning is not in f5. Port the web part only if f5 has a host pressure warning; the mobile part does not apply.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The host-pressure details merge the CPU and I/O title group, so a machine under both pressures no longer shows 'Machine overloaded · Machine overloaded'.",
+      "title": "Machine overloaded title no longer repeats for CPU plus I/O pressure",
+      "upstreamPrs": [
+        45531
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45534",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "timeline",
+          "composer"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small rendering fix in shared text direction logic.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Text direction splits words on em dashes as well as whitespace, so RTL-majority prose that starts with an English word reads right to left.",
+      "title": "Text direction counts words separated by an unspaced em dash",
+      "upstreamPrs": [
+        45534
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45536",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "files"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "partial",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 has extendedDocumentPreview.ts. The preview symptom reaches f5. Port the attachment-text part into f5's equivalent extractor if there is one.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "ODS sheets and ODP slides whose names are only spaces get the fallback label in the preview picker and frame title. In ODS attachment text, the heading reads 'Untitled' instead of a blank name.",
+      "title": "Blank OpenDocument sheet and slide names use the numbered fallback",
+      "upstreamPrs": [
+        45536
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45537",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "files"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A file preview correctness fix in a worker f5 has.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "An oversized last record without a trailing newline fails with text-line-too-long instead of being silently truncated.",
+      "title": "TSV/CSV record size limit applies to the final unterminated record",
+      "upstreamPrs": [
+        45537
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45539",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings",
+          "providers"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small UX improvement in provider model settings.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Pressing Enter in a text input of the custom model editor saves it, with an IME guard.",
+      "title": "Enter in the custom model editor saves the edit",
+      "upstreamPrs": [
+        45539
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45541",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings",
+          "providers"
+        ],
+        "confidence": 0.8,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "AddProviderInstanceDialog.tsx exists in f5. This is a small settings UX fix.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Pressing Enter in the Label or Instance ID field of Settings → Providers → Add provider runs the step's primary action. IME composition and modifier chords are ignored.",
+      "title": "Enter advances or submits the Add provider identity step",
+      "upstreamPrs": [
+        45541
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45546",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "timeline"
+        ],
+        "confidence": 0.5,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "mediaContent.ts is not in f5. It is a narrow edge case and applies only if f5 has inline media copy and save.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The data URL reader treats base64 as the encoding only when it is the final header parameter. Percent-encoded images with a quoted ';base64;' parameter now copy and save.",
+      "title": "Inline PNGs copy when a MIME parameter contains the word base64",
+      "upstreamPrs": [
+        45546
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45553",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A keybinding settings bug that can lose the user's draft.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "While the When expression has a parse error, the visual builder is inert and its + Condition and + Group buttons are disabled, so the broken draft isn't silently overwritten.",
+      "title": "Invalid When expression locks the visual keybinding builder",
+      "upstreamPrs": [
+        45553
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45554",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "sidebar"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small shared-helper fix for project monograms, if f5 shows automatic monograms.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Glyph splitting joins a virama with the following consonant, so automatic project monograms no longer split a conjunct into an unrelated one.",
+      "title": "Project monograms keep Devanagari conjuncts intact",
+      "upstreamPrs": [
+        45554
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45560",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "worktrees",
+          "server"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 has its own scheduler in apps/server/src/scheduledTasks. If it can store worktree strategies for non-Git folders, the failure on firing can happen. Reimplement in f5's service.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "The worktree-to-root fallback for Scratch and non-Git projects also runs when a task fires. Stored tasks saved earlier, or whose folder stopped being a repository, no longer fail workspace preparation.",
+      "title": "Scheduled worktree tasks in non-Git projects run at the root when they fire",
+      "upstreamPrs": [
+        45560
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45565",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "orchestration"
+        ],
+        "confidence": 0.7,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The fix lives in orchestration-v2 ShellStream, which f5 does not have.",
+        "reasonKey": "upstream-only:orchestration-v2",
+        "status": "skip",
+        "userImpact": "low"
+      },
+      "summary": "orchestration-v2 ShellStream emits an acknowledgement for unchanged thread rows after pin, settle, snooze and similar commands, so optimistic client updates resolve.",
+      "title": "Repeated no-op thread actions acknowledge their command",
+      "upstreamPrs": [
+        45565
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45566",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "threads"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small shared-helper fix for RTL rendering of titles.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "textDirection treats U+200B as a word and sentence separator, so Hebrew-majority titles with zero-width spaces render RTL.",
+      "title": "Text direction counts words separated by zero-width spaces",
+      "upstreamPrs": [
+        45566
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45568",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "threads"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small fix to message search highlighting, which f5 uses for thread search.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Highlighting folds each query token without stripping its edge quotes. A quoted word in a longer query marks the real hit with its quotes and leaves unrelated occurrences unmarked.",
+      "title": "Message search highlights keep inner quote punctuation",
+      "upstreamPrs": [
+        45568
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45573",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "pr-hub",
+          "forges"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 has a PR hub with comment authors. Reimplement inside f5's forge layer, since source-control-* packages do not exist here.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "For GitHub actors flagged isBot, the PR panel renders the author as plain text instead of an Open profile link to a 404 page.",
+      "title": "GitHub bot comment authors are not linked to missing profiles",
+      "upstreamPrs": [
+        45573
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45577",
+      "relatedTopics": [
+        "pr-45032"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "usage",
+          "settings"
+        ],
+        "confidence": 0.5,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "AppRouteModal.tsx is not in f5. Port only if f5's Usage or Settings modal closes by shortcut through the same path.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "AppRouteModal treats an imperative close from a shortcut like a keyboard close, so focus goes back to the opener instead of document.body.",
+      "title": "Closing Usage with its shortcut returns focus to the opener",
+      "upstreamPrs": [
+        45577
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45583",
+      "relatedTopics": [
+        "pr-44897"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "files"
+        ],
+        "confidence": 0.75,
+        "f5Coverage": "all",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Spreadsheet.tsx and sheet-cells.ts exist in f5.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "When an arrow move skips a hidden column and lands inside a merge, focus moves to the merge's first cell instead of an empty covered cell.",
+      "title": "Spreadsheet keyboard navigation over a hidden column focuses the merged cell",
+      "upstreamPrs": [
+        45583
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45584",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "connections"
+        ],
+        "confidence": 0.5,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The fix is in client-runtime, which f5 does not have, and is triggered by remote route changes such as LAN or Tailscale addresses.",
+        "reasonKey": "multi-environment",
+        "status": "skip",
+        "userImpact": "low"
+      },
+      "summary": "EnvironmentRegistry.followStream dedupes on the supervisor, so route learning or compatibility updates no longer restart the shell, thread, terminal and VCS subscriptions.",
+      "title": "Durable environment streams survive in-place catalog updates",
+      "upstreamPrs": [
+        45584
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45590",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "providers",
+          "timeline"
+        ],
+        "confidence": 0.5,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "The fix is in orchestration-v2 CodexAdapterV2, but a plan stuck streaming after a stop can happen in f5's Codex adapter. Reimplement it there if the symptom reproduces.",
+        "status": "port",
+        "userImpact": "medium"
+      },
+      "summary": "When a Codex plan-mode turn is interrupted or fails, the buffered plan is flushed as interrupted, not as running, so the plan row stops streaming.",
+      "title": "Stopped Codex partial plans no longer stay streaming",
+      "upstreamPrs": [
+        45590
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45591",
+      "relatedTopics": [
+        "pr-44924"
+      ],
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "forges",
+          "pr-hub"
+        ],
+        "confidence": 0.55,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "f5 supports Forgejo forges. The upstream package doesn't exist in f5, so the fix has to be reimplemented in f5's Forgejo provider if f5 has the same paging logic.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The Forgejo issue tracker reads X-Total-Count and the Link header to decide whether more pages exist, and reads assignees unpaginated. A single-page repo no longer shows a spurious Load more button or 'more labels/people exist' notices.",
+      "title": "Forgejo single-page issue lists and pickers no longer claim more items",
+      "upstreamPrs": [
+        45591
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45592",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "git"
+        ],
+        "confidence": 0.6,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Data-loss bug in selected-file commits. f5 does not have this file, but if f5's git layer checks for an in-progress merge the same way, the symptom can occur there. Reimplement the fix in f5's git layer.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The in-progress merge/cherry-pick check resolves Git's relative HEAD paths against the real path of the folder. A project opened through a symlink into a repo subfolder now gets the refusal, and the merge is no longer discarded.",
+      "title": "Selected-file commits during a merge are refused when the project folder is a symlink",
+      "upstreamPrs": [
+        45592
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45593",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "settings"
+        ],
+        "confidence": 0.65,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "A small settings UX fix that prevents losing a draft.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "Only the new row's own save closes it. Saving or resetting another row keeps the half-filled new keybinding draft.",
+      "title": "Saving another keybinding keeps an unfinished new keybinding row",
+      "upstreamPrs": [
+        45593
+      ]
+    },
+    {
+      "createdAt": "2026-11-29T17:53:39.349Z",
+      "epoch": 1,
+      "id": "pr-45598",
+      "status": "inbox",
+      "suggestion": {
+        "areas": [
+          "cli"
+        ],
+        "confidence": 0.5,
+        "f5Coverage": "none",
+        "kind": "fix",
+        "model": "claude-opus-5-5",
+        "reason": "Trivial wording fix in the CLI output. Port it only if f5's CLI doctor has the same message.",
+        "status": "port",
+        "userImpact": "low"
+      },
+      "summary": "The doctor compaction summary uses the singular noun when exactly one superseded event is removed.",
+      "title": "t3 doctor says '1 superseded event removed'",
+      "upstreamPrs": [
+        45598
       ]
     },
     {
