@@ -90,10 +90,13 @@ function resumeAppSession(
 }
 // Parent input also activates the page; frame focus alone can be forged by the app.
 const PAGE_ACTIVATION_MS = 5_000;
+type ApprovalDecision = "deny" | "allow" | "session";
 interface Approval {
   title: string;
   detail: string;
-  finish: (allow: boolean) => void;
+  /** Tool calls can be allowed for the rest of the session. */
+  allowSession: boolean;
+  finish: (decision: ApprovalDecision) => void;
 }
 export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: ThreadId }) {
   const theme = useHtmlRenderTheme();
@@ -245,17 +248,18 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       verified = true;
       await active();
     };
-    const confirm = async (title: string, detail: string) => {
+    const confirm = async (title: string, detail: string, allowSession = false) => {
       if (approvalRef.current)
         throw new McpAppHostRefusal("Another app request is awaiting your decision.");
       setFullscreen(false);
-      const allowed = await new Promise<boolean>((finish) => {
-        const value = { title, detail, finish };
+      const decision = await new Promise<ApprovalDecision>((finish) => {
+        const value = { title, detail, allowSession, finish };
         approvalRef.current = value;
         setApproval(value);
       });
-      if (!allowed) throw new McpAppHostRefusal("Declined by user.");
+      if (decision === "deny") throw new McpAppHostRefusal("Declined by user.");
       await active();
+      return decision;
     };
     const post = (message: unknown, options?: { readonly toolResult?: boolean }) => {
       // A tools/call result can carry images; every other message keeps the smaller bound.
@@ -297,19 +301,35 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       callTool: async (input, context) => {
         await connected(context.userActive);
         const api = ensureNativeApi();
-        const info = await api.mcpApps.toolInfo({ ...base, name: input.name });
+        const args = toMcpAppJson(input.arguments);
+        const call = { ...base, name: input.name, arguments: args };
+        let info = await api.mcpApps.toolInfo(call);
         await active();
-        if (!info.readOnlyHint)
-          await confirm(
+        if (!info.readOnlyHint && !info.preapproved) {
+          const decision = await confirm(
             `Allow ${input.name}?`,
-            `${info.description ?? "This app wants to call a tool."}\n\n${JSON.stringify(input.arguments, null, 2)}`,
+            `${info.description ?? "This app wants to call a tool."}\n\n${JSON.stringify(args, null, 2)}`,
+            true,
           );
+          if (decision === "session")
+            await api.mcpApps.allowForSession({
+              ...base,
+              name: input.name,
+              sessionIdentity: info.sessionIdentity,
+            });
+          // The server's token is single use and short lived: ask for it after the review, bound
+          // to the same arguments, and refuse if the session changed meanwhile.
+          const reviewed = info.sessionIdentity;
+          info = await api.mcpApps.toolInfo(call);
+          await active();
+          if (info.sessionIdentity !== reviewed)
+            throw new McpAppHostRefusal("The app session changed. Review the tool call again.");
+        }
         return api.mcpApps.callTool({
-          ...base,
-          ...input,
-          arguments: toMcpAppJson(input.arguments),
+          ...call,
           sessionIdentity: info.sessionIdentity,
-          approved: !info.readOnlyHint,
+          operationId: crypto.randomUUID(),
+          ...(info.approvalToken ? { approvalToken: info.approvalToken } : {}),
         });
       },
       readResource: async (input) => {
@@ -444,7 +464,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       bridge.dispose();
       guard.dispose();
       if (host.current === bridge) host.current = null;
-      approvalRef.current?.finish(false);
+      approvalRef.current?.finish("deny");
       approvalRef.current = null;
     };
   }, [html, canHost, stopped, app.reference.attachmentId, threadId, nonce]);
@@ -452,11 +472,11 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
     host.current?.updateHostContext();
   }, [theme, width, fullscreen]);
   const srcDoc = html ?? undefined;
-  const decide = (allow: boolean) => {
+  const decide = (decision: ApprovalDecision) => {
     const value = approvalRef.current;
     approvalRef.current = null;
     setApproval(null);
-    value?.finish(allow);
+    value?.finish(decision);
   };
   return (
     <>
@@ -547,7 +567,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       <Dialog
         open={approval !== null}
         onOpenChange={(open) => {
-          if (!open) decide(false);
+          if (!open) decide("deny");
         }}
       >
         <DialogPopup className="max-w-xl gap-3 p-6">
@@ -556,10 +576,15 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
             {approval?.detail}
           </pre>
           <div className="flex shrink-0 justify-end gap-2">
-            <Button variant="outline" onClick={() => decide(false)}>
+            <Button variant="outline" onClick={() => decide("deny")}>
               Cancel
             </Button>
-            <Button onClick={() => decide(true)}>Allow</Button>
+            {approval?.allowSession ? (
+              <Button variant="outline" onClick={() => decide("session")}>
+                Allow for this session
+              </Button>
+            ) : null}
+            <Button onClick={() => decide("allow")}>Allow</Button>
           </div>
         </DialogPopup>
       </Dialog>

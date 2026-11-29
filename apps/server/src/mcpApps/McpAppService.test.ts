@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
+import { vi } from "vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { OrchestrationThread, ProjectId, ThreadId } from "@t3tools/contracts";
+import { OrchestrationThread, ProjectId, ThreadId, type McpAppCallToolInput } from "@t3tools/contracts";
 import { MCP_APP_MIME_TYPE } from "@t3tools/shared/mcpApp";
 import { Effect, Layer, Schema, Stream, type Scope } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -157,7 +158,25 @@ const fixture = Effect.gen(function* () {
       yield* sql`INSERT INTO projection_thread_activities(activity_id,thread_id,turn_id,tone,kind,summary,payload_json,created_at) VALUES(${activityId},${threadId},NULL,'tool','mcpApp','Weather',${JSON.stringify({ reference })},${at})`;
       return { threadId, attachmentId: reference!.attachmentId };
     });
-  return { sql, service, state, capture };
+  let operations = 0;
+  const op = () => `op-${operations++}`;
+  /** Asks about the call with its arguments, as the client does after the user approves. */
+  const approve = <I extends Omit<McpAppCallToolInput, "operationId" | "approvalToken">>(input: I) =>
+    service
+      .toolInfo({
+        threadId: input.threadId,
+        attachmentId: input.attachmentId,
+        name: input.name,
+        arguments: input.arguments,
+      })
+      .pipe(
+        Effect.map((info) => ({
+          ...input,
+          ...(info.approvalToken ? { approvalToken: info.approvalToken } : {}),
+          operationId: op(),
+        })),
+      );
+  return { sql, service, state, capture, op, approve };
 });
 function run<A, E>(
   test: (
@@ -207,18 +226,25 @@ it.effect(
       Effect.gen(function* () {
         const app = yield* f.capture();
         const input = { ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" };
-        assert.equal((yield* f.service.callTool(input).pipe(Effect.result))._tag, "Failure");
+        assert.equal(
+          (yield* f.service.callTool({ ...input, operationId: f.op() }).pipe(Effect.result))._tag,
+          "Failure",
+        );
         assert.equal(f.state.calls, 0);
-        yield* f.service.callTool({ ...input, approved: true });
+        yield* f.service.callTool(yield* f.approve(input));
         assert.equal(f.state.calls, 1);
         f.state.readonly = true;
-        assert.deepStrictEqual(yield* f.service.callTool(input), {
+        assert.deepStrictEqual(yield* f.service.callTool({ ...input, operationId: f.op() }), {
           content: [{ type: "text", text: "Sunny" }],
         });
         assert.equal(f.state.calls, 2);
         f.state.hidden = true;
+        // A model-only tool gets no token at all, so the call is refused before reaching it.
+        assert.equal((yield* f.approve(input).pipe(Effect.result))._tag, "Failure");
         assert.equal(
-          (yield* f.service.callTool({ ...input, approved: true }).pipe(Effect.result))._tag,
+          (yield* f.service
+            .callTool({ ...input, approvalToken: "unreviewed", operationId: f.op() })
+            .pipe(Effect.result))._tag,
           "Failure",
         );
         assert.equal(f.state.calls, 2);
@@ -231,11 +257,11 @@ it.effect("returns a tool result over 256 KiB, such as one with images, up to 8 
       const app = yield* f.capture();
       const input = { ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" };
       f.state.resultText = "x".repeat(2 * 1024 * 1024);
-      const result = yield* f.service.callTool({ ...input, approved: true });
+      const result = yield* f.service.callTool(yield* f.approve(input));
       assert.equal((result.content[0] as { text: string }).text.length, 2 * 1024 * 1024);
       f.state.resultText = "x".repeat(9 * 1024 * 1024);
       assert.equal(
-        (yield* f.service.callTool({ ...input, approved: true }).pipe(Effect.result))._tag,
+        (yield* f.service.callTool(yield* f.approve(input)).pipe(Effect.result))._tag,
         "Failure",
       );
     }),
@@ -254,7 +280,8 @@ it.effect("rejects an approval after session replacement or MCP configuration re
             name: "forecast",
             arguments: {},
             sessionIdentity: info.sessionIdentity,
-            approved: true,
+            approvalToken: "stale-token",
+          operationId: f.op(),
           })
           .pipe(Effect.result))._tag,
         "Failure",
@@ -360,13 +387,9 @@ it.effect("authorizes app calls on Claude sessions and refuses providers without
       const session = f.state.thread.session as { providerName: string };
       session.providerName = "claudeAgent";
       assert.equal((yield* f.service.toolInfo({ ...app, name: "forecast" })).readOnlyHint, false);
-      yield* f.service.callTool({
-        ...app,
-        name: "forecast",
-        arguments: {},
-        sessionIdentity: "session-1",
-        approved: true,
-      });
+      yield* f.service.callTool(
+        yield* f.approve({ ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" }),
+      );
       assert.equal(f.state.calls, 1);
       session.providerName = "opencode";
       assert.equal(
@@ -389,7 +412,8 @@ it.effect("refuses an app captured under another provider after a handoff", () =
           name: "forecast",
           arguments: {},
           sessionIdentity: "session-1",
-          approved: true,
+          approvalToken: "stale-token",
+          operationId: f.op(),
         })
         .pipe(Effect.flip);
       assert.include(refused.message, "earlier provider session");
@@ -417,6 +441,7 @@ it.effect("reaches servers the hub serves to the conversation directly", () =>
         name: "forecast",
         arguments: {},
         sessionIdentity: info.sessionIdentity,
+        operationId: f.op(),
       });
       assert.deepStrictEqual(result, { content: [{ type: "text", text: "Hub sunny" }] });
       const resource = yield* f.service.readResource({ ...app, uri: "ui://weather/dashboard" });
@@ -441,11 +466,110 @@ it.effect("reaches servers the hub serves to the conversation directly", () =>
           name: "forecast",
           arguments: {},
           sessionIdentity: reviewed.sessionIdentity,
-          approved: true,
+          approvalToken: "stale-token",
+          operationId: f.op(),
         })
         .pipe(Effect.result);
       assert.equal(stale._tag, "Failure");
       assert.equal(f.state.hubCalls, 1);
+    }),
+  ),
+);
+it.effect("approval tokens are single use, bound to the reviewed arguments, and expire", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const input = {
+        ...app,
+        name: "forecast",
+        arguments: { city: "Berlin", days: 3 },
+        sessionIdentity: "session-1",
+      };
+      const reviewed = yield* f.approve(input);
+      assert.isString(reviewed.approvalToken);
+      // Same arguments in another key order still match the review.
+      yield* f.service.callTool({ ...reviewed, arguments: { days: 3, city: "Berlin" } });
+      assert.equal(f.state.calls, 1);
+      const reused = yield* f.service
+        .callTool({ ...reviewed, operationId: f.op() })
+        .pipe(Effect.flip);
+      assert.include(reused.message, "approval is required");
+      const changed = yield* f.approve(input);
+      assert.equal(
+        (yield* f.service
+          .callTool({ ...changed, arguments: { city: "Paris", days: 3 } })
+          .pipe(Effect.result))._tag,
+        "Failure",
+      );
+      // The refused attempt consumed the token too.
+      assert.equal(
+        (yield* f.service.callTool({ ...changed, operationId: f.op() }).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      const late = yield* f.approve(input);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+      try {
+        assert.equal((yield* f.service.callTool(late).pipe(Effect.result))._tag, "Failure");
+      } finally {
+        clock.mockRestore();
+      }
+      assert.equal(f.state.calls, 1);
+      // Asking without arguments, as the client does before review, mints no token.
+      assert.isUndefined(
+        (yield* f.service.toolInfo({ ...app, name: "forecast" })).approvalToken,
+      );
+    }),
+  ),
+);
+it.effect("Allow for this session skips review until the session identity changes", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const ask = { ...app, name: "forecast", arguments: {} };
+      assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
+      yield* f.service.allowForSession({ ...app, name: "forecast", sessionIdentity: "session-1" });
+      assert.equal((yield* f.service.toolInfo(ask)).preapproved, true);
+      f.state.identity = "session-2";
+      assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
+      // The allowance is gone, not just hidden, when the old identity returns.
+      f.state.identity = "session-1";
+      assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
+      const stale = yield* f.service
+        .allowForSession({ ...app, name: "forecast", sessionIdentity: "session-2" })
+        .pipe(Effect.flip);
+      assert.include(stale.message, "session changed");
+    }),
+  ),
+);
+it.effect("a retried operation returns the first outcome and never calls the tool twice", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const call = yield* f.approve({
+        ...app,
+        name: "forecast",
+        arguments: {},
+        sessionIdentity: "session-1",
+      });
+      const first = yield* f.service.callTool(call);
+      const retried = yield* f.service.callTool(call);
+      assert.deepStrictEqual(retried, first);
+      assert.equal(f.state.calls, 1);
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='running',result_json=NULL`;
+      const running = yield* f.service.callTool(call).pipe(Effect.flip);
+      assert.include(running.message, "already running");
+      assert.equal(f.state.calls, 1);
+      // Receipts older than a day are pruned on the next call, and go with their thread.
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET created_at='2000-01-01T00:00:00.000Z'`;
+      f.state.readonly = true;
+      yield* f.service.callTool({ ...call, operationId: f.op() });
+      assert.lengthOf(
+        yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts WHERE operation_id=${call.operationId}`,
+        0,
+      );
+      yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
     }),
   ),
 );

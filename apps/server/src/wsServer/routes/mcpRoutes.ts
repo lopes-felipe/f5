@@ -80,7 +80,8 @@ type McpMethod =
   | typeof MCP_APPS_WS_METHODS.callTool
   | typeof MCP_APPS_WS_METHODS.readResource
   | typeof MCP_APPS_WS_METHODS.updateModelContext
-  | typeof MCP_APPS_WS_METHODS.ensureSession;
+  | typeof MCP_APPS_WS_METHODS.ensureSession
+  | typeof MCP_APPS_WS_METHODS.allowForSession;
 
 export interface McpRouteDependencies {
   readonly projectMcpConfigService: typeof ProjectMcpConfigService.Service;
@@ -591,6 +592,8 @@ export const mcpRoutes = ({
     Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.readResource(withoutTag(request))),
   [MCP_APPS_WS_METHODS.updateModelContext]: (request) =>
     Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.updateModelContext(withoutTag(request))),
+  [MCP_APPS_WS_METHODS.allowForSession]: (request) =>
+    Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.allowForSession(withoutTag(request))),
   [MCP_APPS_WS_METHODS.ensureSession]: (request) =>
     Effect.flatMap(runtime, ({ mcpApps, providerCommandReactor }) => {
       const input = withoutTag(request);

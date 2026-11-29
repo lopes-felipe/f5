@@ -87,6 +87,12 @@ An app stays in the thread after its session goes idle or F5 restarts.
 - **Failed calls:** a tool call that fails while asking you to finish in a form still opens its app. The tool row and result stay beside the app.
 - **Images:** tool calls made from an open app can return up to 8 MiB, so apps that return images get them. The call that first opens an app must still fit its smaller start-up payload.
 
+An app's tool call that can change something asks you first, showing the exact arguments.
+**Allow** approves that one call; **Allow for this session** stops asking for that tool in that
+app until the agent's session restarts or changes. F5 checks the approval on the server: it is
+good for one call, for 60 seconds, with exactly the arguments you saw. A retried request runs
+the tool at most once and returns the first result.
+
 MCP apps can request full screen only after you click or tap inside the app. On web and
 desktop, input elsewhere in F5 starts a five-second cooldown; if an app tap falls within
 that cooldown, tap again after it ends. Use **Return to conversation** or Escape to exit.
