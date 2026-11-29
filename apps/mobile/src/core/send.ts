@@ -65,6 +65,11 @@ export async function sendReply(
 
 export function applyReceipt(draft: ReplyDraft, receipt: Receipt): ReplyDraft {
   if (receipt.disposition === "unknown") return draft;
+  if (
+    (draft.pending?.intent === "steer" || draft.pending?.implementationRevision) &&
+    (receipt.disposition === "queued" || receipt.disposition === "paused")
+  )
+    return draft;
   const { pending, ...saved } = draft;
   if (receipt.disposition === "rejected") return saved;
   if (pending?.implementationRevision) return saved;

@@ -357,10 +357,15 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         .settleSubmission({ submissionId: body.submissionId, result })
         .pipe(Effect.mapError(mapNextTurnQueueRouteError));
       // The queue item now owns its attachment copies; retries replay by submissionId.
-      yield* releaseSentUploads(
-        options.uploadScope ?? command.threadId,
-        body.command.message.attachments,
-      );
+      if (
+        result.disposition === "started" ||
+        result.disposition === "steered" ||
+        (result.disposition === "queued" && body.intent !== "steer")
+      )
+        yield* releaseSentUploads(
+          options.uploadScope ?? command.threadId,
+          body.command.message.attachments,
+        );
       yield* nextTurnQueueDispatcher.notify(command.threadId);
       return result;
     }).pipe(Effect.mapError(toTurnSubmissionError));

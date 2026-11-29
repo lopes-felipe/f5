@@ -149,7 +149,7 @@ export function makeMobileReplies(options: {
   async function receipt(record: NextTurnQueueSubmissionRecord): Promise<Receipt> {
     switch (record.disposition) {
       case "started":
-        return { disposition: "started" };
+        return { disposition: record.reasonCode === "steered" ? "steered" : "started" };
       case "pending":
       case "queued":
         return { disposition: (await options.paused(record.threadId)) ? "paused" : "queued" };
@@ -209,6 +209,8 @@ export function makeMobileReplies(options: {
       const expectedTurnId = intent === "steer" ? activeSteerTurnId(thread) : null;
       if (intent === "steer" && expectedTurnId !== body.observedTurnId)
         return { disposition: "rejected", reason: "stale-turn" };
+      if (intent === "steer" && (await options.paused(thread.id)))
+        return { disposition: "rejected", reason: "queue-paused" };
       const implementation =
         body.implementationRevision && model ? mobileImplementation(thread, model) : null;
       if (
