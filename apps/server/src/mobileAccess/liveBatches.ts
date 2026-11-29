@@ -69,7 +69,7 @@ export function makeMobileBatches(
           event.type === "thread.turn-processing-quiesced" ||
           (event.type === "thread.activity-appended" &&
             (affectsShell ||
-              ["tool.started", "tool.completed", "runtime.error"].includes(
+              ["tool.started", "tool.completed", "runtime.error", "htmlRender"].includes(
                 event.payload.activity.kind,
               ))) ||
           (event.type === "thread.session-set" && event.payload.session.activeTurnId === null)));

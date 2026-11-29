@@ -1,6 +1,7 @@
 import {
   ApprovalRequestId,
   CommandId,
+  HtmlRenderReference,
   MessageId,
   OrchestrationCommandExecutionId,
   ProviderApprovalOption,
@@ -43,7 +44,7 @@ import {
   isLatestTurnSettled,
 } from "@t3tools/shared/threadAttention";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import type {
   OrchestrationCommandGuard,
@@ -124,6 +125,32 @@ function readApprovals(thread: OrchestrationThread): (typeof MobileApproval.Type
       };
     },
   );
+}
+
+/** The thread's latest pages, each at its newest version; the phone fetches them by id. */
+function readHtmlRenders(thread: OrchestrationThread) {
+  const pages = thread.activities.flatMap((activity) => {
+    if (activity.kind !== "htmlRender") return [];
+    const reference = Schema.decodeUnknownOption(HtmlRenderReference)(
+      (activity.payload as { htmlRender?: unknown } | null)?.htmlRender,
+    );
+    return Option.isSome(reference) ? [{ activity, reference: reference.value }] : [];
+  });
+  const replaced = new Set(pages.flatMap(({ reference }) => reference.replaces ?? []));
+  return pages
+    .filter(({ reference }) => !replaced.has(reference.attachmentId))
+    .slice(-8)
+    .map(({ activity, reference }) => ({
+      id: activity.id,
+      createdAt: activity.createdAt,
+      kind: activity.kind,
+      summary: boundedText(reference.title, 300),
+      htmlRender: {
+        attachmentId: reference.attachmentId,
+        title: boundedText(reference.title, 300),
+        height: reference.height,
+      },
+    }));
 }
 
 function readInputs(thread: OrchestrationThread): (typeof MobilePendingInput.Type)[] {
@@ -492,51 +519,54 @@ export function makeMobileApi(options: {
             128 * 1024,
           ),
           plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
-          activity: mobileTailActivities(thread.activities)
-            .slice(-24)
-            .map(({ id, createdAt, kind, summary, payload }) => {
-              const data = payload as Record<string, unknown> | undefined;
-              const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
-                ? data?.itemType
-                : undefined;
-              const providerItemId =
-                typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
-              const executionId =
-                itemType === "command_execution" && providerItemId
-                  ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
-                  : null;
-              const command =
-                itemType === "command_execution" ? readToolActivityPayload(payload) : null;
-              const display =
-                command && !command.command
-                  ? resolveCommandExecutionSummaryText({
-                      command: "",
-                      title: command.title ?? null,
-                      status:
-                        command.status === "failed"
-                          ? "failed"
-                          : command.status === "declined"
-                            ? "declined"
-                            : kind === "tool.completed"
-                              ? "completed"
-                              : "running",
-                    })
-                  : itemType
-                    ? deriveToolActivityPresentation({
-                        itemType,
-                        title: typeof data?.title === "string" ? data.title : undefined,
-                        data: data?.data,
-                        fallbackSummary: summary,
-                      }).summary
-                    : summary;
-              return {
-                id,
-                createdAt,
-                kind: kind === "tool.updated" ? "tool.started" : kind,
-                summary: boundedText(display, 300),
-                ...(executionId && executionId.length <= 128 && { executionId }),
-              };
-            }),
+          activity: [
+            ...mobileTailActivities(thread.activities)
+              .slice(-24)
+              .map(({ id, createdAt, kind, summary, payload }) => {
+                const data = payload as Record<string, unknown> | undefined;
+                const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
+                  ? data?.itemType
+                  : undefined;
+                const providerItemId =
+                  typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
+                const executionId =
+                  itemType === "command_execution" && providerItemId
+                    ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
+                    : null;
+                const command =
+                  itemType === "command_execution" ? readToolActivityPayload(payload) : null;
+                const display =
+                  command && !command.command
+                    ? resolveCommandExecutionSummaryText({
+                        command: "",
+                        title: command.title ?? null,
+                        status:
+                          command.status === "failed"
+                            ? "failed"
+                            : command.status === "declined"
+                              ? "declined"
+                              : kind === "tool.completed"
+                                ? "completed"
+                                : "running",
+                      })
+                    : itemType
+                      ? deriveToolActivityPresentation({
+                          itemType,
+                          title: typeof data?.title === "string" ? data.title : undefined,
+                          data: data?.data,
+                          fallbackSummary: summary,
+                        }).summary
+                      : summary;
+                return {
+                  id,
+                  createdAt,
+                  kind: kind === "tool.updated" ? "tool.started" : kind,
+                  summary: boundedText(display, 300),
+                  ...(executionId && executionId.length <= 128 && { executionId }),
+                };
+              }),
+            ...readHtmlRenders(thread),
+          ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
       const base = {

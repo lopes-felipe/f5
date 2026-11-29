@@ -1,6 +1,7 @@
 import {
   MOBILE_API_VERSION,
   MOBILE_CLOSE,
+  MOBILE_HTML_RENDER_MAX_BYTES,
   MOBILE_ROOT,
   MobileImageUpload,
   type MobileBootstrap,
@@ -215,6 +216,29 @@ export async function uploadReplyImage(
   const upload = Schema.decodeUnknownSync(MobileImageUpload)(response);
   if (upload.draftThreadId !== threadId) throw new MobileRpcError("invalid-upload-receipt");
   return upload;
+}
+
+/** A page an agent showed, read by attachment id; a page too large for a phone fails `too-large`. */
+export async function readMobileHtmlRender(
+  origin: string,
+  server: PairedServer,
+  attachmentId: string,
+  signal: AbortSignal,
+) {
+  // The server looks attachments up by bare id only.
+  if (!/^[^/.]{1,128}$/.test(attachmentId)) throw new MobileRpcError("invalid-request");
+  return http(
+    origin,
+    "/attachments/" + encodeURIComponent(attachmentId),
+    { token: server.deviceToken, signal },
+    async (response) => {
+      const length = Number(response.headers.get("Content-Length") ?? "0");
+      if (length > MOBILE_HTML_RENDER_MAX_BYTES) throw new MobileRpcError("too-large");
+      const text = await response.text();
+      if (text.length > MOBILE_HTML_RENDER_MAX_BYTES) throw new MobileRpcError("too-large");
+      return text;
+    },
+  );
 }
 
 type Pending = {

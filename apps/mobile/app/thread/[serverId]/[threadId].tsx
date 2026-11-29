@@ -6,12 +6,14 @@ import type {
 import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { mobileTimeline, type TimelineItem } from "../../../src/core/htmlRender";
 import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
+import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
@@ -301,6 +303,27 @@ function QuestionCard({
   );
 }
 
+function MessageCard({ message }: { message: Message }) {
+  return (
+    <Card
+      title={
+        message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Conversation"
+      }
+    >
+      {(!isImageOnlyBootstrapPrompt(message.text) || !message.imageCount) && (
+        <MessageMarkdown text={message.text} streaming={message.streaming} />
+      )}
+      {message.imageCount ? (
+        <Text style={styles.muted}>
+          {message.imageCount === 1
+            ? "Photo attachment"
+            : message.imageCount + " photo attachments"}
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
 export default function ThreadScreen() {
   const { serverId, threadId } = useLocalSearchParams<{ serverId: string; threadId: string }>();
   const router = useRouter();
@@ -323,7 +346,12 @@ export default function ThreadScreen() {
   const stale = useMobileModel((state) => state.stale);
   const status = useMobileModel((state) => state.status);
   const syncTimedOut = useMobileModel((state) => state.syncTimedOut);
-  const list = useRef<FlatList<Message>>(null);
+  // Pages an agent showed sit between the messages around them.
+  const items = useMemo(
+    () => mobileTimeline(detail?.messages ?? [], detail?.activity ?? []),
+    [detail?.messages, detail?.activity],
+  );
+  const list = useRef<FlatList<TimelineItem>>(null);
   const follows = useRef(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(false);
@@ -380,8 +408,8 @@ export default function ThreadScreen() {
       <View style={{ flex: 1 }}>
         <FlatList
           ref={list}
-          data={detail?.messages ?? []}
-          keyExtractor={(message) => message.messageId}
+          data={items}
+          keyExtractor={(item) => item.key}
           contentContainerStyle={[styles.content, { paddingBottom: 16 }]}
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
@@ -438,24 +466,13 @@ export default function ThreadScreen() {
               {historyError && <Text style={styles.alert}>Could not load earlier messages.</Text>}
             </View>
           }
-          renderItem={({ item }) => (
-            <Card
-              title={
-                item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
-              }
-            >
-              {(!isImageOnlyBootstrapPrompt(item.text) || !item.imageCount) && (
-                <MessageMarkdown text={item.text} streaming={item.streaming} />
-              )}
-              {item.imageCount ? (
-                <Text style={styles.muted}>
-                  {item.imageCount === 1
-                    ? "Photo attachment"
-                    : item.imageCount + " photo attachments"}
-                </Text>
-              ) : null}
-            </Card>
-          )}
+          renderItem={({ item }) =>
+            item.kind === "page" ? (
+              <HtmlRenderCard page={item.page} />
+            ) : (
+              <MessageCard message={item.message} />
+            )
+          }
           ListFooterComponent={
             <View style={{ gap: 12 }}>
               {detail?.plan && (

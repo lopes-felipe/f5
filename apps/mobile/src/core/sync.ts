@@ -31,6 +31,7 @@ import {
   connectMobile,
   MobileConnectionError,
   MobileRpcError,
+  readMobileHtmlRender,
   readMobileShell,
   uploadReplyImage,
   type MobileSocket,
@@ -700,5 +701,12 @@ export const mobileSync = {
   },
   async probe() {
     return decodeBootstrap(await this.rpc("probe", {}));
+  },
+  /** Fetches a page an agent showed, over the connected host's origin. */
+  async htmlRender(attachmentId: string, signal: AbortSignal) {
+    const server = get().server;
+    const origin = current?.socket?.origin;
+    if (!server || !origin) throw new MobileRpcError("offline");
+    return readMobileHtmlRender(origin, server, attachmentId, signal);
   },
 };

@@ -264,6 +264,8 @@ export function htmlRenderDocument(
     readonly containScroll?: boolean;
     /** Exposes `window.f5`, so the page can send a message or tell the agent its state. */
     readonly interactive?: boolean;
+    /** Lays the page out at the device width, for a phone's web view. */
+    readonly viewport?: boolean;
   } = {},
 ): string {
   const variables = Object.entries(theme.variables)
@@ -321,5 +323,5 @@ export function htmlRenderDocument(
     ":focus-visible{outline:2px solid var(--ring)!important;outline-offset:-2px!important}" +
     "img:not(a img,button img){cursor:zoom-in}" +
     "img,svg,video{max-width:100%}";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlRenderCsp(options.allowRemoteContent)}"><meta name="referrer" content="no-referrer"><style id="f5-html-theme">:root{color-scheme:${theme.appearance};${variables}}</style><style>${base}</style><script>${script}</script></head><body>${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlRenderCsp(options.allowRemoteContent)}"><meta name="referrer" content="no-referrer">${options.viewport ? '<meta name="viewport" content="width=device-width,initial-scale=1">' : ""}<style id="f5-html-theme">:root{color-scheme:${theme.appearance};${variables}}</style><style>${base}</style><script>${script}</script></head><body>${html}</body></html>`;
 }

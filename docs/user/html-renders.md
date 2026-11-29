@@ -68,6 +68,9 @@ resumes fitting when its content or the window width changes its height. Click
 **Retry sizing** to measure it again. A script that rebuilds the page from the frame height
 every time keeps changing it, so that page grows to the 20,000-pixel limit instead.
 
+On the iPhone app, pages appear as cards that open full screen; see
+[F5 Phone access](mobile.md#html-pages-on-the-phone).
+
 ### Updated pages
 
 An agent can show a new version of a page it showed earlier in the thread instead of adding
