@@ -217,43 +217,73 @@ export function workflowActivityAt<T extends ActivityThread>(input: {
 /** A workflow thread's live state, as a collapsed workflow's lines show it. */
 export type WorkflowLiveThreadState = "running" | "needs-attention";
 
-export interface WorkflowLiveThreadLine<T> {
+/** A live thread status: whether it runs or waits on the user, and the word its line shows. */
+export interface WorkflowLiveThreadStatus {
+  state: WorkflowLiveThreadState;
+  word: string;
+}
+
+const WORKFLOW_LIVE_THREAD_STATUS: Readonly<Record<string, WorkflowLiveThreadStatus>> = {
+  Working: { state: "running", word: "running" },
+  Connecting: { state: "running", word: "connecting" },
+  "Pending Approval": { state: "needs-attention", word: "pending approval" },
+  "Awaiting Input": { state: "needs-attention", word: "awaiting input" },
+};
+
+/** The live status a thread status pill label stands for; null when the thread is idle. */
+export function workflowLiveThreadStatus(
+  label: string | null | undefined,
+): WorkflowLiveThreadStatus | null {
+  return label ? (WORKFLOW_LIVE_THREAD_STATUS[label] ?? null) : null;
+}
+
+export interface WorkflowLiveThreadLine<T, S extends { state: WorkflowLiveThreadState }> {
   thread: T;
   /** The step's own label ("Implementation", "Review A Cross"). */
   label: string;
-  state: WorkflowLiveThreadState;
+  status: S;
 }
 
 /**
  * The threads a collapsed workflow lists under its row because they are running or wait on
  * the user, so a follow-up turn doesn't hide behind the fold. A finished workflow lists them
  * all. An unfinished one already names its current step and shows active phases in its strip,
- * so it lists only threads whose step isn't active (a follow-up in a done step), leaving out
- * the current step's thread. Those waiting on the user come first, then the newest.
+ * so it leaves out the current step's thread and running threads of active steps; a parallel
+ * active step that waits on the user is still listed. Those waiting on the user come first,
+ * then the newest by `activityOf` (the summaries' `lastInteractionAt` by default).
  */
-export function liveWorkflowThreadLines<T extends ActivityThread>(input: {
+export function liveWorkflowThreadLines<
+  T extends ActivityThread,
+  S extends { state: WorkflowLiveThreadState },
+>(input: {
   readonly groups: readonly WorkflowSidebarGroup<T>[];
   readonly finished: boolean;
   readonly currentStepThreadId: ThreadId | null;
-  readonly liveStateOf: (thread: T) => WorkflowLiveThreadState | null;
-}): WorkflowLiveThreadLine<T>[] {
-  const lines: WorkflowLiveThreadLine<T>[] = [];
+  readonly liveStatusOf: (thread: T) => S | null;
+  readonly activityOf?: ((thread: T) => string) | undefined;
+}): WorkflowLiveThreadLine<T, S>[] {
+  const activityOf = input.activityOf ?? ((thread: T) => thread.lastInteractionAt);
+  const lines: Array<WorkflowLiveThreadLine<T, S> & { at: string }> = [];
   for (const group of input.groups) {
     if (group.kind !== "phase") continue;
     for (const row of group.rows) {
+      const status = input.liveStatusOf(row.thread);
+      if (status === null) continue;
       if (!input.finished) {
-        if (row.stepState === "active" || row.thread.id === input.currentStepThreadId) continue;
+        if (row.thread.id === input.currentStepThreadId) continue;
+        if (row.stepState === "active" && status.state === "running") continue;
       }
-      const state = input.liveStateOf(row.thread);
-      if (state === null) continue;
-      lines.push({ thread: row.thread, label: row.fullLabel, state });
+      lines.push({ thread: row.thread, label: row.fullLabel, status, at: activityOf(row.thread) });
     }
   }
-  return lines.sort((left, right) => {
-    if (left.state !== right.state) return left.state === "needs-attention" ? -1 : 1;
-    if (left.thread.lastInteractionAt === right.thread.lastInteractionAt) return 0;
-    return left.thread.lastInteractionAt > right.thread.lastInteractionAt ? -1 : 1;
+  lines.sort((left, right) => {
+    if (left.status.state !== right.status.state) {
+      return left.status.state === "needs-attention" ? -1 : 1;
+    }
+    if (left.at === right.at) return 0;
+    return left.at > right.at ? -1 : 1;
   });
+  return lines.map(({ thread, label, status }) => ({ thread, label, status }));
 }
 
 /** The thread with the newest `lastInteractionAt`, or null when there are none. */

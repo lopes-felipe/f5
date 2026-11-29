@@ -10,6 +10,7 @@ import {
   shortWorkflowStepLabel,
   workflowActivityAt,
   workflowGroupState,
+  workflowLiveThreadStatus,
 } from "./sidebarWorkflowGroups";
 
 const id = (value: string) => ThreadId.makeUnsafe(value);
@@ -465,18 +466,25 @@ describe("liveWorkflowThreadLines", () => {
     live: Record<string, "running" | "needs-attention">;
     currentStepThreadId?: string;
     threads?: typeof threads;
+    activity?: Record<string, string>;
   }) =>
     liveWorkflowThreadLines({
       groups: groupWorkflowThreadsByPhase(
         phasesWith(input.implementation),
         input.threads ?? threads,
-        () => "unused",
+        (entry) => `Unnamed ${entry.id}`,
       ),
       finished: input.finished,
       currentStepThreadId:
         input.currentStepThreadId === undefined ? null : id(input.currentStepThreadId),
-      liveStateOf: (entry) => input.live[entry.id] ?? null,
-    }).map((line) => `${line.label}:${line.state}`);
+      liveStatusOf: (entry) => {
+        const state = input.live[entry.id];
+        return state ? { state } : null;
+      },
+      activityOf: input.activity
+        ? (entry) => input.activity?.[entry.id] ?? entry.lastInteractionAt
+        : undefined,
+    }).map((line) => `${line.label}:${line.status.state}`);
 
   it("lists a finished workflow's running thread under its step label", () => {
     expect(
@@ -530,5 +538,57 @@ describe("liveWorkflowThreadLines", () => {
         live: { a: "running", impl: "running", b: "needs-attention" },
       }),
     ).toEqual(["Branch B:needs-attention", "Implementation:running", "Branch A:running"]);
+  });
+
+  it("orders by live activity when given, not the summaries' stale time", () => {
+    expect(
+      lines({
+        implementation: "completed",
+        finished: true,
+        live: { a: "running", impl: "running" },
+        activity: { a: "2026-11-02T00:00:00.000Z" },
+      }),
+    ).toEqual(["Branch A:running", "Implementation:running"]);
+  });
+
+  it("lists an active step of an unfinished workflow that waits on the user", () => {
+    expect(
+      lines({ implementation: "active", finished: false, live: { impl: "needs-attention" } }),
+    ).toEqual(["Implementation:needs-attention"]);
+  });
+
+  it("lists a live thread no phase names", () => {
+    expect(
+      lines({
+        implementation: "active",
+        finished: false,
+        live: { extra: "running" },
+        threads: [...threads, thread("extra")],
+      }),
+    ).toEqual(["Unnamed extra:running"]);
+  });
+});
+
+describe("workflowLiveThreadStatus", () => {
+  it("maps live thread statuses to their state and word", () => {
+    expect(workflowLiveThreadStatus("Working")).toEqual({ state: "running", word: "running" });
+    expect(workflowLiveThreadStatus("Connecting")).toEqual({
+      state: "running",
+      word: "connecting",
+    });
+    expect(workflowLiveThreadStatus("Pending Approval")).toEqual({
+      state: "needs-attention",
+      word: "pending approval",
+    });
+    expect(workflowLiveThreadStatus("Awaiting Input")).toEqual({
+      state: "needs-attention",
+      word: "awaiting input",
+    });
+  });
+
+  it("treats other statuses as idle", () => {
+    for (const label of ["Completed", "Failed", "Plan Ready", null, undefined]) {
+      expect(workflowLiveThreadStatus(label)).toBeNull();
+    }
   });
 });
