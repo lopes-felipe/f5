@@ -92,10 +92,11 @@ export function writeReplyDraft(
     if (
       current.text !== expected.text ||
       current.newConversation?.submissionId !== expected.newConversation?.submissionId ||
+      JSON.stringify(current.images) !== JSON.stringify(expected.images) ||
       current.pending?.submissionId !== expected.pending?.submissionId
     )
       throw new ReplyDraftChanged();
-    if (!draft.text && !draft.pending && !draft.newConversation) {
+    if (!draft.text && !draft.pending && !draft.images?.length && !draft.newConversation) {
       await deleteAsync(path, { idempotent: true });
       return;
     }

@@ -201,6 +201,7 @@
             "runtimeMode": "approval-required",
             "sessionStatus": "running",
             "activeTurnId": "turn-fixture",
+            "steerTurnId": "turn-fixture",
             "latestTurn": null,
             "workflowRole": null,
             "isSideChat": false,

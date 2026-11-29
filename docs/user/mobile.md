@@ -2,7 +2,7 @@
 
 The iPhone companion uses iOS 17 or later. Agents, projects, and files stay on the F5 host. Closing the app or losing the connection leaves turns running on the host.
 
-Milestone 0 covers pairing, live conversations, approvals, questions, Stop, and APNs. The reply composer, durable sends, and new conversations follow physical TestFlight acceptance.
+The iPhone app supports pairing, live conversations, approvals, questions, text replies, and APNs notifications. Text replies require an F5 host that supports the mobile composer.
 
 ## Pair a phone
 
@@ -16,6 +16,14 @@ Phone access binds to the Tailscale interface and starts with port 37730. F5 sav
 Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside a paired device to invalidate its token and force it to pair again. **Forget server** on the phone deletes its local credentials. A restored host profile receives a fresh identity and requires new pairing. Upload the APNs private key again to resume notifications after a restore.
 
 Use **New conversation** on Home to send a first text message in an existing project checkout. Review the model and access mode from the host before sending. Long-press a conversation to settle, snooze, or archive it. The phone tracks unread completions using visits on this device.
+
+## Reply from the phone
+
+Open an existing conversation and write a text reply. The app saves the draft on your phone. For a running turn, choose **Send options** and then **Queue next** to add the reply to the end of the host queue. Choose **Steer now** when the running provider session supports it. **Stop turn** targets the turn shown on the phone. A paused host queue stays paused.
+
+If the app loses the send response, it checks the host for the reply when it reconnects. Use **Check outcome** to check again or **Retry send** to retry the saved request.
+
+Choose **Take photo** or **Choose photo** to attach an image. Choose **Implement plan** to start a Build turn for the displayed proposal.
 
 ## Apple setup and TestFlight
 

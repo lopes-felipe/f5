@@ -76,9 +76,11 @@ export function applyMessageBatch(
       needsTail = true;
       continue;
     }
+    const imageCount = patch.imageCount ?? existing?.imageCount;
     const next: typeof MobileMessage.Type = {
       messageId: patch.messageId,
       role: patch.role,
+      ...(imageCount && { imageCount }),
       createdAt: existing?.createdAt ?? patch.createdAt,
       ...(existing?.truncated && patch.mode === "append"
         ? { text: existing.text, truncated: true }

@@ -43,6 +43,14 @@ const config: ExpoConfig = {
     "expo-router",
     "expo-secure-store",
     ["expo-camera", { cameraPermission: "Scan an F5 pairing code.", recordAudioAndroid: false }],
+    [
+      "expo-image-picker",
+      {
+        cameraPermission: "Take a photo to attach to an F5 reply.",
+        photosPermission: "Choose a photo to attach to an F5 reply.",
+        microphonePermission: false,
+      },
+    ],
     ["expo-build-properties", { ios: { deploymentTarget: "17.0" } }],
     ...(push ? ["expo-notifications"] : []),
     "./plugins/withPushEntitlement.cjs",

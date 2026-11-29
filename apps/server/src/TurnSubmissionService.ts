@@ -89,6 +89,8 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly resumeQueue?: boolean;
       readonly supersedeUsageResume?: boolean;
       readonly requestHash?: string;
+      readonly uploadScope?: ThreadId;
+      readonly implementationRevision?: string;
       readonly requireCurrentSettings?: true;
       readonly beforeBootstrap?: (
         model: OrchestrationReadModel,
@@ -193,7 +195,10 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
                 sequence: dispatched.sequence,
               })
               .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-            yield* releaseSentUploads(body.command.threadId, body.command.message.attachments);
+            yield* releaseSentUploads(
+              options.uploadScope ?? body.command.threadId,
+              body.command.message.attachments,
+            );
             yield* nextTurnQueueDispatcher.notify(body.command.threadId);
             return {
               disposition: "started" as const,
@@ -290,12 +295,15 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         body.intent === "steer" &&
         (!steeringThread?.session?.activeTurnId ||
           steeringThread.runtimeMode !== command.runtimeMode ||
-          steeringThread.interactionMode !== command.interactionMode)
+          steeringThread.interactionMode !== command.interactionMode ||
+          (options.requireCurrentSettings === true &&
+            body.command.expectedTurnId !== steeringThread.session.activeTurnId))
       ) {
         yield* removePersistedTurnAttachments(command);
         return yield* new RouteRequestError({
           message:
             "Steering requires an active turn with the same Build/Plan and permission modes.",
+          ...(options.requireCurrentSettings ? { code: "SteerTargetChanged" } : {}),
         });
       }
       const queuedCommand = steeringThread?.session?.activeTurnId
@@ -319,9 +327,13 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           submissionId: body.submissionId,
           requestHash,
           itemId,
-          command: options.requireCurrentSettings
-            ? { ...queuedCommand, requireCurrentSettings: true }
-            : queuedCommand,
+          command: {
+            ...queuedCommand,
+            ...(options.requireCurrentSettings && { requireCurrentSettings: true as const }),
+            ...(options.implementationRevision && {
+              implementationRevision: options.implementationRevision,
+            }),
+          },
           submissionSource: options.submissionSource,
           resumeQueue:
             options.submissionSource === "human" &&
@@ -350,7 +362,10 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         .settleSubmission({ submissionId: body.submissionId, result })
         .pipe(Effect.mapError(mapNextTurnQueueRouteError));
       // The queue item now owns its attachment copies; retries replay by submissionId.
-      yield* releaseSentUploads(command.threadId, body.command.message.attachments);
+      yield* releaseSentUploads(
+        options.uploadScope ?? command.threadId,
+        body.command.message.attachments,
+      );
       yield* nextTurnQueueDispatcher.notify(command.threadId);
       return result;
     }).pipe(Effect.mapError(toTurnSubmissionError));

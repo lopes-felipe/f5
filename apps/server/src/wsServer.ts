@@ -9,6 +9,9 @@ import {
 import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
+import { ATTACHMENT_MAX_IMAGE_BYTES, ATTACHMENT_MAX_IMAGES_BYTES } from "@t3tools/contracts";
+import { inferProviderForModel } from "@t3tools/shared/model";
+import { providerMaxAttachmentBytes, providerMaxImages } from "@t3tools/shared/attachmentLimits";
 import { AgentSessionScanner } from "./project/AgentSessionScanner";
 import {
   importAgentSessionProject,
@@ -2705,7 +2708,25 @@ export const createServer = Effect.fn(function* (
       projectedUserMessage: mobileProjectedUserMessage,
       paused: (threadId) =>
         runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
-      submit: (submission, requestHash, beforeAdmission) =>
+      imageLimits: async (thread) => {
+        const instanceId = thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId;
+        const driver = instanceId
+          ? (await runPromise(providerInstanceRegistry.getInstance(instanceId)))?.driverKind
+          : undefined;
+        const provider = isKnownProviderKind(driver)
+          ? driver
+          : inferProviderForModel(thread.model, "codex");
+        return {
+          maxCount: providerMaxImages(provider),
+          maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
+          maxImagesBytes: Math.min(
+            ATTACHMENT_MAX_IMAGES_BYTES,
+            providerMaxAttachmentBytes(provider),
+          ),
+        };
+      },
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids)),
+      submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
         runPromise(
           submitTurnSubmission(submission, {
             submissionSource: "human",
@@ -2713,6 +2734,8 @@ export const createServer = Effect.fn(function* (
             supersedeUsageResume: false,
             requestHash,
             beforeAdmission,
+            ...(uploadScope && { uploadScope }),
+            ...(implementationRevision && { implementationRevision }),
             requireCurrentSettings: true,
           }).pipe(
             Effect.catchIf(

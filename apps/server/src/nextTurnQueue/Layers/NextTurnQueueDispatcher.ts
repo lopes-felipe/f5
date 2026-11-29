@@ -1128,6 +1128,22 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         "_tag" in error &&
         error._tag === "OrchestrationCommandInvariantError"
       ) {
+        if (claimed.item.command.requireCurrentSettings === true) {
+          yield* store.markFailed({
+            itemId: item.itemId,
+            leaseOwner,
+            errorCode: "stale-turn",
+            errorDetail: "The active turn changed before steering.",
+            rejectSubmission: true,
+          });
+          yield* publishChanged(threadId);
+          yield* settleWaiter(item.itemId, {
+            disposition: "rejected",
+            submissionId: item.submissionId,
+            reasonCode: "stale-turn",
+          });
+          return;
+        }
         yield* store.fallbackSteer(claimed.item.command.commandId);
         yield* engine
           .dispatch({

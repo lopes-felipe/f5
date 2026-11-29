@@ -3,6 +3,7 @@ import type {
   MobileMessage,
   MobilePendingInput,
 } from "@t3tools/contracts/mobile/v1";
+import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -75,14 +76,16 @@ function StopTurnCard({
   threadId,
   turnId,
   disabled,
+  compact = false,
 }: {
   threadId: string;
   turnId: string;
   disabled: boolean;
+  compact?: boolean;
 }) {
   const stop = useDecision();
-  return (
-    <Card>
+  const controls = (
+    <>
       <Action
         label="Stop turn"
         quiet
@@ -94,8 +97,9 @@ function StopTurnCard({
           {stop.message}
         </Text>
       )}
-    </Card>
+    </>
   );
+  return compact ? <View style={styles.row}>{controls}</View> : <Card>{controls}</Card>;
 }
 
 function ApprovalCard({
@@ -352,6 +356,19 @@ export default function ThreadScreen() {
     );
   const activeTurn = shell?.activeTurnId;
   const disabled = stale || status !== "ready";
+  const runningTurn =
+    shell?.steerTurnId !== undefined && detail?.replyRevision
+      ? (activeTurn ?? (shell.sessionStatus === "running" ? "starting" : null))
+      : null;
+  const stopTurn = activeTurn && (
+    <StopTurnCard
+      key={threadId + ":" + activeTurn}
+      threadId={threadId}
+      turnId={activeTurn}
+      disabled={disabled}
+      compact={runningTurn !== null}
+    />
+  );
 
   return (
     <KeyboardAvoidingView
@@ -427,7 +444,16 @@ export default function ThreadScreen() {
                 item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
               }
             >
-              <MessageMarkdown text={item.text} streaming={item.streaming} />
+              {(!isImageOnlyBootstrapPrompt(item.text) || !item.imageCount) && (
+                <MessageMarkdown text={item.text} streaming={item.streaming} />
+              )}
+              {item.imageCount ? (
+                <Text style={styles.muted}>
+                  {item.imageCount === 1
+                    ? "Photo attachment"
+                    : item.imageCount + " photo attachments"}
+                </Text>
+              ) : null}
             </Card>
           )}
           ListFooterComponent={
@@ -461,14 +487,7 @@ export default function ThreadScreen() {
                   ready={!disabled}
                 />
               )}
-              {activeTurn && (
-                <StopTurnCard
-                  key={threadId + ":" + activeTurn}
-                  threadId={threadId}
-                  turnId={activeTurn}
-                  disabled={disabled}
-                />
-              )}
+              {runningTurn === null && stopTurn}
             </View>
           }
         />
@@ -490,6 +509,11 @@ export default function ThreadScreen() {
         deviceId={server.deviceId}
         threadId={threadId}
         replyRevision={detail?.replyRevision}
+        imageLimits={detail?.replyImageLimits}
+        implementationRevision={detail?.implementationRevision}
+        runningTurn={runningTurn}
+        steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
+        stop={runningTurn !== null && stopTurn}
         ready={Boolean(shell && detail && !disabled)}
         bottom={keyboardVisible ? 8 : insets.bottom}
       />

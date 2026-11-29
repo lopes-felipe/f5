@@ -235,6 +235,7 @@ export const makeMobileAccessService = (options: {
           return options.api.call(
             call,
             () => store.active(peer.device) && config?.enabled === true && !stopped,
+            peer.device.device_id,
           );
         },
       });

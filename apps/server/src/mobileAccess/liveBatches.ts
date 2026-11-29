@@ -79,10 +79,12 @@ export function makeMobileBatches(
       const payload = event.payload;
       invalidated = false;
       if (payload.text || !payload.streaming || payload.replace) {
+        const imageCount = payload.attachments?.filter(({ type }) => type === "image").length ?? 0;
         patch = {
           sequence: event.sequence,
           messageId: payload.messageId,
           role: payload.role,
+          ...(imageCount > 0 && { imageCount }),
           text: payload.text,
           createdAt: payload.createdAt,
           streaming: payload.streaming,

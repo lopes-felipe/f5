@@ -30,6 +30,7 @@ import {
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
+import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
   archivedWorkflowThreadIds,
   threadIdsForPlanningWorkflow,
@@ -53,9 +54,15 @@ import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services
 import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
 import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
-import { MobileRouteError, type MobileCall } from "./listener.ts";
-import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
 import type { makeMobileNewConversations } from "./newConversations.ts";
+import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
+import { MobileRouteError, type MobileCall } from "./listener.ts";
+import {
+  mobileImplementation,
+  mobileReplyAvailable,
+  mobileReplyRevision,
+  type makeMobileReplies,
+} from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -168,6 +175,7 @@ export function mobileThreadShell(
     runtimeMode: thread.runtimeMode,
     sessionStatus: status === "starting" ? "connecting" : status,
     activeTurnId: thread.session?.activeTurnId ?? null,
+    steerTurnId: activeSteerTurnId(thread),
     latestTurn: latest && {
       turnId: latest.turnId,
       state: latest.state,
@@ -210,10 +218,12 @@ function boundedRows<T>(rows: readonly T[], budget: number): T[] {
 }
 
 function message(message: OrchestrationMessage): typeof MobileMessage.Type {
+  const imageCount = message.attachments?.filter(({ type }) => type === "image").length ?? 0;
   return {
     messageId: message.id,
     ...boundMobileMessageText(message.text),
     role: message.role,
+    ...(imageCount > 0 && { imageCount }),
     streaming: message.streaming,
     createdAt: message.createdAt,
   };
@@ -334,7 +344,7 @@ export function makeMobileApi(options: {
       if (events.length !== throughSequence - afterSequence) return null;
       return events;
     },
-    async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
+    async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "getNewConversationDefaults")
@@ -357,6 +367,8 @@ export function makeMobileApi(options: {
           call.body,
           thread && mobileReplyAvailable(thread, model) ? thread : undefined,
           authorized,
+          deviceId,
+          model,
         );
       }
       const engine = await options.engine();
@@ -417,12 +429,17 @@ export function makeMobileApi(options: {
           512 * 1024,
         ).reverse();
         const plan = readPlan(thread);
+        const canReply = mobileReplyAvailable(thread, current);
+        const replyImageLimits = canReply ? await options.replies.imageLimits?.(thread) : undefined;
+        const implementation = canReply ? mobileImplementation(thread, current) : null;
         return {
           snapshotSequence: current.snapshotSequence,
-          ...(mobileReplyAvailable(thread, current) && {
+          ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
             replyModel: boundedText(thread.model, 256),
           }),
+          ...(replyImageLimits && { replyImageLimits }),
+          ...(implementation && { implementationRevision: implementation.revision }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||
@@ -434,7 +451,7 @@ export function makeMobileApi(options: {
             ),
             128 * 1024,
           ),
-          plan: plan ? boundedText(plan.planMarkdown, 48 * 1024) : null,
+          plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
           activity: thread.activities
             .filter(
               (item) =>
