@@ -1,6 +1,8 @@
 import { makeGitHubHttpOperations } from "../git/githubHttpOperations.ts";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import type { SourceControlRateLimit } from "@t3tools/contracts";
+import { forgeThreadToolError } from "../mcp/forgeToolErrors.ts";
 import { makeFakeGitHubCli } from "../git/testDoubles.ts";
 import { requestEndpoint, type GitHubApiRequest } from "../git/githubApi.ts";
 import { makeGitHubForge } from "./githubForge.ts";
@@ -42,7 +44,10 @@ function fixture(
       Effect.succeed({ host: ref.host, viewerId: 42, login: "reader", generation: "a" }),
     request: (input: GitHubApiRequest) => {
       calls.push(input);
-      const next = (responses.shift() ?? pr) as { httpStatus?: number };
+      const next = (responses.shift() ?? pr) as {
+        httpStatus?: number;
+        rateLimit?: SourceControlRateLimit;
+      };
       return Effect.succeed({
         // A response that names its status is an error answer from GitHub.
         status: typeof next.httpStatus === "number" ? next.httpStatus : 200,
@@ -51,7 +56,7 @@ function fixture(
         links: {},
         etag: null,
         lastModified: null,
-        rateLimit: {},
+        rateLimit: next.rateLimit ?? {},
         rateLimitResource: null,
       });
     },
@@ -97,6 +102,41 @@ function fixture(
   };
 }
 describe("typed GitHub forge", () => {
+  it.each([
+    [
+      { httpStatus: 504 },
+      "network",
+      "The forge could not be reached or returned a server error. Retry shortly.",
+    ],
+    [
+      { httpStatus: 429, rateLimit: { retryAfterSeconds: 60 } },
+      "rate_limited",
+      "The forge is rate limiting or recovering from errors, so F5 paused requests. Retry in about 60 seconds.",
+    ],
+    [
+      { httpStatus: 403, rateLimit: { remaining: 0, retryAfterSeconds: 90 } },
+      "rate_limited",
+      "The forge is rate limiting or recovering from errors, so F5 paused requests. Retry in about 90 seconds.",
+    ],
+    [
+      { httpStatus: 403 },
+      "forbidden",
+      "The forge refused this request for the connected account. It may lack permission for this action.",
+    ],
+    [
+      { httpStatus: 401 },
+      "unauthenticated",
+      "The forge account for this repository needs to be reconnected in F5 settings.",
+    ],
+  ] as const)(
+    "classifies a refused PR read (%o) so agents learn the failure and retry time",
+    async (response, kind, message) => {
+      const { provider } = fixture([response]);
+      const error = await Effect.runPromise(provider.getDetail(ref).pipe(Effect.flip));
+      expect(error.kind).toBe(kind);
+      expect(forgeThreadToolError(error)?.message).toBe(message);
+    },
+  );
   it("reads repository files and directories through the contents API with GET only", async () => {
     const { provider, calls } = fixture([
       {

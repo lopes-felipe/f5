@@ -106,6 +106,7 @@ async function returnStashToSource(stashId: string, sourceThreadId: ThreadId): P
     ),
     normalizeAbsolutePathForComparison,
     dropInvalidTerminalContexts: true,
+    keepCurrentTerminalContexts: true,
   });
   if (result.status !== "restored") return false;
   useComposerDraftStore.getState().deletePromptStash(stashId);
@@ -187,66 +188,73 @@ export async function switchDraftProject(
       threadId: sourceThreadId,
       projectId: sourceDraftThread.projectId,
       workspaceRoot: threadWorkspaceCwd(sourceDraftThread, sourceProject) ?? null,
+      keepThreadContext: true,
     });
-    if (stashed.status !== "stored") {
+    if (stashed.status !== "stored" && stashed.status !== "empty") {
       discardEmptyDraft(targetThreadId);
       toastManager.add({ type: "error", title: FAILED_TITLE, description: stashed.message });
       return "failed";
     }
-    const stashId = stashed.stash.id;
-    const targetDraftThread = useComposerDraftStore.getState().getDraftThread(targetThreadId);
-    const restored = await useComposerDraftStore.getState().restorePromptStash({
-      stashId,
-      threadId: targetThreadId,
-      projectId: created.projectId,
-      workspaceRoots: threadAttachmentWorkspaceRoots(
-        { worktreePath: targetDraftThread?.worktreePath ?? null },
-        targetProject,
-      ),
-      normalizeAbsolutePathForComparison,
-      selection: targetSelection(targetThreadId),
-      dropInvalidTerminalContexts: true,
-      omitReauthorizationWarning: true,
-    });
-    if (restored.status === "restored") {
-      useComposerDraftStore.getState().deletePromptStash(stashId);
-      const warnings = [...restored.warnings];
-      const sourceWorkspace = threadWorkspaceCwd(sourceDraftThread, sourceProject);
-      const targetWorkspace = threadWorkspaceCwd(targetDraftThread, targetProject);
-      const demoted =
-        sourceWorkspace === targetWorkspace && sourceWorkspace !== undefined
-          ? 0
-          : demoteMentions(targetThreadId);
-      if (demoted > 0) {
-        warnings.push(
-          `${demoted} file ${plural(demoted, "mention was", "mentions were")} kept as plain text because ${plural(demoted, "it points", "they point")} into the previous project.`,
-        );
-      }
-      if (warnings.length > 0) {
-        toastManager.add({
-          type: "warning",
-          title: `Prompt moved to ${projectLabel(targetProject)}`,
-          description: warnings.join(" "),
-        });
-      }
-    } else if (restored.status === "needs-replace-confirmation") {
-      outcome = "stashed";
+    if (stashed.status === "empty") {
       toastManager.add({
         type: "info",
-        title: "Prompt saved to the prompt stash",
-        description: `${projectLabel(targetProject)} already has a draft, so your prompt was saved to the prompt stash instead of replacing it.`,
+        title: "Terminal selections stayed in the original draft",
       });
-    } else {
-      const returned = await returnStashToSource(stashId, sourceThreadId);
-      discardEmptyDraft(targetThreadId);
-      toastManager.add({
-        type: "error",
-        title: FAILED_TITLE,
-        description: returned
-          ? restored.message
-          : `${restored.message} Your prompt was saved to the prompt stash.`,
+    } else if (stashed.status === "stored") {
+      const stashId = stashed.stash.id;
+      const targetDraftThread = useComposerDraftStore.getState().getDraftThread(targetThreadId);
+      const restored = await useComposerDraftStore.getState().restorePromptStash({
+        stashId,
+        threadId: targetThreadId,
+        projectId: created.projectId,
+        workspaceRoots: threadAttachmentWorkspaceRoots(
+          { worktreePath: targetDraftThread?.worktreePath ?? null },
+          targetProject,
+        ),
+        normalizeAbsolutePathForComparison,
+        selection: targetSelection(targetThreadId),
+        omitReauthorizationWarning: true,
       });
-      return "failed";
+      if (restored.status === "restored") {
+        useComposerDraftStore.getState().deletePromptStash(stashId);
+        const warnings = [...restored.warnings];
+        const sourceWorkspace = threadWorkspaceCwd(sourceDraftThread, sourceProject);
+        const targetWorkspace = threadWorkspaceCwd(targetDraftThread, targetProject);
+        const demoted =
+          sourceWorkspace === targetWorkspace && sourceWorkspace !== undefined
+            ? 0
+            : demoteMentions(targetThreadId);
+        if (demoted > 0) {
+          warnings.push(
+            `${demoted} file ${plural(demoted, "mention was", "mentions were")} kept as plain text because ${plural(demoted, "it points", "they point")} into the previous project.`,
+          );
+        }
+        if (warnings.length > 0) {
+          toastManager.add({
+            type: "warning",
+            title: `Prompt moved to ${projectLabel(targetProject)}`,
+            description: warnings.join(" "),
+          });
+        }
+      } else if (restored.status === "needs-replace-confirmation") {
+        outcome = "stashed";
+        toastManager.add({
+          type: "info",
+          title: "Prompt saved to the prompt stash",
+          description: `${projectLabel(targetProject)} already has a draft, so your prompt was saved to the prompt stash instead of replacing it.`,
+        });
+      } else {
+        const returned = await returnStashToSource(stashId, sourceThreadId);
+        discardEmptyDraft(targetThreadId);
+        toastManager.add({
+          type: "error",
+          title: FAILED_TITLE,
+          description: returned
+            ? restored.message
+            : `${restored.message} Your prompt was saved to the prompt stash.`,
+        });
+        return "failed";
+      }
     }
   }
 
@@ -268,7 +276,7 @@ export async function switchDraftProject(
     });
   }
 
-  // 4. Drop the source unless something new was typed into it meanwhile.
+  // 4. Keep source-bound terminal selections and anything typed during the move.
   if (!hasSendableContent(sourceThreadId)) {
     const store = useComposerDraftStore.getState();
     store.clearThreadDraft(sourceThreadId);

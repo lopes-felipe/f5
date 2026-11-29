@@ -112,7 +112,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       const settleQueued = (threadId: ThreadId, itemId: CommandId) =>
         Effect.gen(function* () {
           const waits = body.intent === "auto" || body.intent === "steer";
-          if (waits && !(body.intent === "auto" && options.resumeQueue === false)) {
+          if (waits && options.resumeQueue !== false) {
             return yield* nextTurnQueueDispatcher.submitAndSettle({
               threadId,
               itemId,

@@ -563,6 +563,7 @@ interface ComposerDraftStoreState {
     threadId: ThreadId;
     projectId: ProjectId;
     workspaceRoot?: string | null;
+    keepThreadContext?: boolean;
   }) => Promise<PromptStashCreateResult>;
   restorePromptStash: (input: {
     stashId: string;
@@ -575,6 +576,7 @@ interface ComposerDraftStoreState {
     selection?: PromptStashDraftSelection | undefined;
     replaceNonEmpty?: boolean | undefined;
     dropInvalidTerminalContexts?: boolean | undefined;
+    keepCurrentTerminalContexts?: boolean | undefined;
     warnings?: ReadonlyArray<string> | undefined;
     /** Moving a draft between projects expects re-authorization; only losses are worth reporting. */
     omitReauthorizationWarning?: boolean | undefined;
@@ -2986,9 +2988,21 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           };
         });
       },
-      stashPromptDraft: async ({ threadId, projectId, workspaceRoot }) => {
+      stashPromptDraft: async ({ threadId, projectId, workspaceRoot, keepThreadContext }) => {
         const sourceDraft = get().draftsByThreadId[threadId];
-        if (!sourceDraft || !hasSendableComposerDraftContent(sourceDraft)) {
+        const transferable =
+          sourceDraft && keepThreadContext
+            ? {
+                ...sourceDraft,
+                ...filterComposerTerminalPlaceholders(
+                  sourceDraft.prompt,
+                  sourceDraft.mentions,
+                  sourceDraft.terminalContexts.map(() => false),
+                ),
+                terminalContexts: [],
+              }
+            : sourceDraft;
+        if (!sourceDraft || !transferable || !hasSendableComposerDraftContent(transferable)) {
           return {
             status: "empty",
             message: "There is no sendable composer content to stash.",
@@ -3018,14 +3032,14 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           sourceProjectId: projectId,
           sourceWorkspaceRoot: workspaceRoot || null,
           createdAt: new Date().toISOString(),
-          preview: composerDraftPreview(sourceDraft),
+          preview: composerDraftPreview(transferable),
           draft: {
-            prompt: sourceDraft.prompt,
-            mentions: sourceDraft.mentions,
+            prompt: transferable.prompt,
+            mentions: transferable.mentions,
             attachments,
             filePaths: [...sourceDraft.filePaths],
-            terminalContexts: sourceDraft.terminalContexts.map((context) => ({ ...context })),
-            ...(sourceDraft.replyTo ? { replyTo: sourceDraft.replyTo } : {}),
+            terminalContexts: transferable.terminalContexts.map((context) => ({ ...context })),
+            ...(transferable.replyTo ? { replyTo: transferable.replyTo } : {}),
             provider: sourceDraft.provider,
             providerInstanceId: sourceDraft.providerInstanceId,
             model: sourceDraft.model,
@@ -3057,7 +3071,18 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
               "Saved prompt images exceed the local stash storage budget. Remove images or keep them in the composer.",
           };
         }
-        const clearedDraft = clearSendableComposerDraftContent(sourceDraft);
+        const clearedDraft = {
+          ...clearSendableComposerDraftContent(sourceDraft),
+          ...(keepThreadContext
+            ? {
+                prompt: ensureInlineTerminalContextPlaceholders(
+                  "",
+                  sourceDraft.terminalContexts.length,
+                ),
+                terminalContexts: sourceDraft.terminalContexts,
+              }
+            : {}),
+        };
         set((state) => {
           const nextDraftsByThreadId = { ...state.draftsByThreadId };
           if (shouldRemoveDraft(clearedDraft)) {
@@ -3106,7 +3131,11 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         const currentDraft = get().draftsByThreadId[input.threadId];
         if (
           currentDraft &&
-          hasSendableComposerDraftContent(currentDraft) &&
+          hasSendableComposerDraftContent(
+            input.keepCurrentTerminalContexts
+              ? { ...currentDraft, terminalContexts: [] }
+              : currentDraft,
+          ) &&
           input.replaceNonEmpty !== true
         ) {
           return {
@@ -3129,9 +3158,12 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           };
         }
 
-        const terminalContexts = stash.draft.terminalContexts
-          .filter((_, index) => keepTerminalContextByIndex[index] === true)
-          .map((context) => ({ ...context, threadId: input.threadId }));
+        const terminalContexts = [
+          ...stash.draft.terminalContexts
+            .filter((_, index) => keepTerminalContextByIndex[index] === true)
+            .map((context) => ({ ...context, threadId: input.threadId })),
+          ...(input.keepCurrentTerminalContexts ? (currentDraft?.terminalContexts ?? []) : []),
+        ];
         const filteredDraft = filterComposerTerminalPlaceholders(
           stash.draft.prompt,
           stash.draft.mentions ?? [],

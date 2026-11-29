@@ -2,6 +2,7 @@ import { mergeCreditRemovalEnabled, readGitHubMergeMessage } from "../git/github
 import { Effect } from "effect";
 import type { SourceControlPullRequestRef } from "@t3tools/contracts";
 import { GitHubCliError } from "../git/Errors.ts";
+import { gitHubResponseErrorKind } from "../git/githubCliError.ts";
 import { GitHubCredentialScope } from "../git/githubApi.ts";
 import type { GitHubCliShape } from "../git/Services/GitHubCli.ts";
 import {
@@ -76,9 +77,9 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
               : Effect.fail(
                   new GitHubCliError({
                     operation: "forge.request",
-                    kind:
-                      r.status === 404 ? "not_found" : r.status === 403 ? "forbidden" : "generic",
+                    kind: gitHubResponseErrorKind(r.status, r.rateLimit),
                     detail: `GitHub refused the request (${r.status}).`,
+                    rateLimit: r.rateLimit,
                     requestDispatched: method !== "GET",
                   }),
                 ),

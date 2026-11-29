@@ -1,0 +1,1 @@
+- Keep typing and pasting in the chat composer while reconnecting. Sending resumes after the connection is ready.
