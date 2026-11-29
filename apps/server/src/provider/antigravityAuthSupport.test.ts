@@ -232,7 +232,7 @@ describe("Antigravity readiness", () => {
       const directory = await profile();
       await writeCliToken(directory, { access_token: "fixture" });
       const { material } = (await observeAntigravityCredential(directory))!;
-      const record = beginAntigravityAuthAttempt(directory)(material, 0);
+      const record = beginAntigravityAuthAttempt(directory)(material, 0)!;
       beginAntigravityAuthAttempt(directory);
       record(refused);
       expect(
@@ -251,8 +251,8 @@ describe("Antigravity readiness", () => {
     const status = () => antigravityReadiness({ profileDirectory: directory, auth });
     await writeCliToken(directory, { access_token: "first" });
     const { material } = (await observeAntigravityCredential(directory))!;
-    const old = beginAntigravityAuthAttempt(directory)(material, 0);
-    const latest = beginAntigravityAuthAttempt(directory)(material, 0);
+    const old = beginAntigravityAuthAttempt(directory)(material, 0)!;
+    const latest = beginAntigravityAuthAttempt(directory)(material, 0)!;
     latest(true);
     old(false);
     expect((await status()).ready).toBe(false);
@@ -261,10 +261,35 @@ describe("Antigravity readiness", () => {
     latest(true);
     await writeCliToken(directory, { access_token: "first" });
     expect((await status()).ready).toBe(true);
-    const retired = beginAntigravityAuthAttempt(directory)(material, 0);
+    const retired = beginAntigravityAuthAttempt(directory)(material, 0)!;
     clearAntigravityRuntimeAuth(directory);
     retired(true);
     expect((await status()).ready).toBe(true);
+  });
+  it("rejects late preparation for an older revision and allows retry of the current revision", async () => {
+    const directory = await profile();
+    const auth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    await writeCliToken(directory, { access_token: "current" });
+    const { material } = (await observeAntigravityCredential(directory))!;
+    const older = beginAntigravityAuthAttempt(directory);
+    await updateAntigravityAuthState(directory, (state) => ({ ...state, revision: 5 }));
+    beginAntigravityAuthAttempt(directory)(material, 5)!(true);
+    expect(older("older-material", 4)).toBeUndefined();
+    expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(false);
+    beginAntigravityAuthAttempt(directory)(material, 5)!(false);
+    expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(true);
+  });
+  it("keeps a pending refusal across a temporarily empty credential file", async () => {
+    const directory = await profile();
+    const auth = { authMethod: "oauth-personal", apiKey: "" } as const;
+    await writeCliToken(directory, { access_token: "same" });
+    const { material } = (await observeAntigravityCredential(directory))!;
+    const record = beginAntigravityAuthAttempt(directory)(material, 0)!;
+    await fs.writeFile(path.join(directory, "antigravity-acp", "antigravity-oauth-token"), "");
+    expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(false);
+    record(true);
+    await writeCliToken(directory, { access_token: "same" });
+    expect((await antigravityReadiness({ profileDirectory: directory, auth })).ready).toBe(false);
   });
   it("rejects flat credentials at the modern path and unsafe files", async () => {
     const directory = await profile();

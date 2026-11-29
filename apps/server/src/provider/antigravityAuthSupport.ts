@@ -657,15 +657,16 @@ export function reconciledAntigravityState(
  */
 export async function antigravityAccountKey(
   profileDirectory: string,
-  observation?: { credential: AntigravityCredential },
+  observation?: { credential: AntigravityCredential; revision: number },
 ): Promise<string> {
   const identity = (
     observation ? observation.credential : await observeAntigravityCredential(profileDirectory)
   )?.identity;
   if (identity) return identity;
-  const state = await readAntigravityAuthState(profileDirectory);
+  const revision =
+    observation?.revision ?? (await readAntigravityAuthState(profileDirectory)).revision;
   // The profile directory is named by a hash of the instance id, so it carries no secret.
-  return `profile:${path.basename(profileDirectory)}:revision:${state.revision}`;
+  return `profile:${path.basename(profileDirectory)}:revision:${revision}`;
 }
 
 export async function hasAntigravityOAuthToken(profileDirectory: string): Promise<boolean> {
@@ -696,6 +697,7 @@ export class AntigravityReconnectRequired extends Error {
 // late completions after reconnect, settings replacement, or a newer attempt.
 type RuntimeRefusal = { material: string; revision: number };
 interface RuntimeAuthAttempt {
+  revision: number;
   issued: number;
   completed: number;
   material?: string;
@@ -708,18 +710,21 @@ export function clearAntigravityRuntimeAuth(profile: string) {
 
 export function beginAntigravityAuthAttempt(profile: string) {
   const attempt: RuntimeAuthAttempt = runtimeAuth.get(profile) ?? {
+    revision: -1,
     issued: 0,
     completed: 0,
     refusal: undefined,
   };
   runtimeAuth.set(profile, attempt);
   return (material: string, revision: number) => {
+    if (runtimeAuth.get(profile) !== attempt || revision < attempt.revision) return undefined;
     const id = ++attempt.issued;
-    if (attempt.material !== material) {
+    if (attempt.material !== material || attempt.revision !== revision) {
       attempt.completed = id - 1;
       attempt.refusal = undefined;
     }
     attempt.material = material;
+    attempt.revision = revision;
     return (refused: boolean) => {
       if (runtimeAuth.get(profile) !== attempt || id <= attempt.completed) return false;
       attempt.completed = id;
@@ -796,7 +801,9 @@ export async function antigravityReadiness(
       attempt === prior &&
       attempt?.issued === generation &&
       attempt?.material &&
-      attempt.material !== credential?.material
+      credential &&
+      state.revision >= attempt.revision &&
+      attempt.material !== credential.material
     ) {
       attempt.completed = attempt.issued;
       attempt.refusal = undefined;

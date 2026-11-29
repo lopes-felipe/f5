@@ -7,6 +7,9 @@ import {
 } from "../usage/antigravityCliUsage.ts";
 import { antigravityEnvironment, prepareAntigravityProfile } from "./acp/AntigravityAcpSupport.ts";
 import {
+  AntigravityAuthStateUnreadableError,
+  AntigravityCredentialReadError,
+  AntigravityReconnectRequired,
   antigravityAccountKey,
   antigravityReadiness,
   isAntigravityAuthCurrent,
@@ -84,13 +87,22 @@ export function makeAntigravityUsageRun(input: {
           instanceId,
           environment: input.environment,
           auth,
-          readiness,
         });
-      } catch {
+      } catch (cause) {
+        if (cause instanceof AntigravityReconnectRequired)
+          throw new AccountUsageReadError("authentication-required");
+        if (
+          cause instanceof AntigravityCredentialReadError ||
+          cause instanceof AntigravityAuthStateUnreadableError
+        )
+          throw new AccountUsageReadError("temporary-failure");
         throw new AccountUsageReadError("process-unavailable");
       }
       const before = prepared.revision ?? (await deps.revision(profileDirectory));
-      const account = await deps.accountKey(profileDirectory, { credential: readiness.credential });
+      const account = await deps.accountKey(profileDirectory, {
+        credential: prepared.credential,
+        revision: before,
+      });
       const environment = antigravityEnvironment(
         input.environment,
         prepared.home,
@@ -121,8 +133,8 @@ export function makeAntigravityUsageRun(input: {
       });
       if (
         !latest.ready ||
-        latest.credential?.identity !== readiness.credential?.identity ||
-        latest.credential?.continuity !== readiness.credential?.continuity ||
+        latest.credential?.identity !== prepared.credential?.identity ||
+        latest.credential?.continuity !== prepared.credential?.continuity ||
         (await deps.currentVersion(stateDir)) !== prepared.executable.version ||
         (await deps.revision(profileDirectory)) !== before
       )

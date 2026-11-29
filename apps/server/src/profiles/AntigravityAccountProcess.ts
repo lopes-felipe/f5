@@ -192,11 +192,15 @@ export function createAntigravityAccountProcess(input: {
       await codeLogin();
       const after = await observeAntigravityCredential(profileDirectory);
       if (!after || before?.material === after.material) throw new UnconfirmedSignIn();
-      await updateAntigravityAuthState(profileDirectory, (state) => {
+      await updateAntigravityAuthState(profileDirectory, async (state) => {
+        const current = await observeAntigravityCredential(profileDirectory);
         controller.signal.throwIfAborted();
-        if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+        if (
+          current?.material !== after.material ||
+          !isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth)
+        )
           throw new UnconfirmedSignIn();
-        const reconciled = reconciledAntigravityState(state, auth, after);
+        const reconciled = reconciledAntigravityState(state, auth, current);
         return {
           ...reconciled,
           revision:

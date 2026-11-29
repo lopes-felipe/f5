@@ -33,7 +33,6 @@ import {
   antigravityLaunchEnvironment,
   antigravityProfileSettings,
   antigravityProfileDirectory,
-  type AntigravityReadiness,
   antigravityReadiness,
   AntigravityReconnectRequired,
   AntigravityCredentialReadError,
@@ -262,7 +261,6 @@ export async function prepareAntigravityProfile(input: {
   accountSetup?: boolean;
   displayName?: string | undefined;
   retryAuthentication?: boolean;
-  readiness?: AntigravityReadiness;
   auth?: AntigravityAuthConfig;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
@@ -275,9 +273,10 @@ export async function prepareAntigravityProfile(input: {
   const state = input.accountSetup
     ? undefined
     : await updateAntigravityAuthState(home, async (current) => {
-        const readiness =
-          input.readiness ??
-          (await antigravityReadiness({ ...input, profileDirectory: home, auth }, current));
+        const readiness = await antigravityReadiness(
+          { ...input, profileDirectory: home, auth },
+          current,
+        );
         if (readiness.readFailed) throw new AntigravityCredentialReadError();
         if (readiness.reconnect)
           throw new AntigravityReconnectRequired(input.displayName, readiness.firstSignIn);
@@ -413,6 +412,10 @@ export const makeAntigravityAcpRuntime = (input: {
       prepared.credential && prepared.revision !== undefined
         ? complete?.(prepared.credential.material, prepared.revision)
         : undefined;
+    if (complete && !recordAuth) {
+      const cause = new AntigravityAccountChangedError();
+      return yield* new AcpErrors.AcpTransportError({ detail: cause.message, cause });
+    }
     const reconnect = () => {
       if (recordAuth?.(true)) input.onAuthTransition?.();
       const cause = new AntigravityReconnectRequired(input.displayName);

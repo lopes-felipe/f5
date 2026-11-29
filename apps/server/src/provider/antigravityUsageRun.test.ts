@@ -35,6 +35,12 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
         executable: { executablePath: "/runtime/antigravity", version: "1.5.15" },
         home: "/profile",
         browser: "browser",
+        credential: (
+          await overrides.readiness?.({
+            profileDirectory: "/profile",
+            auth: ANTIGRAVITY_PERSONAL_AUTH,
+          })
+        )?.credential,
       }) as unknown as Awaited<ReturnType<typeof prepareAntigravityProfile>>,
     runCommand: async (input) => {
       expect(input.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
@@ -173,6 +179,31 @@ describe("makeAntigravityUsageRun", () => {
         }),
       ),
     ).toBe("temporary-failure");
+  });
+  it("attributes usage to the account observed during preparation", async () => {
+    let reads = 0;
+    const { run } = setup({
+      readiness: async () => {
+        const identity = ++reads === 1 ? "before" : "prepared";
+        return {
+          ready: true,
+          authType: "oauth-personal",
+          authLabel: "Google account",
+          action: undefined,
+          message: undefined,
+          credential: {
+            format: "antigravity-oauth-token",
+            identity,
+            material: identity,
+            continuity: undefined,
+          },
+        };
+      },
+      accountKey: async (_directory, observation) => observation!.credential!.identity!,
+    });
+    expect(await run(new AbortController().signal, async ({ account }) => account)).toBe(
+      "prepared",
+    );
   });
 
   it("reports a missing install and a failed spawn as process-unavailable", async () => {

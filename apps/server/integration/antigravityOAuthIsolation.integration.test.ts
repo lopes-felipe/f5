@@ -21,6 +21,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { createAntigravityAccountProcess } from "../src/profiles/AntigravityAccountProcess.ts";
 import { buildAccountExecutionEnvironment } from "../src/providerProcessEnv.ts";
 import { AntigravityInstallation } from "../src/provider/AntigravityInstallation.ts";
+import * as authSupport from "../src/provider/antigravityAuthSupport.ts";
 import {
   ANTIGRAVITY_PERSONAL_AUTH,
   antigravityLaunchEnvironment,
@@ -95,7 +96,18 @@ async function login(instance: ReturnType<typeof input>, code: string) {
   child.onData((text) => {
     if (text.includes("Paste fixture code")) child.write(code + "\n");
   });
-  return new Promise<number>((resolve) => child.onExit((event) => resolve(event.exitCode)));
+  return new Promise<number>((resolve, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, 8000);
+    child.onExit((event) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error("Fixture login timed out waiting for the code exchange."));
+      else resolve(event.exitCode);
+    });
+  });
 }
 function start(
   instance: ReturnType<typeof input>,
@@ -298,6 +310,29 @@ it("rejects an account replacement during authentication before creating the nat
   }
   await expect(pending).rejects.toThrow("account changed");
   expect((await events()).map((r) => r.method)).not.toContain("session/new");
+});
+it("refuses to verify a login credential replaced before its queued commit", async () => {
+  const instance = input("A");
+  const home = antigravityProfileDirectory(root, "A");
+  const update = authSupport.updateAntigravityAuthState;
+  vi.spyOn(authSupport, "updateAntigravityAuthState").mockImplementationOnce((directory, commit) =>
+    update(directory, async (state) => {
+      await fs.writeFile(
+        path.join(home, "antigravity-acp", "antigravity-oauth-token"),
+        JSON.stringify({ token: { access_token: "replacement" }, id_token_email: "B" }),
+      );
+      return commit(state);
+    }),
+  );
+  expect(await login(instance, "A")).toBe(1);
+  const replacement = await authSupport.observeAntigravityCredential(home);
+  expect(replacement?.identity).toBeTruthy();
+  expect(await readAntigravityAuthState(home)).toMatchObject({
+    accountFingerprint: replacement!.identity,
+    verified: false,
+    revision: 1,
+  });
+  expect((await readAntigravityAuthState(home)).discoveryRequested).toBeUndefined();
 });
 const events = async () =>
   (await fs.readFile(log, "utf8"))
