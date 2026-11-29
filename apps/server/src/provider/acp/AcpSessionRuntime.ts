@@ -1364,14 +1364,23 @@ function makeAcpTextDeltas(
 ) {
   const seen = new Set<AcpTextDelta["streamKind"]>();
   let pending:
-    | { kind: AcpTextDelta["streamKind"]; event: AcpTextDelta; chunks: string[] }
+    | {
+        kind: AcpTextDelta["streamKind"];
+        event: AcpTextDelta;
+        chunks: string[];
+        payloads: unknown[];
+      }
     | undefined;
   const flush = () =>
     Effect.suspend(() => {
       const batch = pending;
       pending = undefined;
       return batch
-        ? Queue.offer(queue, { ...batch.event, text: batch.chunks.join("") }).pipe(Effect.asVoid)
+        ? Queue.offer(queue, {
+            ...batch.event,
+            text: batch.chunks.join(""),
+            rawPayload: batch.payloads.length === 1 ? batch.event.rawPayload : batch.payloads,
+          }).pipe(Effect.asVoid)
         : Effect.void;
     });
   const append = Effect.fnUntraced(function* (event: AcpTextDelta) {
@@ -1382,8 +1391,9 @@ function makeAcpTextDeltas(
       yield* Queue.offer(queue, event);
     } else if (pending) {
       pending.chunks.push(event.text);
+      pending.payloads.push(event.rawPayload);
     } else {
-      const batch = { kind, event, chunks: [event.text] };
+      const batch = { kind, event, chunks: [event.text], payloads: [event.rawPayload] };
       pending = batch;
       yield* permit
         .withPermit(Effect.suspend(() => (pending === batch ? flush() : Effect.void)))

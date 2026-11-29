@@ -61,7 +61,7 @@ import {
   acpElicitationResponse,
   type AcpElicitationResponse,
 } from "../acp/AcpElicitationForm.ts";
-import { droidElicitation } from "../acp/DroidElicitation.ts";
+import { droidElicitation, isDroidAcpCommand } from "../acp/DroidElicitation.ts";
 import { ElicitationRegistry, type ElicitationTerminalReceipt } from "../elicitationRegistry.ts";
 import {
   antigravityApprovalOptions,
@@ -1363,7 +1363,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 ),
               { discard: true },
             );
-            if (PROVIDER !== "grok")
+            const droidForms = PROVIDER === "acp" && isDroidAcpCommand(grokSettings.binaryPath);
+            if (PROVIDER === "antigravity" || droidForms)
               yield* acp.handleElicitation((params) =>
                 mapAcpCallbackFailure(
                   Effect.gen(function* () {
@@ -1391,7 +1392,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       });
                       return cancelled;
                     }
-                    const droid = PROVIDER === "acp" ? droidElicitation(params) : undefined;
+                    const droid = droidForms ? droidElicitation(params) : undefined;
                     if (droid) {
                       const turnId = live?.activeTurnId;
                       if (!live || !turnId || live.promptsInFlight === 0) return cancelled;
@@ -1476,7 +1477,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   }),
                 ),
               );
-            if (PROVIDER !== "grok")
+            if (PROVIDER === "antigravity")
               yield* acp.handleElicitationComplete((notification) =>
                 Effect.gen(function* () {
                   // Correlated native completion of a URL request.
@@ -2280,7 +2281,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     });
                     return;
                   case "ContentDelta":
-                    yield* logNative(ctx.threadId, "session/update", event.rawPayload);
+                    if (nativeEventLogger) {
+                      for (const payload of Array.isArray(event.rawPayload)
+                        ? event.rawPayload
+                        : [event.rawPayload]) {
+                        yield* logNative(ctx.threadId, "session/update", payload);
+                      }
+                    }
                     yield* offerRuntimeEvent(
                       makeAcpContentDeltaEvent({
                         stamp: yield* makeEventStamp(ctx),

@@ -30,6 +30,19 @@ function mapper() {
 }
 
 describe("Grok background tasks", () => {
+  it("keeps an unmatched completion through settlement until a late ACK arrives", () => {
+    const { tasks, update } = mapper();
+    const completions = new GrokBackgroundTaskCompletions();
+    completions.remember({ sessionId: "session", update: { task_id: "shell-1" } });
+    expect(completions.drain(tasks, turnId)).toEqual([]);
+    expect(update(shell, { completions, turnId: undefined })[0]?.type).toBe("task.started");
+    expect(completions.drain(tasks)).toEqual([
+      {
+        type: "task.completed",
+        payload: { taskId: "shell-1", status: "completed" },
+      },
+    ]);
+  });
   it.each([false, true])(
     "retains a failure through settlement with early completion=%s",
     (early) => {

@@ -73,14 +73,18 @@ describe("ACP assistant segment ids", () => {
             );
             const runtime = yield* Effect.service(AcpSessionRuntime).pipe(Effect.provide(context));
             yield* runtime.start();
-            const received = yield* Ref.make<Array<{ tag: string; text?: string }>>([]);
+            const received = yield* Ref.make<
+              Array<{ tag: string; text?: string; payload?: unknown }>
+            >([]);
             yield* runtime.getEvents().pipe(
               Stream.runForEach((event) =>
                 Ref.update(received, (events) => [
                   ...events,
                   {
                     tag: event._tag,
-                    ...(event._tag === "ContentDelta" ? { text: event.text } : {}),
+                    ...(event._tag === "ContentDelta"
+                      ? { text: event.text, payload: event.rawPayload }
+                      : {}),
                   },
                 ]),
               ),
@@ -96,6 +100,10 @@ describe("ACP assistant segment ids", () => {
       expect(deltas[0]?.text).toBe("h");
       expect(deltas.length).toBeLessThan(text.length / 2);
       expect(deltas.map((event) => event.text).join("")).toBe(text + " tail end");
+      for (const delta of deltas) {
+        const payloads = Array.isArray(delta.payload) ? delta.payload : [delta.payload];
+        expect(payloads.map((payload) => payload.update.content.text).join("")).toBe(delta.text);
+      }
       const completion = events.findIndex((event) => event.tag === "AssistantItemCompleted");
       expect(events[completion - 1]?.tag).toBe("ContentDelta");
       expect(events[completion + 1]?.tag).toBe("ToolCallUpdated");

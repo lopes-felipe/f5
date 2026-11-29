@@ -5744,7 +5744,7 @@ export const createServer = Effect.fn(function* (
 
       case WS_METHODS.shellOpenInEditor: {
         const body = stripRequestTag(request.body);
-        return yield* openInEditor(body);
+        return yield* openInEditor({ ...body, cwd: yield* expandHomePath(body.cwd) });
       }
 
       case WS_METHODS.shellRevealInFileManager: {

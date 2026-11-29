@@ -14,6 +14,7 @@ import type { SessionConfigOption, SessionModelState } from "effect-acp/schema";
 import { findModelConfigOption } from "./AcpRuntimeModel.ts";
 import { AcpSessionRuntime, type AcpSpawnInput } from "./AcpSessionRuntime.ts";
 import type { GrokAcpRuntimeInput } from "./GrokAcpSupport.ts";
+import { isDroidAcpCommand } from "./DroidElicitation.ts";
 
 export function customAcpSpawn(
   config: AcpSettings,
@@ -34,7 +35,7 @@ export function makeCustomAcpRuntime(config: AcpSettings, input: GrokAcpRuntimeI
         spawn: customAcpSpawn(config, input.cwd, input.environment ?? {}),
         customModels: config.customModels.map(customModelSlug),
         clientCapabilities: {
-          elicitation: { form: {} },
+          ...(isDroidAcpCommand(config.command) ? { elicitation: { form: {} } } : {}),
           ...(routing ? { _meta: copilotAcpCapabilities } : {}),
         },
         ...(routing

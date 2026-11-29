@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import * as NodePath from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import * as AcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -21,6 +21,7 @@ import {
   makeAntigravitySelectionState,
 } from "./AntigravityAcpSupport.ts";
 import { antigravityEditTargetsInWorkspace } from "./AntigravityEditLocation.ts";
+import { mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
 
 type Option = EffectAcpSchema.SessionConfigOption;
 
@@ -96,6 +97,36 @@ const select = (
   );
 
 describe("Antigravity model and thinking selection", () => {
+  it("identifies the selected model when its native write is rejected", async () => {
+    const { runtime } = fakeSession("neon");
+    const error = await run(
+      applyAntigravityModelSelection({
+        runtime: {
+          ...runtime,
+          setModel: () => Effect.fail(AcpErrors.AcpRequestError.invalidParams()),
+        },
+        requestedModel: "carbon",
+        requestedThinking: undefined,
+        state: makeAntigravitySelectionState(),
+        mapError: (cause, model) =>
+          Schema.is(AcpErrors.AcpRequestError)(cause)
+            ? mapAcpToAdapterError(
+                "antigravity",
+                "thread" as never,
+                "session/set_config_option",
+                cause,
+                undefined,
+                false,
+                model,
+              )
+            : cause,
+      }).pipe(Effect.flip),
+    );
+    expect(error).toMatchObject({
+      detail:
+        'The agent did not accept the model "carbon". Choose another model for this provider, then retry.',
+    });
+  });
   it("sets the model, then writes a level only when that model lists it", async () => {
     const session = fakeSession("neon");
     const result = await select(session, "carbon", "low");

@@ -98,7 +98,7 @@ export function resolveEditorTarget(input: {
   const pathWithPosition = input.line
     ? `${input.filePath}:${input.line}${input.column ? `:${input.column}` : ""}`
     : input.filePath;
-  return input.workspaceRoot
+  return input.workspaceRoot && !isHomeRelativePath(input.filePath)
     ? resolvePathLinkTarget(pathWithPosition, input.workspaceRoot)
     : pathWithPosition;
 }

@@ -1,4 +1,6 @@
 import * as Path from "node:path";
+import { homedir } from "node:os";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { realpath, stat } from "node:fs/promises";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { FileActionAuthorizations } from "./fileActionAuthorization";
@@ -30,7 +32,11 @@ async function resolveLocalTarget(raw: unknown, withPosition: boolean) {
     throw new Error("Invalid local file path.");
   }
   const match = withPosition ? /^(.*?)(:\d+(?::\d+)?)$/u.exec(raw) : null;
-  const filePath = match?.[1] ?? raw;
+  const targetPath = match?.[1] ?? raw;
+  const filePath =
+    withPosition && isHomeRelativePath(targetPath)
+      ? Path.join(homedir(), targetPath.slice(2))
+      : targetPath;
   if (!Path.isAbsolute(filePath)) throw new Error("A local absolute path is required.");
   let absolutePath: string;
   try {
@@ -88,7 +94,7 @@ export function registerDesktopFileActions(
     if (
       target !== undefined &&
       (typeof target !== "string" ||
-        !Path.isAbsolute(target) ||
+        (!Path.isAbsolute(target) && !isHomeRelativePath(target)) ||
         target.includes("\0") ||
         target.length > 32768)
     )

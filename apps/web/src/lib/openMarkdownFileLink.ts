@@ -6,8 +6,6 @@ import { resolveMarkdownFileEditorTarget, type MarkdownFileLinkMeta } from "../m
 import { readNativeApi } from "../nativeApi";
 import { toastManager } from "../components/ui/toast";
 import { findWorkspaceBasenameFile } from "./workspaceBasename";
-import { isHomeRelativePath } from "@t3tools/shared/path";
-import { resolvePathLinkTarget } from "../terminal-links";
 
 /** Resolve actual entry kinds on demand; an extensionless name is not a directory. */
 export async function openMarkdownFileLink(
@@ -41,15 +39,11 @@ export async function openMarkdownFileLink(
           ) ?? false;
       }
       if (!directory && navigateFile(meta.targetPath)) return;
-      const editorTarget = directory
+      const target = directory
         ? meta.filePath
         : await resolveMarkdownFileEditorTarget(meta, cwd, (name) =>
             cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
           );
-      const target =
-        cwd && isHomeRelativePath(editorTarget)
-          ? resolvePathLinkTarget(editorTarget.replace(/^~\\/u, "~/"), cwd)
-          : editorTarget;
       reportedPath = target;
       const editor = directory
         ? "vscode"

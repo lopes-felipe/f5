@@ -1,6 +1,9 @@
 import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
 import type { ElicitationRequest, ElicitationResponse } from "effect-acp/schema";
 
+export const isDroidAcpCommand = (command: string): boolean =>
+  /^droid(?:\.exe|\.cmd|\.cjs)?$/iu.test(command.split(/[/\\]/u).at(-1) ?? "");
+
 /** Droid's AskUser sends a required choice with one optional companion per question. */
 export function droidElicitation(request: ElicitationRequest) {
   if (request.mode !== "form") return;
