@@ -116912,11 +116912,22 @@
     },
     {
       "createdAt": "2026-11-28T11:27:40.777Z",
-      "decidedAt": "2026-11-28T23:39:09.101Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T17:55:12.980Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "packages/shared/src/sourceControl.ts:340",
+          "apps/server/src/git/remoteInspection.ts:27",
+          "apps/web/src/components/prHub/usePrActions.ts:151"
+        ],
+        "f5Refs": [
+          "b19fe2778e8615f9d555feaaa23690a798f35881"
+        ]
+      },
       "id": "pr-43841",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "git",
