@@ -102327,14 +102327,16 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
-      "decidedAt": "2026-11-29T19:27:18.513Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T20:02:36.833Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-41865",
+      "reason": "F5 has no guest-link thread sharing feature.",
+      "reasonKey": "not-applicable",
       "relatedTopics": [
         "pr-41742"
       ],
-      "status": "port",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "security",
