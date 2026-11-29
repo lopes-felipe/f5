@@ -644,6 +644,24 @@ describe("Phone access", () => {
       body: { threads: [{ steerTurnId: "mobile-running-turn" }] },
     });
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50 });
+    expect(tail.body).toHaveProperty("replyImageLimits.maxCount", 20);
+    const uploadPhoto = async (draftThreadId: string) => {
+      const uploaded = await fetch(
+        origin + "/mobile/v1/attachments/uploads?threadId=" + draftThreadId,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + deviceToken,
+            "Content-Type": "image/jpeg",
+            "X-F5-File-Name": "photo.jpg",
+          },
+          body: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+        },
+      );
+      expect(uploaded.status).toBe(201);
+      const { uploadId } = (await uploaded.json()) as { uploadId: string };
+      return { type: "upload", uploadId };
+    };
     const reply = {
       threadId,
       submissionId: "mobile-steer-submission",
@@ -654,12 +672,19 @@ describe("Phone access", () => {
       replyRevision: (tail.body as { replyRevision: string }).replyRevision,
       createdAt,
     };
-    expect(await rpc("submitReply", reply)).toMatchObject({
+    expect(
+      await rpc("submitReply", { ...reply, attachments: [await uploadPhoto("other-thread")] }),
+    ).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "image-unavailable" },
+    });
+    const withPhoto = { ...reply, attachments: [await uploadPhoto(threadId)] };
+    expect(await rpc("submitReply", withPhoto)).toMatchObject({
       ok: true,
       body: { disposition: "steered" },
     });
     await setActiveTurn("mobile-new-turn");
-    expect(await rpc("submitReply", reply)).toMatchObject({
+    expect(await rpc("submitReply", withPhoto)).toMatchObject({
       ok: true,
       body: { disposition: "started" },
     });
@@ -694,7 +719,12 @@ describe("Phone access", () => {
     await expect
       .poll(() => rpc("submissionStatus", held))
       .toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-turn" } });
-    expect(sends).toEqual([expect.objectContaining({ expectedTurnId: "mobile-running-turn" })]);
+    expect(sends).toEqual([
+      expect.objectContaining({
+        expectedTurnId: "mobile-running-turn",
+        attachments: [expect.objectContaining({ type: "image", mimeType: "image/jpeg" })],
+      }),
+    ]);
   }, 15_000);
 
   it.skipIf(!identityFile)(

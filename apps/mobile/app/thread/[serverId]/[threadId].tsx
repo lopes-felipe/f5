@@ -483,6 +483,7 @@ export default function ThreadScreen() {
         deviceId={server.deviceId}
         threadId={threadId}
         replyRevision={detail?.replyRevision}
+        imageLimits={detail?.replyImageLimits}
         runningTurn={runningTurn}
         steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
         stop={runningTurn !== null && stopTurn}

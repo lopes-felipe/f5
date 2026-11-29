@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { UploadId, UploadedAttachmentRef } from "../attachmentUpload";
 
 export const MOBILE_API_VERSION = 1;
 export const MOBILE_ROOT = "/mobile/v1";
@@ -9,6 +10,13 @@ export const MOBILE_REPLY_MAX_CHARS = 10_000;
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const OptionalId = Schema.NullOr(Id);
+export const MobileUploadId = UploadId;
+export const MobileImageUpload = Schema.Struct({
+  uploadId: MobileUploadId,
+  sizeBytes: Sequence,
+  draftThreadId: Id,
+  kind: Schema.Literal("image"),
+});
 export const MobileApiWindow = Schema.Struct({ min: Sequence, current: Sequence });
 export const MobileStatus = Schema.Struct({
   serverId: Id,
@@ -122,6 +130,9 @@ export const MobilePendingInput = Schema.Struct({
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
   replyRevision: Schema.optionalKey(Id),
+  replyImageLimits: Schema.optionalKey(
+    Schema.Struct({ maxCount: Sequence, maxImageBytes: Sequence, maxImagesBytes: Sequence }),
+  ),
   hasOlderMessages: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(MobileMessage),
   approvals: Schema.Array(MobileApproval),
@@ -183,6 +194,9 @@ export const MobileSubmitReply = Schema.Struct({
   intent: Schema.String,
   replyRevision: Id,
   observedTurnId: Schema.optionalKey(Id),
+  attachments: Schema.optionalKey(
+    Schema.Array(UploadedAttachmentRef).check(Schema.isMaxLength(20)),
+  ),
 });
 export const MobileReplyReceipt = Schema.Struct({
   disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),

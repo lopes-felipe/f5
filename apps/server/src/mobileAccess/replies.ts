@@ -3,6 +3,7 @@ import {
   MessageId,
   ProviderKind,
   ThreadId,
+  type AttachmentUpload,
   type NextTurnQueueSubmitInput,
   type OrchestrationThread,
   type OrchestrationReadModel,
@@ -10,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type {
   MobileReplyReceipt,
+  MobileThreadTail,
   MobileSubmitReply,
   mobileMethods,
 } from "@t3tools/contracts/mobile/v1";
@@ -19,12 +21,14 @@ import {
 } from "@t3tools/shared/slashCommands";
 import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
+import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
 import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { RouteRequestError } from "../turnSubmissionErrors.ts";
 import { workflowEntries } from "../orchestration/workflowArchiveLifecycle.ts";
 import { MobileRouteError } from "./listener.ts";
+import { mobileAttachmentScope } from "./attachmentScope.ts";
 
 type Reply = typeof MobileSubmitReply.Type;
 type Receipt = typeof MobileReplyReceipt.Type;
@@ -97,6 +101,13 @@ export function makeMobileReplies(options: {
   ledger: (submissionId: CommandId) => Promise<NextTurnQueueSubmissionRecord | null>;
   projectedUserMessage: (threadId: ThreadId, messageId: MessageId) => Promise<string | undefined>;
   paused: (threadId: ThreadId) => Promise<boolean>;
+  imageLimits?: (
+    thread: OrchestrationThread,
+  ) => Promise<NonNullable<typeof MobileThreadTail.Type.replyImageLimits>>;
+  uploadedImages?: (
+    scope: ThreadId,
+    ids: readonly string[],
+  ) => Promise<readonly (AttachmentUpload | null)[]>;
   submit: (
     input: NextTurnQueueSubmitInput,
     requestHash: string,
@@ -104,6 +115,7 @@ export function makeMobileReplies(options: {
       thread: OrchestrationThread | undefined,
       model: OrchestrationReadModel,
     ) => RouteRequestError | undefined,
+    uploadScope?: ThreadId,
   ) => Promise<TurnSubmissionResult>;
 }) {
   function readRecord(input: Submission) {
@@ -136,6 +148,7 @@ export function makeMobileReplies(options: {
   }
 
   return {
+    imageLimits: options.imageLimits,
     async status(input: Submission): Promise<Receipt> {
       const record = await readRecord(input);
       if (record) return matches(record, input) ? receipt(record) : unknown;
@@ -145,6 +158,7 @@ export function makeMobileReplies(options: {
       body: Reply,
       thread: OrchestrationThread | undefined,
       authorized: () => boolean,
+      deviceId?: string,
     ): Promise<Receipt> {
       if (!authorized()) throw new MobileRouteError("forbidden");
       // Hash the immutable mobile request, including the intent and the observed defaults.
@@ -155,9 +169,12 @@ export function makeMobileReplies(options: {
           return { disposition: "rejected", reason: "id-conflict" };
         return receipt(known);
       }
+      const attachments = body.attachments ?? [];
+      const text =
+        attachments.length && !body.text.trim() ? IMAGE_ONLY_BOOTSTRAP_PROMPT : body.text;
       const existing = await projected(body);
       if (existing !== undefined)
-        return existing === body.text
+        return existing === text && attachments.length === 0
           ? { disposition: "started" }
           : { disposition: "rejected", reason: "id-conflict" };
 
@@ -169,7 +186,7 @@ export function makeMobileReplies(options: {
         return { disposition: "rejected", reason: "desktop-composer" };
       const { intent } = body;
       if (
-        !body.text.trim() ||
+        !text.trim() ||
         !Number.isFinite(Date.parse(body.createdAt)) ||
         (intent !== "auto" && intent !== "queue-tail" && intent !== "steer") ||
         (intent === "steer") !== (body.observedTurnId !== undefined)
@@ -178,6 +195,29 @@ export function makeMobileReplies(options: {
       const expectedTurnId = intent === "steer" ? activeSteerTurnId(thread) : null;
       if (intent === "steer" && expectedTurnId !== body.observedTurnId)
         return { disposition: "rejected", reason: "stale-turn" };
+      const uploadScope =
+        deviceId && attachments.length ? mobileAttachmentScope(deviceId, thread.id) : undefined;
+      if (attachments.length) {
+        const ids = attachments.map(({ uploadId }) => uploadId);
+        const limits = await options.imageLimits?.(thread);
+        if (
+          !limits ||
+          !uploadScope ||
+          !options.uploadedImages ||
+          ids.length > limits.maxCount ||
+          new Set(ids).size !== ids.length
+        )
+          return { disposition: "rejected", reason: "image-limit" };
+        const uploads = await options.uploadedImages(uploadScope, ids);
+        let total = 0;
+        for (const upload of uploads) {
+          if (!upload || upload.kind !== "image")
+            return { disposition: "rejected", reason: "image-unavailable" };
+          total += upload.sizeBytes;
+          if (upload.sizeBytes > limits.maxImageBytes || total > limits.maxImagesBytes)
+            return { disposition: "rejected", reason: "image-limit" };
+        }
+      }
       if (!authorized()) throw new MobileRouteError("forbidden");
 
       const submissionId = CommandId.makeUnsafe(body.submissionId);
@@ -193,8 +233,8 @@ export function makeMobileReplies(options: {
             message: {
               messageId: MessageId.makeUnsafe(body.messageId),
               role: "user",
-              text: body.text,
-              attachments: [],
+              text,
+              attachments,
             },
             ...replyDefaults(thread),
             ...(expectedTurnId && { expectedTurnId }),
@@ -221,6 +261,7 @@ export function makeMobileReplies(options: {
             });
           return undefined;
         },
+        uploadScope,
       );
       if (result.disposition === "queued")
         return { disposition: result.snapshot.paused ? "paused" : "queued" };

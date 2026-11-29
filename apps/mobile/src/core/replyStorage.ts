@@ -71,10 +71,11 @@ export function writeReplyDraft(
     const current = await read(path);
     if (
       current.text !== expected.text ||
+      JSON.stringify(current.images) !== JSON.stringify(expected.images) ||
       current.pending?.submissionId !== expected.pending?.submissionId
     )
       throw new ReplyDraftChanged();
-    if (!draft.text && !draft.pending) {
+    if (!draft.text && !draft.pending && !draft.images?.length) {
       await deleteAsync(path, { idempotent: true });
       return;
     }

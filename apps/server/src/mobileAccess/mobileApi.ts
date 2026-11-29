@@ -328,7 +328,7 @@ export function makeMobileApi(options: {
       if (events.length !== throughSequence - afterSequence) return null;
       return events;
     },
-    async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
+    async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "submitReply") {
@@ -347,6 +347,7 @@ export function makeMobileApi(options: {
           call.body,
           thread && mobileReplyAvailable(thread, model) ? thread : undefined,
           authorized,
+          deviceId,
         );
       }
       const engine = await options.engine();
@@ -407,11 +408,14 @@ export function makeMobileApi(options: {
           512 * 1024,
         ).reverse();
         const plan = readPlan(thread);
+        const canReply = mobileReplyAvailable(thread, current);
+        const replyImageLimits = canReply ? await options.replies.imageLimits?.(thread) : undefined;
         return {
           snapshotSequence: current.snapshotSequence,
-          ...(mobileReplyAvailable(thread, current) && {
+          ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
           }),
+          ...(replyImageLimits && { replyImageLimits }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||

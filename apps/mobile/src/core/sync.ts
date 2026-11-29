@@ -27,6 +27,7 @@ import {
   MobileConnectionError,
   MobileRpcError,
   readMobileShell,
+  uploadReplyImage,
   type MobileSocket,
 } from "./wsClient";
 
@@ -607,6 +608,29 @@ export const mobileSync = {
         invalidate(link);
       throw error;
     }
+  },
+  async uploadReplyImage(threadId: string, bytes: ArrayBuffer) {
+    const link = current;
+    const { server, selected, stale, status } = get();
+    if (
+      !link?.socket ||
+      !server ||
+      link.paused ||
+      selected !== threadId ||
+      stale ||
+      status !== "ready"
+    )
+      throw new MobileRpcError("starting");
+    const selection = link.selection;
+    const upload = await uploadReplyImage(
+      link.socket.origin,
+      server,
+      threadId,
+      bytes,
+      link.controller.signal,
+    );
+    if (!owns(link, selection)) throw new MobileRpcError("stale-action");
+    return upload;
   },
   async presence() {
     const link = current;
