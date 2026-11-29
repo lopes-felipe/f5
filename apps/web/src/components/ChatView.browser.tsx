@@ -8697,7 +8697,7 @@ describe("ChatView timeline (full app)", () => {
       },
     });
     try {
-      const editor = page.elementLocator(await waitForComposerEditor());
+      const editor = page.getByTestId("composer-editor");
       const compact = page.getByRole("option", { name: /^\/compact\b/ });
       const autoCompact = page.getByRole("option", { name: /^\/autocompact\b/ });
       await editor.fill("/compa");
