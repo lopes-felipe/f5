@@ -87,7 +87,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         disabled={isResponding}
         customMode="composer"
         shortcutScope="document"
-        hasComposerCustomAnswer={progress.customAnswer.length > 0}
         onSelectOption={(label) => onSelectOption(activeQuestion.id, label)}
         onToggleOption={(label) => onToggleOption(activeQuestion.id, label)}
         // Previous/Next live in the composer's primary action, so no header arrows.

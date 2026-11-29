@@ -1,10 +1,68 @@
 import "../../index.css";
 
 import { useState } from "react";
-import { expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { UserInputQuestionStep } from "./UserInputQuestionStep";
+
+it.each([
+  { control: "contenteditable editor", html: "<div contenteditable></div>", shadowDepth: 0 },
+  { control: "file editor", html: "<div contenteditable></div>", shadowDepth: 1 },
+  { control: "file find input", html: "<input />", shadowDepth: 2 },
+  { control: "select", html: "<select><option>One</option></select>", shadowDepth: 0 },
+  { control: "button", html: "<button>Focus</button>", shadowDepth: 1 },
+])(
+  "routes digit keys correctly with focus on a $control",
+  async ({ control, html, shadowDepth }) => {
+    const onSelectOption = vi.fn();
+    const screen = await render(
+      <>
+        <div data-testid="focus-host" />
+        <UserInputQuestionStep
+          question={{
+            id: "choice",
+            header: "Question",
+            question: "Choose an option",
+            options: [{ label: "First option", description: "Select this" }],
+          }}
+          questionIndex={0}
+          questionCount={1}
+          selectedOptionLabels={[]}
+          disabled={false}
+          customMode="composer"
+          shortcutScope="document"
+          onSelectOption={onSelectOption}
+          onToggleOption={vi.fn()}
+          onAdvance={vi.fn()}
+        />
+      </>,
+    );
+    try {
+      await expect.element(screen.getByText("First option", { exact: true })).toBeVisible();
+      let root: Element | ShadowRoot = screen.getByTestId("focus-host").element();
+      for (let depth = 0; depth < shadowDepth; depth++) {
+        const host = root.appendChild(document.createElement("div"));
+        root = host.attachShadow({ mode: "open" });
+      }
+      root.innerHTML = html;
+      const focused = root.firstElementChild as HTMLElement;
+      focused.focus();
+
+      await userEvent.keyboard("1");
+
+      if (control === "button") {
+        expect(onSelectOption).toHaveBeenCalledExactlyOnceWith("First option");
+      } else {
+        expect(onSelectOption).not.toHaveBeenCalled();
+      }
+      if (focused instanceof HTMLInputElement) expect(focused.value).toBe("1");
+      if (focused.isContentEditable) expect(focused.textContent).toBe("1");
+    } finally {
+      await screen.unmount();
+    }
+  },
+);
 
 it("wraps a long header when expanded and truncates it when collapsed", async () => {
   const header = "LongQuestionHeader".repeat(6);

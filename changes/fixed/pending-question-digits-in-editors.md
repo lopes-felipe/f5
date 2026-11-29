@@ -1,0 +1,1 @@
+- Typing digits in the file editor, its find field, or the composer no longer selects an answer to a waiting question.
