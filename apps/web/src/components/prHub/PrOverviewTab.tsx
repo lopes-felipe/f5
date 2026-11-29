@@ -306,6 +306,7 @@ export function PrOverviewTab({
             ) : null}
           </section>
 
+          {onOpenThread ? <LinkedThreads pr={pr} onOpenThread={onOpenThread} /> : null}
           <PrStackSection pr={pr} />
 
           {advisory ? (
@@ -368,7 +369,6 @@ export function PrOverviewTab({
               </div>
             </SideSection>
           ) : null}
-          {onOpenThread ? <LinkedThreads pr={pr} onOpenThread={onOpenThread} /> : null}
           <Disclosure title="Sync details">
             <SyncDetails pr={pr} />
           </Disclosure>

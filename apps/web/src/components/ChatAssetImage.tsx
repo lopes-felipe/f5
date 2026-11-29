@@ -2,15 +2,25 @@ import { AssetDocumentContext } from "./AssetDocumentContext";
 import { resolveChatAssetTarget } from "../lib/chatAssetTarget";
 import { AssetImageGallery, type AssetGalleryState } from "./AssetImageGallery";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectIssueAssetUrlInput } from "@t3tools/contracts";
+import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { useStore } from "../store";
 import { useThreadSummaries } from "../threadSelectors";
 import { readNativeApi } from "../nativeApi";
 import { getServerHttpOrigin } from "../lib/serverHttpOrigin";
 import { useAppSettingsSelector } from "../appSettings";
+import { chatAssetQueryKeys } from "../lib/chatAssetQueryKeys";
+import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 
-type ImageGrant = { url: string; width?: number | undefined; height?: number | undefined };
+type ImageGrant = {
+  url: string;
+  expiresAt: number;
+  fileRevision?: string | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+};
 /** URL schemes other than `https:` and `file:` (http, data, blob, …) never resolve to a file. */
 const isUnsupportedImageScheme = (src: string) =>
   /^[a-z][a-z0-9+.-]*:/iu.test(src) && !/^file:/iu.test(src) && !/^[a-z]:[\\/]/iu.test(src);
@@ -102,13 +112,43 @@ export function ChatAssetImage({
       /* Invalid relative media stays unavailable. */
     }
   }
+  const identity = target?.identity;
+  const targetCwd =
+    identity?.kind === "project"
+      ? projects.find((project) => project.id === identity.projectId)?.cwd
+      : identity?.kind === "thread"
+        ? (threadWorkspaceCwd(
+            threads.find((thread) => thread.id === identity.threadId),
+            undefined,
+          ) ?? cwd)
+        : undefined;
+  const queryClient = useQueryClient();
   const grant = useQuery({
-    queryKey: ["chat-asset", target?.identity, target?.path],
-    queryFn: () => issueImage(target!.identity, target!.path),
+    queryKey: [...chatAssetQueryKeys.file(targetCwd, target?.path), identity],
+    queryFn: async ({ queryKey }) => {
+      const previous = queryClient.getQueryData<ImageGrant>(queryKey);
+      const next = await issueImage(target!.identity, target!.path);
+      return previous &&
+        previous.url !== failedUrl &&
+        previous.expiresAt > Date.now() + 5 * 60_000 &&
+        next.fileRevision !== undefined &&
+        next.fileRevision === previous.fileRevision
+        ? previous
+        : next;
+    },
     enabled: visible && !!target,
     staleTime: 25 * 60 * 1000,
     refetchInterval: visible ? 25 * 60 * 1000 : false,
   });
+  // A successful grant proves the path is contained and has no symlink segments.
+  const watchPath =
+    target &&
+    grant.data &&
+    !isHomeRelativePath(target.path) &&
+    !target.path.split(/[\\/]/).some((segment) => segment.toLowerCase() === ".git")
+      ? target.path
+      : null;
+  useWatchedWorkspacePaths(targetCwd, watchPath ? [watchPath] : [], []);
   const url = remote ? (loadRemoteImagesInChat ? src : undefined) : grant.data?.url;
   const error =
     visible && !remote && !target

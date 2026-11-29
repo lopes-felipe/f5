@@ -877,6 +877,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             operation,
             cwd: input.cwd,
             args: [
+              "-c",
+              "diff.suppressBlankEmpty=false",
               "diff",
               "--patch",
               "--find-renames",

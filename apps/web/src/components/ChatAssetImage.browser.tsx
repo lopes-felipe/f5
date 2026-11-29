@@ -1,23 +1,30 @@
 import "../index.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ProjectId } from "@t3tools/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { ChatAssetImage } from "./ChatAssetImage";
+import { applyWatchedPathsChanged } from "../lib/workspaceWatch";
 
-const state = vi.hoisted(() => ({ url: "", issue: vi.fn() }));
+const state = vi.hoisted(() => ({
+  url: "",
+  issue: vi.fn(),
+  projects: [] as Array<{ id: string; cwd: string }>,
+}));
 vi.mock("../nativeApi", () => ({
   readNativeApi: () => ({ projects: { issueAssetUrl: state.issue } }),
 }));
 vi.mock("../lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "" }));
 vi.mock("../store", () => ({
-  useStore: (select: (value: unknown) => unknown) => select({ projects: [] }),
+  useStore: (select: (value: unknown) => unknown) => select({ projects: state.projects }),
 }));
 vi.mock("../threadSelectors", () => ({ useThreadSummaries: () => [] }));
 vi.mock("../appSettings", () => ({ useAppSettingsSelector: () => false }));
 
 afterEach(() => {
   state.issue.mockReset();
+  state.projects = [];
   document.body.innerHTML = "";
   if (state.url) URL.revokeObjectURL(state.url);
 });
@@ -131,7 +138,7 @@ it("keeps a loaded image when a background grant refresh fails", async () => {
     const grant = client
       .getQueryCache()
       .findAll({ queryKey: ["chat-asset"] })
-      .find((query) => query.queryKey[1] !== undefined);
+      .find((query) => query.queryKey.at(-1) !== undefined);
     expect(grant?.state.status).toBe("error");
     // Let React render the failed query before checking that nothing was replaced.
     for (let frame = 0; frame < 3; frame++) {
@@ -140,6 +147,43 @@ it("keeps a loaded image when a background grant refresh fails", async () => {
     await expect.element(page.getByRole("button", { name: "Preview Capture" })).toBeVisible();
     expect(page.getByRole("alert").query()).toBeNull();
   } finally {
+    await view.unmount();
+  }
+});
+
+it("refreshes a workspace image in place and only replaces the URL when its revision changes", async () => {
+  state.projects = [{ id: ProjectId.makeUnsafe("project"), cwd: "/workspace" }];
+  state.url = await renderableImageUrl();
+  const replacement = await renderableImageUrl();
+  const expiresAt = Date.now() + 30 * 60_000;
+  state.issue
+    .mockResolvedValueOnce([{ url: state.url, fileRevision: "before", expiresAt }])
+    .mockResolvedValueOnce([{ url: replacement, fileRevision: "before", expiresAt }])
+    .mockResolvedValue([{ url: replacement, fileRevision: "after", expiresAt }]);
+  const client = testQueryClient();
+  const view = await render(<ImageFixture src="capture.png" client={client} />);
+  const currentUrl = () => document.querySelector<HTMLImageElement>("img[data-chat-asset]")?.src;
+  let revision = 0;
+  const notifyChange = () =>
+    applyWatchedPathsChanged(client, {
+      cwd: "/workspace",
+      changes: [
+        { kind: "file", change: "changed", relativePath: "capture.png", revision: ++revision },
+      ],
+      degraded: false,
+    });
+  try {
+    await vi.waitFor(() => expect(currentUrl()).toBe(state.url));
+    notifyChange();
+    await vi.waitFor(() => {
+      expect(state.issue).toHaveBeenCalledTimes(2);
+      expect(client.isFetching({ queryKey: ["chat-asset"] })).toBe(0);
+    });
+    expect(currentUrl()).toBe(state.url);
+    notifyChange();
+    await vi.waitFor(() => expect(currentUrl()).toBe(replacement));
+  } finally {
+    URL.revokeObjectURL(replacement);
     await view.unmount();
   }
 });
