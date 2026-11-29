@@ -65,48 +65,29 @@ describe("threadSelectionStore", () => {
     });
   });
 
-  describe("setAnchor", () => {
-    it("sets anchor without adding to selection", () => {
-      useThreadSelectionStore.getState().setAnchor(THREAD_B);
-
-      const state = useThreadSelectionStore.getState();
-      expect(state.anchorThreadId).toBe(THREAD_B);
-      expect(state.selectedThreadIds.size).toBe(0);
-    });
-
-    it("enables range select from a plain-click anchor", () => {
+  describe("starting from the open thread", () => {
+    it("includes the open thread in both modifier and range selections", () => {
       const store = useThreadSelectionStore.getState();
-      store.setAnchor(THREAD_B); // simulate plain-click navigate to B
-      store.rangeSelectTo(THREAD_D, ORDERED); // shift-click D
+      store.toggleThread(THREAD_C, THREAD_B);
+      store.toggleThread(THREAD_D, THREAD_B);
+      const toggled = [...useThreadSelectionStore.getState().selectedThreadIds];
 
-      const state = useThreadSelectionStore.getState();
-      expect(state.selectedThreadIds.has(THREAD_B)).toBe(true);
-      expect(state.selectedThreadIds.has(THREAD_C)).toBe(true);
-      expect(state.selectedThreadIds.has(THREAD_D)).toBe(true);
-      expect(state.selectedThreadIds.size).toBe(3);
-    });
-
-    it("is a no-op when anchor is already set to the same thread", () => {
-      const store = useThreadSelectionStore.getState();
-      store.setAnchor(THREAD_B);
-      const stateBefore = useThreadSelectionStore.getState();
-      store.setAnchor(THREAD_B);
-      const stateAfter = useThreadSelectionStore.getState();
-
-      // Should be referentially the same (no unnecessary re-render)
-      expect(stateAfter).toBe(stateBefore);
-    });
-
-    it("survives clearSelection followed by setAnchor", () => {
-      const store = useThreadSelectionStore.getState();
-      store.toggleThread(THREAD_A);
-      store.toggleThread(THREAD_B);
       store.clearSelection();
-      store.setAnchor(THREAD_C);
+      store.rangeSelectTo(THREAD_D, ORDERED, THREAD_B);
 
-      const state = useThreadSelectionStore.getState();
-      expect(state.anchorThreadId).toBe(THREAD_C);
-      expect(state.selectedThreadIds.size).toBe(0);
+      expect(toggled).toEqual([THREAD_B, THREAD_C, THREAD_D]);
+      expect([...useThreadSelectionStore.getState().selectedThreadIds]).toEqual(toggled);
+    });
+
+    it("does not re-add the open thread once a selection exists", () => {
+      const store = useThreadSelectionStore.getState();
+      store.toggleThread(THREAD_D, THREAD_B);
+      store.toggleThread(THREAD_B, THREAD_B);
+      store.toggleThread(THREAD_E, THREAD_B);
+      expect([...useThreadSelectionStore.getState().selectedThreadIds]).toEqual([
+        THREAD_D,
+        THREAD_E,
+      ]);
     });
   });
 

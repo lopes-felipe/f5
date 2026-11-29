@@ -17,19 +17,21 @@ export interface ThreadSelectionState {
 
 interface ThreadSelectionStore extends ThreadSelectionState {
   /** Toggle a single thread in the selection (Cmd/Ctrl+Click). */
-  toggleThread: (threadId: ThreadId) => void;
+  toggleThread: (threadId: ThreadId, openThreadId?: ThreadId | null) => void;
   /**
    * Select a range of threads (Shift+Click).
    * Requires the ordered list of thread IDs within the same project
    * so the store can compute which threads fall between anchor and target.
    */
-  rangeSelectTo: (threadId: ThreadId, orderedThreadIds: readonly ThreadId[]) => void;
+  rangeSelectTo: (
+    threadId: ThreadId,
+    orderedThreadIds: readonly ThreadId[],
+    openThreadId?: ThreadId | null,
+  ) => void;
   /** Clear all selection state. */
   clearSelection: () => void;
   /** Remove specific thread IDs from the selection (e.g. after deletion). */
   removeFromSelection: (threadIds: readonly ThreadId[]) => void;
-  /** Set the anchor thread without adding it to the selection (e.g. on plain-click navigate). */
-  setAnchor: (threadId: ThreadId) => void;
   /** Check if any threads are selected. */
   hasSelection: () => boolean;
 }
@@ -40,9 +42,12 @@ export const useThreadSelectionStore = create<ThreadSelectionStore>((set, get) =
   selectedThreadIds: EMPTY_SET,
   anchorThreadId: null,
 
-  toggleThread: (threadId) => {
+  toggleThread: (threadId, openThreadId = null) => {
     set((state) => {
       const next = new Set(state.selectedThreadIds);
+      if (next.size === 0 && openThreadId !== null && openThreadId !== threadId) {
+        next.add(openThreadId);
+      }
       if (next.has(threadId)) {
         next.delete(threadId);
       } else {
@@ -55,9 +60,9 @@ export const useThreadSelectionStore = create<ThreadSelectionStore>((set, get) =
     });
   },
 
-  rangeSelectTo: (threadId, orderedThreadIds) => {
+  rangeSelectTo: (threadId, orderedThreadIds, openThreadId = null) => {
     set((state) => {
-      const anchor = state.anchorThreadId;
+      const anchor = state.selectedThreadIds.size === 0 ? openThreadId : state.anchorThreadId;
       if (anchor === null) {
         // No anchor yet — treat as a single toggle
         const next = new Set(state.selectedThreadIds);
@@ -92,11 +97,6 @@ export const useThreadSelectionStore = create<ThreadSelectionStore>((set, get) =
     const state = get();
     if (state.selectedThreadIds.size === 0 && state.anchorThreadId === null) return;
     set({ selectedThreadIds: EMPTY_SET, anchorThreadId: null });
-  },
-
-  setAnchor: (threadId) => {
-    if (get().anchorThreadId === threadId) return;
-    set({ anchorThreadId: threadId });
   },
 
   removeFromSelection: (threadIds) => {

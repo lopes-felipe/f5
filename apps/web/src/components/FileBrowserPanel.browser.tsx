@@ -369,6 +369,7 @@ describe("FileBrowserPanel", () => {
           expect.objectContaining({ id: "copy-path" }),
           expect.objectContaining({ id: "copy-relative-path" }),
           expect.objectContaining({ id: "open-in-editor" }),
+          expect.objectContaining({ id: "download" }),
           expect.objectContaining({ id: "reveal-in-file-manager" }),
         ]),
         { x: 16, y: 24 },

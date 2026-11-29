@@ -11,6 +11,7 @@ import {
   resolveCodexEffectiveReasoningEffort,
   resolveCodexReasoningEffortForModel,
   resolveModelCapabilities,
+  resolveSelectableModel,
 } from "@t3tools/shared/model";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { notifyComposerModelPick } from "../../composerModelPicks";
@@ -63,16 +64,26 @@ function getSelectedCodexTraits(
 ): {
   effort: CodexReasoningEffort;
   fastModeEnabled: boolean;
+  unavailable: boolean;
 } {
   const reported = getReportedCodexCapabilities(model, models);
+  const unavailable =
+    models !== undefined && resolveSelectableModel(CODEX_PROVIDER, model, models) === null;
   const capabilities = resolveModelCapabilities("codex", model, reported);
   const requested =
     modelOptions?.reasoningEffort ?? defaultComposerEffort(capabilities.effortOptions);
   // The effort `turn/start` runs at, which the composer also dispatches explicitly.
   const effort = resolveCodexEffectiveReasoningEffort(model, requested, reported);
   return {
-    effort: effort ?? resolveCodexReasoningEffortForModel(model, requested),
-    fastModeEnabled: resolveCodexFastMode(modelOptions, reported) && capabilities.supportsFastMode,
+    effort:
+      (unavailable ? modelOptions?.reasoningEffort : undefined) ??
+      effort ??
+      resolveCodexReasoningEffortForModel(model, requested),
+    fastModeEnabled:
+      unavailable && modelOptions?.fastMode !== undefined
+        ? modelOptions.fastMode
+        : resolveCodexFastMode(modelOptions, reported) && capabilities.supportsFastMode,
+    unavailable,
   };
 }
 
@@ -114,13 +125,17 @@ function CodexTraitsMenuContentImpl(
   const setModelOptions = useComposerDraftStore((store) => store.setModelOptions);
   const reported = getReportedCodexCapabilities(props.model, props.models);
   const capabilities = resolveModelCapabilities("codex", props.model, reported);
-  const options = capabilities.effortOptions as ReadonlyArray<CodexReasoningEffort>;
+  const catalogEfforts = capabilities.effortOptions as ReadonlyArray<CodexReasoningEffort>;
   const defaultReasoningEffort = capabilities.defaultEffort;
-  const { effort, fastModeEnabled } = getSelectedCodexTraits(
+  const { effort, fastModeEnabled, unavailable } = getSelectedCodexTraits(
     props.model,
     modelOptions,
     props.models,
   );
+  const options =
+    unavailable && modelOptions?.reasoningEffort && !catalogEfforts.includes(effort)
+      ? [...catalogEfforts, effort]
+      : catalogEfforts;
 
   const setCodexModelOptions = (nextCodexModelOptions: CodexModelOptions | undefined) => {
     if (props.onModelOptionsChange) {
@@ -193,7 +208,7 @@ function CodexTraitsMenuContentImpl(
           props.onSelectionComplete?.();
         }}
       />
-      {capabilities.supportsFastMode ? (
+      {capabilities.supportsFastMode || (unavailable && modelOptions?.fastMode !== undefined) ? (
         <>
           <MenuDivider />
           <MenuCheckboxItem

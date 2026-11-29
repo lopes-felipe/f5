@@ -46,6 +46,7 @@ import { ThreadPullRequestMenuItems } from "../pullRequests/ThreadPullRequestMen
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   type PrStatusIndicator,
   type TerminalStatusIndicator,
@@ -530,52 +531,51 @@ export function PinnedThreadDragHandle({
     if (isDragging) draggedRef.current = true;
   }, [isDragging]);
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            ref={setNodeRef}
-            type="button"
-            data-pinned-thread-drag-handle=""
-            className={cn(
-              "group/pin -mx-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-warning-foreground outline-none hover:bg-background hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
-              isDragging && "z-20 opacity-70",
-            )}
-            style={{ transform: CSS.Translate.toString(transform), transition }}
-            {...attributes}
-            {...listeners}
-            aria-label={`Unpin ${title}`}
-            onPointerDown={(event) => {
+    <SharedTooltipTrigger
+      render={
+        <button
+          ref={setNodeRef}
+          type="button"
+          data-pinned-thread-drag-handle=""
+          className={cn(
+            "group/pin -mx-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-warning-foreground outline-none hover:bg-background hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
+            isDragging && "z-20 opacity-70",
+          )}
+          style={{ transform: CSS.Translate.toString(transform), transition }}
+          {...attributes}
+          {...listeners}
+          aria-label={`Unpin ${title}`}
+          onPointerDown={(event) => {
+            draggedRef.current = false;
+            listeners?.onPointerDown?.(event);
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (draggedRef.current) {
               draggedRef.current = false;
-              listeners?.onPointerDown?.(event);
-            }}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (draggedRef.current) {
-                draggedRef.current = false;
-                return;
-              }
-              onUnpin();
-            }}
-            onKeyDown={(event) => {
-              // Enter and Space unpin here instead of opening the row.
-              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-            }}
-          >
-            <PinIcon
-              aria-hidden="true"
-              className="size-3.5 group-hover/pin:hidden group-focus-visible/pin:hidden"
-            />
-            <PinOffIcon
-              aria-hidden="true"
-              className="hidden size-3.5 group-hover/pin:block group-focus-visible/pin:block"
-            />
-          </button>
-        }
-      />
-      <TooltipPopup side="top">Unpin · drag to reorder</TooltipPopup>
-    </Tooltip>
+              return;
+            }
+            onUnpin();
+          }}
+          onKeyDown={(event) => {
+            // Enter and Space unpin here instead of opening the row.
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          }}
+        >
+          <PinIcon
+            aria-hidden="true"
+            className="size-3.5 group-hover/pin:hidden group-focus-visible/pin:hidden"
+          />
+          <PinOffIcon
+            aria-hidden="true"
+            className="hidden size-3.5 group-hover/pin:block group-focus-visible/pin:block"
+          />
+        </button>
+      }
+      side="top"
+      label={"Unpin · drag to reorder"}
+    />
   );
 }
 
@@ -628,22 +628,20 @@ export function ThreadRowTrailingMeta(props: {
         />
       ) : null}
       {draftPreview ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                role="img"
-                aria-label="Unsent draft"
-                className="inline-flex items-center justify-center text-faint-foreground"
-              >
-                <SquarePenIcon className="size-3.5" />
-              </span>
-            }
-          />
-          <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
-            Draft: {draftPreview}
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label="Unsent draft"
+              className="inline-flex items-center justify-center text-faint-foreground"
+            >
+              <SquarePenIcon className="size-3.5" />
+            </span>
+          }
+          side="top"
+          className="max-w-80 whitespace-normal leading-tight"
+          label={<>Draft: {draftPreview}</>}
+        />
       ) : null}
       {props.showQueueCount ? <ThreadQueueCountBadge compact threadId={props.thread.id} /> : null}
       {props.terminalStatus ? (
@@ -687,35 +685,35 @@ export function ThreadRowTrailingMeta(props: {
             data-testid="thread-row-quick-actions"
           >
             {actions.map((action, index) => (
-              <Tooltip key={action.label}>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={action.ariaLabel}
-                      className={cn(
-                        "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                        // Touch screens keep only the row's main action, the last one.
-                        index < actions.length - 1 && "pointer-coarse:hidden",
-                      )}
-                      onMouseDown={(event) => {
-                        event.stopPropagation();
-                      }}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        action.onClick(event.currentTarget);
-                      }}
-                      onKeyDown={(event) => {
-                        event.stopPropagation();
-                      }}
-                    >
-                      <action.icon className="size-3.5" />
-                    </button>
-                  }
-                />
-                <TooltipPopup side="top">{action.label}</TooltipPopup>
-              </Tooltip>
+              <SharedTooltipTrigger
+                key={action.label}
+                render={
+                  <button
+                    type="button"
+                    aria-label={action.ariaLabel}
+                    className={cn(
+                      "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                      // Touch screens keep only the row's main action, the last one.
+                      index < actions.length - 1 && "pointer-coarse:hidden",
+                    )}
+                    onMouseDown={(event) => {
+                      event.stopPropagation();
+                    }}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      action.onClick(event.currentTarget);
+                    }}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                    }}
+                  >
+                    <action.icon className="size-3.5" />
+                  </button>
+                }
+                side="top"
+                label={action.label}
+              />
             ))}
           </span>
         ) : null}

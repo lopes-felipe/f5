@@ -39,10 +39,11 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { ScrollArea } from "./ui/scroll-area";
 
-interface FileBrowserPanelProps {
+export interface FileBrowserPanelProps {
   cwd: string | null;
   projectId: ProjectId | null;
   threadId: ThreadId;
+  downloadFromProject?: boolean;
   workspaceIdentity: string | null;
   projectName: string;
   entryLimit: number;
@@ -217,6 +218,7 @@ export default function FileBrowserPanel({
   cwd,
   projectId,
   threadId,
+  downloadFromProject = false,
   workspaceIdentity,
   projectName,
   entryLimit,
@@ -482,12 +484,13 @@ export default function FileBrowserPanel({
         cwd,
         projectId,
         threadId,
+        downloadFromProject,
         entry,
         position: { x: event.clientX, y: event.clientY },
         onAddToChat: (relativePath) => insertFileMentionIntoComposer(threadId, relativePath),
       });
     },
-    [cwd, projectId, threadId],
+    [cwd, downloadFromProject, projectId, threadId],
   );
 
   // Rows read these through `renderItem`'s closure; LegendList re-renders

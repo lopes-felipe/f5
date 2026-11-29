@@ -1,0 +1,1 @@
+- Download workspace files from the Files panel, file previews, and file links in chat.

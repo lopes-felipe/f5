@@ -17,7 +17,7 @@ import { cn } from "../../lib/utils";
 
 import { SidebarThreadSearchInput } from "../SidebarThreadSearch";
 import { formatCompactCount } from "../Sidebar.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Kbd } from "../ui/kbd";
 
 /** Shared look for sidebar navigation rows: 32px, `text-ui`, 16px icon. */
@@ -55,41 +55,41 @@ function SidebarViewToggle(props: {
         const Icon = option.icon;
         const checked = props.view === option.value;
         return (
-          <Tooltip key={option.value}>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={checked}
-                  aria-label={option.label}
-                  tabIndex={checked ? 0 : -1}
-                  data-testid={`sidebar-view-${option.value}`}
-                  className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-accent aria-checked:text-foreground"
-                  onClick={() => props.onViewChange(option.value)}
-                  onKeyDown={(event) => {
-                    const step =
-                      event.key === "ArrowRight" || event.key === "ArrowDown"
-                        ? 1
-                        : event.key === "ArrowLeft" || event.key === "ArrowUp"
-                          ? -1
-                          : 0;
-                    if (step === 0) return;
-                    event.preventDefault();
-                    const count = SIDEBAR_VIEW_OPTIONS.length;
-                    const next = SIDEBAR_VIEW_OPTIONS[(index + step + count) % count]!;
-                    props.onViewChange(next.value);
-                    event.currentTarget.parentElement
-                      ?.querySelector<HTMLElement>(`[data-testid="sidebar-view-${next.value}"]`)
-                      ?.focus();
-                  }}
-                />
-              }
-            >
-              <Icon aria-hidden="true" className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">{option.label}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            key={option.value}
+            render={
+              <button
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                aria-label={option.label}
+                tabIndex={checked ? 0 : -1}
+                data-testid={`sidebar-view-${option.value}`}
+                className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-accent aria-checked:text-foreground"
+                onClick={() => props.onViewChange(option.value)}
+                onKeyDown={(event) => {
+                  const step =
+                    event.key === "ArrowRight" || event.key === "ArrowDown"
+                      ? 1
+                      : event.key === "ArrowLeft" || event.key === "ArrowUp"
+                        ? -1
+                        : 0;
+                  if (step === 0) return;
+                  event.preventDefault();
+                  const count = SIDEBAR_VIEW_OPTIONS.length;
+                  const next = SIDEBAR_VIEW_OPTIONS[(index + step + count) % count]!;
+                  props.onViewChange(next.value);
+                  event.currentTarget.parentElement
+                    ?.querySelector<HTMLElement>(`[data-testid="sidebar-view-${next.value}"]`)
+                    ?.focus();
+                }}
+              />
+            }
+            side="bottom"
+            label={option.label}
+          >
+            <Icon aria-hidden="true" className="size-3.5" />
+          </SharedTooltipTrigger>
         );
       })}
     </div>
@@ -119,47 +119,49 @@ function NavIconButton(props: {
   const Icon = props.icon;
   const badge = props.badge && props.badge.count > 0 ? props.badge : null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            ref={props.buttonRef}
-            type="button"
-            aria-label={props.label}
-            {...(props.isActive ? { "aria-current": "page" as const } : {})}
-            {...(props.pressed !== undefined ? { "aria-pressed": props.pressed } : {})}
-            {...(props.testId ? { "data-testid": props.testId } : {})}
-            data-active={props.isActive || props.pressed ? "true" : undefined}
-            className="relative inline-flex h-7 max-w-8 min-w-0 flex-1 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-sidebar-accent data-[active=true]:text-foreground"
-            onClick={props.onSelect}
-          />
-        }
-      >
-        <Icon aria-hidden="true" className="size-4" />
-        {badge ? (
-          <span
-            className={cn(
-              "pointer-events-none absolute -top-1.5 left-[calc(50%+2px)] inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-2xs leading-none font-medium tabular-nums",
-              badge.tone === "warning"
-                ? "bg-warning/20 text-warning-foreground"
-                : "border border-input bg-background text-foreground",
-            )}
-          >
-            <span aria-hidden="true">{formatCompactCount(badge.count)}</span>
-            <span className="sr-only">{` ${badge.count} ${badge.label}`}</span>
-          </span>
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="bottom" className="flex items-center gap-2">
-        {props.label}
-        {badge ? (
-          <span className="text-muted-foreground tabular-nums">
-            {badge.count.toLocaleString()} {badge.label}
-          </span>
-        ) : null}
-        {props.shortcutLabel ? <Kbd>{props.shortcutLabel}</Kbd> : null}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <button
+          ref={props.buttonRef}
+          type="button"
+          aria-label={props.label}
+          {...(props.isActive ? { "aria-current": "page" as const } : {})}
+          {...(props.pressed !== undefined ? { "aria-pressed": props.pressed } : {})}
+          {...(props.testId ? { "data-testid": props.testId } : {})}
+          data-active={props.isActive || props.pressed ? "true" : undefined}
+          className="relative inline-flex h-7 max-w-8 min-w-0 flex-1 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-sidebar-accent data-[active=true]:text-foreground"
+          onClick={props.onSelect}
+        />
+      }
+      side="bottom"
+      className="flex items-center gap-2"
+      label={
+        <>
+          {props.label}
+          {badge ? (
+            <span className="text-muted-foreground tabular-nums">
+              {badge.count.toLocaleString()} {badge.label}
+            </span>
+          ) : null}
+          {props.shortcutLabel ? <Kbd>{props.shortcutLabel}</Kbd> : null}
+        </>
+      }
+    >
+      <Icon aria-hidden="true" className="size-4" />
+      {badge ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute -top-1.5 left-[calc(50%+2px)] inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-2xs leading-none font-medium tabular-nums",
+            badge.tone === "warning"
+              ? "bg-warning/20 text-warning-foreground"
+              : "border border-input bg-background text-foreground",
+          )}
+        >
+          <span aria-hidden="true">{formatCompactCount(badge.count)}</span>
+          <span className="sr-only">{` ${badge.count} ${badge.label}`}</span>
+        </span>
+      ) : null}
+    </SharedTooltipTrigger>
   );
 }
 

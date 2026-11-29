@@ -1,0 +1,1 @@
+- Copy a rendered chat table as a PNG, including its workspace images and checkboxes.

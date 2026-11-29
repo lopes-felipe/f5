@@ -83,7 +83,7 @@ import {
 } from "./ui/combobox";
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { discardMovedChanges, MoveToWorktreeDialog } from "./worktrees/MoveToWorktreeDialog";
 
 /** Fields a draft pick writes; `worktreeBranchName` names a new worktree's branch. */
@@ -823,36 +823,37 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         </ComboboxPopup>
       </Combobox>
       {changeRequest && changeRequestUrl ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="xs"
-                className={CHANGE_REQUEST_STATE_PRESENTATION[changeRequest.state].className}
-                aria-label={`Open change request ${changeRequest.displayNumber}`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  const api = readNativeApi();
-                  if (!api) return;
-                  void api.shell.openExternal(changeRequestUrl).catch((error) =>
-                    toastManager.add({
-                      type: "error",
-                      title: "Unable to open change request",
-                      description: errorMessage(error),
-                    }),
-                  );
-                }}
-              >
-                <GitPullRequestIcon className="size-3" />
-                <span>{changeRequest.displayNumber}</span>
-              </Button>
-            }
-          />
-          <TooltipPopup side="top">
-            {CHANGE_REQUEST_STATE_PRESENTATION[changeRequest.state].label}: {changeRequest.title}
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="xs"
+              className={CHANGE_REQUEST_STATE_PRESENTATION[changeRequest.state].className}
+              aria-label={`Open change request ${changeRequest.displayNumber}`}
+              onClick={(event) => {
+                event.preventDefault();
+                const api = readNativeApi();
+                if (!api) return;
+                void api.shell.openExternal(changeRequestUrl).catch((error) =>
+                  toastManager.add({
+                    type: "error",
+                    title: "Unable to open change request",
+                    description: errorMessage(error),
+                  }),
+                );
+              }}
+            >
+              <GitPullRequestIcon className="size-3" />
+              <span>{changeRequest.displayNumber}</span>
+            </Button>
+          }
+          side="top"
+          label={
+            <>
+              {CHANGE_REQUEST_STATE_PRESENTATION[changeRequest.state].label}: {changeRequest.title}
+            </>
+          }
+        />
       ) : null}
       {checkoutConflict && checkoutConflict.context === context ? (
         <GitCheckoutConflictDialog

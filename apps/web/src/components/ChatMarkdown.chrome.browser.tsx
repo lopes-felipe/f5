@@ -3,6 +3,7 @@ import "../index.css";
 import { findThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { searchableThreadSegments } from "@t3tools/shared/threadFindText";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { FileNavigationProvider } from "../fileNavigationContext";
@@ -47,7 +48,18 @@ afterEach(() => {
   clipboard.write.mockReset();
   clipboard.write.mockImplementation(async () => {});
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   document.body.innerHTML = "";
+});
+
+it("copies a rendered chat table through the desktop PNG clipboard", async () => {
+  const copyImage = vi.fn<(bytes: Uint8Array) => Promise<void>>().mockResolvedValue(undefined);
+  vi.stubGlobal("desktopBridge", { copyImage, setTheme: async () => {} });
+  const view = await render(<ChatMarkdown text={"| Name |\n| --- |\n| Lima |"} cwd={undefined} />);
+  await view.getByRole("button", { name: "Copy table" }).click();
+  await page.getByRole("menuitem", { name: "Copy as PNG" }).click();
+  await vi.waitFor(() => expect(copyImage).toHaveBeenCalledOnce());
+  expect([...copyImage.mock.calls[0]![0].slice(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
 });
 
 function linesOf(count: number, line: (index: number) => string) {

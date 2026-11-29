@@ -72,7 +72,7 @@ import { Input, fieldSurfaceClassName } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toastManager } from "./ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   clampPreviewViewport,
   nearestPreviewViewportPreset,
@@ -1780,22 +1780,20 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
             aria-label="Preview URL"
           />
         </form>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                onClick={pickElement}
-                disabled={!activeSession || picking}
-                aria-label="Pick element"
-              >
-                {picking ? <Spinner className="size-4" /> : <MousePointer2Icon />}
-              </Button>
-            }
-          />
-          <TooltipPopup>Pick element</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={pickElement}
+              disabled={!activeSession || picking}
+              aria-label="Pick element"
+            >
+              {picking ? <Spinner className="size-4" /> : <MousePointer2Icon />}
+            </Button>
+          }
+          label={"Pick element"}
+        />
         <Button
           size="icon-sm"
           variant="ghost"

@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { relativePathForDisplay } from "~/lib/attachedFiles";
 import { ComposerPromptEditor } from "~/components/ComposerPromptEditor";
 import { buildExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
@@ -633,34 +633,31 @@ export function ChatComposer({
               )}
             >
               {expandToggleVisible ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        className="absolute top-2 right-2 z-10 text-muted-foreground"
-                        aria-label={expanded ? "Shrink editor" : "Expand editor"}
-                        aria-expanded={expanded}
-                        aria-controls={composerEditorId}
-                        data-composer-expand-toggle=""
-                        // Keeps focus (and the editor's selection) where it is.
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={toggleExpanded}
-                      />
-                    }
-                  >
-                    {expanded ? (
-                      <Minimize2Icon aria-hidden="true" />
-                    ) : (
-                      <Maximize2Icon aria-hidden="true" />
-                    )}
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">
-                    {expanded ? "Shrink editor" : "Expand editor"}
-                  </TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="absolute top-2 right-2 z-10 text-muted-foreground"
+                      aria-label={expanded ? "Shrink editor" : "Expand editor"}
+                      aria-expanded={expanded}
+                      aria-controls={composerEditorId}
+                      data-composer-expand-toggle=""
+                      // Keeps focus (and the editor's selection) where it is.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={toggleExpanded}
+                    />
+                  }
+                  side="top"
+                  label={expanded ? "Shrink editor" : "Expand editor"}
+                >
+                  {expanded ? (
+                    <Minimize2Icon aria-hidden="true" />
+                  ) : (
+                    <Maximize2Icon aria-hidden="true" />
+                  )}
+                </SharedTooltipTrigger>
               ) : null}
               <div role="status" aria-atomic="true" className="sr-only">
                 {composerSuggestionsVisible && composerMenuItems.length === 0
@@ -794,26 +791,25 @@ export function ChatComposer({
                             </div>
                           )}
                           {attachments.nonPersistedComposerImageIdSet.has(id) && (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <span
-                                    role="img"
-                                    aria-label="Draft attachment may not persist"
-                                    className="absolute left-1 top-1 inline-flex items-center justify-center rounded-sm bg-background/85 p-0.5 text-warning-foreground"
-                                  >
-                                    <CircleAlertIcon className="size-3" />
-                                  </span>
-                                }
-                              />
-                              <TooltipPopup
-                                side="top"
-                                className="max-w-64 whitespace-normal leading-tight"
-                              >
-                                Draft attachment could not be saved locally and may be lost on
-                                navigation.
-                              </TooltipPopup>
-                            </Tooltip>
+                            <SharedTooltipTrigger
+                              render={
+                                <span
+                                  role="img"
+                                  aria-label="Draft attachment may not persist"
+                                  className="absolute left-1 top-1 inline-flex items-center justify-center rounded-sm bg-background/85 p-0.5 text-warning-foreground"
+                                >
+                                  <CircleAlertIcon className="size-3" />
+                                </span>
+                              }
+                              side="top"
+                              className="max-w-64 whitespace-normal leading-tight"
+                              label={
+                                <>
+                                  Draft attachment could not be saved locally and may be lost on
+                                  navigation.
+                                </>
+                              }
+                            />
                           )}
                           <Button
                             variant="ghost"

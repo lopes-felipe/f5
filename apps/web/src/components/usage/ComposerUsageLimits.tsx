@@ -13,7 +13,7 @@ import {
 import { formatTimeUntil, formatUsageResumeTime } from "../../lib/usageLimits";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { providerLabel } from "./format";
 import { UsageBar } from "./kit";
 import { sidebarUsageWindows, sidebarWeeklyUsageWindow } from "./sidebarUsageWindows";
@@ -28,23 +28,22 @@ function LimitAction(props: {
 }) {
   const Icon = props.icon;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={props.label}
-            disabled={props.disabled}
-            onClick={props.onClick}
-          />
-        }
-      >
-        <Icon className={props.busy ? "size-3.5 animate-spin" : "size-3.5"} />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{props.label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={props.label}
+          disabled={props.disabled}
+          onClick={props.onClick}
+        />
+      }
+      side="top"
+      label={props.label}
+    >
+      <Icon className={props.busy ? "size-3.5 animate-spin" : "size-3.5"} />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -172,22 +171,21 @@ export function ComposerUsageLimits({
           busy={busy}
           onClick={() => refresh.mutate()}
         />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link
-                to="/usage"
-                aria-label="Open Usage"
-                aria-current={isUsage ? "page" : undefined}
-                onClick={() => setOpen(false)}
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              />
-            }
-          >
-            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup side="top">Open Usage</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <Link
+              to="/usage"
+              aria-label="Open Usage"
+              aria-current={isUsage ? "page" : undefined}
+              onClick={() => setOpen(false)}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            />
+          }
+          side="top"
+          label={"Open Usage"}
+        >
+          <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+        </SharedTooltipTrigger>
       </div>
       {windows.length > 0 && account?.enabled === false ? (
         <p className="text-2xs text-muted-foreground">

@@ -42,7 +42,7 @@ import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
 import { toastManager } from "../../ui/toast";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../../ui/tooltip";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 
 export { ARCHIVE_SETTINGS_DESCRIPTORS } from "./ArchiveSettings.descriptors";
 
@@ -590,22 +590,21 @@ export function ArchiveSettings() {
                           <ExternalLinkIcon className="size-3.5" />
                         </Button>
                         {ARCHIVE_ACTIONS.map(([action, label, Icon]) => (
-                          <Tooltip key={action}>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  disabled={busy}
-                                  onClick={() => void runArchiveAction([item], action)}
-                                  aria-label={`${label} ${item.title}`}
-                                />
-                              }
-                            >
-                              <Icon className="size-3.5" />
-                            </TooltipTrigger>
-                            <TooltipPopup>{label}</TooltipPopup>
-                          </Tooltip>
+                          <SharedTooltipTrigger
+                            key={action}
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => void runArchiveAction([item], action)}
+                                aria-label={`${label} ${item.title}`}
+                              />
+                            }
+                            label={label}
+                          >
+                            <Icon className="size-3.5" />
+                          </SharedTooltipTrigger>
                         ))}
                       </div>
                     </div>

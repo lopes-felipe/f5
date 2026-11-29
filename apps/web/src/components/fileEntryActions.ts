@@ -8,6 +8,7 @@ import type {
 
 import { openInPreferredEditor } from "../editorPreferences";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { downloadWorkspaceFile } from "../lib/downloadAsset";
 import { resolvePathLinkTarget } from "../terminal-links";
 import { toastManager } from "./ui/toast";
 
@@ -16,6 +17,7 @@ type FileEntryAction =
   | "copy-path"
   | "copy-relative-path"
   | "open-in-editor"
+  | "download"
   | "reveal-in-file-manager";
 
 export const FILE_ENTRY_CONTEXT_MENU_ITEMS: readonly ContextMenuItem<FileEntryAction>[] = [
@@ -23,13 +25,16 @@ export const FILE_ENTRY_CONTEXT_MENU_ITEMS: readonly ContextMenuItem<FileEntryAc
   { id: "copy-path", label: "Copy path" },
   { id: "copy-relative-path", label: "Copy relative path" },
   { id: "open-in-editor", label: "Open in editor" },
+  { id: "download", label: "Download" },
   { id: "reveal-in-file-manager", label: "Reveal in file manager" },
 ];
 
 function itemsForEntry(kind: ProjectEntry["kind"]): readonly ContextMenuItem<FileEntryAction>[] {
   return kind === "file"
     ? FILE_ENTRY_CONTEXT_MENU_ITEMS
-    : FILE_ENTRY_CONTEXT_MENU_ITEMS.filter((item) => item.id !== "add-to-chat");
+    : FILE_ENTRY_CONTEXT_MENU_ITEMS.filter(
+        (item) => item.id !== "add-to-chat" && item.id !== "download",
+      );
 }
 
 export async function showFileEntryContextMenu(input: {
@@ -37,6 +42,7 @@ export async function showFileEntryContextMenu(input: {
   cwd: string;
   projectId: ProjectId;
   threadId: ThreadId;
+  downloadFromProject?: boolean;
   entry: Pick<ProjectEntry, "kind" | "path">;
   position: { x: number; y: number };
   onAddToChat: (relativePath: string) => boolean;
@@ -64,6 +70,15 @@ export async function showFileEntryContextMenu(input: {
         return;
       case "open-in-editor":
         await openInPreferredEditor(input.api, absolutePath);
+        return;
+      case "download":
+        await downloadWorkspaceFile(
+          input.api,
+          input.downloadFromProject
+            ? { kind: "project", projectId: input.projectId }
+            : { kind: "thread", threadId: input.threadId },
+          input.entry.path,
+        );
         return;
       case "reveal-in-file-manager":
         await input.api.shell.revealInFileManager({

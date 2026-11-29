@@ -35,6 +35,7 @@ import { Button } from "../components/ui/button";
 import { DatabaseDamageBanner } from "../components/DatabaseDamageBanner";
 import { AnchoredToastProvider, ToastProvider, toastManager } from "../components/ui/toast";
 import { TooltipProvider } from "../components/ui/tooltip";
+import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
 import { readNativeApi } from "../nativeApi";
@@ -108,20 +109,22 @@ function RootRouteView() {
       appearance={resolvedTheme}
     >
       <TooltipProvider>
-        <ToastProvider position={toastPosition}>
-          <AnchoredToastProvider>
-            <EventRouter />
-            <AppIconEffects />
-            <RunningThreadSync />
-            <DesktopProjectBootstrap />
-            <HtmlPreviewHost />
-            <SlowRpcWarningToastCoordinator />
-            <DatabaseDamageBanner />
-            <WebSocketConnectionSurface>
-              <Outlet />
-            </WebSocketConnectionSurface>
-          </AnchoredToastProvider>
-        </ToastProvider>
+        <SharedTooltipProvider>
+          <ToastProvider position={toastPosition}>
+            <AnchoredToastProvider>
+              <EventRouter />
+              <AppIconEffects />
+              <RunningThreadSync />
+              <DesktopProjectBootstrap />
+              <HtmlPreviewHost />
+              <SlowRpcWarningToastCoordinator />
+              <DatabaseDamageBanner />
+              <WebSocketConnectionSurface>
+                <Outlet />
+              </WebSocketConnectionSurface>
+            </AnchoredToastProvider>
+          </ToastProvider>
+        </SharedTooltipProvider>
       </TooltipProvider>
     </HtmlRenderThemeProvider>
   );

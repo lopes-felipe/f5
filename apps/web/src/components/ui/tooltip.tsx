@@ -33,9 +33,20 @@ function TooltipProvider({ delay = 200, ...props }: TooltipPrimitive.Provider.Pr
 }
 
 type TooltipActionsRef = RefObject<TooltipPrimitive.Root.Actions | null>;
-type HoveredTooltip = { trigger: HTMLElement; actionsRef: TooltipActionsRef };
+type HoveredTooltip = { trigger: HTMLElement; owner: object; dismiss: () => void };
 const TooltipHoverContext = createContext<TooltipActionsRef | null>(null);
 const TooltipScrollContext = createContext<RefObject<HoveredTooltip | null> | null>(null);
+
+export function useTooltipScrollTracker() {
+  const hovered = use(TooltipScrollContext);
+  return hovered
+    ? {
+        hover(trigger: HTMLElement, owner: object, dismiss: () => void) {
+          hovered.current = { trigger, owner, dismiss };
+        },
+      }
+    : null;
+}
 
 /**
  * Closes the hovered descendant tooltip when the area scrolls. A scroll moves the trigger
@@ -57,7 +68,7 @@ function TooltipScrollDismissArea({ onScrollCapture, ...props }: ComponentProps<
           }
           hovered.current = null;
           // Base UI also cancels delayed hover opens through this action.
-          tooltip.actionsRef.current?.close();
+          tooltip.dismiss();
         }}
       />
     </TooltipScrollContext>
@@ -70,7 +81,7 @@ function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
   const actionsRef = props.actionsRef ?? localActionsRef;
   useEffect(
     () => () => {
-      if (hovered?.current?.actionsRef === actionsRef) hovered.current = null;
+      if (hovered?.current?.owner === actionsRef) hovered.current = null;
     },
     [actionsRef, hovered],
   );
@@ -83,7 +94,7 @@ function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
         actionsRef={actionsRef}
         onOpenChange={(open, details) => {
           props.onOpenChange?.(open, details);
-          if (!open && !details.isCanceled && hovered.current?.actionsRef === actionsRef) {
+          if (!open && !details.isCanceled && hovered.current?.owner === actionsRef) {
             hovered.current = null;
           }
         }}
@@ -104,7 +115,11 @@ function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
       {...props}
       onMouseEnter={(event) => {
         props.onMouseEnter?.(event);
-        hovered.current = { trigger: event.currentTarget, actionsRef };
+        hovered.current = {
+          trigger: event.currentTarget,
+          owner: actionsRef,
+          dismiss: () => actionsRef.current?.close(),
+        };
       }}
     />
   );

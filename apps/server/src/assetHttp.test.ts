@@ -137,6 +137,18 @@ it("uses restrictive headers for active formats and attachment fallback", () => 
   expect(assetHeaders("data.json")["Content-Disposition"]).toMatch(/^attachment/);
 });
 
+it("serves HTML and XML types under their respective sandbox policies", () => {
+  for (const name of ["page.html", "page.HTM", "page.shtml"]) {
+    const headers = assetHeaders(name);
+    expect(headers["Content-Type"]).toBe("text/html; charset=utf-8");
+    expect(headers["Content-Security-Policy"]).toContain("script-src 'none'");
+  }
+  expect(assetHeaders("page.xhtml")).toMatchObject({
+    "Content-Type": "application/xhtml+xml",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+});
+
 it("handles single, open and suffix ranges and refuses unsatisfiable or multiple ranges", () => {
   expect(parseAssetRange(undefined, 10)).toBe(null);
   expect(parseAssetRange("bytes=2-4", 10)).toEqual({ start: 2, end: 4 });

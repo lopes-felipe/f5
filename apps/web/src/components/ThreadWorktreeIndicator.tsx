@@ -2,7 +2,7 @@ import { FolderGit2Icon } from "lucide-react";
 
 import { formatWorktreePathForDisplay } from "../worktreeCleanup";
 import type { Thread } from "../types";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 export function ThreadWorktreeIndicator(props: {
   thread: Pick<Thread, "id" | "branch" | "worktreePath">;
@@ -18,20 +18,19 @@ export function ThreadWorktreeIndicator(props: {
     : `Worktree: ${displayPath}`;
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={label}
-            data-testid={`thread-worktree-${props.thread.id}`}
-            className="inline-flex items-center justify-center"
-          />
-        }
-      >
-        <FolderGit2Icon className="size-3.5 text-faint-foreground" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          data-testid={`thread-worktree-${props.thread.id}`}
+          className="inline-flex items-center justify-center"
+        />
+      }
+      side="top"
+      label={label}
+    >
+      <FolderGit2Icon className="size-3.5 text-faint-foreground" />
+    </SharedTooltipTrigger>
   );
 }

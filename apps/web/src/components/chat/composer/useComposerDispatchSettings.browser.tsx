@@ -212,6 +212,25 @@ describe("useComposerDispatchSettings", () => {
     });
   });
 
+  it("keeps a stored Codex model and effort when the catalog omits it", async () => {
+    const hook = await mount({
+      serverThread: { ...STARTED_ON_CODEX, model: "catalog-omitted" },
+      providerStatuses: [provider(CODEX, CODEX_ID, ["gpt-5.4-mini"])],
+      composerDraft: {
+        ...EMPTY_DRAFT,
+        modelOptions: { codex: { reasoningEffort: "high", fastMode: true } },
+      },
+    });
+    expect(hook.result.current.selectedModelSelectionForDispatch).toMatchObject({
+      instanceId: CODEX_ID,
+      model: "catalog-omitted",
+      options: expect.arrayContaining([
+        { id: "reasoningEffort", value: "high" },
+        { id: "fastMode", value: true },
+      ]),
+    });
+  });
+
   it("lets a started thread switch providers when the server hands the conversation off", async () => {
     setServerBootstrap({
       ...serverBootstrapFixture,

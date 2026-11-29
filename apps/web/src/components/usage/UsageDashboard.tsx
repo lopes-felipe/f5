@@ -62,7 +62,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton } from "../ui/skeleton";
 import { Toggle } from "../ui/toggle";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { UnderlineTabs } from "../ui/underline-tabs";
 import {
   AccountUsageCard,
@@ -229,12 +229,13 @@ function coverageStatus(summary: UsageSummary): string {
 function Freshness(props: { readonly at: string | null; readonly prefix?: string }) {
   if (!props.at) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span className="cursor-default text-xs text-muted-foreground" />}>
-        {props.prefix ?? "Updated"} {formatRelativeTimeLabel(props.at)}
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">{formatAbsoluteTimeLabel(props.at)}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span className="cursor-default text-xs text-muted-foreground" />}
+      side="bottom"
+      label={formatAbsoluteTimeLabel(props.at)}
+    >
+      {props.prefix ?? "Updated"} {formatRelativeTimeLabel(props.at)}
+    </SharedTooltipTrigger>
   );
 }
 

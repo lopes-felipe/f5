@@ -23,7 +23,7 @@ import { Card, CardAction, CardDescription, CardHeader, CardPanel, CardTitle } f
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { SectionLabel } from "../ui/section-label";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /** Cell classes shared by every Usage table, including compact ones. */
 export const usageTableClasses = {
@@ -41,23 +41,21 @@ export const usageTableClasses = {
 /** A short explanation behind an info icon, for context that would clutter a title. */
 export function InfoTip(props: { readonly label: string; readonly children: ReactNode }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={props.label}
-            className="text-muted-foreground"
-          />
-        }
-      >
-        <InfoIcon aria-hidden="true" className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="top" className="max-w-72 text-xs">
-        {props.children}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={props.label}
+          className="text-muted-foreground"
+        />
+      }
+      side="top"
+      className="max-w-72 text-xs"
+      label={props.children}
+    >
+      <InfoIcon aria-hidden="true" className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 

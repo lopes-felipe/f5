@@ -35,7 +35,7 @@ import {
   SIDEBAR_TREE_ROW_HEIGHT_CLASS_NAME,
 } from "../Sidebar.logic";
 import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type {
   WorkflowCurrentStep,
   WorkflowOverallState,
@@ -166,39 +166,37 @@ export function describeWorkflowPhases(phases: readonly WorkflowPhaseSummary[]):
 function WorkflowPhaseStrip({ phases }: { phases: readonly WorkflowPhaseSummary[] }) {
   if (phases.length === 0) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
+    <SharedTooltipTrigger
+      render={
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5 px-0.5"
+          data-testid="workflow-phase-strip"
+        />
+      }
+      side="top"
+      className="flex-col items-start gap-0.5"
+      label={phases.map((phase, index) => (
+        <span key={`${index}:${phase.label}`} className="flex items-center gap-1.5">
           <span
-            className="inline-flex shrink-0 items-center gap-0.5 px-0.5"
-            data-testid="workflow-phase-strip"
-          />
-        }
-      >
-        {phases.map((phase, index) => (
-          <span
-            // Phases keep their order and may share a label across workflow types.
-            key={`${index}:${phase.label}`}
             aria-hidden="true"
-            data-phase-state={phase.state}
             className={cn("size-1.5 shrink-0 rounded-full", PHASE_DOT_CLASS[phase.state])}
           />
-        ))}
-        <span className="sr-only">{describeWorkflowPhases(phases)}</span>
-      </TooltipTrigger>
-      <TooltipPopup side="top" className="flex-col items-start gap-0.5">
-        {phases.map((phase, index) => (
-          <span key={`${index}:${phase.label}`} className="flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className={cn("size-1.5 shrink-0 rounded-full", PHASE_DOT_CLASS[phase.state])}
-            />
-            {phase.label}
-            <span className="text-muted-foreground">{PHASE_STATE_LABEL[phase.state]}</span>
-          </span>
-        ))}
-      </TooltipPopup>
-    </Tooltip>
+          {phase.label}
+          <span className="text-muted-foreground">{PHASE_STATE_LABEL[phase.state]}</span>
+        </span>
+      ))}
+    >
+      {phases.map((phase, index) => (
+        <span
+          // Phases keep their order and may share a label across workflow types.
+          key={`${index}:${phase.label}`}
+          aria-hidden="true"
+          data-phase-state={phase.state}
+          className={cn("size-1.5 shrink-0 rounded-full", PHASE_DOT_CLASS[phase.state])}
+        />
+      ))}
+      <span className="sr-only">{describeWorkflowPhases(phases)}</span>
+    </SharedTooltipTrigger>
   );
 }
 
@@ -232,48 +230,45 @@ function WorkflowFinishedStatus(props: {
   const pending = !pr && props.prPending;
   return (
     <span className="flex shrink-0 items-center">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              data-testid="workflow-finished-status"
-              aria-label={
-                pr
-                  ? `Open last thread, ${pr.tooltip}`
-                  : pending
-                    ? "Open last thread, checking for a PR"
-                    : "Open last thread"
-              }
-              {...(pending ? { "data-pr-pending": "" } : {})}
-              disabled={!props.canOpen}
-              className={cn(
-                "-mx-0.5 inline-flex h-5 items-center gap-0.5 rounded-md px-0.5 text-2xs tabular-nums outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
-                pr ? pr.colorClass : pending ? "text-faint-foreground" : "text-success-foreground",
-              )}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                props.onOpenLastThread();
-              }}
-            >
-              {pr ? (
-                <>
-                  <GitPullRequestIcon aria-hidden="true" className="size-3" />
-                  {`#${pr.number}`}
-                </>
-              ) : pending ? (
-                <CircleDashedIcon aria-hidden="true" className="size-3.5" />
-              ) : (
-                <CheckIcon aria-hidden="true" className="size-3.5" />
-              )}
-            </button>
-          }
-        />
-        <TooltipPopup side="top">
-          {pr ? workflowPrLabel(pr) : pending ? "Completed · checking for a PR" : "Completed"}
-        </TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            data-testid="workflow-finished-status"
+            aria-label={
+              pr
+                ? `Open last thread, ${pr.tooltip}`
+                : pending
+                  ? "Open last thread, checking for a PR"
+                  : "Open last thread"
+            }
+            {...(pending ? { "data-pr-pending": "" } : {})}
+            disabled={!props.canOpen}
+            className={cn(
+              "-mx-0.5 inline-flex h-5 items-center gap-0.5 rounded-md px-0.5 text-2xs tabular-nums outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
+              pr ? pr.colorClass : pending ? "text-faint-foreground" : "text-success-foreground",
+            )}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              props.onOpenLastThread();
+            }}
+          >
+            {pr ? (
+              <>
+                <GitPullRequestIcon aria-hidden="true" className="size-3" />
+                {`#${pr.number}`}
+              </>
+            ) : pending ? (
+              <CircleDashedIcon aria-hidden="true" className="size-3.5" />
+            ) : (
+              <CheckIcon aria-hidden="true" className="size-3.5" />
+            )}
+          </button>
+        }
+        side="top"
+        label={pr ? workflowPrLabel(pr) : pending ? "Completed · checking for a PR" : "Completed"}
+      />
     </span>
   );
 }
@@ -878,29 +873,28 @@ export function SidebarWorkflowItem(props: {
               )}
             </span>
           ) : null}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={`Archive ${workflow.title}`}
-                  className={cn(
-                    "-mr-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    "opacity-0 group-hover/workflow-row:opacity-100 group-focus-within/workflow-row:opacity-100 pointer-coarse:opacity-100",
-                    finished && "absolute top-1/2 right-0 -translate-y-1/2",
-                  )}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    props.onArchive(workflow.id, workflow.title, type);
-                  }}
-                >
-                  <ArchiveIcon className="size-3.5" />
-                </button>
-              }
-            />
-            <TooltipPopup side="top">Archive workflow</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={`Archive ${workflow.title}`}
+                className={cn(
+                  "-mr-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                  "opacity-0 group-hover/workflow-row:opacity-100 group-focus-within/workflow-row:opacity-100 pointer-coarse:opacity-100",
+                  finished && "absolute top-1/2 right-0 -translate-y-1/2",
+                )}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  props.onArchive(workflow.id, workflow.title, type);
+                }}
+              >
+                <ArchiveIcon className="size-3.5" />
+              </button>
+            }
+            side="top"
+            label={"Archive workflow"}
+          />
         </span>
       </SidebarMenuSubButton>
       {workflowCollapsed && currentStep && !finished ? (
@@ -1046,34 +1040,33 @@ export function SidebarArchivedWorkflowRow(props: {
             {formatRelativeTimeLabel(workflow.updatedAt)}
           </span>
           <span className="absolute inset-y-0 right-0 flex items-center">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={`Unarchive ${workflow.title}`}
-                    className={cn(
-                      "-mr-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                      SIDEBAR_ROW_REVEAL_CLASS_NAME,
-                    )}
-                    onMouseDown={(event) => {
-                      event.stopPropagation();
-                    }}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      props.onUnarchive(workflow.id, type);
-                    }}
-                    onKeyDown={(event) => {
-                      event.stopPropagation();
-                    }}
-                  >
-                    <ArchiveRestoreIcon className="size-3.5" />
-                  </button>
-                }
-              />
-              <TooltipPopup side="top">Unarchive</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={`Unarchive ${workflow.title}`}
+                  className={cn(
+                    "-mr-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                    SIDEBAR_ROW_REVEAL_CLASS_NAME,
+                  )}
+                  onMouseDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    props.onUnarchive(workflow.id, type);
+                  }}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                >
+                  <ArchiveRestoreIcon className="size-3.5" />
+                </button>
+              }
+              side="top"
+              label={"Unarchive"}
+            />
           </span>
         </span>
       </SidebarMenuSubButton>

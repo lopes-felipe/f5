@@ -1,5 +1,5 @@
 import { cn } from "../../../lib/utils";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import type { CodexDailyTokenDay } from "../codexDailyTokens";
 
 function dayLabel(date: string): string {
@@ -56,31 +56,33 @@ export function DailyTokenBars(props: {
         className="flex h-24 items-end gap-0.5 border-b border-border"
       >
         {props.days.map((day) => (
-          <Tooltip key={day.date}>
-            <TooltipTrigger
-              render={
-                <div
-                  data-testid="daily-token-bar"
-                  data-in-range={day.inRange ? "true" : "false"}
-                  className="flex h-full min-w-0 flex-1 items-end"
-                />
-              }
-            >
+          <SharedTooltipTrigger
+            key={day.date}
+            render={
               <div
-                className={cn(
-                  "w-full rounded-t-sm",
-                  day.inRange ? "bg-primary" : "bg-muted-foreground/35",
-                  day.date === props.peakDate &&
-                    "outline-2 outline-offset-1 outline-foreground outline-solid",
-                )}
-                style={{ height: `max(2px, ${(day.value / max) * 100}%)` }}
+                data-testid="daily-token-bar"
+                data-in-range={day.inRange ? "true" : "false"}
+                className="flex h-full min-w-0 flex-1 items-end"
               />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {dayLabel(day.date)} · {exactTokens(day.tokens)} tokens
-              {day.reported ? "" : " (not reported)"}
-            </TooltipPopup>
-          </Tooltip>
+            }
+            side="top"
+            label={
+              <>
+                {dayLabel(day.date)} · {exactTokens(day.tokens)} tokens
+                {day.reported ? "" : " (not reported)"}
+              </>
+            }
+          >
+            <div
+              className={cn(
+                "w-full rounded-t-sm",
+                day.inRange ? "bg-primary" : "bg-muted-foreground/35",
+                day.date === props.peakDate &&
+                  "outline-2 outline-offset-1 outline-foreground outline-solid",
+              )}
+              style={{ height: `max(2px, ${(day.value / max) * 100}%)` }}
+            />
+          </SharedTooltipTrigger>
         ))}
       </div>
       <div aria-hidden="true" className="flex justify-between text-2xs text-muted-foreground">

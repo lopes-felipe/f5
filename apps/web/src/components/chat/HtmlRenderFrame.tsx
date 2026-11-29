@@ -28,7 +28,7 @@ import { useOpenLink } from "../../hooks/useOpenLink";
 import { Maximize2Icon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { replayWheelOnTimeline } from "./timelineMinimapWheel";
 
@@ -455,23 +455,22 @@ export function HtmlRenderFrame({
             onMeasure={measureInline}
             style={{ height: `${fit.height}px` }}
           />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Open full screen"
-                  className="absolute top-1 right-1 bg-background/80 text-muted-foreground opacity-0 group-hover/html-render:opacity-100 group-focus-within/html-render:opacity-100 pointer-coarse:opacity-100"
-                  onClick={openFullscreen}
-                />
-              }
-            >
-              <Maximize2Icon aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">Open full screen</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Open full screen"
+                className="absolute top-1 right-1 bg-background/80 text-muted-foreground opacity-0 group-hover/html-render:opacity-100 group-focus-within/html-render:opacity-100 pointer-coarse:opacity-100"
+                onClick={openFullscreen}
+              />
+            }
+            side="top"
+            label={"Open full screen"}
+          >
+            <Maximize2Icon aria-hidden="true" />
+          </SharedTooltipTrigger>
         </>
       )}
       {html !== null && fit.mode === "paused" ? (

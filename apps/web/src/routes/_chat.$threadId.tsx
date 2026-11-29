@@ -1,7 +1,6 @@
 import {
   ThreadId,
   type OrchestrationThreadActivity,
-  type ProjectId,
   type TaskItem,
 } from "@t3tools/contracts";
 import {
@@ -149,26 +148,10 @@ const LazyFileViewPanel = (props: {
   );
 };
 
-const LazyFileBrowserPanel = (props: {
-  cwd: string | null;
-  projectId: ProjectId | null;
-  threadId: ThreadId;
-  workspaceIdentity: string | null;
-  projectName: string;
-  entryLimit: number;
-  onOpenFile: (relativePath: string) => void;
-}) => {
+const LazyFileBrowserPanel = (props: FileBrowserPanelProps) => {
   return (
     <Suspense fallback={<DiffPanelLoadingState label="Loading workspace files..." />}>
-      <FileBrowserPanel
-        cwd={props.cwd}
-        projectId={props.projectId}
-        threadId={props.threadId}
-        workspaceIdentity={props.workspaceIdentity}
-        projectName={props.projectName}
-        entryLimit={props.entryLimit}
-        onOpenFile={props.onOpenFile}
-      />
+      <FileBrowserPanel {...props} />
     </Suspense>
   );
 };
@@ -778,6 +761,7 @@ function ChatThreadRouteView() {
                 cwd={workspaceBrowserRoot}
                 projectId={effectiveProjectId}
                 threadId={threadId}
+                downloadFromProject={!thread}
                 workspaceIdentity={workspaceBrowserIdentity}
                 projectName={workspaceBrowserName}
                 entryLimit={settings.workspaceFileTreeEntryLimit}
@@ -1037,3 +1021,4 @@ export const Route = createFileRoute("/_chat/$threadId")({
   component: ChatThreadRouteView,
   errorComponent: RouteErrorView,
 });
+import type { FileBrowserPanelProps } from "../components/FileBrowserPanel";

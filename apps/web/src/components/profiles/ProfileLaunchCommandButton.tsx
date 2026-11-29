@@ -3,7 +3,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { hasProfileLaunchCommand, profileLaunchCommand } from "./profileStatus";
 
 /**
@@ -20,22 +20,21 @@ function LaunchCommandButton({ profile }: { readonly profile: ProfileSummary }) 
   const command = profileLaunchCommand(profile);
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            className="size-6 shrink-0 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-            onClick={() => copyToClipboard(command, undefined)}
-            aria-label={`Copy launch command for ${profile.name}`}
-          >
-            {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{isCopied ? "Copied" : `Copy “${command}”`}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className="size-6 shrink-0 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+          onClick={() => copyToClipboard(command, undefined)}
+          aria-label={`Copy launch command for ${profile.name}`}
+        >
+          {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+        </Button>
+      }
+      side="top"
+      label={isCopied ? "Copied" : `Copy “${command}”`}
+    />
   );
 }

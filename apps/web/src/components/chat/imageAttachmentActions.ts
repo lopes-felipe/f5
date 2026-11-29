@@ -189,30 +189,38 @@ export function canCopyImageToClipboard(): boolean {
 }
 
 export async function copyImageAttachment(item: ImageAttachmentActionItem): Promise<void> {
-  const desktopCopyImage =
-    typeof window !== "undefined" ? window.desktopBridge?.copyImage : undefined;
   const snapshotHtml =
     item.source === "snapshot" ? snapshotClipboardHtml(item.name, item.snapshotContext) : undefined;
-  void snapshotHtml?.catch(() => undefined);
-  if (desktopCopyImage) {
-    const [pngBlob, html] = await Promise.all([
-      fetchImageAttachmentBlob(item).then(rasterizeImageBlobToPng),
-      snapshotHtml,
-    ]);
-    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-    if (html !== undefined) await desktopCopyImage(pngBytes, { html, text: item.name });
-    else await desktopCopyImage(pngBytes);
-    return;
-  }
+  await copyPngToClipboard(
+    () => fetchImageAttachmentBlob(item).then(rasterizeImageBlobToPng),
+    snapshotHtml ? { html: snapshotHtml, text: item.name } : undefined,
+  );
+}
 
+export async function copyPngToClipboard(
+  prepare: () => Promise<Blob>,
+  snapshot?: { html: Promise<string>; text: string },
+): Promise<void> {
+  const desktopCopyImage =
+    typeof window !== "undefined" ? window.desktopBridge?.copyImage : undefined;
+  void snapshot?.html.catch(() => undefined);
   if (!canCopyImageToClipboard()) {
     throw imageActionError("Image copying is not supported in this environment.");
+  }
+
+  const preparation = prepare();
+  if (desktopCopyImage) {
+    const [pngBlob, html] = await Promise.all([preparation, snapshot?.html]);
+    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+    if (snapshot && html !== undefined)
+      await desktopCopyImage(pngBytes, { html, text: snapshot.text });
+    else await desktopCopyImage(pngBytes);
+    return;
   }
 
   // Pass the promise directly to ClipboardItem so browsers that require the
   // write call to remain inside the user gesture do not lose activation while
   // the authenticated attachment is fetched and, when needed, rasterized.
-  const preparation = fetchImageAttachmentBlob(item).then(rasterizeImageBlobToPng);
   const observedPreparation = preparation.then(
     (blob) => ({ ok: true as const, blob }),
     (error: unknown) => ({ ok: false as const, error }),
@@ -228,10 +236,10 @@ export async function copyImageAttachment(item: ImageAttachmentActionItem): Prom
   // cannot become an unhandled rejection.
   void clipboardBlob.catch(() => undefined);
   try {
-    const metadata = snapshotHtml
+    const metadata = snapshot
       ? {
-          "text/plain": new Blob([item.name], { type: "text/plain" }),
-          "text/html": snapshotHtml.then((html) => new Blob([html], { type: "text/html" })),
+          "text/plain": new Blob([snapshot.text], { type: "text/plain" }),
+          "text/html": snapshot.html.then((html) => new Blob([html], { type: "text/html" })),
         }
       : undefined;
     void metadata?.["text/html"].catch(() => undefined);

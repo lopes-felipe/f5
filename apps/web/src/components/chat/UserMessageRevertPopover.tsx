@@ -8,7 +8,7 @@ import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { describeRevertFiles, describeRevertRemoval, type RevertImpact } from "./revertImpact";
 
 const RESTORE_FILES_PREFERENCE_PREFIX = "f5:revert:restore-files:";
@@ -141,30 +141,27 @@ export const UserMessageRevertPopover = memo(function UserMessageRevertPopover({
         onOpenChange(nextOpen);
       }}
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Revert to before this message"
-                  aria-disabled={disabled || undefined}
-                  data-revert-trigger=""
-                  className={cn(disabled && "cursor-not-allowed opacity-50 hover:bg-transparent")}
-                />
-              }
-            />
-          }
-        >
-          <Undo2Icon aria-hidden="true" className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipPopup side="bottom">
-          {disabledReason ?? "Revert to before this message"}
-        </TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Revert to before this message"
+                aria-disabled={disabled || undefined}
+                data-revert-trigger=""
+                className={cn(disabled && "cursor-not-allowed opacity-50 hover:bg-transparent")}
+              />
+            }
+          />
+        }
+        side="bottom"
+        label={disabledReason ?? "Revert to before this message"}
+      >
+        <Undo2Icon aria-hidden="true" className="size-3.5" />
+      </SharedTooltipTrigger>
       <PopoverPopup
         side="bottom"
         align="end"

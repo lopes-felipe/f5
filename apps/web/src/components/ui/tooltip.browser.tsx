@@ -5,6 +5,28 @@ import { expect, it } from "vitest";
 import { render } from "vitest-browser-react";
 
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "./tooltip";
+import { SharedTooltipProvider, SharedTooltipTrigger } from "./shared-tooltip";
+
+it("restores the enclosing tooltip when leaving a nested trigger", async () => {
+  await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger render={<div />} label="Thread details">
+        <span>Thread title</span>
+        <SharedTooltipTrigger
+          render={<button type="button">Snooze</button>}
+          label="Snooze thread"
+        />
+      </SharedTooltipTrigger>
+    </SharedTooltipProvider>,
+  );
+  const title = page.getByText("Thread title");
+  await userEvent.hover(title);
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+  await userEvent.hover(page.getByRole("button", { name: "Snooze" }));
+  await expect.element(page.getByText("Snooze thread")).toBeVisible();
+  await userEvent.hover(title);
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+});
 
 function Fixture() {
   return (

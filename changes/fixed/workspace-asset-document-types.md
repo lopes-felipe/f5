@@ -1,0 +1,1 @@
+- Workspace assets with SHTML, XHTML, and XML extensions are served with their document content types and the corresponding sandbox policies.

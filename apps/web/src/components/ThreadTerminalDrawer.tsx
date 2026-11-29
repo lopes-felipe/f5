@@ -36,7 +36,7 @@ import {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
@@ -953,27 +953,26 @@ function TerminalActionButton({
   children,
 }: TerminalActionButtonProps) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            aria-label={label}
-            aria-disabled={disabled || undefined}
-            className={cn(
-              "text-muted-foreground hover:text-foreground",
-              disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
-            )}
-            onClick={disabled ? undefined : onClick}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={label}
+          aria-disabled={disabled || undefined}
+          className={cn(
+            "text-muted-foreground hover:text-foreground",
+            disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
+          )}
+          onClick={disabled ? undefined : onClick}
+        />
+      }
+      side="bottom"
+      label={label}
+    >
+      {children}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1375,27 +1374,26 @@ export default function ThreadTerminalDrawer({
                           <TerminalSquare aria-hidden="true" className="size-3.5 shrink-0" />
                           <span className="truncate">{label}</span>
                         </button>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={closeTerminalLabel}
-                                // Out of the tab order: Delete on the tab, the
-                                // Close action and the close shortcut cover it.
-                                tabIndex={-1}
-                                className={cn(
-                                  "inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-background/70 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/tab:opacity-100 pointer-coarse:opacity-100",
-                                  isActive && "opacity-100",
-                                )}
-                                onClick={() => onCloseTerminal(terminalId)}
-                              />
-                            }
-                          >
-                            <XIcon className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipPopup side="bottom">{closeTerminalLabel}</TooltipPopup>
-                        </Tooltip>
+                        <SharedTooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={closeTerminalLabel}
+                              // Out of the tab order: Delete on the tab, the
+                              // Close action and the close shortcut cover it.
+                              tabIndex={-1}
+                              className={cn(
+                                "inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-background/70 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/tab:opacity-100 pointer-coarse:opacity-100",
+                                isActive && "opacity-100",
+                              )}
+                              onClick={() => onCloseTerminal(terminalId)}
+                            />
+                          }
+                          side="bottom"
+                          label={closeTerminalLabel}
+                        >
+                          <XIcon className="size-3.5" />
+                        </SharedTooltipTrigger>
                       </div>
                     );
                   })}

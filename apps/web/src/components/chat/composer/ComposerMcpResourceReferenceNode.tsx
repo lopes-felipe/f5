@@ -13,7 +13,7 @@ import {
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME,
 } from "../../composerInlineChip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 
 type SerializedMcpResourceReference = Spread<
   {
@@ -64,26 +64,27 @@ export class ComposerMcpResourceReferenceNode extends DecoratorNode<ReactElement
     const match = mcpResourceReferenceMatches(this.__raw)[0];
     if (!match || match.raw !== this.__raw) return <span>{this.__raw}</span>;
     return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span
-              contentEditable={false}
-              spellCheck={false}
-              className={COMPOSER_INLINE_CHIP_CLASS_NAME}
-              data-composer-mcp-resource="true"
-            >
-              <FileTextIcon className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
-              <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>
-                {match.serverName}: {match.label}
-              </span>
+      <SharedTooltipTrigger
+        render={
+          <span
+            contentEditable={false}
+            spellCheck={false}
+            className={COMPOSER_INLINE_CHIP_CLASS_NAME}
+            data-composer-mcp-resource="true"
+          >
+            <FileTextIcon className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
+            <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>
+              {match.serverName}: {match.label}
             </span>
-          }
-        />
-        <TooltipPopup className="max-w-[30rem] break-all">
-          {match.uri} from {match.serverName}. Its contents are added when you send.
-        </TooltipPopup>
-      </Tooltip>
+          </span>
+        }
+        className="max-w-[30rem] break-all"
+        label={
+          <>
+            {match.uri} from {match.serverName}. Its contents are added when you send.
+          </>
+        }
+      />
     );
   }
 }

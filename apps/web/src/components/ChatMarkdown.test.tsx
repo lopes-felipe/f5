@@ -18,7 +18,8 @@ vi.mock("@pierre/diffs", () => ({
   DiffsHighlighter: class DiffsHighlighterStub {},
 }));
 
-vi.mock("../fileNavigationContext", () => ({
+vi.mock("../fileNavigationContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../fileNavigationContext")>()),
   useFileNavigation: () => () => false,
 }));
 

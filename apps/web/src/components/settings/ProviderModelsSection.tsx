@@ -26,7 +26,7 @@ import { sortModelsForProviderInstance } from "../../modelOrdering";
 import { MAX_CUSTOM_MODEL_LENGTH } from "../../modelSelection";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /**
  * Placeholder text for the "add a custom model" input, keyed by driver
@@ -278,34 +278,36 @@ export function ProviderModelsSection({
                   {model.name}
                 </span>
                 {hasDetails ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                          aria-label={`Details for ${model.name}`}
-                        />
-                      }
-                    >
-                      <InfoIcon className="size-3" />
-                    </TooltipTrigger>
-                    <TooltipPopup side="top" className="max-w-56">
-                      <div className="space-y-1">
-                        <code className="block text-2xs text-foreground">{model.slug}</code>
-                        {capLabels.length > 0 ? (
-                          <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-                            {capLabels.map((label) => (
-                              <span key={label} className="text-2xs text-muted-foreground">
-                                {label}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    </TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                        aria-label={`Details for ${model.name}`}
+                      />
+                    }
+                    side="top"
+                    className="max-w-56"
+                    label={
+                      <>
+                        <div className="space-y-1">
+                          <code className="block text-2xs text-foreground">{model.slug}</code>
+                          {capLabels.length > 0 ? (
+                            <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+                              {capLabels.map((label) => (
+                                <span key={label} className="text-2xs text-muted-foreground">
+                                  {label}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </>
+                    }
+                  >
+                    <InfoIcon className="size-3" />
+                  </SharedTooltipTrigger>
                 ) : null}
                 {isHidden ? <span className="text-2xs text-muted-foreground">hidden</span> : null}
                 {model.isCustom ? (
@@ -359,104 +361,91 @@ export function ProviderModelsSection({
                     </Button>
                   ))}
 
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        className={cn(
-                          "size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground",
-                          isFavorite && "text-warning-foreground hover:text-warning-foreground",
-                        )}
-                        onClick={() => handleToggleFavorite(model.slug)}
-                        aria-label={`${isFavorite ? "Remove" : "Add"} ${model.name} ${
-                          isFavorite ? "from" : "to"
-                        } favorites`}
-                      />
-                    }
-                  >
-                    <StarIcon className={cn("size-3", isFavorite && "fill-current")} />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">
-                    {isFavorite ? "Remove from favorites" : "Add to favorites"}
-                  </TooltipPopup>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                        disabled={!canMoveUp}
-                        onClick={() => handleMove(model.slug, -1)}
-                        aria-label={`Move ${model.name} up`}
-                      />
-                    }
-                  >
-                    <ArrowUpIcon className="size-3" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">Move up</TooltipPopup>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                        disabled={!canMoveDown}
-                        onClick={() => handleMove(model.slug, 1)}
-                        aria-label={`Move ${model.name} down`}
-                      />
-                    }
-                  >
-                    <ArrowDownIcon className="size-3" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">Move down</TooltipPopup>
-                </Tooltip>
-                {!model.isCustom ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                          onClick={() => handleToggleHidden(model.slug)}
-                          aria-label={`${isHidden ? "Show" : "Hide"} ${model.name}`}
-                        />
-                      }
-                    >
-                      {isHidden ? (
-                        <EyeIcon className="size-3" />
-                      ) : (
-                        <EyeOffIcon className="size-3" />
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      className={cn(
+                        "size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground",
+                        isFavorite && "text-warning-foreground hover:text-warning-foreground",
                       )}
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">
-                      {isHidden ? "Show in picker" : "Hide from picker"}
-                    </TooltipPopup>
-                  </Tooltip>
+                      onClick={() => handleToggleFavorite(model.slug)}
+                      aria-label={`${isFavorite ? "Remove" : "Add"} ${model.name} ${
+                        isFavorite ? "from" : "to"
+                      } favorites`}
+                    />
+                  }
+                  side="top"
+                  label={isFavorite ? "Remove from favorites" : "Add to favorites"}
+                >
+                  <StarIcon className={cn("size-3", isFavorite && "fill-current")} />
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                      disabled={!canMoveUp}
+                      onClick={() => handleMove(model.slug, -1)}
+                      aria-label={`Move ${model.name} up`}
+                    />
+                  }
+                  side="top"
+                  label={"Move up"}
+                >
+                  <ArrowUpIcon className="size-3" />
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                      disabled={!canMoveDown}
+                      onClick={() => handleMove(model.slug, 1)}
+                      aria-label={`Move ${model.name} down`}
+                    />
+                  }
+                  side="top"
+                  label={"Move down"}
+                >
+                  <ArrowDownIcon className="size-3" />
+                </SharedTooltipTrigger>
+                {!model.isCustom ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                        onClick={() => handleToggleHidden(model.slug)}
+                        aria-label={`${isHidden ? "Show" : "Hide"} ${model.name}`}
+                      />
+                    }
+                    side="top"
+                    label={isHidden ? "Show in picker" : "Hide from picker"}
+                  >
+                    {isHidden ? <EyeIcon className="size-3" /> : <EyeOffIcon className="size-3" />}
+                  </SharedTooltipTrigger>
                 ) : null}
                 {model.isCustom ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                          aria-label={`Remove ${model.slug}`}
-                          onClick={() => handleRemove(model.slug)}
-                        />
-                      }
-                    >
-                      <XIcon className="size-3" />
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">Remove custom model</TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                        aria-label={`Remove ${model.slug}`}
+                        onClick={() => handleRemove(model.slug)}
+                      />
+                    }
+                    side="top"
+                    label={"Remove custom model"}
+                  >
+                    <XIcon className="size-3" />
+                  </SharedTooltipTrigger>
                 ) : null}
               </div>
             </div>

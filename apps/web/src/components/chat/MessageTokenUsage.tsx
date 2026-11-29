@@ -3,7 +3,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { useThreadCacheTurns } from "../../lib/useThreadCacheTurns";
 import { cn } from "../../lib/utils";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { usageTableClasses } from "../usage/kit";
 import { formatUsageTokens, turnTokenUsage } from "./tokenUsage.logic";
 
@@ -75,91 +75,93 @@ export function MessageTokenUsage(props: {
   const turn = props.turnId ? history?.byTurnId.get(props.turnId) : undefined;
   const usage = turn ? turnTokenUsage(turn) : null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            tabIndex={0}
-            className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-        }
-      >
-        {usage?.total != null
-          ? `${formatUsageTokens(usage.total)} tokens${usage.partial ? " (partial)" : ""}`
-          : props.streaming
-            ? "Tokens: Pending"
-            : "Tokens: Not reported"}
-      </TooltipTrigger>
-      <TooltipPopup side="top" className="w-80 max-w-[calc(100vw-2rem)] whitespace-normal">
-        <div className="space-y-2 py-1 text-xs">
-          <div className="flex items-baseline justify-between gap-3 px-2">
-            <p className="text-sm font-medium">Token usage</p>
-            <span className="text-2xs text-muted-foreground">This turn</span>
+    <SharedTooltipTrigger
+      render={
+        <span
+          tabIndex={0}
+          className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+      }
+      side="top"
+      className="w-80 max-w-[calc(100vw-2rem)] whitespace-normal"
+      label={
+        <>
+          <div className="space-y-2 py-1 text-xs">
+            <div className="flex items-baseline justify-between gap-3 px-2">
+              <p className="text-sm font-medium">Token usage</p>
+              <span className="text-2xs text-muted-foreground">This turn</span>
+            </div>
+            <table aria-label="Token usage for this turn" className={usageTableClasses.table}>
+              <thead className={usageTableClasses.head}>
+                <tr>
+                  <th scope="col" className={cn(usageTableClasses.compactHeadCell, "pl-2")}>
+                    Metric
+                  </th>
+                  <th
+                    scope="col"
+                    className={cn(
+                      usageTableClasses.compactHeadCell,
+                      usageTableClasses.numeric,
+                      "pr-2",
+                    )}
+                  >
+                    Tokens
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <TokenValue label="Input" value={usage?.input} partial={usage?.inputPartial} />
+                <TokenValue label="Output" value={usage?.output} />
+                <TokenValue
+                  label={usage?.partial ? "Partial total" : "Total"}
+                  value={usage?.total}
+                  emphasis
+                />
+              </tbody>
+              <tbody className="text-muted-foreground">
+                <tr>
+                  <th
+                    scope="rowgroup"
+                    colSpan={2}
+                    className="px-2 pt-3 pb-1 text-left text-2xs font-medium"
+                  >
+                    Included in input
+                  </th>
+                </tr>
+                <TokenValue label="Cache read" value={turn?.cacheReadTokens} />
+                <TokenValue label="Cache write" value={turn?.cacheWriteTokens} />
+              </tbody>
+              <tbody className="text-muted-foreground">
+                <tr>
+                  <th
+                    scope="rowgroup"
+                    colSpan={2}
+                    className="px-2 pt-3 pb-1 text-left text-2xs font-medium"
+                  >
+                    Included in output
+                  </th>
+                </tr>
+                <TokenValue
+                  label="Reasoning"
+                  value={props.reasoningTokens}
+                  estimated={props.reasoningEstimated}
+                />
+              </tbody>
+            </table>
+            {usage?.partial ? (
+              <p className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground">
+                Some usage is not reported. The partial total includes known tokens only.
+              </p>
+            ) : null}
           </div>
-          <table aria-label="Token usage for this turn" className={usageTableClasses.table}>
-            <thead className={usageTableClasses.head}>
-              <tr>
-                <th scope="col" className={cn(usageTableClasses.compactHeadCell, "pl-2")}>
-                  Metric
-                </th>
-                <th
-                  scope="col"
-                  className={cn(
-                    usageTableClasses.compactHeadCell,
-                    usageTableClasses.numeric,
-                    "pr-2",
-                  )}
-                >
-                  Tokens
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <TokenValue label="Input" value={usage?.input} partial={usage?.inputPartial} />
-              <TokenValue label="Output" value={usage?.output} />
-              <TokenValue
-                label={usage?.partial ? "Partial total" : "Total"}
-                value={usage?.total}
-                emphasis
-              />
-            </tbody>
-            <tbody className="text-muted-foreground">
-              <tr>
-                <th
-                  scope="rowgroup"
-                  colSpan={2}
-                  className="px-2 pt-3 pb-1 text-left text-2xs font-medium"
-                >
-                  Included in input
-                </th>
-              </tr>
-              <TokenValue label="Cache read" value={turn?.cacheReadTokens} />
-              <TokenValue label="Cache write" value={turn?.cacheWriteTokens} />
-            </tbody>
-            <tbody className="text-muted-foreground">
-              <tr>
-                <th
-                  scope="rowgroup"
-                  colSpan={2}
-                  className="px-2 pt-3 pb-1 text-left text-2xs font-medium"
-                >
-                  Included in output
-                </th>
-              </tr>
-              <TokenValue
-                label="Reasoning"
-                value={props.reasoningTokens}
-                estimated={props.reasoningEstimated}
-              />
-            </tbody>
-          </table>
-          {usage?.partial ? (
-            <p className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground">
-              Some usage is not reported. The partial total includes known tokens only.
-            </p>
-          ) : null}
-        </div>
-      </TooltipPopup>
-    </Tooltip>
+        </>
+      }
+    >
+      {usage?.total != null
+        ? `${formatUsageTokens(usage.total)} tokens${usage.partial ? " (partial)" : ""}`
+        : props.streaming
+          ? "Tokens: Pending"
+          : "Tokens: Not reported"}
+    </SharedTooltipTrigger>
   );
 }

@@ -290,6 +290,9 @@ export function useComposerDispatchSettings(input: ComposerDispatchSettingsInput
       getDefaultModel(selectedProvider);
     return (
       resolveSelectableModel(selectedProviderDriver, rawModel, selectedProviderPickerOptions) ??
+      (selectedProviderDriver === "codex" && !providerSelectionChanged && activeThread?.model
+        ? rawModel
+        : undefined) ??
       selectedProviderPickerOptions[0]?.slug ??
       getDefaultModel(selectedProvider)
     );
@@ -313,7 +316,10 @@ export function useComposerDispatchSettings(input: ComposerDispatchSettingsInput
       selectedProviderDriver,
       draftModel,
       selectedProviderPickerOptions,
-    ) ?? baseThreadModel) as ModelSlug;
+    ) ??
+      (selectedProviderDriver === "codex" && !providerSelectionChanged
+        ? draftModel
+        : baseThreadModel)) as ModelSlug;
   }, [
     baseThreadModel,
     composerDraft.model,
@@ -492,6 +498,13 @@ export function useComposerDispatchSettings(input: ComposerDispatchSettingsInput
   );
   const selectedModelOptionsForDispatch = useMemo(() => {
     if (selectedProvider === "codex") {
+      if (
+        genericModelOptionsForDispatch?.codex &&
+        resolveSelectableModel(selectedProviderDriver, selectedModel, selectedProviderModels) ===
+          null
+      ) {
+        return genericModelOptionsForDispatch;
+      }
       // Same reported capabilities the picker offered, so the sent effort matches.
       // The effort stays explicit: the session may report a different default.
       const codexOptions = resolveCodexDispatchModelOptions(
@@ -506,7 +519,13 @@ export function useComposerDispatchSettings(input: ComposerDispatchSettingsInput
       return codexOptions ? { codex: codexOptions } : undefined;
     }
     return genericModelOptionsForDispatch;
-  }, [genericModelOptionsForDispatch, selectedModel, selectedProvider, selectedProviderModels]);
+  }, [
+    genericModelOptionsForDispatch,
+    selectedModel,
+    selectedProvider,
+    selectedProviderDriver,
+    selectedProviderModels,
+  ]);
   const selectedModelSelectionOptionsForDispatch = useMemo(
     () =>
       selectedProvider === "codex"

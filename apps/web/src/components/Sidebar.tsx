@@ -74,7 +74,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "./ui/alert-dialog";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   SidebarContent,
   SidebarFooter,
@@ -1411,22 +1411,21 @@ export default function Sidebar() {
                     <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
                       Projects
                     </span>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label="Add project"
-                            aria-pressed={addProject.showPathEntry}
-                            className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                            onClick={addProject.handleStartAddProject}
-                          />
-                        }
-                      >
-                        <FolderPlusIcon className="size-3.5" />
-                      </TooltipTrigger>
-                      <TooltipPopup side="right">Add project</TooltipPopup>
-                    </Tooltip>
+                    <SharedTooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label="Add project"
+                          aria-pressed={addProject.showPathEntry}
+                          className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          onClick={addProject.handleStartAddProject}
+                        />
+                      }
+                      side="right"
+                      label={"Add project"}
+                    >
+                      <FolderPlusIcon className="size-3.5" />
+                    </SharedTooltipTrigger>
                   </div>
                 ) : null}
 
@@ -1549,47 +1548,49 @@ export default function Sidebar() {
                 <div className="min-w-0 flex-1">
                   <ProfileSwitcher />
                 </div>
-                <Tooltip>
-                  <TooltipTrigger
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Keyboard shortcuts"
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      onClick={() => useShortcutsDialogStore.getState().setOpen(true)}
+                    />
+                  }
+                  side="top"
+                  label={
+                    <>
+                      Keyboard shortcuts
+                      {shortcutsShortcutLabel ? (
+                        <span className="ml-1.5 text-muted-foreground">
+                          {shortcutsShortcutLabel}
+                        </span>
+                      ) : null}
+                    </>
+                  }
+                >
+                  <KeyboardIcon className="size-4" />
+                </SharedTooltipTrigger>
+                <div className="shrink-0">
+                  <SharedTooltipTrigger
                     render={
-                      <button
-                        type="button"
-                        aria-label="Keyboard shortcuts"
-                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        onClick={() => useShortcutsDialogStore.getState().setOpen(true)}
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Settings"
+                        onClick={() =>
+                          void navigate({
+                            to: "/settings",
+                            search: resolveSettingsNavigationSearch(router.state.location),
+                          })
+                        }
                       />
                     }
+                    side="top"
+                    label={"Settings"}
                   >
-                    <KeyboardIcon className="size-4" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">
-                    Keyboard shortcuts
-                    {shortcutsShortcutLabel ? (
-                      <span className="ml-1.5 text-muted-foreground">{shortcutsShortcutLabel}</span>
-                    ) : null}
-                  </TooltipPopup>
-                </Tooltip>
-                <div className="shrink-0">
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Settings"
-                          onClick={() =>
-                            void navigate({
-                              to: "/settings",
-                              search: resolveSettingsNavigationSearch(router.state.location),
-                            })
-                          }
-                        />
-                      }
-                    >
-                      <SettingsIcon aria-hidden="true" className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">Settings</TooltipPopup>
-                  </Tooltip>
+                    <SettingsIcon aria-hidden="true" className="size-4" />
+                  </SharedTooltipTrigger>
                 </div>
               </SidebarMenuItem>
             </SidebarMenu>

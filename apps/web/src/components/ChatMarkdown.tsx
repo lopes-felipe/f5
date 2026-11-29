@@ -44,6 +44,7 @@ import remarkGfm from "remark-gfm";
 import { useDiffWordWrap, useAppSettingsSelector } from "../appSettings";
 import { remarkMath } from "../lib/remarkMath";
 import { MarkdownMath } from "./chat/MarkdownMath";
+import { MarkdownTable } from "./chat/MarkdownTable";
 import { readSelectedMarkdownText, readSelectedMarkdownHtml } from "../lib/assistantQuoteSelection";
 import { openMarkdownFileLink } from "../lib/openMarkdownFileLink";
 import { showLocalPathContextMenu } from "../lib/localPathContextMenu";
@@ -60,7 +61,10 @@ import {
   type StreamingMarkdownBlockKind,
   type StreamingMarkdownState,
 } from "../lib/streamingMarkdown";
-import { useFileNavigation } from "../fileNavigationContext";
+import { FileDownloadContext, useFileNavigation } from "../fileNavigationContext";
+import { looksLikeAbsoluteFilePath } from "../lib/normalizeFilePathForDiff";
+import { relativePathForDisplay } from "../lib/attachedFiles";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { nativeFileDrag } from "../lib/nativeFileDrag";
 import { readNativeApi } from "../nativeApi";
 import { findWorkspaceBasenameFile } from "../lib/workspaceBasename";
@@ -78,7 +82,7 @@ import { ThreadReferenceChip } from "./chat/ThreadReferenceChip";
 import { ModelMentionChip } from "./chat/ModelMentionChip";
 import { remarkModelMentions } from "../lib/remarkModelMentions";
 import { threadIdOfThreadReferenceUrl } from "@t3tools/shared/threadReferences";
-import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { SurfaceErrorBoundary } from "./ui/SurfaceErrorBoundary";
 import { MermaidDiagram } from "./chat/MermaidDiagram";
 import { useTerminalCommand } from "../terminalCommandContext";
@@ -245,6 +249,7 @@ function MarkdownFileChip({
   anchorProps?: React.AnchorHTMLAttributes<HTMLAnchorElement>;
 }) {
   const handleFileNavigation = useFileNavigation();
+  const downloadContext = use(FileDownloadContext);
   const positionSuffix = meta.line ? `:${meta.line}${meta.column ? `:${meta.column}` : ""}` : "";
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
@@ -253,69 +258,73 @@ function MarkdownFileChip({
   };
 
   return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <a
-              {...anchorProps}
-              {...nativeFileDrag(meta.filePath, async () => {
-                const api = readNativeApi();
-                const { line: _line, column: _column, ...file } = meta;
-                return resolveMarkdownFileEditorTarget(
-                  { ...file, targetPath: file.filePath },
-                  cwd,
-                  (name) =>
-                    api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
-                );
-              })}
-              // Keep the original href (typically a `file://` URI) so
-              // cmd/ctrl-click or middle-click falls back to the
-              // browser's default file-URL handling rather than
-              // navigating inside the SPA to `<app-origin>/Users/…`
-              // and hitting a 404. The rewritten form is only useful
-              // for tooltip display, which `TooltipPopup` already
-              // handles below.
-              href={href}
-              {...(href === undefined
-                ? {
-                    role: "link",
-                    tabIndex: 0,
-                    onKeyDown: (event: React.KeyboardEvent<HTMLAnchorElement>) => {
-                      if (event.key === "Enter") event.currentTarget.click();
-                    },
-                  }
-                : {})}
-              className="chat-markdown-file-link"
-              onClick={handleClick}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                void showLocalPathContextMenu(meta.filePath, {
-                  x: event.clientX,
-                  y: event.clientY,
-                });
-              }}
-            />
-          }
-        >
-          <VscodeEntryIcon
-            pathValue={meta.filePath}
-            kind={/[\\/]$/.test(meta.filePath) ? "directory" : "file"}
-            theme={theme}
-            className="chat-markdown-file-link-icon"
-          />
-          <span className="chat-markdown-file-link-label">{meta.basename}</span>
-          {meta.line ? (
-            <span className="chat-markdown-file-link-position">{positionSuffix}</span>
-          ) : null}
-          {disambiguator ? (
-            <span className="chat-markdown-file-link-disambiguator">{disambiguator}</span>
-          ) : null}
-        </TooltipTrigger>
-        <TooltipPopup>{`${meta.displayPath}${positionSuffix}`}</TooltipPopup>
-      </Tooltip>
-    </TooltipProvider>
+    <SharedTooltipTrigger
+      render={
+        <a
+          {...anchorProps}
+          {...nativeFileDrag(meta.filePath, async () => {
+            const api = readNativeApi();
+            const { line: _line, column: _column, ...file } = meta;
+            return resolveMarkdownFileEditorTarget(
+              { ...file, targetPath: file.filePath },
+              cwd,
+              (name) =>
+                api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
+            );
+          })}
+          // Keep the original href (typically a `file://` URI) so
+          // cmd/ctrl-click or middle-click falls back to the
+          // browser's default file-URL handling rather than
+          // navigating inside the SPA to `<app-origin>/Users/…`
+          // and hitting a 404. The rewritten form is only useful
+          // for tooltip display, which `TooltipPopup` already
+          // handles below.
+          href={href}
+          {...(href === undefined
+            ? {
+                role: "link",
+                tabIndex: 0,
+                onKeyDown: (event: React.KeyboardEvent<HTMLAnchorElement>) => {
+                  if (event.key === "Enter") event.currentTarget.click();
+                },
+              }
+            : {})}
+          className="chat-markdown-file-link"
+          onClick={handleClick}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const relativePath = relativePathForDisplay(meta.filePath, cwd);
+            const canDownload =
+              downloadContext &&
+              downloadContext.cwd === cwd &&
+              !looksLikeAbsoluteFilePath(relativePath) &&
+              !isHomeRelativePath(relativePath) &&
+              !/[\\/]$/.test(meta.filePath);
+            void showLocalPathContextMenu(
+              meta.filePath,
+              { x: event.clientX, y: event.clientY },
+              canDownload ? () => downloadContext.download(relativePath) : undefined,
+            );
+          }}
+        />
+      }
+      label={`${meta.displayPath}${positionSuffix}`}
+    >
+      <VscodeEntryIcon
+        pathValue={meta.filePath}
+        kind={/[\\/]$/.test(meta.filePath) ? "directory" : "file"}
+        theme={theme}
+        className="chat-markdown-file-link-icon"
+      />
+      <span className="chat-markdown-file-link-label">{meta.basename}</span>
+      {meta.line ? (
+        <span className="chat-markdown-file-link-position">{positionSuffix}</span>
+      ) : null}
+      {disambiguator ? (
+        <span className="chat-markdown-file-link-disambiguator">{disambiguator}</span>
+      ) : null}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1055,12 +1064,9 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
       },
       table({ node: _node, children, ...props }) {
         return (
-          <div
-            className={`chat-markdown-table-container${wordWrap ? " chat-markdown-table-wrap" : ""}`}
-            data-word-wrap={wordWrap ? "true" : "false"}
-          >
-            <table {...props}>{children}</table>
-          </div>
+          <MarkdownTable {...props} wordWrap={wordWrap}>
+            {children}
+          </MarkdownTable>
         );
       },
     }),

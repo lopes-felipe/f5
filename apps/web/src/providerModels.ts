@@ -10,8 +10,8 @@ import {
 } from "@t3tools/contracts";
 import {
   createModelCapabilities,
-  normalizeModelSlug,
   pickPreferredModel,
+  resolveSelectableModel,
 } from "@t3tools/shared/model";
 
 const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({
@@ -87,7 +87,7 @@ export function getProviderModelCapabilities(
   model: string | null | undefined,
   provider: ProviderDriverKind,
 ): ModelCapabilities {
-  const slug = normalizeModelSlug(model, provider);
+  const slug = resolveSelectableModel(provider, model, models);
   return models.find((candidate) => candidate.slug === slug)?.capabilities ?? EMPTY_CAPABILITIES;
 }
 
