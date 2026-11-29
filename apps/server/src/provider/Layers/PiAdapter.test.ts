@@ -10,6 +10,40 @@ import { fixture, threadId } from "../pi/PiAdapter.testkit.ts";
 import { PiRpcError } from "../pi/PiRpc.ts";
 import { makePiAdapter, parsePiResumeCursor } from "./PiAdapter.ts";
 
+it("marks Pi retries recovered as soon as streamed output resumes", async () =>
+  fixture(async ({ settings, options }) => {
+    options.environment.F5_PI_CASE = "retry";
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const adapter = yield* makePiAdapter(settings, options);
+          const observed = yield* adapter.streamEvents.pipe(
+            Stream.takeUntil((event) => event.type === "turn.completed"),
+            Stream.runCollect,
+            Effect.forkScoped,
+          );
+          yield* adapter.startSession({
+            threadId,
+            cwd: tmpdir(),
+            runtimeMode: "approval-required",
+          });
+          const turn = yield* adapter.sendTurn({ threadId, input: "Continue" });
+          const events = Array.from(yield* Fiber.join(observed));
+          const retries = events.flatMap((event) =>
+            event.providerRetry && event.turnId === turn.turnId ? [event.providerRetry] : [],
+          );
+          expect(retries).toEqual([
+            { status: "running", message: "Connection reset", delayMs: 1500 },
+            { status: "settled" },
+          ]);
+          expect(
+            events.findIndex((event) => event.providerRetry?.status === "settled"),
+          ).toBeLessThan(events.findIndex((event) => event.type === "content.delta"));
+        }),
+      ),
+    );
+  }));
+
 it("applies service tiers before prompts and resets Standard without a model turn", async () =>
   fixture(async ({ settings, options, trace }) => {
     await run(

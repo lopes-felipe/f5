@@ -32,6 +32,7 @@ import { ComputerAutomationBroker } from "../../computer/ComputerAutomationBroke
 import { McpHubGovernanceService } from "../../mcp/hub/McpHubGovernanceLive.ts";
 import { CheckpointStore } from "../../checkpointing/Services/CheckpointStore.ts";
 import { redactProviderRuntimeFailure } from "../failureText.ts";
+import { makeProviderRetryWatch } from "../providerRetryWatch.ts";
 import {
   makeNativeOperationCoordinator,
   nativeOperationSqlRepository,
@@ -1038,6 +1039,49 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (persisted && incompleteHistoryFallbacks.get(event.threadId)?.eventId === event.eventId)
           incompleteHistoryFallbacks.delete(event.threadId);
       });
+    const trackProviderRetry = makeProviderRetryWatch(
+      nativeScope,
+      (target, beginInterrupt, stillInterrupting) =>
+        Effect.gen(function* () {
+          const isCurrent = () => {
+            const identity = currentMcpIdentity(target.threadId);
+            return (
+              identity?.instanceId === target.instanceId &&
+              identity.generation === target.generation
+            );
+          };
+          if (!isCurrent()) return;
+          const adapter = yield* registry.getByInstance(target.instanceId);
+          const hasTurn = adapter
+            .listSessions()
+            .pipe(
+              Effect.map(
+                (sessions) =>
+                  isCurrent() &&
+                  sessions.some(
+                    (session) =>
+                      session.threadId === target.threadId &&
+                      session.activeTurnId === target.turnId,
+                  ),
+              ),
+            );
+          if (!(yield* hasTurn) || !beginInterrupt()) return;
+          const interrupted = yield* adapter
+            .interruptTurn(target.threadId, target.turnId)
+            .pipe(Effect.timeout("10 seconds"), Effect.exit);
+          // Some runtimes acknowledge interrupt before it takes effect. If the
+          // same turn is still live, retire its session so it cannot wait forever.
+          if (Exit.isSuccess(interrupted) && stillInterrupting()) yield* Effect.sleep("10 seconds");
+          if (!stillInterrupting()) return;
+          yield* withSessionOperation(
+            target.threadId,
+            Effect.gen(function* () {
+              if ((yield* hasTurn) && stillInterrupting())
+                yield* stopSessionUnlocked({ threadId: target.threadId });
+            }),
+          );
+        }),
+    );
     const processRuntimeEvent = (item: {
       readonly source: {
         readonly instanceId: ProviderInstanceId;
@@ -1076,6 +1120,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             );
           }
           return;
+        }
+        const identity = currentMcpIdentity(event.threadId);
+        if (
+          event.providerRetry?.status !== "running" ||
+          (event.providerInstanceId === identity?.instanceId &&
+            event.sessionGeneration === identity?.generation)
+        ) {
+          const tracked = yield* trackProviderRetry(event);
+          if (event.type === "session.exited" && tracked.type === "turn.completed") {
+            // Record failure first so the exit does not settle the turn as a normal stop.
+            yield* processRuntimeEvent({ ...item, event: tracked });
+          } else {
+            event = tracked;
+          }
         }
         const terminalGeneration =
           event.type === "turn.completed" ||

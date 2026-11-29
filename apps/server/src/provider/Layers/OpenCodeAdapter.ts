@@ -10,6 +10,7 @@ import { providerRuntimeCapabilities } from "@t3tools/shared/providerRuntimeCapa
 import { loadOpenCodeCommands } from "../opencodeRuntime.ts";
 import { leadingSlashCommandName } from "../nativeCommandInput.ts";
 import { openCodeClaudeUsageLimit } from "../usageLimitMessages.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import {
   EventId,
   type OpenCodeSettings,
@@ -1279,6 +1280,7 @@ export function makeOpenCodeAdapter(
           }
 
           if (event.properties.status.type === "retry") {
+            const retry = event.properties.status;
             yield* emit({
               ...(yield* buildEventBase({
                 ...context.eventIdentity,
@@ -1287,9 +1289,14 @@ export function makeOpenCodeAdapter(
                 raw: event,
               })),
               type: "runtime.warning",
+              providerRetry: {
+                status: "running",
+                message: retry.message,
+                delayMs: providerRetryDelayMs(retry.next - Date.now()),
+              },
               payload: {
-                message: event.properties.status.message,
-                detail: event.properties.status,
+                message: retry.message,
+                detail: retry,
               },
             });
             break;

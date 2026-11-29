@@ -1,0 +1,1 @@
+- Claude replies stream as they arrive, and the final text corrects the streamed reply in place.

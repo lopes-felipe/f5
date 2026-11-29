@@ -1,4 +1,5 @@
 import { presentCodexMessageItem } from "@t3tools/shared/codexMessagePresentation";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import {
   normalizeCodexThreadItemType,
   itemTitle,
@@ -2191,6 +2192,15 @@ export function mapToRuntimeEvents(
       {
         type: willRetry ? "runtime.warning" : "runtime.error",
         ...runtimeEventBase(event, canonicalThreadId),
+        ...(willRetry
+          ? {
+              providerRetry: {
+                status: "running" as const,
+                message,
+                delayMs: providerRetryDelayMs(payload?.retryDelayMs),
+              },
+            }
+          : {}),
         payload: {
           message: willRetry
             ? message

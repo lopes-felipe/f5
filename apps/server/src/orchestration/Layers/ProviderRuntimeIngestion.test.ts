@@ -4456,6 +4456,82 @@ describe("ProviderRuntimeIngestion", () => {
     },
   );
 
+  it("streams Claude paragraphs before completion and corrects the same message in place", async () => {
+    const harness = await createHarness({ settings: { enableAssistantStreaming: true } });
+    const base = {
+      provider: "claudeAgent",
+      createdAt: new Date().toISOString(),
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("claude-stream-turn"),
+      itemId: asItemId("claude-stream-block"),
+    } as const;
+    const messageId = "assistant:claude-stream-block";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe("claude-stream-start"),
+        threadId: base.threadId,
+        message: {
+          messageId: asMessageId("claude-stream-user"),
+          role: "user",
+          text: "Start",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        assistantDeliveryMode: "streaming",
+        createdAt: base.createdAt,
+      }),
+    );
+    await harness.drain();
+    harness.emit({ ...base, type: "turn.started", eventId: asEventId("claude-stream-started") });
+    harness.emit({
+      ...base,
+      eventId: asEventId("claude-paragraph-1"),
+      type: "content.delta",
+      payload: { streamKind: "assistant_text", delta: "First paragraph." },
+    });
+    await waitForThread(harness.engine, (thread) =>
+      thread.messages.some(
+        (message) =>
+          message.id === messageId && message.streaming && message.text === "First paragraph.",
+      ),
+    );
+    harness.emit({
+      ...base,
+      eventId: asEventId("claude-paragraph-2"),
+      type: "content.delta",
+      payload: { streamKind: "assistant_text", delta: "\n\nDraft paragraph." },
+    });
+    harness.emit({
+      ...base,
+      eventId: asEventId("claude-block-stop"),
+      type: "item.completed",
+      payload: {
+        itemType: "assistant_message",
+        data: { text: "First paragraph.\n\nDraft paragraph." },
+      },
+    });
+    harness.emit({
+      ...base,
+      eventId: asEventId("claude-block-snapshot"),
+      type: "item.completed",
+      payload: {
+        itemType: "assistant_message",
+        data: { text: "First paragraph.\n\nSecond paragraph.", authoritativeSnapshot: true },
+      },
+    });
+    const thread = await waitForThread(harness.engine, (thread) =>
+      thread.messages.some(
+        (message) =>
+          message.id === messageId &&
+          !message.streaming &&
+          message.text === "First paragraph.\n\nSecond paragraph.",
+      ),
+    );
+    expect(thread.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+  });
+
   it.each(["codex", "claudeAgent"] as const)(
     "recovers an unpersisted %s suffix from exact completion text, including whitespace",
     async (provider) => {

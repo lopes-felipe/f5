@@ -1,0 +1,1 @@
+- Turns that go silent during a provider retry now time out and show the retry error. Claude and Pi clear the retry as soon as the reply resumes.

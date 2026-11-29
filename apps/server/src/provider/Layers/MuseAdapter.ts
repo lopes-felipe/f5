@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import * as nodePath from "node:path";
 import { museWorkspaceRoot } from "../msp/MusePaths.ts";
 import { redactProviderFailureText } from "../failureText.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 
 import {
   MuseGapFillError,
@@ -1050,6 +1051,14 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
             yield* offer({
               type: "runtime.warning",
               ...(yield* stamp(ctx, turnId)),
+              providerRetry: {
+                status: "running",
+                message:
+                  (typeof params.reason === "string" && params.reason.trim()) ||
+                  (typeof params.errorKind === "string" && params.errorKind.trim()) ||
+                  "Muse Code provider request failed.",
+                delayMs: providerRetryDelayMs(params.delayMs ?? params.retryDelayMs),
+              },
               payload: {
                 message: `Muse Code is retrying (attempt ${String(params.nextAttempt ?? "?")} of ${String(params.maxAttempts ?? "?")}).`,
                 category: "provider",

@@ -4145,7 +4145,13 @@ const make = Effect.gen(function* () {
         const presentation =
           event.type === "item.completed" && event.provider === "codex"
             ? codexMessagePresentation(asRecord(event.payload.data)?.item)
-            : { replace: false };
+            : {
+                replace:
+                  event.type === "item.completed" &&
+                  event.provider === "claudeAgent" &&
+                  asRecord(event.payload.data)?.authoritativeSnapshot === true,
+                text: assistantCompletion.fallbackText,
+              };
         if (presentation.replace) {
           // Discard queued provisional chunks before atomically replacing persisted text.
           yield* takeBufferedAssistantText(assistantMessageId);
@@ -4159,7 +4165,7 @@ const make = Effect.gen(function* () {
             messageId: assistantMessageId,
             ...(resolvedTurnId ? { turnId: resolvedTurnId } : {}),
             text: presentation.text ?? "",
-            clearReasoning: presentation.mode !== "show",
+            clearReasoning: "mode" in presentation && presentation.mode !== "show",
             reasoningSuffix,
             createdAt: now,
           });
