@@ -5,8 +5,10 @@ import { WebView } from "react-native-webview";
 import {
   allowHtmlRenderNavigation,
   mobileHtmlRenderDocument,
+  usesDesktopBridge,
   type MobileHtmlRender,
 } from "./core/htmlRender";
+import { useMobileModel } from "./core/model";
 import { mobileSync } from "./core/sync";
 import { MobileRpcError } from "./core/wsClient";
 import { Action, Card, colors, styles } from "./ui";
@@ -20,8 +22,12 @@ function PageView({ document, interactive }: { document: string; interactive: bo
       incognito
       cacheEnabled={false}
       source={{ html: document, baseUrl: "about:blank" }}
-      originWhitelist={["about:*"]}
+      // Every URL reaches the handler below, which refuses all but the page itself. A URL outside
+      // this whitelist would skip the handler and be opened by iOS in another app.
+      originWhitelist={["*"]}
       onShouldStartLoadWithRequest={(request) => allowHtmlRenderNavigation(request.url)}
+      // Handling new windows here keeps them from opening anywhere.
+      onOpenWindow={() => {}}
       setSupportMultipleWindows={false}
       javaScriptCanOpenWindowsAutomatically={false}
       allowFileAccess={false}
@@ -44,24 +50,42 @@ export function HtmlRenderCard({ page }: { page: MobileHtmlRender }) {
   const [failure, setFailure] = useState<"too-large" | "failed" | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
+  // Pages load over the live connection, so a card waits for it and loads once it is ready.
+  const ready = useMobileModel((state) => state.status === "ready");
+  const loaded = html !== null;
   useEffect(() => {
-    const controller = new AbortController();
-    setHtml(null);
+    // A loaded page stays shown while the connection comes back.
+    if (!ready || loaded) return;
     setFailure(null);
+    const controller = new AbortController();
     mobileSync.htmlRender(page.attachmentId, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) setHtml(value);
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
+        // The connection dropped; the card loads again when it is back.
+        if (
+          error instanceof MobileRpcError &&
+          (error.code === "offline" || error.code === "starting")
+        )
+          return;
         setFailure(
           error instanceof MobileRpcError && error.code === "too-large" ? "too-large" : "failed",
         );
       },
     );
     return () => controller.abort();
-  }, [page.attachmentId, attempt]);
-  const document = useMemo(() => (html === null ? null : mobileHtmlRenderDocument(html)), [html]);
+  }, [page.attachmentId, attempt, ready, loaded]);
+  const preview = useMemo(
+    () => (html === null ? null : mobileHtmlRenderDocument(html, { scrollable: false })),
+    [html],
+  );
+  const full = useMemo(
+    () => (html === null || !open ? null : mobileHtmlRenderDocument(html, { scrollable: true })),
+    [html, open],
+  );
+  const desktopOnly = useMemo(() => html !== null && usesDesktopBridge(html), [html]);
   const height = Math.min(INLINE_MAX_HEIGHT, Math.max(120, page.height));
   return (
     <Card title={page.title}>
@@ -72,7 +96,7 @@ export function HtmlRenderCard({ page }: { page: MobileHtmlRender }) {
           <Text style={styles.alert}>Could not load this page.</Text>
           <Action label="Retry" quiet onPress={() => setAttempt((value) => value + 1)} />
         </View>
-      ) : document === null ? (
+      ) : preview === null ? (
         <View
           accessibilityLabel="Loading page"
           style={{ height, alignItems: "center", justifyContent: "center" }}
@@ -87,12 +111,16 @@ export function HtmlRenderCard({ page }: { page: MobileHtmlRender }) {
         >
           {/* Taps open full screen, so the thread keeps scrolling over the preview. */}
           <View pointerEvents="none" style={{ height, borderRadius: 10, overflow: "hidden" }}>
-            <PageView document={document} interactive={false} />
+            <PageView document={preview} interactive={false} />
           </View>
-          <Text style={[styles.muted, { marginTop: 6 }]}>Tap to open full screen</Text>
+          <Text style={[styles.muted, { marginTop: 6 }]}>
+            {desktopOnly
+              ? "Tap to open full screen. Buttons that message the agent work only on the desktop."
+              : "Tap to open full screen"}
+          </Text>
         </Pressable>
       )}
-      {document !== null && (
+      {full !== null && (
         <Modal
           visible={open}
           animationType="slide"
@@ -110,7 +138,7 @@ export function HtmlRenderCard({ page }: { page: MobileHtmlRender }) {
               </Text>
               <Action label="Done" quiet onPress={() => setOpen(false)} />
             </View>
-            <PageView document={document} interactive />
+            <PageView document={full} interactive />
           </View>
         </Modal>
       )}

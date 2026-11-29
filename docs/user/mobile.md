@@ -30,8 +30,10 @@ Choose **Take photo** or **Choose photo** to attach an image. Choose **Implement
 Pages agents show with `html_render` appear in the conversation between the messages around
 them, at their newest version. A page is a still preview; tap it to open it full screen, where
 it scrolls and responds to touch. Pages use the app's colors, never reach the network, and
-cannot navigate away. A page over 8 MiB asks you to open it on the desktop instead. MCP apps and
-interactive page features stay on the desktop. This needs a new iPhone build, since it adds a
+cannot navigate away or open other apps. A page over 8 MiB asks you to open it on the desktop
+instead; the phone checks the size before downloading. Cards load once the phone is connected,
+and recently shown pages stay cached while you scroll. MCP apps and interactive page features
+stay on the desktop; a page whose buttons message the agent says so on its card. This needs a new iPhone build, since it adds a
 native web view.
 
 ## Apple setup and TestFlight

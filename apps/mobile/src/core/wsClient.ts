@@ -54,6 +54,7 @@ async function http<T = unknown>(
     payload?: { body: string | ArrayBuffer; headers: Record<string, string> };
     timeoutMs?: number;
     signal?: AbortSignal;
+    head?: boolean;
   } = {},
   read: (response: Response) => Promise<T> = (response) => response.json() as Promise<T>,
 ) {
@@ -70,7 +71,7 @@ async function http<T = unknown>(
     const response = await fetch(origin + MOBILE_ROOT + path, {
       redirect: "error",
       signal: controller.signal,
-      method: options.payload === undefined ? "GET" : "POST",
+      method: options.head ? "HEAD" : options.payload === undefined ? "GET" : "POST",
       headers: {
         ...(options.token ? { Authorization: "Bearer " + options.token } : {}),
         ...options.payload?.headers,
@@ -227,13 +228,22 @@ export async function readMobileHtmlRender(
 ) {
   // The server looks attachments up by bare id only.
   if (!/^[^/.]{1,128}$/.test(attachmentId)) throw new MobileRpcError("invalid-request");
+  const path = "/attachments/" + encodeURIComponent(attachmentId);
+  // React Native buffers the whole body before `fetch` resolves, so the size is checked first.
+  const length = await http(
+    origin,
+    path,
+    { token: server.deviceToken, signal, head: true },
+    async (response) => Number(response.headers.get("Content-Length") ?? Number.NaN),
+  );
+  if (!Number.isFinite(length) || length > MOBILE_HTML_RENDER_MAX_BYTES)
+    throw new MobileRpcError("too-large");
   return http(
     origin,
-    "/attachments/" + encodeURIComponent(attachmentId),
-    { token: server.deviceToken, signal },
+    path,
+    // A slow link gets time in proportion to the page, from 64 KiB/s.
+    { token: server.deviceToken, signal, timeoutMs: DEADLINE + (length / (64 * 1024)) * 1000 },
     async (response) => {
-      const length = Number(response.headers.get("Content-Length") ?? "0");
-      if (length > MOBILE_HTML_RENDER_MAX_BYTES) throw new MobileRpcError("too-large");
       const text = await response.text();
       if (text.length > MOBILE_HTML_RENDER_MAX_BYTES) throw new MobileRpcError("too-large");
       return text;

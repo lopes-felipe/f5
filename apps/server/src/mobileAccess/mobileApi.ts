@@ -127,23 +127,51 @@ function readApprovals(thread: OrchestrationThread): (typeof MobileApproval.Type
   );
 }
 
-/** The thread's latest pages, each at its newest version; the phone fetches them by id. */
-function readHtmlRenders(thread: OrchestrationThread) {
-  const pages = thread.activities.flatMap((activity) => {
-    if (activity.kind !== "htmlRender") return [];
-    const reference = Schema.decodeUnknownOption(HtmlRenderReference)(
-      (activity.payload as { htmlRender?: unknown } | null)?.htmlRender,
-    );
-    return Option.isSome(reference) ? [{ activity, reference: reference.value }] : [];
-  });
-  const replaced = new Set(pages.flatMap(({ reference }) => reference.replaces ?? []));
-  return pages
-    .filter(({ reference }) => !replaced.has(reference.attachmentId))
-    .slice(-8)
+export type MobileHtmlRenderRow = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly payload: unknown;
+};
+export const MOBILE_HTML_RENDER_CARDS = 8;
+
+/**
+ * The thread's latest pages, oldest first, each page at its newest version: every page in a
+ * chain or branch of versions collapses to the latest one. Rows come oldest first, and rows
+ * with the same time keep that order. The phone fetches them by id.
+ */
+export function latestHtmlRenders(rows: readonly MobileHtmlRenderRow[]) {
+  const pages = rows
+    .flatMap((activity) => {
+      const reference = Schema.decodeUnknownOption(HtmlRenderReference)(
+        (activity.payload as { htmlRender?: unknown } | null)?.htmlRender,
+      );
+      return Option.isSome(reference) ? [{ activity, reference: reference.value }] : [];
+    })
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt));
+  const predecessor = new Map(
+    pages.flatMap(({ reference }) =>
+      reference.replaces ? [[reference.attachmentId, reference.replaces] as const] : [],
+    ),
+  );
+  const root = (attachmentId: string) => {
+    const path = [attachmentId];
+    for (let next = predecessor.get(attachmentId); next; next = predecessor.get(next)) {
+      const loop = path.indexOf(next);
+      // A cycle has no first version; its smallest id stands in, the same from every member.
+      if (loop !== -1) return path.slice(loop).toSorted()[0]!;
+      path.push(next);
+    }
+    return path.at(-1)!;
+  };
+  // Later pages win, so each page keeps only its newest version.
+  const newest = new Map(pages.map((page) => [root(page.reference.attachmentId), page]));
+  return [...newest.values()]
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt))
+    .slice(-MOBILE_HTML_RENDER_CARDS)
     .map(({ activity, reference }) => ({
       id: activity.id,
       createdAt: activity.createdAt,
-      kind: activity.kind,
+      kind: "htmlRender",
       summary: boundedText(reference.title, 300),
       htmlRender: {
         attachmentId: reference.attachmentId,
@@ -342,6 +370,8 @@ export function makeMobileApi(options: {
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
+  /** The thread's most recent `htmlRender` activities from storage, oldest first. */
+  htmlRenders: (threadId: string) => Effect.Effect<readonly MobileHtmlRenderRow[], SqlError>;
   dispatch: (
     engine: OrchestrationEngineShape,
     command: OrchestrationCommand,
@@ -565,7 +595,8 @@ export function makeMobileApi(options: {
                   ...(executionId && executionId.length <= 128 && { executionId }),
                 };
               }),
-            ...readHtmlRenders(thread),
+            // Read from storage: the retained activity window drops pages in busy threads.
+            ...latestHtmlRenders(await Effect.runPromise(options.htmlRenders(threadId))),
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }

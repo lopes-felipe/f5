@@ -348,8 +348,8 @@ export default function ThreadScreen() {
   const syncTimedOut = useMobileModel((state) => state.syncTimedOut);
   // Pages an agent showed sit between the messages around them.
   const items = useMemo(
-    () => mobileTimeline(detail?.messages ?? [], detail?.activity ?? []),
-    [detail?.messages, detail?.activity],
+    () => mobileTimeline(detail?.messages ?? [], detail?.activity ?? [], !!detail?.cursor),
+    [detail?.messages, detail?.activity, detail?.cursor],
   );
   const list = useRef<FlatList<TimelineItem>>(null);
   const follows = useRef(true);

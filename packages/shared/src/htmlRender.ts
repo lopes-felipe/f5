@@ -266,6 +266,11 @@ export function htmlRenderDocument(
     readonly interactive?: boolean;
     /** Lays the page out at the device width, for a phone's web view. */
     readonly viewport?: boolean;
+    /**
+     * Lets the document scroll itself. Bridged frames switch this on through `sizing`; a
+     * document without a bridge, like a phone's full-screen page, needs it from the start.
+     */
+    readonly scrollable?: boolean;
   } = {},
 ): string {
   const variables = Object.entries(theme.variables)
@@ -317,7 +322,9 @@ export function htmlRenderDocument(
     addEventListener('wheel',e=>{if(!e.isTrusted||e.ctrlKey)return;const x=e.deltaX,y=e.deltaY;if(box(e,x,y)){if(y<0)emit('wheel',{x:0,y,mode:e.deltaMode,inside:true});return}if(inner&&movable(document.scrollingElement||root,x,y))return;prevent(e);emit('wheel',{x,y,mode:e.deltaMode})},{passive:false});
   })();`;
   const base =
-    "html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;line-height:1.5;overflow:hidden}" +
+    "html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;line-height:1.5;overflow:" +
+    (options.scrollable ? "auto" : "hidden") +
+    "}" +
     "body{margin:0}" +
     "code,kbd,pre,samp{font-family:var(--font-mono,ui-monospace,monospace)}" +
     ":focus-visible{outline:2px solid var(--ring)!important;outline-offset:-2px!important}" +

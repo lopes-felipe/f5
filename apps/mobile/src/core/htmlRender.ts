@@ -52,27 +52,43 @@ export const MOBILE_HTML_RENDER_THEME: HtmlRenderTheme = {
 
 /**
  * The page as the phone's web view loads it: no bridge, no network (the document's CSP), and
- * laid out at the device width.
+ * laid out at the device width. Full screen, the page scrolls itself.
  */
-export function mobileHtmlRenderDocument(html: string): string {
+export function mobileHtmlRenderDocument(html: string, options: { scrollable: boolean }): string {
   return htmlRenderDocument(html, MOBILE_HTML_RENDER_THEME, "", {
     allowRemoteContent: false,
     viewport: true,
+    scrollable: options.scrollable,
   });
 }
 
-/** The web view loads only the page itself; links and scripted navigation go nowhere. */
+/**
+ * The web view loads only the page itself; links and scripted navigation go nowhere. The web
+ * view must route every URL here (`originWhitelist` of `*`): a URL outside its whitelist is
+ * handed to iOS to open instead.
+ */
 export function allowHtmlRenderNavigation(url: string): boolean {
-  return url === "about:blank" || url === "about:srcdoc";
+  return url === "about:blank";
 }
 
-/** Messages and pages in the order they happened; a tie keeps the message first. */
+/** Whether the page calls `window.f5`, which only the desktop provides. */
+export function usesDesktopBridge(html: string): boolean {
+  return /\bf5\s*\.\s*(?:sendMessage|setState)\b|\bwindow\s*\.\s*f5\b/.test(html);
+}
+
+/**
+ * Messages and pages in the order they happened; a tie keeps the message first. While older
+ * messages are still unloaded, pages from before the loaded ones wait for them, rather than
+ * sitting above the first loaded message.
+ */
 export function mobileTimeline(
   messages: readonly Message[],
   activity: readonly Activity[],
+  hasOlderMessages: boolean,
 ): TimelineItem[] {
+  const oldest = messages[0]?.createdAt;
   const pages = activity.flatMap((entry) =>
-    entry.htmlRender
+    entry.htmlRender && !(hasOlderMessages && oldest !== undefined && entry.createdAt < oldest)
       ? [{ ...entry.htmlRender, id: entry.id, createdAt: entry.createdAt } as MobileHtmlRender]
       : [],
   );
