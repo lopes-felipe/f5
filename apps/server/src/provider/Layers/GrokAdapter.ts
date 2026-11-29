@@ -2198,6 +2198,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                           rawInput: event.toolCall.data.rawInput,
                           rawOutput: event.toolCall.data.rawOutput,
                           toolCallStatus: event.toolCall.status,
+                          toolCallKind: event.toolCall.kind,
                           turnId: ctx.activeTurnId,
                         })) {
                       yield* offerRuntimeEvent({

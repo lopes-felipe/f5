@@ -118,6 +118,7 @@ export function buildGrokBackgroundTaskEvents(input: {
   readonly rawInput: unknown;
   readonly rawOutput: unknown;
   readonly toolCallStatus: string | undefined;
+  readonly toolCallKind?: string | undefined;
   readonly turnId?: TurnId | undefined;
 }): TaskEvent[] {
   const { tasks, completions, toolCallId, toolCallStatus, turnId } = input;
@@ -178,9 +179,11 @@ export function buildGrokBackgroundTaskEvents(input: {
     if (id) start(id, "monitor", text(record(input.rawInput).description) ?? "Monitor", toolCallId);
   } else if (output.type === "BackgroundTaskStarted") {
     const id = text(output.task_id) ?? text(output.taskId);
-    const command =
-      text(output.command) ?? text(record(input.rawInput).command) ?? "Background command";
-    if (id) start(id, "shell", command.split("\n")[0]!.slice(0, 200), toolCallId);
+    const command = text(output.command) ?? text(record(input.rawInput).command);
+    if (id && (command || input.toolCallKind === "execute")) {
+      const description = command?.split("\n")[0]?.slice(0, 200) ?? "Background command";
+      start(id, "shell", description, toolCallId);
+    }
   } else if (output.type === "TaskOutput" || output.type === "KillTask") {
     const results = record(output.MultiResult).results;
     for (const value of Array.isArray(results) ? results : [output.Result]) {

@@ -83,6 +83,19 @@ describe("Grok background tasks", () => {
     expect(update(monitor, { toolCallStatus: "failed" })).toEqual([]);
   });
 
+  it("registers a sparse ACK from an execution tool", () => {
+    const { update } = mapper();
+    expect(
+      update({ type: "BackgroundTaskStarted", task_id: "shell-1" }, { toolCallKind: "execute" }),
+    ).toEqual([
+      {
+        type: "task.started",
+        turnId,
+        payload: { taskId: "shell-1", taskType: "shell", description: "Background command" },
+      },
+    ]);
+  });
+
   it.each([
     ["running", null, "task.progress", undefined],
     ["pending", null, "task.progress", undefined],
