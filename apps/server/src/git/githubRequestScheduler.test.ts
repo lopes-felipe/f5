@@ -137,13 +137,16 @@ describe("GitHub host scheduling", () => {
     );
     scheduler.record("github.com", "search", { status: 502, rateLimit: {} }, 1, true);
     let dispatched = 0;
-    const fallback = scheduler.run(
-      "github.com",
-      "search",
-      Effect.sync(() => ++dispatched),
-    );
+    const fallback = scheduler
+      .run(
+        "github.com",
+        "search",
+        Effect.sync(() => ++dispatched),
+      )
+      .pipe(Effect.provideService(GitHubRequestPriority, "background"));
     expect((await Effect.runPromise(fallback.pipe(Effect.flip))).kind).toBe("rate_limited");
     expect(dispatched).toBe(0);
+    expect(scheduler.status("github.com").cooldownReason).toBe("network");
     expect(
       scheduler
         .status("github.com")
@@ -181,5 +184,111 @@ describe("GitHub host scheduling", () => {
     expect((await Effect.runPromise(write.pipe(Effect.flip))).rateLimit?.retryAfterSeconds).toBe(
       60,
     );
+  });
+  it("admits interactive work during a server-error pause but defers passive work", async () => {
+    let dispatched = 0;
+    const scheduler = makeGitHubRequestScheduler(
+      () => 0,
+      () => 0.5,
+    );
+    scheduler.record("github.com", "search", { status: 504, rateLimit: {} }, 1, true);
+    const request = (resource: "rest" | "write") =>
+      scheduler.run(
+        "github.com",
+        resource,
+        Effect.sync(() => ++dispatched),
+      );
+    expect(await Effect.runPromise(request("rest"))).toBe(1);
+    expect(await Effect.runPromise(request("write"))).toBe(2);
+    for (const priority of ["background", "cold"] as const) {
+      const error = await Effect.runPromise(
+        request("rest").pipe(Effect.provideService(GitHubRequestPriority, priority), Effect.flip),
+      );
+      expect(error.kind).toBe("rate_limited");
+      expect(error.rateLimit?.retryAfterSeconds).toBe(30);
+    }
+    expect(dispatched).toBe(2);
+    // A transport failure still pauses everything, interactive work included.
+    scheduler.networkFailure("github.com");
+    expect((await Effect.runPromise(request("rest").pipe(Effect.flip))).kind).toBe("rate_limited");
+    expect(dispatched).toBe(2);
+  });
+  it("backs off server errors and transport failures separately and resets both on a passive success", async () => {
+    let now = 0;
+    const scheduler = makeGitHubRequestScheduler(
+      () => now,
+      () => 0.5,
+    );
+    const background = scheduler
+      .run("github.com", "rest", Effect.succeed(true))
+      .pipe(Effect.provideService(GitHubRequestPriority, "background"));
+    const retryAfter = async () =>
+      (await Effect.runPromise(background.pipe(Effect.flip))).rateLimit?.retryAfterSeconds;
+    const serverError = { status: 503, rateLimit: {} };
+    scheduler.record("github.com", "rest", serverError);
+    scheduler.record("github.com", "rest", serverError);
+    expect(await retryAfter()).toBe(60);
+    // The first transport failure starts its own backoff at 30 seconds.
+    now = 60_000;
+    scheduler.networkFailure("github.com");
+    expect(await retryAfter()).toBe(30);
+    now = 90_000;
+    scheduler.record("github.com", "rest", { status: 200, rateLimit: {} });
+    scheduler.record("github.com", "rest", serverError);
+    expect(await retryAfter()).toBe(30);
+    now = 120_000;
+    scheduler.networkFailure("github.com");
+    expect(await retryAfter()).toBe(30);
+  });
+  it("keeps the passive backoff through interactive successes and never shortens a pause", async () => {
+    const scheduler = makeGitHubRequestScheduler(
+      () => 0,
+      () => 0.5,
+    );
+    const background = scheduler
+      .run("github.com", "rest", Effect.succeed(true))
+      .pipe(Effect.provideService(GitHubRequestPriority, "background"));
+    const retryAfter = async () =>
+      (await Effect.runPromise(background.pipe(Effect.flip))).rateLimit?.retryAfterSeconds;
+    const serverError = { status: 504, rateLimit: {} };
+    for (let i = 0; i < 4; i++) scheduler.record("github.com", "graphql", serverError);
+    expect(await retryAfter()).toBe(240);
+    // A light interactive read succeeds during the partial outage; the next 504 escalates.
+    scheduler.record("github.com", "rest", { status: 200, rateLimit: {} }, 1, false, true);
+    scheduler.record("github.com", "graphql", serverError);
+    expect(await retryAfter()).toBe(480);
+    // A passive success resets the escalation, but a fresh failure keeps the running pause.
+    scheduler.record("github.com", "rest", { status: 200, rateLimit: {} });
+    scheduler.record("github.com", "graphql", serverError);
+    expect(await retryAfter()).toBe(480);
+    for (let i = 0; i < 3; i++) scheduler.networkFailure("github.com");
+    scheduler.record("github.com", "rest", { status: 200, rateLimit: {} });
+    scheduler.networkFailure("github.com");
+    const interactive = await Effect.runPromise(
+      scheduler.run("github.com", "rest", Effect.succeed(true)).pipe(Effect.flip),
+    );
+    expect(interactive.rateLimit?.retryAfterSeconds).toBe(120);
+  });
+  it("reports the pause that ends last and lets interactive callers ignore a server-error pause", () => {
+    const scheduler = makeGitHubRequestScheduler(
+      () => 0,
+      () => 0.5,
+    );
+    scheduler.record("github.com", "search", { status: 504, rateLimit: {} });
+    expect(scheduler.cooldown("github.com", true)).toBeNull();
+    expect(scheduler.cooldown("github.com", false)).toEqual({ until: 30_000, reason: "network" });
+    expect(scheduler.status("github.com")).toMatchObject({
+      retryAt: new Date(30_000).toISOString(),
+      cooldownReason: "network",
+    });
+    scheduler.record("github.com", "rest", { status: 429, rateLimit: { retryAfterSeconds: 120 } });
+    expect(scheduler.cooldown("github.com", true)).toEqual({
+      until: 120_000,
+      reason: "rate-limit",
+    });
+    expect(scheduler.status("github.com")).toMatchObject({
+      retryAt: new Date(120_000).toISOString(),
+      cooldownReason: "rate-limit",
+    });
   });
 });

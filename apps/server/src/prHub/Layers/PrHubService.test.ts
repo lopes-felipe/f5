@@ -1,6 +1,7 @@
 import { enqueuePrHubTracked } from "../discovery.ts";
 import { vi } from "vitest";
 import {
+  GitHubRequestPriority,
   githubRequestScheduler,
   makeGitHubRequestScheduler,
 } from "../../git/githubRequestScheduler.ts";
@@ -3312,6 +3313,9 @@ it.effect(
     let verifiedBeforeSearch = 0;
     let database: SqlClient.SqlClient;
     const status = vi.spyOn(githubRequestScheduler, "status").mockImplementation(scheduler.status);
+    const cooldown = vi
+      .spyOn(githubRequestScheduler, "cooldown")
+      .mockImplementation(scheduler.cooldown);
     return Effect.gen(function* () {
       const service = yield* PrHubService;
       const sql = yield* SqlClient.SqlClient;
@@ -3332,7 +3336,11 @@ it.effect(
           before.coverage.find((scope) => scope.scope === "previously_tracked")?.remainingTasks,
           3,
         );
-        const snapshot = yield* restarted.refreshNow({ mode: "force" });
+        // Passive work defers the fallback through a server-error pause; interactive work would
+        // be admitted, as the scheduler admits it.
+        const snapshot = yield* restarted
+          .refreshNow({ mode: "force" })
+          .pipe(Effect.provideService(GitHubRequestPriority, "background"));
         assert.equal(snapshot.status, "degraded");
         assert.equal(verifiedBeforeSearch, 3);
         assert.equal(fallbackCalls, 0);
@@ -3403,7 +3411,12 @@ it.effect(
           },
         }),
       ),
-      Effect.ensuring(Effect.sync(() => status.mockRestore())),
+      Effect.ensuring(
+        Effect.sync(() => {
+          status.mockRestore();
+          cooldown.mockRestore();
+        }),
+      ),
     );
   },
 );

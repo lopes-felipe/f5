@@ -3,7 +3,12 @@ import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { GitHubCliError } from "./Errors.ts";
 import { GitHubRequestPolicy } from "./githubRequestPolicy.ts";
-import { GitHubSyncWait, makeGitHubRequestScheduler } from "./githubRequestScheduler.ts";
+import {
+  githubCooldownActive,
+  GitHubRequestPriority,
+  GitHubSyncWait,
+  makeGitHubRequestScheduler,
+} from "./githubRequestScheduler.ts";
 import { makeGitHubApi } from "./githubApi.ts";
 import type { GitHubCliShape } from "./Services/GitHubCli.ts";
 
@@ -60,6 +65,79 @@ it.effect("manual sync waits through a reset before dispatching its read", () =>
     yield* TestClock.adjust("30 seconds");
     assert.equal(yield* Deferred.await(result), 1);
     assert.equal(scheduler.status("github.com").activeOrQueuedRequests, 0);
+  }),
+);
+
+it.effect(
+  "a passive sync defers through a server-error pause while interactive sync waits out a rate limit",
+  () =>
+    Effect.gen(function* () {
+      let now = 0;
+      let calls = 0;
+      const scheduler = makeGitHubRequestScheduler(
+        () => now,
+        () => 0.5,
+      );
+      scheduler.record("github.com", "graphql", { status: 504, rateLimit: {} });
+      const read = scheduler
+        .run(
+          "github.com",
+          "rest",
+          Effect.sync(() => ++calls),
+        )
+        .pipe(Effect.provideService(GitHubSyncWait, true));
+      // Passive work never sleeps through a server-error pause, even when asked to wait.
+      const passive = yield* read.pipe(
+        Effect.provideService(GitHubRequestPriority, "background"),
+        Effect.flip,
+      );
+      assert.equal(passive.kind, "rate_limited");
+      assert.equal(calls, 0);
+      // An interactive read skips the server-error pause but waits through a concurrent limit.
+      scheduler.record("github.com", "rest", {
+        status: 429,
+        rateLimit: { retryAfterSeconds: 10 },
+      });
+      const result = yield* Deferred.make<number, GitHubCliError>();
+      yield* read.pipe(
+        Effect.exit,
+        Effect.flatMap((exit) => Deferred.done(result, exit)),
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      assert.equal(calls, 0);
+      now = 10_000;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(yield* Deferred.await(result), 1);
+    }),
+);
+
+it.effect("discovery gates see the pauses their own urgency faces", () =>
+  Effect.gen(function* () {
+    let now = 0;
+    const scheduler = makeGitHubRequestScheduler(
+      () => now,
+      () => 0.5,
+    );
+    scheduler.record("github.com", "search", { status: 504, rateLimit: {} });
+    assert.isFalse(yield* githubCooldownActive("github.com", scheduler));
+    assert.isTrue(
+      yield* githubCooldownActive("github.com", scheduler).pipe(
+        Effect.provideService(GitHubRequestPriority, "background"),
+      ),
+    );
+    // A rate limit that outlasts the server-error pause is the reason a manual sync waits on.
+    scheduler.record("github.com", "rest", { status: 429, rateLimit: { retryAfterSeconds: 120 } });
+    assert.equal(scheduler.status("github.com").cooldownReason, "rate-limit");
+    const gate = yield* githubCooldownActive("github.com", scheduler).pipe(
+      Effect.provideService(GitHubSyncWait, true),
+      Effect.provideService(GitHubRequestPriority, "background"),
+      Effect.forkChild,
+    );
+    yield* Effect.yieldNow;
+    now = 120_000;
+    yield* TestClock.adjust("120 seconds");
+    assert.isFalse(yield* Fiber.join(gate));
   }),
 );
 

@@ -15,6 +15,7 @@ import {
 import { GitHubRequestPriority } from "./githubRequestScheduler.ts";
 import type { GitHubPriority } from "./githubRequestQueue.ts";
 import { GitHubCliError } from "./Errors.ts";
+import { gitHubResponseErrorKind } from "./githubCliError.ts";
 import type { GitHubCliShape, GitHubPullRequestSummary } from "./Services/GitHubCli.ts";
 
 interface Repository {
@@ -183,21 +184,7 @@ export function makeGitHubHttpOperations(
         return Effect.fail(
           new GitHubCliError({
             operation: "request",
-            kind:
-              status === 401
-                ? "unauthenticated"
-                : status === 404
-                  ? "not_found"
-                  : status === 429 ||
-                      (status === 403 &&
-                        (response.rateLimit.remaining === 0 ||
-                          response.rateLimit.retryAfterSeconds != null))
-                    ? "rate_limited"
-                    : status === 403
-                      ? "forbidden"
-                      : status >= 500
-                        ? "network"
-                        : "generic",
+            kind: gitHubResponseErrorKind(status, response.rateLimit),
             detail:
               status === 404
                 ? "Pull request or repository not found."
