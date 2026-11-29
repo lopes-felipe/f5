@@ -15,6 +15,7 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
   const events: Array<string> = [];
   let revision = 4;
   const dependencies: Partial<AntigravityUsageRunDependencies> = {
+    currentVersion: async () => "1.5.15",
     acquireAdmission: () => {
       events.push("admit");
       return () => events.push("release");
@@ -34,8 +35,16 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
         executable: { executablePath: "/runtime/antigravity", version: "1.5.15" },
         home: "/profile",
         browser: "browser",
+        credential: (
+          await overrides.readiness?.({
+            profileDirectory: "/profile",
+            auth: ANTIGRAVITY_PERSONAL_AUTH,
+          })
+        )?.credential,
       }) as unknown as Awaited<ReturnType<typeof prepareAntigravityProfile>>,
     runCommand: async (input) => {
+      expect(input.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+      expect(input.environment.agy_cli_force_file_token_storage).toBeUndefined();
       events.push(`spawn ${input.executablePath} ${input.profileDirectory}`);
       return ok;
     },
@@ -47,7 +56,7 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
     profileDirectory: "/profile",
     auth: ANTIGRAVITY_PERSONAL_AUTH,
     keyUnavailable: false,
-    environment: { PATH: "/usr/bin" },
+    environment: { PATH: "/usr/bin", agy_cli_force_file_token_storage: "0" },
     dependencies,
   });
   return {
@@ -137,6 +146,64 @@ describe("makeAntigravityUsageRun", () => {
       ),
     ).toBe("temporary-failure");
     expect(events.at(-1)).toBe("release");
+  });
+
+  it("discards results when an update replaces the executable", async () => {
+    const { run } = setup({ currentVersion: async () => "1.5.19" });
+    expect(await code(run(new AbortController().signal, async ({ spawn }) => spawn()))).toBe(
+      "temporary-failure",
+    );
+  });
+  it("discards results if an unidentified credential changes during usage", async () => {
+    let continuity = "first";
+    const { run } = setup({
+      readiness: async () => ({
+        ready: true,
+        authType: "oauth-personal",
+        authLabel: "Google account",
+        action: undefined,
+        message: undefined,
+        credential: {
+          format: "antigravity-oauth-token",
+          material: continuity,
+          continuity,
+          identity: undefined,
+        },
+      }),
+    });
+    expect(
+      await code(
+        run(new AbortController().signal, async () => {
+          continuity = "second";
+          return ok;
+        }),
+      ),
+    ).toBe("temporary-failure");
+  });
+  it("attributes usage to the account observed during preparation", async () => {
+    let reads = 0;
+    const { run } = setup({
+      readiness: async () => {
+        const identity = ++reads === 1 ? "before" : "prepared";
+        return {
+          ready: true,
+          authType: "oauth-personal",
+          authLabel: "Google account",
+          action: undefined,
+          message: undefined,
+          credential: {
+            format: "antigravity-oauth-token",
+            identity,
+            material: identity,
+            continuity: undefined,
+          },
+        };
+      },
+      accountKey: async (_directory, observation) => observation!.credential!.identity!,
+    });
+    expect(await run(new AbortController().signal, async ({ account }) => account)).toBe(
+      "prepared",
+    );
   });
 
   it("reports a missing install and a failed spawn as process-unavailable", async () => {

@@ -27,6 +27,7 @@ import {
 import { makeChildStdio, makeTerminationError } from "./_internal/stdio";
 
 export interface AcpClientOptions {
+  readonly nativeRequestErrors?: boolean;
   readonly onTermination?: (error: AcpError.AcpError) => Effect.Effect<void, never>;
   readonly transformStdoutLine?: (line: string) => string;
   readonly onStderr?: (chunk: string) => void;
@@ -406,6 +407,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
   };
 
   const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+    nativeRequestErrors: options.nativeRequestErrors === true,
     stdio: stdio,
     ...(terminationError ? { terminationError } : {}),
     serverRequestMethods: new Set(AcpRpcs.ClientRpcs.requests.keys()),

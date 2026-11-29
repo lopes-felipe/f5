@@ -34,6 +34,7 @@ export interface GrokAcpRuntimeInput extends Omit<
    * A read-only workflow session: Antigravity launches it in its native sandbox. Other ACP
    * runtimes ignore it.
    */
+  readonly expectedAccountRevision?: number;
   readonly readOnlySandbox?: boolean;
   /** A read-only workflow session, sandboxed or not. Other ACP runtimes ignore it. */
   readonly readOnlyWorkflow?: boolean;

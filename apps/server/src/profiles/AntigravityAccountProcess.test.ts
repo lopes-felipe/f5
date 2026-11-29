@@ -83,6 +83,7 @@ vi.mock("../provider/acp/AntigravityAcpSupport.ts", () => ({
 }));
 vi.mock("../provider/antigravityAuthSupport.ts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
+  observeAntigravityCredential: async () => undefined,
   advanceAntigravityRevision: runtime.advance,
   updateAntigravityAuthState: runtime.update,
   reconcileAntigravityAuthState: async () => ({ version: 1, revision: 0, verified: false }),

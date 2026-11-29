@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { Deferred, Duration, Effect, Layer, Scope } from "effect";
+import { Deferred, Duration, Effect, Layer, Scope, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import * as AcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
@@ -21,7 +21,10 @@ import {
   type AcpReadOnlyWorkflowVerdict,
 } from "./AcpReadOnlyWorkflowPolicy.ts";
 import { antigravityEditTargetsInWorkspace } from "./AntigravityEditLocation.ts";
-import { AntigravityInstallation } from "../AntigravityInstallation.ts";
+import {
+  AntigravityInstallation,
+  AntigravityUpdateRequiredError,
+} from "../AntigravityInstallation.ts";
 import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "../readOnlyWorkflowShell.ts";
 import { makeReadOnlyGitGuard, type ReadOnlyGitGuard } from "../readOnlyGitConfig.ts";
 import { appendGitConfigPairs } from "../../git/gitConfigEnvironment.ts";
@@ -29,7 +32,19 @@ import {
   ANTIGRAVITY_PERSONAL_AUTH,
   antigravityLaunchEnvironment,
   antigravityProfileSettings,
+  antigravityProfileDirectory,
   antigravityReadiness,
+  AntigravityReconnectRequired,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+  AntigravityAccountChangedError,
+  observeAntigravityCredential,
+  isAntigravityAuthCurrent,
+  ANTIGRAVITY_STALE_AUTH_MESSAGE,
+  beginAntigravityAuthAttempt,
+  updateAntigravityAuthState,
+  reconciledAntigravityState,
+  type AntigravityCredential,
   redactAntigravityKey,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -142,17 +157,11 @@ async function publishProfileFile(file: string, contents: string | Buffer): Prom
   }
 }
 
-export function antigravityProfilesDirectory(stateDir: string): string {
-  return path.join(stateDir, "providers", "antigravity", "accounts");
-}
-
-export function antigravityProfileKey(instanceId: string): string {
-  return createHash("sha256").update(instanceId).digest("hex");
-}
-
-export function antigravityProfileDirectory(stateDir: string, instanceId: string): string {
-  return path.join(antigravityProfilesDirectory(stateDir), antigravityProfileKey(instanceId));
-}
+export {
+  antigravityProfilesDirectory,
+  antigravityProfileDirectory,
+  antigravityProfileKey,
+} from "../antigravityAuthSupport.ts";
 
 export async function linkAntigravityUserSkills(home: string, userHome: string): Promise<void> {
   const hasCode = hasErrorCode;
@@ -250,6 +259,8 @@ export async function prepareAntigravityProfile(input: {
   instanceId: string;
   environment: NodeJS.ProcessEnv;
   accountSetup?: boolean;
+  displayName?: string | undefined;
+  retryAuthentication?: boolean;
   auth?: AntigravityAuthConfig;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
@@ -258,11 +269,22 @@ export async function prepareAntigravityProfile(input: {
   await fs.mkdir(path.join(home, "antigravity-acp"), { recursive: true, mode: 0o700 });
   // Ordinary sessions, metadata and discovery need the same readiness the status shows: a key
   // must have passed Connect for exactly this method and key. Only account jobs skip it.
-  if (!input.accountSetup) {
-    const readiness = await antigravityReadiness({ profileDirectory: home, auth });
-    if (!readiness.ready)
-      throw new Error(readiness.message ?? "Sign in to Antigravity in Settings first.");
-  }
+  let credential: AntigravityCredential;
+  const state = input.accountSetup
+    ? undefined
+    : await updateAntigravityAuthState(home, async (current) => {
+        const readiness = await antigravityReadiness(
+          { ...input, profileDirectory: home, auth },
+          current,
+        );
+        if (readiness.readFailed) throw new AntigravityCredentialReadError();
+        if (readiness.reconnect)
+          throw new AntigravityReconnectRequired(input.displayName, readiness.firstSignIn);
+        if (!readiness.ready)
+          throw new Error(readiness.message ?? "Connect Antigravity in Settings first.");
+        credential = readiness.credential;
+        return reconciledAntigravityState(current, auth, credential);
+      });
   // Rewritten on every spawn so a method change never inherits the previous method's type.
   await publishProfileFile(
     path.join(home, "antigravity-acp", "settings.json"),
@@ -291,7 +313,7 @@ export async function prepareAntigravityProfile(input: {
   await fs.chmod(wrapper, 0o700);
   // Python webbrowser shlex-splits commands containing %s, including quoted paths.
   const browser = `${quote(wrapper)} %s`;
-  return { executable, home, browser };
+  return { executable, home, browser, credential, revision: state?.revision };
 }
 
 /**
@@ -325,13 +347,17 @@ export function antigravityDriverRuntimeInput<Input extends object, Instance ext
 }
 
 export const makeAntigravityAcpRuntime = (input: {
+  onAuthTransition?: () => void;
   stateDir: string;
   instanceId: string;
   environment: NodeJS.ProcessEnv;
+  expectedAccountRevision?: number;
+  retryAuthentication?: boolean;
   childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   cwd: string;
   resumeSessionId?: string;
   accountSetup?: boolean;
+  displayName?: string | undefined;
   onAuthorizationUrl?: (url: string) => void;
   mcpServers?: AcpSessionRuntimeOptions["mcpServers"];
   sessionMeta?: AcpSessionRuntimeOptions["sessionMeta"];
@@ -352,14 +378,49 @@ export const makeAntigravityAcpRuntime = (input: {
 }): Effect.Effect<AcpSessionRuntimeShape, AcpErrors.AcpError, Scope.Scope> =>
   Effect.gen(function* () {
     const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+    const complete =
+      !input.accountSetup && auth.authMethod === "oauth-personal"
+        ? beginAntigravityAuthAttempt(antigravityProfileDirectory(input.stateDir, input.instanceId))
+        : undefined;
     const prepared = yield* Effect.tryPromise({
-      try: () => prepareAntigravityProfile(input),
+      try: () =>
+        prepareAntigravityProfile({
+          ...input,
+          retryAuthentication: input.retryAuthentication ?? true,
+        }),
       catch: (cause) =>
         new AcpErrors.AcpTransportError({
-          detail: "Antigravity is not installed or its profile could not be prepared.",
+          detail:
+            cause instanceof AntigravityReconnectRequired ||
+            cause instanceof AntigravityCredentialReadError ||
+            cause instanceof AntigravityAuthStateUnreadableError ||
+            cause instanceof AntigravityUpdateRequiredError
+              ? cause.message
+              : "Antigravity is not installed or its profile could not be prepared.",
           cause,
         }),
     });
+    if (
+      input.expectedAccountRevision !== undefined &&
+      prepared.revision !== input.expectedAccountRevision
+    )
+      return yield* new AcpErrors.AcpTransportError({
+        detail: "Antigravity account changed during startup. Retry the message.",
+        cause: new AntigravityAccountChangedError(),
+      });
+    const recordAuth =
+      prepared.credential && prepared.revision !== undefined
+        ? complete?.(prepared.credential.material, prepared.revision)
+        : undefined;
+    if (complete && !recordAuth) {
+      const cause = new AntigravityAccountChangedError();
+      return yield* new AcpErrors.AcpTransportError({ detail: cause.message, cause });
+    }
+    const reconnect = () => {
+      if (recordAuth?.(true)) input.onAuthTransition?.();
+      const cause = new AntigravityReconnectRequired(input.displayName);
+      return new AcpErrors.AcpTransportError({ detail: cause.message, cause });
+    };
     const signInRequired = yield* Deferred.make<void>();
     let stderr = "";
     const announce = (value: string) => {
@@ -416,6 +477,43 @@ export const makeAntigravityAcpRuntime = (input: {
         ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
         resumeMethod: "resume",
         authMethodId: auth.authMethod,
+        onAuthenticated: () =>
+          Effect.tryPromise({
+            try: async () => {
+              if (prepared.revision === undefined) return;
+              const latest = await updateAntigravityAuthState(prepared.home, async (state) => {
+                const credential =
+                  auth.authMethod === "oauth-personal"
+                    ? await observeAntigravityCredential(prepared.home)
+                    : undefined;
+                if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+                  throw new AntigravityAccountChangedError(ANTIGRAVITY_STALE_AUTH_MESSAGE);
+                if (auth.authMethod === "oauth-personal" && !credential)
+                  throw new AntigravityReconnectRequired(input.displayName);
+                return reconciledAntigravityState(state, auth, credential);
+              });
+              if (latest.revision !== prepared.revision) throw new AntigravityAccountChangedError();
+              if (recordAuth?.(false)) input.onAuthTransition?.();
+            },
+            catch: (cause) =>
+              new AcpErrors.AcpTransportError({
+                cause,
+                detail:
+                  cause instanceof AntigravityCredentialReadError ||
+                  cause instanceof AntigravityAuthStateUnreadableError ||
+                  cause instanceof AntigravityReconnectRequired ||
+                  cause instanceof AntigravityAccountChangedError
+                    ? cause.message
+                    : "Could not verify the Antigravity account after authentication.",
+              }),
+          }),
+        mapAuthenticationError: (error) =>
+          auth.authMethod === "oauth-personal" &&
+          Schema.is(AcpErrors.AcpRequestError)(error) &&
+          error.code === -32603 &&
+          error.errorMessage.startsWith("No browser is available here")
+            ? reconnect()
+            : error,
         clientInfo: { name: "f5", version: "1" },
         hardening: { enabled: true, provider: "antigravity" },
         clientCapabilities: {
@@ -476,14 +574,7 @@ export const makeAntigravityAcpRuntime = (input: {
         Effect.raceFirst(
           runtime.start(),
           Deferred.await(signInRequired).pipe(
-            Effect.andThen(
-              Effect.fail(
-                new AcpErrors.AcpTransportError({
-                  detail: "Sign in to Antigravity in Settings before continuing.",
-                  cause: undefined,
-                }),
-              ),
-            ),
+            Effect.andThen(Effect.suspend(() => Effect.fail(reconnect()))),
           ),
         ),
       setSessionModel: (model) => runtime.setModel(model).pipe(Effect.as({})),

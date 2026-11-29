@@ -7,6 +7,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
+import * as RpcClient from "effect/unstable/rpc/RpcClient";
+import { AgentRpcs } from "./rpc";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { it, assert } from "@effect/vitest";
@@ -116,6 +118,88 @@ it.effect("delivers cancelled tool notifications as failed through the wire deco
   }).pipe(Effect.scoped),
 );
 
+for (const framing of ["complete", "split", "unterminated"] as const) {
+  it.effect(`preserves a native JSON-RPC refusal in a ${framing} frame`, () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        nativeRequestErrors: true,
+      });
+      const pending = yield* transport
+        .request("authenticate", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      const request = JSON.parse(yield* Queue.take(output));
+      const message = "No browser is available here (fixture)";
+      const frame = new TextEncoder().encode(
+        JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message } }) +
+          (framing === "unterminated" ? "" : "\n"),
+      );
+      if (framing === "split") yield* Queue.offer(input, frame.subarray(0, 6));
+      yield* Queue.offer(input, framing === "split" ? frame.subarray(6) : frame);
+      if (framing === "unterminated") yield* Queue.end(input);
+      const error = yield* Fiber.join(pending);
+      assert.instanceOf(error, AcpError.AcpRequestError);
+      assert.equal(error.message, message);
+    }).pipe(Effect.scoped),
+  );
+}
+
+it.effect("delivers native and tagged failures to a typed authenticate request", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+      stdio,
+      serverRequestMethods: new Set(),
+      nativeRequestErrors: true,
+    });
+    const rpc = yield* RpcClient.make(AgentRpcs).pipe(
+      Effect.provideService(RpcClient.Protocol, transport.clientProtocol),
+    );
+    const failure = { code: -32603, message: "fixture refusal" };
+    for (const error of [
+      failure,
+      { ...failure, _tag: "Cause", data: [{ _tag: "Fail", error: failure }] },
+    ]) {
+      const pending = yield* rpc
+        .authenticate({ methodId: "test" })
+        .pipe(Effect.flip, Effect.forkScoped);
+      const { id } = JSON.parse(yield* Queue.take(output));
+      yield* Queue.offer(
+        input,
+        new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, error }) + "\n"),
+      );
+      assert.deepInclude(yield* Fiber.join(pending), failure);
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect("preserves a tagged Effect defect when native errors are enabled", () =>
+  Effect.gen(function* () {
+    const { stdio, input } = yield* makeInMemoryStdio();
+    const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+      stdio,
+      serverRequestMethods: new Set(),
+      nativeRequestErrors: true,
+    });
+    const received = yield* Deferred.make<unknown>();
+    yield* transport.clientProtocol
+      .run((message) => Deferred.succeed(received, message).pipe(Effect.asVoid))
+      .pipe(Effect.forkScoped);
+    yield* Queue.offer(
+      input,
+      new TextEncoder().encode(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          error: { _tag: "Defect", code: -32603, message: "fixture", data: "native defect" },
+        }) + "\n",
+      ),
+    );
+    assert.deepEqual(yield* Deferred.await(received), { _tag: "Defect", defect: "native defect" });
+  }).pipe(Effect.scoped),
+);
 it("frames large fragmented lines and streaming UTF-8 without losing the tail", () => {
   const frame = AcpProtocol.makeAcpLineFramer();
   const chunk = "x".repeat(4096);
