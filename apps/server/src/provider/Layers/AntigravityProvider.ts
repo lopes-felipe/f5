@@ -126,6 +126,7 @@ export async function hasAntigravityAccount(
 }
 
 export interface AntigravityStatusContext {
+  readonly displayName?: string;
   readonly keyUnavailable?: boolean;
   readonly availableRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly modelCatalog?: ServerProvider["modelCatalog"];
@@ -205,6 +206,7 @@ export const checkAntigravityProviderStatus = (
         readiness = await antigravityReadiness({
           profileDirectory: antigravityProfileDirectory(stateDir, instanceId),
           auth,
+          displayName: context.displayName,
           ...(context.keyUnavailable ? { keyUnavailable: true } : {}),
         });
     }

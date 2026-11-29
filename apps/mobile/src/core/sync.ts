@@ -21,12 +21,18 @@ import {
 } from "./model";
 import type { PairedServer } from "./pairing";
 import { readPairedServer, writePairedServer } from "./storage";
-import { clearReplyDrafts, pruneReplyDrafts } from "./replyStorage";
+import {
+  clearReplyDrafts,
+  pruneReplyDrafts,
+  readThreadVisits,
+  recordThreadVisit,
+} from "./replyStorage";
 import {
   connectMobile,
   MobileConnectionError,
   MobileRpcError,
   readMobileShell,
+  uploadReplyImage,
   type MobileSocket,
 } from "./wsClient";
 
@@ -283,6 +289,7 @@ async function refreshShell(
     if (!fresh) return false;
     const existing = get().shell;
     set({ shell: subset && existing ? replaceShellEntries(existing, fresh, subset) : fresh });
+    initializeVisits();
   }
   return true;
 }
@@ -455,6 +462,17 @@ async function processBatches(link: Link) {
   }
 }
 
+function initializeVisits() {
+  const { visits, shell, server } = get();
+  if (!visits || visits[""] !== undefined || !shell || !server) return;
+  const baseline = shell.threads.reduce((latest, thread) => {
+    const completed = thread.latestTurn?.completedAt ?? "";
+    return completed > latest ? completed : latest;
+  }, "");
+  set({ visits: { ...visits, "": baseline } });
+  void recordThreadVisit(server.deviceId, "", baseline).catch(() => {});
+}
+
 export const mobileSync = {
   load() {
     loaded ??= (async () => {
@@ -463,6 +481,15 @@ export const mobileSync = {
       if (identity !== identityGeneration) return;
       void pruneReplyDrafts(server?.deviceId).catch(() => {});
       set({ server, loaded: true });
+      if (server)
+        void readThreadVisits(server.deviceId)
+          .then((visits) => {
+            if (identity === identityGeneration) {
+              set(({ visits: current }) => ({ visits: { ...visits, ...current } }));
+              initializeVisits();
+            }
+          })
+          .catch(() => {});
       void start();
     })();
     return loaded;
@@ -479,7 +506,13 @@ export const mobileSync = {
     try {
       await writePairedServer(server);
       if (identityGeneration === generation) {
-        set({ ...initialModel, loaded: true, active: get().active, server });
+        set({
+          ...initialModel,
+          loaded: true,
+          active: get().active,
+          server,
+          visits: server ? {} : null,
+        });
         if (priorDevice && priorDevice !== server?.deviceId)
           void clearReplyDrafts(priorDevice).catch(() => {});
       }
@@ -535,6 +568,14 @@ export const mobileSync = {
     if (get().selected === threadId) return;
     set({ selected: threadId, stale: true });
     if (current) void hydrate(current, true);
+  },
+  visit(threadId: string) {
+    const { server, selected, stale, status } = get();
+    if (!server || selected !== threadId || stale || status !== "ready") return;
+    const at = get().shell?.threads.find(({ id }) => id === threadId)?.latestTurn?.completedAt;
+    if (!at) return;
+    set(({ visits }) => ({ visits: { ...visits, [threadId]: at } }));
+    void recordThreadVisit(server.deviceId, threadId, at).catch(() => {});
   },
   networkChanged() {
     if (!get().active || !get().server || get().status === "revoked") return;
@@ -605,6 +646,35 @@ export const mobileSync = {
         error.code === "stale-action"
       )
         invalidate(link);
+      throw error;
+    }
+  },
+  async uploadReplyImage(threadId: string, bytes: ArrayBuffer) {
+    const link = current;
+    const { server, selected, stale, status } = get();
+    if (
+      !link?.socket ||
+      !server ||
+      link.paused ||
+      selected !== threadId ||
+      stale ||
+      status !== "ready"
+    )
+      throw new MobileRpcError("starting");
+    const selection = link.selection;
+    try {
+      const upload = await uploadReplyImage(
+        link.socket.origin,
+        server,
+        threadId,
+        bytes,
+        link.controller.signal,
+      );
+      if (!owns(link, selection)) throw new MobileRpcError("stale-action");
+      return upload;
+    } catch (error) {
+      if (owns(link, selection) && error instanceof MobileConnectionError)
+        disconnected(link, error);
       throw error;
     }
   },

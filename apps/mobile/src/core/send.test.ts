@@ -46,16 +46,25 @@ it("persists the exact request before sending and recovers a lost response after
 });
 
 it("checks status before retrying and resends the same request when still unknown", async () => {
+  const steer = { ...pending, intent: "steer", observedTurnId: "turn-seen-before-disconnect" };
+  const reloaded = Schema.decodeUnknownSync(ReplyDraft)(
+    JSON.parse(JSON.stringify({ ...draft, pending: steer })),
+  );
   const transport = {
-    send: vi.fn(async () => ({ disposition: "paused" })),
+    send: vi.fn(async () => ({ disposition: "steered" })),
     status: vi.fn(async () => ({ disposition: "unknown" })),
   };
-  const receipt = await sendReply(draft, async () => {}, transport, true);
+  const receipt = await sendReply(
+    { ...reloaded, pending: reloaded.pending! },
+    async () => {},
+    transport,
+    true,
+  );
   expect(transport.status.mock.invocationCallOrder[0]).toBeLessThan(
     transport.send.mock.invocationCallOrder[0]!,
   );
-  expect(transport.send).toHaveBeenCalledExactlyOnceWith(pending);
-  expect(applyReceipt(draft, receipt)).toEqual({ text: "" });
+  expect(transport.send).toHaveBeenCalledExactlyOnceWith(steer);
+  expect(applyReceipt(reloaded, receipt)).toEqual({ text: "" });
   expect(applyReceipt(draft, { disposition: "rejected" })).toEqual({ text: draft.text });
 });
 
@@ -73,4 +82,20 @@ it("keeps an unresolved draft and avoids a network send if storage fails", async
   ).rejects.toThrow("disk");
   expect(transport.send).not.toHaveBeenCalled();
   expect(applyReceipt(draft, { disposition: "unknown" })).toBe(draft);
+});
+
+it("retains uploaded image references through a restart and definite rejection", () => {
+  const uploadId = "12345678-abcd-abcd-abcd-123456789abc";
+  const imageDraft = {
+    text: "",
+    images: [{ uploadId, sizeBytes: 100 }],
+    pending: { ...pending, attachments: [{ type: "upload", uploadId }] },
+  };
+  const restored = Schema.decodeUnknownSync(ReplyDraft)(JSON.parse(JSON.stringify(imageDraft)));
+  expect(applyReceipt(restored, { disposition: "unknown" })).toEqual(imageDraft);
+  expect(applyReceipt(restored, { disposition: "rejected" })).toEqual({
+    text: "",
+    images: imageDraft.images,
+  });
+  expect(applyReceipt(restored, { disposition: "started" })).toEqual({ text: "" });
 });

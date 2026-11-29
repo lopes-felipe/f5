@@ -1,4 +1,4 @@
-import { makeGitHubRequestScheduler } from "./githubRequestScheduler.ts";
+import { GitHubRequestPriority, makeGitHubRequestScheduler } from "./githubRequestScheduler.ts";
 import { Effect, Exit, Logger } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubCliError } from "./Errors.ts";
@@ -978,7 +978,7 @@ describe("GitHub response failures", () => {
     },
   );
 
-  it("backs off on a plain-text 504 and recovers after the retry window", async () => {
+  it("backs off passive work on a plain-text 504 and recovers after the retry window", async () => {
     let now = Date.parse("2026-09-07T13:00:00Z");
     const scheduler = makeGitHubRequestScheduler(
       () => now,
@@ -996,16 +996,25 @@ describe("GitHub response failures", () => {
         endpoint: "graphql",
         body: { query: "query { viewer { login } }" },
       });
+    const backgroundRead = () =>
+      read().pipe(Effect.provideService(GitHubRequestPriority, "background"));
     h.respond("HTTP/2.0 504 Gateway Timeout\nContent-Type: text/plain\n\nupstream timeout", 1);
     expect((await Effect.runPromise(read())).status).toBe(504);
-    expect(scheduler.status("github.com").retryAt).toBe(new Date(now + 30_000).toISOString());
+    const retryAt = new Date(now + 30_000).toISOString();
+    expect(scheduler.status("github.com").retryAt).toBe(retryAt);
     const sent = h.execute.mock.calls.length;
-    expect((await Effect.runPromise(read().pipe(Effect.flip))).requestDispatched).toBe(false);
+    expect((await Effect.runPromise(backgroundRead().pipe(Effect.flip))).requestDispatched).toBe(
+      false,
+    );
     expect(h.execute).toHaveBeenCalledTimes(sent);
-    now += 30_001;
+    // Interactive work is still sent while passive work waits out the server-error pause.
     h.respond(wire({ data: { viewer: { login: "me" } } }));
     expect((await Effect.runPromise(read())).status).toBe(200);
     expect(h.execute).toHaveBeenCalledTimes(sent + 1);
+    expect(scheduler.status("github.com").retryAt).toBe(retryAt);
+    now += 30_001;
+    expect((await Effect.runPromise(backgroundRead())).status).toBe(200);
+    expect(h.execute).toHaveBeenCalledTimes(sent + 2);
     expect(scheduler.status("github.com").retryAt).toBeNull();
   });
 

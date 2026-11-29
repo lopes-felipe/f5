@@ -201,6 +201,7 @@
             "runtimeMode": "approval-required",
             "sessionStatus": "running",
             "activeTurnId": "turn-fixture",
+            "steerTurnId": "turn-fixture",
             "latestTurn": null,
             "workflowRole": null,
             "isSideChat": false,
@@ -303,6 +304,46 @@
       "response": {
         "disposition": "started"
       }
+    },
+    "getNewConversationDefaults": {
+      "request": { "projectId": "project-fixture" },
+      "response": {
+        "revision": "defaults-fixture",
+        "model": "gpt-5-codex",
+        "runtimeMode": "approval-required",
+        "interactionMode": "default"
+      }
+    },
+    "startConversation": {
+      "request": {
+        "projectId": "project-fixture",
+        "threadId": "new-thread-fixture",
+        "messageId": "new-message-fixture",
+        "submissionId": "new-submission-fixture",
+        "createdAt": "2026-11-28T00:00:00.000Z",
+        "text": "Hello",
+        "defaultsRevision": "defaults-fixture",
+        "overrides": { "interactionMode": "plan" }
+      },
+      "response": { "disposition": "started" }
+    },
+    "getDevicePreferences": {
+      "request": {},
+      "response": {
+        "name": "iPhone",
+        "notifications": {
+          "approval": true,
+          "input": true,
+          "failed": true,
+          "plan-ready": true,
+          "completed": false,
+          "previews": false
+        }
+      }
+    },
+    "renameDevice": {
+      "request": { "name": "iPhone" },
+      "response": { "name": "iPhone" }
     },
     "respondToApproval": {
       "request": {

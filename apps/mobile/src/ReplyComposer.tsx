@@ -1,4 +1,5 @@
-import { MOBILE_REPLY_MAX_CHARS } from "@t3tools/contracts/mobile/v1";
+import { MOBILE_REPLY_MAX_CHARS, type MobileThreadTail } from "@t3tools/contracts/mobile/v1";
+import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { uuid } from "expo";
 import { useFocusEffect } from "expo-router";
@@ -16,6 +17,7 @@ import {
   type ReplyDraft,
 } from "./core/send";
 import { mobileSync } from "./core/sync";
+import { prepareReplyImage } from "./replyImages";
 import { Action, Field, colors, styles } from "./ui";
 
 function receiptNotice(receipt: Receipt) {
@@ -27,12 +29,23 @@ function receiptNotice(receipt: Receipt) {
     case "paused":
       return "Host accepted the reply. Its queue is paused.";
     case "started":
-    case "steered":
       return "Reply sent.";
+    case "steered":
+      return "Reply sent to the running turn.";
     case "rejected":
       switch (receipt.reason) {
         case "stale-defaults":
           return "The conversation settings changed. Review and send again.";
+        case "stale-turn":
+          return "The active turn changed or can no longer be steered. Your draft was kept.";
+        case "queue-full":
+          return "The host queue is full. Your draft was kept.";
+        case "queue-paused":
+          return "The host queue is paused. Your draft was kept.";
+        case "image-unavailable":
+          return "A photo expired or is unavailable. Remove it and attach it again.";
+        case "image-limit":
+          return "The photos exceed this conversation’s attachment limits.";
         case "desktop-composer":
           return "Use the desktop composer for commands and skills.";
         case "workspace-unavailable":
@@ -47,19 +60,29 @@ export function ReplyComposer({
   deviceId,
   threadId,
   replyRevision,
+  imageLimits,
+  implementationRevision,
+  runningTurn,
+  steerTurnId,
   ready,
   bottom,
 }: {
   deviceId: string;
   threadId: string;
   replyRevision: string | undefined;
+  imageLimits: typeof MobileThreadTail.Type.replyImageLimits;
+  implementationRevision: string | undefined;
+  runningTurn: string | null;
+  steerTurnId: string | null;
   ready: boolean;
   bottom: number;
 }) {
   const [draft, setDraft] = useState<ReplyDraft>(emptyDraft);
   const [loaded, setLoaded] = useState(false);
   const [working, setWorking] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [notice, setNotice] = useState("");
+  const [optionsTurn, setOptionsTurn] = useState<string | null>(null);
   const current = useRef(draft);
   const busy = useRef(false);
   const mounted = useRef(false);
@@ -129,7 +152,7 @@ export function ReplyComposer({
       };
       try {
         if (kind === "dismiss") {
-          const next = { text: current.current.text };
+          const { pending: _pending, ...next } = current.current;
           if (current.current.pending?.submissionId !== pending.submissionId) return;
           await persist(next, current.current);
           update(next);
@@ -154,7 +177,7 @@ export function ReplyComposer({
         for (
           let wait = 500;
           kind !== "check" &&
-          receipt.disposition === "unknown" &&
+          applyReceipt(saved, receipt) === saved &&
           isSelected() &&
           Date.now() < deadline;
           wait = Math.min(2000, wait * 2)
@@ -167,9 +190,18 @@ export function ReplyComposer({
           const next = applyReceipt(saved, receipt);
           await persist(next, saved);
           update(next);
-          if (receipt.reason === "stale-defaults" && isSelected()) mobileSync.retry();
+          if (
+            (receipt.reason === "stale-defaults" || receipt.reason === "stale-turn") &&
+            isSelected()
+          )
+            mobileSync.retry();
         }
-        if (mounted.current) setNotice(receiptNotice(receipt));
+        if (mounted.current)
+          setNotice(
+            pending.implementationRevision && receipt.reason === "stale-defaults"
+              ? "The proposed plan or conversation settings changed. Review the plan before trying again."
+              : receiptNotice(receipt),
+          );
       } catch (error) {
         if (mounted.current) {
           if (error instanceof ReplyDraftChanged) load();
@@ -186,8 +218,150 @@ export function ReplyComposer({
   useEffect(() => {
     if (ready && loaded && current.current.pending) void run("check", current.current.pending);
   }, [ready, loaded, run]);
+  useEffect(() => {
+    if (
+      !ready ||
+      !loaded ||
+      !draft.pending ||
+      (draft.pending.intent !== "steer" && !draft.pending.implementationRevision)
+    )
+      return;
+    const pending = draft.pending;
+    const timer = setInterval(() => void run("check", pending), 5000);
+    return () => clearInterval(timer);
+  }, [ready, loaded, draft.pending, run]);
 
-  if (!replyRevision && !draft.pending && !draft.text) return null;
+  async function attach(source: "camera" | "library") {
+    if (!imageLimits || !isSelected() || busy.current || current.current.pending) return;
+    busy.current = true;
+    setAttaching(true);
+    setNotice("");
+    const generation = focus.current;
+    try {
+      const before = current.current;
+      const images = before.images ?? [];
+      if (images.length >= imageLimits.maxCount) return;
+      const remaining =
+        imageLimits.maxImagesBytes - images.reduce((sum, image) => sum + image.sizeBytes, 0);
+      if (remaining <= 0) {
+        setNotice("The draft has reached its photo size limit.");
+        return;
+      }
+      const bytes = await prepareReplyImage(source, Math.min(remaining, imageLimits.maxImageBytes));
+      if (!bytes) return;
+      // A system picker or permission prompt can temporarily suspend the socket.
+      const deadline = Date.now() + 10_000;
+      while (
+        mounted.current &&
+        generation === focus.current &&
+        !isSelected() &&
+        Date.now() < deadline
+      )
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      if (!mounted.current || generation !== focus.current) return;
+      if (!isSelected()) throw new Error("Host connection unavailable");
+      const upload = await mobileSync.uploadReplyImage(threadId, bytes);
+      if (generation !== focus.current || !isSelected()) {
+        if (useMobileModel.getState().server?.deviceId === deviceId)
+          void mobileSync
+            .rpc("releaseReplyImage", { threadId, uploadId: upload.uploadId })
+            .catch(() => {});
+        return;
+      }
+      const next = {
+        ...before,
+        images: [...images, { uploadId: upload.uploadId, sizeBytes: upload.sizeBytes }],
+      };
+      await persist(next, before);
+      current.current = next;
+      setDraft(next);
+    } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
+      if (mounted.current && generation === focus.current)
+        setNotice(
+          error instanceof Error && error.message.startsWith("Allow camera")
+            ? error.message
+            : "Could not attach the photo. Check the connection and photo size, then try again.",
+        );
+    } finally {
+      busy.current = false;
+      if (mounted.current) setAttaching(false);
+    }
+  }
+
+  async function removeImage(uploadId: string) {
+    if (busy.current || current.current.pending) return;
+    busy.current = true;
+    const before = current.current;
+    const next = {
+      ...before,
+      images: (before.images ?? []).filter((image) => image.uploadId !== uploadId),
+    };
+    try {
+      await persist(next, before);
+      current.current = next;
+      if (mounted.current) setDraft(next);
+      if (useMobileModel.getState().server?.deviceId === deviceId)
+        void mobileSync.rpc("releaseReplyImage", { threadId, uploadId }).catch(() => {});
+    } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
+      if (mounted.current) setNotice("Could not remove the photo from the draft.");
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  function submit(intent: "auto" | "queue-tail" | "steer", observedTurnId?: string) {
+    const { text, images, pending } = current.current;
+    if (
+      !replyRevision ||
+      (!text.trim() && !images?.length) ||
+      pending ||
+      (images?.length && !imageLimits)
+    )
+      return;
+    setOptionsTurn(null);
+    void run("send", {
+      threadId,
+      submissionId: timeOrderedUuid(uuid.v4()),
+      messageId: timeOrderedUuid(uuid.v4()),
+      createdAt: new Date().toISOString(),
+      intent,
+      text: text.trim() || !images?.length ? text : IMAGE_ONLY_BOOTSTRAP_PROMPT,
+      ...(images?.length && {
+        attachments: images.map(({ uploadId }) => ({ type: "upload" as const, uploadId })),
+      }),
+      replyRevision,
+      ...(observedTurnId === undefined ? {} : { observedTurnId }),
+    });
+  }
+
+  function implement() {
+    if (!replyRevision || !implementationRevision || current.current.pending) return;
+    void run("send", {
+      threadId,
+      submissionId: timeOrderedUuid(uuid.v4()),
+      messageId: timeOrderedUuid(uuid.v4()),
+      createdAt: new Date().toISOString(),
+      intent: "auto",
+      text: "Implement the proposed plan.",
+      replyRevision,
+      implementationRevision,
+    });
+  }
+
+  const images = draft.images ?? [];
+  if (!replyRevision && !draft.pending && !draft.text && !images.length) return null;
+  const sendDisabled =
+    !loaded ||
+    !ready ||
+    !replyRevision ||
+    working ||
+    attaching ||
+    (!draft.text.trim() && !images.length) ||
+    (images.length > 0 && !imageLimits);
+  const showOptions =
+    runningTurn !== null && (optionsTurn === runningTurn || optionsTurn === "starting");
   return (
     <View
       style={{
@@ -204,12 +378,12 @@ export function ReplyComposer({
         multiline
         maxLength={MOBILE_REPLY_MAX_CHARS}
         value={draft.text}
-        editable={loaded && !working && !draft.pending}
+        editable={loaded && !working && !attaching && !draft.pending}
         style={{ maxHeight: 144 }}
         onChangeText={(text) => {
           if (!mounted.current || !loaded || busy.current || current.current.pending) return;
           const previous = current.current;
-          const next = { text };
+          const next = { ...previous, text };
           current.current = next;
           setDraft(next);
           void persist(next, previous).then(
@@ -225,9 +399,38 @@ export function ReplyComposer({
           );
         }}
       />
-      {working || notice ? (
+      {images.length > 0 && (
+        <View style={styles.row}>
+          {images.map((image, index) => (
+            <Action
+              key={image.uploadId}
+              label={draft.pending ? "Photo " + (index + 1) : "Remove photo " + (index + 1)}
+              quiet
+              disabled={working || attaching || !!draft.pending}
+              onPress={() => void removeImage(image.uploadId)}
+            />
+          ))}
+        </View>
+      )}
+      {imageLimits && imageLimits.maxCount > images.length && !draft.pending && (
+        <View style={styles.row}>
+          <Action
+            label="Choose photo"
+            quiet
+            disabled={!ready || !loaded || working || attaching}
+            onPress={() => void attach("library")}
+          />
+          <Action
+            label="Take photo"
+            quiet
+            disabled={!ready || !loaded || working || attaching}
+            onPress={() => void attach("camera")}
+          />
+        </View>
+      )}
+      {working || attaching || notice ? (
         <Text style={styles.muted} accessibilityLiveRegion="polite">
-          {working ? "Checking reply…" : notice}
+          {attaching ? "Attaching photo…" : working ? "Checking reply…" : notice}
         </Text>
       ) : null}
       {!loaded && notice ? (
@@ -243,7 +446,12 @@ export function ReplyComposer({
           <Action
             label="Retry send"
             quiet
-            disabled={working || !ready || !replyRevision}
+            disabled={
+              working ||
+              !ready ||
+              !replyRevision ||
+              (!!draft.pending.attachments?.length && !imageLimits)
+            }
             onPress={() => draft.pending && void run("retry", draft.pending)}
           />
           <Action
@@ -261,23 +469,40 @@ export function ReplyComposer({
             }
           />
         </View>
+      ) : showOptions ? (
+        <View style={styles.row}>
+          <Action label="Queue next" disabled={sendDisabled} onPress={() => submit("queue-tail")} />
+          {steerTurnId && (
+            <Action
+              label="Steer now"
+              quiet
+              disabled={sendDisabled}
+              onPress={() => submit("steer", steerTurnId)}
+            />
+          )}
+          <Action label="Hide options" quiet onPress={() => setOptionsTurn(null)} />
+        </View>
       ) : (
         <Action
-          label="Send"
-          disabled={!loaded || !ready || !replyRevision || working || !draft.text.trim()}
-          onPress={() => {
-            const text = current.current.text;
-            if (!replyRevision || !text.trim() || current.current.pending) return;
-            void run("send", {
-              threadId,
-              submissionId: timeOrderedUuid(uuid.v4()),
-              messageId: timeOrderedUuid(uuid.v4()),
-              createdAt: new Date().toISOString(),
-              intent: "auto",
-              text,
-              replyRevision,
-            });
-          }}
+          label={runningTurn === null ? "Send" : "Send options"}
+          disabled={runningTurn === null ? sendDisabled : !ready}
+          onPress={() => (runningTurn === null ? submit("auto") : setOptionsTurn(runningTurn))}
+        />
+      )}
+      {implementationRevision && !draft.pending && runningTurn === null && (
+        <Action
+          label="Implement plan"
+          disabled={!ready || !loaded || working || attaching}
+          onPress={() =>
+            Alert.alert(
+              "Implement plan?",
+              "This starts a Build turn with the conversation’s current access mode.",
+              [
+                { text: "Cancel", style: "cancel" },
+                { text: "Implement", onPress: implement },
+              ],
+            )
+          }
         />
       )}
     </View>

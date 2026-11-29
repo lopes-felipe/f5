@@ -1,3 +1,4 @@
+import { toPreSendDeliveryError, toProviderTurnDeliveryError } from "./ProviderCommandReactor.ts";
 import { ServerShutdown, ShutdownRegistry } from "../../shutdown.ts";
 import { ProviderAdapterRequestError, ProviderTurnDeliveryError } from "../../provider/Errors.ts";
 import {
@@ -57,7 +58,7 @@ let acceptSend = false;
 let unavailableDispatchSnapshot = false;
 let supersededByStop = false;
 let pendingControl: Effect.Effect<void> | undefined;
-let beforePrepared: Effect.Effect<void> | undefined;
+let beforePrepared: Effect.Effect<void, ProviderTurnDeliveryError> | undefined;
 let methodNotFound = false;
 let reconciliationFails = false;
 let extraReplayDelivery: ProviderTurnDelivery | null = null;
@@ -702,6 +703,31 @@ it.effect(
       const result = yield* Fiber.join(replay);
       assert.equal(Option.isSome(result), true);
       if (Option.isSome(result)) assert.deepEqual(result.value.usageLimit, state.usageLimit);
+      assert.equal(requeueCount, 0);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each(["prepare", "recover"])(
+  "records an Antigravity refusal as unsent without requeueing (%s)",
+  (boundary) =>
+    Effect.gen(function* () {
+      resetDelivery();
+      const error = new ProviderAdapterRequestError({
+        provider: "antigravity",
+        method: "session/start",
+        detail: "Reconnect Fixture A in Settings → Providers.",
+        deliveryCertainty: "not_sent",
+        deliveryRetryable: false,
+      });
+      beforePrepared = Effect.fail(
+        boundary === "prepare" ? toPreSendDeliveryError(error) : toProviderTurnDeliveryError(error),
+      );
+      const worker = yield* ProviderTurnDeliveryWorker;
+      yield* worker.start;
+      yield* worker.drain;
+      assert.equal(state.state, "rejected");
+      assert.equal(state.certainty, "not_sent");
+      assert.include(state.errorDetail!, "Reconnect Fixture A");
       assert.equal(requeueCount, 0);
     }).pipe(Effect.provide(testLayer)),
 );

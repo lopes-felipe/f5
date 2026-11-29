@@ -21,7 +21,11 @@ import { makeMobileLiveBatches } from "./liveBatches.ts";
 import type { makeMobileApi } from "./mobileApi.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 import { detectTailscale, formatMobileHost, type TailscaleInterface } from "./tailscale.ts";
-import { acceptsPushBundle, makeMobilePushReactor } from "./pushReactor.ts";
+import {
+  acceptsPushBundle,
+  deviceNotificationPrefs,
+  makeMobilePushReactor,
+} from "./pushReactor.ts";
 import {
   makeApnsClient,
   MOBILE_APNS_KEY_SECRET,
@@ -84,6 +88,8 @@ export const makeMobileAccessService = (options: {
         serverVersion: options.serverVersion,
         backendIncarnation: options.incarnation,
         ready: options.isReady(),
+        newConversations: true,
+        devicePreferences: true,
         health: options.healthy() ? "ok" : "degraded",
         attachmentLimits: {
           maxCount: ATTACHMENT_MAX_COUNT,
@@ -214,12 +220,22 @@ export const makeMobileAccessService = (options: {
             if (token) await Effect.runPromise(store.clearPush(peer.device, token));
             return { updated: true };
           }
+          if (call.method === "getDevicePreferences")
+            return { name: peer.device.name, notifications: deviceNotificationPrefs(peer.device) };
+          if (call.method === "renameDevice") {
+            const name = call.body.name.trim();
+            if (!name) throw new MobileRouteError("invalid-request");
+            if (!(await Effect.runPromise(store.rename(peer.device.device_id, name))))
+              throw new MobileRouteError("forbidden");
+            return { name };
+          }
           if (!options.isReady()) throw new MobileRouteError("starting");
           if (call.method === "subscribe")
             return live.subscribe(peer, call.body.selectedThreadId, call.body.resume);
           return options.api.call(
             call,
             () => store.active(peer.device) && config?.enabled === true && !stopped,
+            peer.device.device_id,
           );
         },
       });

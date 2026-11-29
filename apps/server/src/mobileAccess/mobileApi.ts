@@ -7,6 +7,7 @@ import {
   ProviderApprovalPresentation,
   ThreadId,
   TurnId,
+  ToolLifecycleItemType,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationMessage,
@@ -29,6 +30,7 @@ import {
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
+import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
   archivedWorkflowThreadIds,
   threadIdsForPlanningWorkflow,
@@ -49,8 +51,18 @@ import type {
 } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
+import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
+import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
+import type { makeMobileNewConversations } from "./newConversations.ts";
+import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
-import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
+import {
+  mobileImplementation,
+  mobileReplyAvailable,
+  mobileReplyRevision,
+  type makeMobileReplies,
+} from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -163,6 +175,7 @@ export function mobileThreadShell(
     runtimeMode: thread.runtimeMode,
     sessionStatus: status === "starting" ? "connecting" : status,
     activeTurnId: thread.session?.activeTurnId ?? null,
+    steerTurnId: activeSteerTurnId(thread),
     latestTurn: latest && {
       turnId: latest.turnId,
       state: latest.state,
@@ -205,10 +218,12 @@ function boundedRows<T>(rows: readonly T[], budget: number): T[] {
 }
 
 function message(message: OrchestrationMessage): typeof MobileMessage.Type {
+  const imageCount = message.attachments?.filter(({ type }) => type === "image").length ?? 0;
   return {
     messageId: message.id,
     ...boundMobileMessageText(message.text),
     role: message.role,
+    ...(imageCount > 0 && { imageCount }),
     streaming: message.streaming,
     createdAt: message.createdAt,
   };
@@ -248,6 +263,8 @@ type ApiCall = Exclude<
       | "registerPush"
       | "setPresence"
       | "setNotificationPrefs"
+      | "getDevicePreferences"
+      | "renameDevice"
       | "unregisterPush";
   }
 >;
@@ -258,6 +275,7 @@ export function makeMobileApi(options: {
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
   replies: ReturnType<typeof makeMobileReplies>;
+  conversations: ReturnType<typeof makeMobileNewConversations>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -293,7 +311,7 @@ export function makeMobileApi(options: {
         ? []
         : model.projects
             .filter((p) => p.deletedAt === null)
-            .map((p) => ({ id: p.id, name: p.title })),
+            .map((p) => ({ id: p.id, name: p.title, canStartConversation: !isScratchProject(p) })),
       threads: model.threads
         .filter((thread) => thread.deletedAt === null && (!selected || selected.has(thread.id)))
         .map((thread) =>
@@ -326,9 +344,17 @@ export function makeMobileApi(options: {
       if (events.length !== throughSequence - afterSequence) return null;
       return events;
     },
-    async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
+    async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
+      if (call.method === "releaseReplyImage") {
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        return options.replies.releaseImage(deviceId, call.body.threadId, call.body.uploadId);
+      }
+      if (call.method === "getNewConversationDefaults")
+        return options.conversations.defaults(call.body.projectId, await readModel());
+      if (call.method === "startConversation")
+        return options.conversations.start(call.body, await readModel(), authorized);
       if (call.method === "submitReply") {
         if (/^\s*[/$][a-z]/i.test(call.body.text)) {
           const engine = await options.engine();
@@ -345,6 +371,8 @@ export function makeMobileApi(options: {
           call.body,
           thread && mobileReplyAvailable(thread, model) ? thread : undefined,
           authorized,
+          deviceId,
+          model,
         );
       }
       const engine = await options.engine();
@@ -405,11 +433,17 @@ export function makeMobileApi(options: {
           512 * 1024,
         ).reverse();
         const plan = readPlan(thread);
+        const canReply = mobileReplyAvailable(thread, current);
+        const replyImageLimits = canReply ? await options.replies.imageLimits?.(thread) : undefined;
+        const implementation = canReply ? mobileImplementation(thread, current) : null;
         return {
           snapshotSequence: current.snapshotSequence,
-          ...(mobileReplyAvailable(thread, current) && {
+          ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
+            replyModel: boundedText(thread.model, 256),
           }),
+          ...(replyImageLimits && { replyImageLimits }),
+          ...(implementation && { implementationRevision: implementation.revision }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||
@@ -421,7 +455,7 @@ export function makeMobileApi(options: {
             ),
             128 * 1024,
           ),
-          plan: plan ? boundedText(plan.planMarkdown, 48 * 1024) : null,
+          plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
           activity: thread.activities
             .filter(
               (item) =>
@@ -430,12 +464,33 @@ export function makeMobileApi(options: {
                 item.kind === "runtime.error",
             )
             .slice(-24)
-            .map(({ id, createdAt, kind, summary }) => ({
-              id,
-              createdAt,
-              kind,
-              summary: summary.slice(0, 300),
-            })),
+            .map(({ id, createdAt, kind, summary, payload }) => {
+              const data = payload as Record<string, unknown> | undefined;
+              const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
+                ? data?.itemType
+                : undefined;
+              const providerItemId =
+                typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
+              const executionId =
+                itemType === "command_execution" && providerItemId
+                  ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
+                  : null;
+              const display = itemType
+                ? deriveToolActivityPresentation({
+                    itemType,
+                    title: typeof data?.title === "string" ? data.title : undefined,
+                    data: data?.data,
+                    fallbackSummary: summary,
+                  }).summary
+                : summary;
+              return {
+                id,
+                createdAt,
+                kind,
+                summary: boundedText(display, 300),
+                ...(executionId && executionId.length <= 128 && { executionId }),
+              };
+            }),
         } satisfies typeof MobileThreadTail.Type;
       }
       const base = {
@@ -539,6 +594,8 @@ export function mobileEventAffectsShell(event: OrchestrationEvent): boolean {
     case "thread.message-sent":
       return !event.payload.streaming;
     case "thread.session-set":
+    case "thread.runtime-mode-set":
+    case "thread.interaction-mode-set":
     case "thread.turn-start-requested":
     case "thread.user-input-resolved":
     case "thread.proposed-plan-upserted":

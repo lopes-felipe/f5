@@ -10,13 +10,16 @@ import {
   type OrchestrationEvent,
   type RuntimeMode,
 } from "@t3tools/contracts";
-import { Effect, Fiber, Layer, Option } from "effect";
+import { Effect, Fiber, Layer, Logger, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { makeHtmlRenderRuntime } from "../htmlRender/HtmlRenderRuntime.ts";
 import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { callThreadTool, makeThreadMcpBroker, ThreadToolError } from "./threadMcpTools.ts";
 import { makeThreadToolHandler } from "./threadToolRuntime.ts";
 import { decideOrchestrationCommand } from "../orchestration/decider.ts";
+import { SourceControlProviderError } from "../sourceControl/SourceControlProvider.ts";
+import { mapGitHubCliError } from "../sourceControl/GitHubSourceControlProvider.ts";
+import { makeGitHubRequestScheduler } from "../git/githubRequestScheduler.ts";
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 
 const threadId = ThreadId.makeUnsafe("runtime-thread");
@@ -30,6 +33,7 @@ const GENERIC = [
 const withCatalog = <A, E>(
   use: (
     call: (name: string, input: unknown) => Promise<{ text: string; isError?: boolean }>,
+    logs: unknown[],
   ) => Effect.Effect<A, E>,
   runtimeMode: RuntimeMode = "full-access",
   turn?: {
@@ -38,6 +42,7 @@ const withCatalog = <A, E>(
     changed?: "replaced" | "settled" | "archived";
     events: Array<Omit<OrchestrationEvent, "sequence">>;
   },
+  forgeFailure?: SourceControlProviderError,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -89,35 +94,50 @@ const withCatalog = <A, E>(
           }
           return { sequence: 1 };
         });
-      yield* broker.register(
-        makeThreadToolHandler({
-          engine,
-          sendMessage,
-          html,
-          federation: {
-            parseUrl: () => Effect.die(SECRET),
-            resolve: () => Effect.die(SECRET),
-          } as never,
-          settlement: { settleFromAgent: () => Effect.fail(new Error(SECRET)) } as never,
-          watches: {
-            startWatch: () => Effect.fail({ _tag: "GitHubError", message: SECRET }),
-            stopWatch: () => Effect.die(new Error(SECRET)),
-          } as never,
-          guides: {} as never,
-          links: { getThreadLinks: () => Effect.succeed([]) } as never,
-          themes: () => Effect.succeed({ updated: true }),
-          messages: {
-            getByMessageId: () => Effect.succeed(Option.fromNullishOr(delivered)),
-          } as never,
-          plans: {} as never,
-          sql: {} as never,
-        }),
+      const logs: unknown[] = [];
+      const captureLogs = Logger.layer([Logger.make((options) => void logs.push(options.message))]);
+      const handler = makeThreadToolHandler({
+        engine,
+        sendMessage,
+        html,
+        federation: (forgeFailure
+          ? {
+              parseUrl: () =>
+                Effect.succeed({
+                  provider: "github",
+                  host: "github.com",
+                  repository: "org/repo",
+                  number: 1,
+                }),
+              resolve: () => Effect.fail(forgeFailure),
+            }
+          : {
+              parseUrl: () => Effect.die(SECRET),
+              resolve: () => Effect.die(SECRET),
+            }) as never,
+        ...(forgeFailure ? { pullRequests: (() => Effect.fail(forgeFailure)) as never } : {}),
+        settlement: { settleFromAgent: () => Effect.fail(new Error(SECRET)) } as never,
+        watches: {
+          startWatch: () => Effect.fail({ _tag: "GitHubError", message: SECRET }),
+          stopWatch: () => Effect.die(new Error(SECRET)),
+        } as never,
+        guides: {} as never,
+        links: { getThreadLinks: () => Effect.succeed([]) } as never,
+        themes: () => Effect.succeed({ updated: true }),
+        messages: {
+          getByMessageId: () => Effect.succeed(Option.fromNullishOr(delivered)),
+        } as never,
+        plans: {} as never,
+        sql: {} as never,
+      });
+      yield* broker.register((id, request) =>
+        handler(id, request).pipe(Effect.provide(captureLogs)),
       );
       return yield* use(async (name, input) => {
         const result = await callThreadTool({ broker, threadId, claudeSdk: true }, name, input);
         const text = result.content.map((block) => ("text" in block ? block.text : "")).join("");
         return { text, ...(result.isError ? { isError: true } : {}) };
-      });
+      }, logs);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SqliteClient.layerMemory()))),
   );
 
@@ -239,6 +259,116 @@ it.effect("keeps caught exceptions and defects from PR, watch and settle tools g
         text: "Specify a PR URL or key, or link exactly one PR to this thread.",
         isError: true,
       });
+    }),
+  ),
+);
+
+it.effect("tells the agent why the forge refused, without the error's detail", () =>
+  Effect.gen(function* () {
+    const forgeError = (
+      kind: SourceControlProviderError["kind"],
+      extra: Partial<ConstructorParameters<typeof SourceControlProviderError>[0]> = {},
+    ) =>
+      new SourceControlProviderError({
+        provider: "github",
+        operation: "request",
+        kind,
+        detail: SECRET,
+        code: SECRET,
+        ...extra,
+      });
+    // A real scheduler refusal, carried through the GitHub provider's error mapping.
+    const scheduler = makeGitHubRequestScheduler(
+      () => 0,
+      () => 0.5,
+    );
+    scheduler.networkFailure("github.com");
+    const deferred = mapGitHubCliError(
+      yield* scheduler.run("github.com", "rest", Effect.void).pipe(Effect.flip),
+    );
+    const paused = (retry: string) =>
+      `The forge is rate limiting or recovering from errors, so F5 paused requests. ${retry}`;
+    for (const [error, expected] of [
+      [deferred, paused("Retry in about 30 seconds.")],
+      [
+        forgeError("rate_limited", {
+          operation: "schedule",
+          rateLimit: { retryAfterSeconds: 240 },
+        }),
+        paused("Retry in about 240 seconds."),
+      ],
+      [forgeError("rate_limited", { retryAfterSeconds: 45 }), paused("Retry in about 45 seconds.")],
+      [
+        forgeError("rate_limited", { rateLimit: { retryAfterSeconds: 0 } }),
+        paused("Retry shortly."),
+      ],
+      [forgeError("rate_limited"), paused("Retry shortly.")],
+      [
+        forgeError("network"),
+        "The forge could not be reached or returned a server error. Retry shortly.",
+      ],
+      [
+        forgeError("timeout"),
+        "The forge could not be reached or returned a server error. Retry shortly.",
+      ],
+      [
+        forgeError("unauthenticated"),
+        "The forge account for this repository needs to be reconnected in F5 settings.",
+      ],
+      [
+        forgeError("forbidden"),
+        "The forge refused this request for the connected account. It may lack permission for this action.",
+      ],
+      [
+        forgeError("not_found"),
+        "The forge returned not found for this request. Check the pull request, repository, path or ref.",
+      ],
+      [forgeError("provider_missing"), "This forge is not supported for this action in F5."],
+      [forgeError("unsupported"), "This forge is not supported for this action in F5."],
+      [forgeError("generic"), GENERIC[2]!],
+    ] as const) {
+      yield* withCatalog(
+        (call, logs) =>
+          Effect.gen(function* () {
+            for (const tool of ["pull_request_review_guide_read", "pull_request_read"] as const) {
+              logs.length = 0;
+              const result = yield* Effect.promise(() =>
+                call(tool, { pr: "https://github.com/org/repo/pull/1" }),
+              );
+              assert.deepStrictEqual(result, { text: expected, isError: true }, error.kind);
+              // Identifying fields only, naming the inner tool for forge PR calls.
+              assert.deepStrictEqual(
+                logs,
+                [
+                  [
+                    "thread tool failed",
+                    {
+                      tool,
+                      tag: "SourceControlProviderError",
+                      kind: error.kind,
+                      operation: error.operation,
+                    },
+                  ],
+                ],
+                tool,
+              );
+              assert.notInclude(JSON.stringify(logs), SECRET, tool);
+            }
+          }),
+        "full-access",
+        undefined,
+        error,
+      );
+    }
+  }),
+);
+
+it.effect("does not log authored thread tool errors", () =>
+  withCatalog((call, logs) =>
+    Effect.gen(function* () {
+      const result = yield* Effect.promise(() => call("pull_request_review_guide_read", {}));
+      assert.isTrue(result.isError);
+      assert.isEmpty(logs);
     }),
   ),
 );

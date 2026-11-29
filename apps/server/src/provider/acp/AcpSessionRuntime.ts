@@ -105,6 +105,8 @@ export interface AcpSessionRuntimeOptions {
     readonly version: string;
   };
   readonly authMethodId?: string;
+  readonly onAuthenticated?: () => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  readonly mapAuthenticationError?: (error: EffectAcpErrors.AcpError) => EffectAcpErrors.AcpError;
   readonly transformStdoutLine?: (line: string) => string;
   readonly onStderr?: (chunk: string) => void;
   readonly hasSensitiveConfiguration?: () => boolean;
@@ -440,6 +442,7 @@ const makeAcpSessionRuntime = (
 
     const acpContext = yield* Layer.build(
       EffectAcpClient.layerChildProcess(child, {
+        nativeRequestErrors: options.hardening?.provider === "antigravity",
         onTermination: () =>
           closeSegment.pipe(
             Effect.andThen(
@@ -862,7 +865,8 @@ const makeAcpSessionRuntime = (
           "authenticate",
           authenticatePayload,
           acp.agent.authenticate(authenticatePayload),
-        );
+        ).pipe(Effect.mapError((error) => options.mapAuthenticationError?.(error) ?? error));
+        if (options.onAuthenticated) yield* options.onAuthenticated();
       }
 
       let sessionId: string;

@@ -1,0 +1,1 @@
+- Implement a proposed plan from iPhone in Build mode. F5 checks that the plan still matches the one shown on the phone before the turn starts.

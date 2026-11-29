@@ -129,7 +129,11 @@ import {
   assertReadOnlyProjectConfig,
   findAntigravityProjectHooksConflict,
 } from "../readOnlyProjectConfig.ts";
-import { acpPermissionOutcome, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import {
+  acpPermissionOutcome,
+  isAntigravityStartupError,
+  mapAcpToAdapterError,
+} from "../acp/AcpAdapterSupport.ts";
 import {
   type AcpSessionRuntimeShape,
   type AcpSessionRuntimeStartResult,
@@ -275,6 +279,7 @@ export interface AntigravityCatalogObservation {
 }
 
 export interface AntigravityAdapterHooks {
+  readonly personalFileStorage?: boolean;
   /** Account revision; a resume cursor from another revision starts a fresh native session. */
   readonly accountRevision?: Effect.Effect<number>;
   /** Thread sessions report the catalog entry for the model they select. */
@@ -440,12 +445,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseGrokResume(raw: unknown): { sessionId: string; accountRevision: number } | undefined {
+function parseGrokResume(
+  raw: unknown,
+): { sessionId: string; accountRevision: number; personalFileStorage: boolean } | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.schemaVersion !== GROK_RESUME_VERSION) return undefined;
   if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return undefined;
   return {
     sessionId: raw.sessionId.trim(),
+    personalFileStorage: raw.personalFileStorage === true,
     // Cursors written before account revisions existed belong to revision zero.
     accountRevision:
       typeof raw.accountRevision === "number" && Number.isSafeInteger(raw.accountRevision)
@@ -967,10 +975,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             ? yield* options.antigravity.staleAccount
             : undefined;
           if (staleStart)
-            return yield* new ProviderAdapterValidationError({
+            return yield* new ProviderAdapterRequestError({
               provider: PROVIDER,
-              operation: "startSession",
-              issue: staleStart,
+              method: "session/start",
+              detail: staleStart,
+              deliveryCertainty: "not_sent",
+              deliveryRetryable: true,
             });
 
           const cwd = nodePath.resolve(input.cwd);
@@ -1015,7 +1025,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // retained F5 history; the old account's session is never resumed.
           const resumeSessionId =
             parsedResume &&
-            (PROVIDER !== "antigravity" || parsedResume.accountRevision === accountRevision)
+            (PROVIDER !== "antigravity" ||
+              (parsedResume.accountRevision === accountRevision &&
+                (!options?.antigravity?.personalFileStorage || parsedResume.personalFileStorage)))
               ? parsedResume.sessionId
               : undefined;
           const brainRoots =
@@ -1222,6 +1234,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
           const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
             grokSettings,
+            ...(PROVIDER === "antigravity" ? { expectedAccountRevision: accountRevision } : {}),
             runtimeMode: startRuntimeMode,
             // Only sessions started for read-only workflow turns may take workflow turns, so the
             // sandbox is decided here, once, at launch. A policy-enforced stage runs without it:
@@ -1257,14 +1270,21 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             hasSensitiveConfiguration: catalogs.hasSensitiveConfiguration,
           }).pipe(
             Effect.provideService(Scope.Scope, sessionScope),
-            Effect.mapError(
-              (error) =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
-                  cause: undefined,
-                }),
+            Effect.mapError((error) =>
+              isAntigravityStartupError(error)
+                ? mapAcpToAdapterError(
+                    PROVIDER,
+                    input.threadId,
+                    "session/start",
+                    error,
+                    catalogs.scrubDiagnostic,
+                  )
+                : new ProviderAdapterProcessError({
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
+                    cause: undefined,
+                  }),
             ),
           );
           // Certification belongs to the executable this session actually launched, not to the
@@ -1974,6 +1994,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               sessionId: started.sessionId,
               ...(catalogs.computerCapable() ? { computerCapable: true } : {}),
               ...(PROVIDER === "antigravity" ? { accountRevision } : {}),
+              ...(options?.antigravity?.personalFileStorage ? { personalFileStorage: true } : {}),
             },
             createdAt: now,
             updatedAt: now,
@@ -2387,10 +2408,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ? yield* options.antigravity.staleAccount
               : undefined;
             if (staleTurn)
-              return yield* new ProviderAdapterValidationError({
+              return yield* new ProviderAdapterRequestError({
                 provider: PROVIDER,
-                operation: "sendTurn",
-                issue: staleTurn,
+                method: "session/prompt",
+                detail: staleTurn,
+                deliveryCertainty: "not_sent",
+                deliveryRetryable: true,
               });
             if (
               PROVIDER === "antigravity" &&

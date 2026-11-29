@@ -2,9 +2,16 @@ import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import {
+  makeMobileNewConversations,
+  resolveMobileConversationDefaults,
+} from "./mobileAccess/newConversations.ts";
 import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
+import { ATTACHMENT_MAX_IMAGE_BYTES, ATTACHMENT_MAX_IMAGES_BYTES } from "@t3tools/contracts";
+import { inferProviderForModel } from "@t3tools/shared/model";
+import { providerMaxAttachmentBytes, providerMaxImages } from "@t3tools/shared/attachmentLimits";
 import { AgentSessionScanner } from "./project/AgentSessionScanner";
 import {
   importAgentSessionProject,
@@ -2613,24 +2620,117 @@ export const createServer = Effect.fn(function* (
   const runPromise = Effect.runPromiseWith(runtimeServices) as <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Promise<A>;
+  const mobileSubmissionLedger = (id: CommandId) =>
+    runPromise(nextTurnQueueStore.getBySubmissionId(id));
+  const mobileProjectedUserMessage = (
+    threadId: import("@t3tools/contracts").ThreadId,
+    messageId: import("@t3tools/contracts").MessageId,
+  ) =>
+    runPromise(
+      sql<{ text: string }>`
+      SELECT text FROM projection_thread_messages
+      WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+    `.pipe(Effect.map((rows) => rows[0]?.text)),
+    );
   const mobileApi = makeMobileApi({
     incarnation: BACKEND_INCARNATION,
     engine: async () =>
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
-    replies: makeMobileReplies({
-      ledger: (id) => runPromise(nextTurnQueueStore.getBySubmissionId(id)),
-      projectedUserMessage: (threadId, messageId) =>
+    conversations: makeMobileNewConversations({
+      ledger: mobileSubmissionLedger,
+      projected: mobileProjectedUserMessage,
+      resolve: (project) =>
         runPromise(
-          sql<{ text: string }>`
-            SELECT text FROM projection_thread_messages
-            WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
-          `.pipe(Effect.map((rows) => rows[0]?.text)),
+          Effect.gen(function* () {
+            const stat = yield* fileSystem.stat(project.workspaceRoot).pipe(Effect.option);
+            if (Option.isNone(stat) || stat.value.type !== "Directory") return null;
+            const { settings } = yield* readProjectSettings(
+              yield* serverSettings.getSettings,
+              project,
+            );
+            return resolveMobileConversationDefaults(
+              project,
+              settings,
+              yield* providerRegistry.getProviders,
+            );
+          }),
         ),
+      submit: (body, requestHash, guard, bootstrapGuard) =>
+        runPromise(
+          submitTurnSubmission(body, {
+            submissionSource: "human",
+            resumeQueue: false,
+            supersedeUsageResume: false,
+            requestHash,
+            bootstrapGuard,
+            beforeBootstrap: (model) =>
+              Effect.tryPromise({
+                try: () => guard(model),
+                catch: () =>
+                  new RouteRequestError({ message: "Could not verify project settings." }),
+              }).pipe(
+                Effect.flatMap((code) =>
+                  code === null
+                    ? Effect.void
+                    : Effect.fail(
+                        new RouteRequestError({
+                          message: "New conversation settings changed.",
+                          code,
+                        }),
+                      ),
+                ),
+              ),
+          }).pipe(
+            Effect.catch((error) => {
+              const reasonCode =
+                error.code === BOOTSTRAP_THREAD_DELETED_ERROR_CODE ||
+                error.code === BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE
+                  ? "thread-not-created"
+                  : (mobileReplyRejectionReason(error.code) ?? error.code);
+              if (reasonCode === "forbidden") return Effect.fail(new MobileRouteError("forbidden"));
+              if (
+                reasonCode === "stale-defaults" ||
+                reasonCode === "thread-not-created" ||
+                reasonCode === "id-conflict" ||
+                mobileReplyRejectionReason(error.code) !== undefined
+              )
+                return Effect.succeed({
+                  disposition: "rejected" as const,
+                  submissionId: body.submissionId,
+                  reasonCode: reasonCode ?? "send-rejected",
+                });
+              return Effect.fail(new MobileRouteError("rejected"));
+            }),
+          ),
+        ),
+    }),
+    replies: makeMobileReplies({
+      ledger: mobileSubmissionLedger,
+      projectedUserMessage: mobileProjectedUserMessage,
       paused: (threadId) =>
         runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
-      submit: (submission, requestHash, beforeAdmission) =>
+      imageLimits: async (thread) => {
+        const instanceId = thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId;
+        const driver = instanceId
+          ? (await runPromise(providerInstanceRegistry.getInstance(instanceId)))?.driverKind
+          : undefined;
+        const provider = isKnownProviderKind(driver)
+          ? driver
+          : inferProviderForModel(thread.model, "codex");
+        return {
+          maxCount: providerMaxImages(provider),
+          maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
+          maxImagesBytes: Math.min(
+            ATTACHMENT_MAX_IMAGES_BYTES,
+            providerMaxAttachmentBytes(provider),
+          ),
+        };
+      },
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      releaseImages: (scope, ids) => runPromise(attachmentUploads.releaseUploads(scope, ids)),
+      submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
         runPromise(
           submitTurnSubmission(submission, {
             submissionSource: "human",
@@ -2638,6 +2738,8 @@ export const createServer = Effect.fn(function* (
             supersedeUsageResume: false,
             requestHash,
             beforeAdmission,
+            ...(uploadScope && { uploadScope }),
+            ...(implementationRevision && { implementationRevision }),
             requireCurrentSettings: true,
           }).pipe(
             Effect.catchIf(
@@ -3340,7 +3442,11 @@ export const createServer = Effect.fn(function* (
   const toSubmissionError = (error: { readonly message: string; readonly code?: unknown }) =>
     new RouteRequestError({
       message: error.message,
-      ...(typeof error.code === "string" ? { code: error.code } : {}),
+      ...(Schema.is(AttachmentIngressError)(error)
+        ? { code: "AttachmentIngressError" }
+        : typeof error.code === "string"
+          ? { code: error.code }
+          : {}),
     });
   const turnSubmissions = makeTurnSubmissionService({
     nextTurnQueueStore,

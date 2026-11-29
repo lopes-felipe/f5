@@ -15,6 +15,8 @@ vi.mock("./storage", () => ({ readPairedServer: vi.fn(), writePairedServer: vi.f
 vi.mock("./replyStorage", () => ({
   clearReplyDrafts: vi.fn(async () => {}),
   pruneReplyDrafts: vi.fn(async () => {}),
+  readThreadVisits: vi.fn(async () => ({})),
+  recordThreadVisit: vi.fn(async () => {}),
 }));
 vi.mock("./wsClient", async (original) => ({
   ...(await original<typeof import("./wsClient")>()),

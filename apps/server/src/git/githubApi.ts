@@ -6,6 +6,7 @@ import {
 } from "./githubConditionalCache.ts";
 import {
   githubRequestScheduler,
+  GitHubRequestPriority,
   GitHubSyncWait,
   type GitHubResource,
 } from "./githubRequestScheduler.ts";
@@ -594,12 +595,14 @@ export function makeGitHubApi(
                 recordAccepted(input.host, fingerprint, admitted);
               }
               const body = response.body as { data?: { rateLimit?: { cost?: number } } } | null;
+              const priority = yield* Effect.serviceOption(GitHubRequestPriority);
               scheduler.record(
                 input.host,
                 resource,
                 response,
                 body?.data?.rateLimit?.cost ?? 1,
                 isGraphql,
+                Option.getOrElse(priority, () => "interactive" as const) === "interactive",
               );
             }),
           ),
