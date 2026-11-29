@@ -797,32 +797,63 @@ it.effect("interactive pages tell the agent their state only while the reader al
     }),
   ),
 );
-it.effect("interactive pages share the thread's app state budget", () =>
+it.effect("interactive pages use at most half the thread's app state budget", () =>
   run((f) =>
     Effect.gen(function* () {
-      for (let index = 0; index < 4; index++) {
+      for (let index = 0; index < 2; index++) {
         const next = yield* f.page(`Page ${index}`);
         yield* f.service.updateHtmlRenderContext({
           ...next,
           structuredContent: { text: "x".repeat(60_000), index },
         });
       }
-      const app = yield* f.capture();
+      const third = yield* f.page("Page 2");
       assert.include(
         (yield* f.service
-          .updateModelContext({ ...app, structuredContent: { text: "x".repeat(30_000) } })
+          .updateHtmlRenderContext({ ...third, structuredContent: { text: "x".repeat(30_000) } })
           .pipe(Effect.flip)).message,
-        "budget",
+        "interactive page state is full",
       );
-      const last = yield* f.page("Page 4");
-      assert.include(
-        (yield* f.service
-          .updateHtmlRenderContext({ ...last, structuredContent: { text: "x".repeat(30_000) } })
-          .pipe(Effect.flip)).message,
-        "budget",
-      );
+      // MCP apps keep the other half.
+      for (let index = 0; index < 3; index++) {
+        const app = yield* f.capture(`ui://weather/app-${index}`);
+        yield* f.service.updateModelContext({
+          ...app,
+          structuredContent: { text: "x".repeat(30_000) },
+        });
+      }
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
       assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
+    }),
+  ),
+);
+it.effect("page state stays behind while pages are off, and after a context reset", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const planner = yield* f.page();
+      yield* f.service.updateHtmlRenderContext({ ...planner, structuredContent: { day: 2 } });
+      const sessionKey = appContextSessionKey("codex", { threadId: "native-a" });
+      const pending = (includePages: boolean) =>
+        readPendingAppContext({ threadId, provider: "codex", sessionKey, includePages });
+      assert.include((yield* pending(true)).text, "Trip planner");
+      // Turned off: nothing reaches the agent, and the page can still clear its state.
+      f.state.interactivePages = false;
+      assert.equal((yield* pending(false)).text, "");
+      yield* f.service.updateHtmlRenderContext(planner);
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
+      // State from before a context reset is removed by the next write, freeing the budget.
+      f.state.interactivePages = true;
+      yield* f.service.updateHtmlRenderContext({
+        ...planner,
+        structuredContent: { text: "x".repeat(60_000) },
+      });
+      yield* f.sql`INSERT INTO thread_context_boundaries(thread_id,message_id,created_at,prepared) VALUES(${threadId},'m','2999-01-01T00:00:00.000Z',1)`;
+      const after = yield* f.page("After reset");
+      yield* f.service.updateHtmlRenderContext({ ...after, structuredContent: { day: 1 } });
+      assert.lengthOf(
+        yield* f.sql`SELECT 1 FROM html_render_model_context WHERE attachment_id=${planner.attachmentId}`,
+        0,
+      );
     }),
   ),
 );

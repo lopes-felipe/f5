@@ -18,6 +18,46 @@ export type HtmlRenderRequestHandler = (
 // activated it, with no parent input this recently.
 const PAGE_ACTIVATION_MS = 5_000;
 
+export interface StateWrites {
+  sending: boolean;
+  /** The one write waiting behind the one being sent. */
+  queued: {
+    readonly send: () => Promise<unknown>;
+    readonly settle: (error?: unknown) => void;
+  } | null;
+  closed: boolean;
+}
+
+/**
+ * Sends writes one at a time, in order. A write that is still waiting when a newer one arrives
+ * resolves without being sent, since each write replaces the whole state.
+ */
+export function queueStateWrite(writes: StateWrites, send: () => Promise<unknown>): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (writes.closed) return resolve();
+    writes.queued?.settle();
+    writes.queued = {
+      send,
+      settle: (error) => (error === undefined ? resolve() : reject(error)),
+    };
+    if (writes.sending) return;
+    writes.sending = true;
+    void (async () => {
+      while (writes.queued && !writes.closed) {
+        const next = writes.queued;
+        writes.queued = null;
+        try {
+          await next.send();
+          next.settle();
+        } catch (error) {
+          next.settle(error ?? new Error("The page state was not saved."));
+        }
+      }
+      writes.sending = false;
+    })();
+  });
+}
+
 /**
  * Answers an interactive page's `window.f5` calls, or null when the page stays display-only.
  * `sendMessage` needs a click or key press inside the page, then the user's confirmation, and
@@ -40,9 +80,28 @@ export function useHtmlRenderRequests(
       for (const type of types) window.removeEventListener(type, note, true);
     };
   }, [threadId]);
-  // A page that unmounts while asking leaves no dialog behind.
-  useEffect(() => () => pending.current?.finish("deny"), [pending]);
-  const states = useRef<Promise<unknown>>(Promise.resolve());
+  // A page that unmounts, or whose thread or setting changes, while asking leaves no dialog
+  // behind and no request stuck pending.
+  useEffect(
+    () => () => {
+      const waiting = pending.current;
+      pending.current = null;
+      waiting?.finish("deny");
+    },
+    [pending, threadId],
+  );
+  // Only the latest state is worth sending: a write that is still waiting is replaced, and
+  // writes not yet sent are dropped when the page goes away.
+  const states = useRef<StateWrites>({ sending: false, queued: null, closed: false });
+  useEffect(() => {
+    const writes: StateWrites = { sending: false, queued: null, closed: false };
+    states.current = writes;
+    return () => {
+      writes.closed = true;
+      writes.queued?.settle();
+      writes.queued = null;
+    };
+  }, [threadId, reference.attachmentId]);
   const { attachmentId, title } = reference;
   const handle = useCallback<HtmlRenderRequestHandler>(
     async (page, frame) => {
@@ -57,15 +116,13 @@ export function useHtmlRenderRequests(
           throw new Error(
             `A page's state can be at most ${HTML_RENDER_MAX_STATE_BYTES / 1024} KiB.`,
           );
-        const send = () =>
+        await queueStateWrite(states.current, () =>
           ensureNativeApi().htmlRender.updateModelContext({
             threadId,
             attachmentId,
             ...(json === null ? {} : { structuredContent: JSON.parse(json) }),
-          });
-        const run = states.current.then(send, send);
-        states.current = run;
-        await run;
+          }),
+        );
         return null;
       }
       const activated =

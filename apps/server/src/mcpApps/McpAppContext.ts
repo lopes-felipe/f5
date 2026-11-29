@@ -33,13 +33,15 @@ interface AppContextRow {
   readonly context: string;
 }
 
-const readRows = (threadId: ThreadId, provider: string | undefined) =>
+const readRows = (threadId: ThreadId, provider: string | undefined, includePages = true) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const providerFilter =
       provider === undefined
         ? sql``
         : sql`AND coalesce(json_extract(i.reference_json,'$.provider'),'codex')=${provider}`;
+    // Page state reaches the agent only while the reader has interactive pages on.
+    const pageFilter = includePages ? sql`` : sql`AND 0`;
     // State written before the thread's last context reset belongs to the cleared context.
     // Pages are not tied to a provider: whichever agent reads the thread gets their state.
     return yield* sql<AppContextRow>`
@@ -50,7 +52,7 @@ const readRows = (threadId: ThreadId, provider: string | undefined) =>
       WHERE c.thread_id=${threadId} ${providerFilter}
       UNION ALL
       SELECT 'html',h.attachment_id,h.title,NULL,h.context_json,h.updated_at
-      FROM html_render_model_context h WHERE h.thread_id=${threadId}
+      FROM html_render_model_context h WHERE h.thread_id=${threadId} ${pageFilter}
     )
     WHERE updated_at >= coalesce((SELECT created_at FROM thread_context_boundaries WHERE thread_id=${threadId} AND prepared=1),'')
     ORDER BY updated_at DESC,"sourceId" LIMIT 40`;
@@ -105,10 +107,12 @@ export const readPendingAppContext = (input: {
   readonly provider: string;
   readonly sessionKey: string;
   readonly resetAfter?: string | undefined;
+  /** False while the reader has interactive pages off: their stored state stays behind. */
+  readonly includePages?: boolean;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* readRows(input.threadId, input.provider);
+    const rows = yield* readRows(input.threadId, input.provider, input.includePages ?? true);
     if (rows.length === 0) return { text: "", entries: [] } satisfies PendingAppContext;
     const delivered = yield* sql<{
       sourceId: string;

@@ -451,6 +451,14 @@ export function HtmlRenderFrame({
     onImageExpand,
     onRequest: onRequest?.handle ?? null,
   };
+  // One state writer at a time: while full screen is open, the inline copy underneath cannot
+  // replace what the reader chose there.
+  const inlineRequest = useMemo<HtmlRenderRequestHandler | null>(() => {
+    const handle = onRequest?.handle;
+    if (!handle || !fullscreen) return handle ?? null;
+    return (request, frame) =>
+      request.type === "setState" ? Promise.resolve(null) : handle(request, frame);
+  }, [onRequest, fullscreen]);
   const zoomBy = (step: number) =>
     setZoom((current) => Math.min(2, Math.max(0.5, Math.round((current + step) * 4) / 4)));
   return (
@@ -482,6 +490,7 @@ export function HtmlRenderFrame({
           <HtmlRenderDocumentFrame
             key={documentKey}
             {...frameProps}
+            onRequest={inlineRequest}
             sizingMode={fit.mode === "fit" ? "fit" : "scroll"}
             dialogFocus={false}
             containScroll

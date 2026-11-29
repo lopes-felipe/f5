@@ -514,6 +514,10 @@ const make = Effect.gen(function* () {
         provider,
         sessionKey: yield* appSessionKey(threadId, provider),
         resetAfter: thread?.compaction?.createdAt,
+        includePages: yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.htmlRenderInteractivity === true),
+          Effect.orElseSucceed(() => false),
+        ),
       });
       // The session's resume id can first appear once the turn starts, so it is read again.
       const commit =

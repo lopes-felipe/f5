@@ -43,13 +43,17 @@ is off by default. When it is on, the agent learns that a page can use two calls
   key press inside it, not right after you clicked elsewhere in F5, and one request can wait
   at a time. F5 shows the exact text and sends it only when you click **Allow**; it waits
   behind a running turn like a message you type.
-- `f5.setState(object)` tells the agent what you chose in the page, such as a selected option
-  or a filled form, with your next message. Each page keeps one state of up to 64 KiB, and a
-  new call replaces it; `null` clears it. Pages share the thread's app state budget with MCP
-  apps, and the agent receives each change once, like MCP app state.
+- `f5.setState(object)` tells the agent what you chose in the page, such as a selected option or a filled form, with your next message.
+  - Each page keeps one state of up to 64 KiB. A new call replaces it, and `null` clears it.
+  - Only the latest value is sent; one the page replaced before it was saved is skipped.
+  - While a page is open in full screen, only the full-screen copy can change its state.
+  - Pages share the thread's app state budget with MCP apps, using at most half of it. The agent receives each change once, like MCP app state.
 
-Codex, Claude and Pi receive page state. Cursor, Grok and Antigravity do not yet. Turning the
-setting off or on reloads the pages in the thread.
+Codex, Claude and Pi receive page state. Cursor, Grok and Antigravity do not yet.
+
+- Turning the setting off or on reloads the pages in the thread.
+- While the setting is off, stored page state stays behind and no message carries it. A page can still clear it.
+- A page doesn't get its stored state back when it reloads.
 
 ### Height
 

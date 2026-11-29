@@ -42,6 +42,9 @@ const MAX_ALLOWANCES = 1000;
 const MAX_RECEIPT_RESULT_BYTES = 256 * 1024;
 /** A receipt still `running` after this long belongs to a call whose outcome is unknown. */
 const RECEIPT_RUNNING_STALE_MS = 10 * 60 * 1000;
+/** Interactive pages share the app state budget, but may use at most half of it. */
+const MAX_HTML_RENDER_CONTEXT_BYTES = Math.floor(MAX_MCP_APP_CONTEXT_BYTES / 2);
+const PAGE_STATE_TOO_LARGE = `A page's state can be at most ${HTML_RENDER_MAX_STATE_BYTES / 1024} KiB.`;
 interface ApprovalGrant {
   readonly threadId: string;
   readonly attachmentId: string;
@@ -401,6 +404,16 @@ export const makeMcpAppService = Effect.gen(function* () {
       yield* encode(response, 256 * 1024);
       return response;
     }).pipe(Effect.mapError((error) => (error instanceof McpAppError ? error : failure())));
+  /**
+   * App and page state written before the thread's last context reset is never delivered, so
+   * it must not use up the budget either. Run inside a write's transaction.
+   */
+  const deleteStaleContext = (threadId: string) =>
+    Effect.gen(function* () {
+      const boundary = sql`coalesce((SELECT created_at FROM thread_context_boundaries WHERE thread_id=${threadId} AND prepared=1),'')`;
+      yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id=${threadId} AND updated_at < ${boundary}`;
+      yield* sql`DELETE FROM html_render_model_context WHERE thread_id=${threadId} AND updated_at < ${boundary}`;
+    });
   const updateModelContext = (input: McpAppUpdateModelContextInput) =>
     Effect.gen(function* () {
       const { reference } = yield* authorize(input);
@@ -423,10 +436,7 @@ export const makeMcpAppService = Effect.gen(function* () {
             yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id=${input.threadId} AND server=${reference.server} AND resource_uri=${reference.resourceUri}`;
             return;
           }
-          // State written before the thread's last context reset is never delivered, so it
-          // must not use up the budget either.
-          yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id=${input.threadId}
-            AND updated_at < coalesce((SELECT created_at FROM thread_context_boundaries WHERE thread_id=${input.threadId} AND prepared=1),'')`;
+          yield* deleteStaleContext(input.threadId);
           const usage = (yield* sql<{
             count: number;
             bytes: number;
@@ -471,7 +481,8 @@ export const makeMcpAppService = Effect.gen(function* () {
         ? (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined)))
             ?.htmlRenderInteractivity === true
         : false;
-      if (!enabled)
+      // Clearing always works, so state from before the reader turned pages off can go.
+      if (!enabled && input.structuredContent !== undefined)
         return yield* new McpAppError({
           message: "Interactive HTML pages are off. Turn them on in Settings → Conversation.",
         });
@@ -492,15 +503,17 @@ export const makeMcpAppService = Effect.gen(function* () {
         Effect.mapError(
           () =>
             new McpAppError({
-              message: `A page's state can be at most ${HTML_RENDER_MAX_STATE_BYTES / 1024} KiB.`,
+              message: PAGE_STATE_TOO_LARGE,
             }),
         ),
       );
       const message = formatHtmlRenderContextEntry(page.title, input.structuredContent);
-      if (!message) return yield* failure();
+      // Escaping `<` and `>` can grow state the page sent within its own limit.
+      if (!message) return yield* new McpAppError({ message: PAGE_STATE_TOO_LARGE });
       const messageBytes = Buffer.byteLength(message) + 1;
       yield* sql.withTransaction(
         Effect.gen(function* () {
+          yield* deleteStaleContext(input.threadId);
           const apps =
             (yield* sql<{ bytes: number }>`
             SELECT coalesce(sum(message_bytes),0) AS bytes FROM mcp_app_model_context WHERE thread_id=${input.threadId}`)[0]
@@ -509,11 +522,14 @@ export const makeMcpAppService = Effect.gen(function* () {
             (yield* sql<{ count: number }>`
             SELECT count(*) AS count FROM html_render_model_context WHERE thread_id=${input.threadId} AND attachment_id<>${input.attachmentId}`)[0]
               ?.count ?? 0;
-          if (
-            apps + (yield* pageBytes(input.threadId, input.attachmentId)) + messageBytes >
-            MAX_MCP_APP_CONTEXT_BYTES
-          )
+          const otherPages = yield* pageBytes(input.threadId, input.attachmentId);
+          if (apps + otherPages + messageBytes > MAX_MCP_APP_CONTEXT_BYTES)
             return yield* new McpAppError({ message: "This thread's app state budget is full." });
+          // Pages may use at most half the budget, so they never starve MCP apps.
+          if (otherPages + messageBytes > MAX_HTML_RENDER_CONTEXT_BYTES)
+            return yield* new McpAppError({
+              message: "This thread's interactive page state is full. Clear a page's state first.",
+            });
           if (pages >= 20)
             return yield* new McpAppError({
               message: "This thread has reached its interactive page limit.",

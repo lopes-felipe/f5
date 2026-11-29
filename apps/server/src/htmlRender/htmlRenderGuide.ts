@@ -18,7 +18,7 @@ export const HTML_RENDER_CHART_GUIDANCE =
   "Show data trends and comparisons with html_render unless text only or an exportable image was requested.";
 
 export const HTML_RENDER_INTERACTIVE_GUIDE =
-  "If the reader enabled interactive pages, window.f5 exists: await f5.sendMessage(text) from a click sends text as the user's next message after they confirm (resolves false if declined); await f5.setState(object) tells you the page's current state on the next turn (null clears, 64 KiB max). Check for window.f5 first; pages must work without it.";
+  "If the reader enabled interactive pages, window.f5 exists: await f5.sendMessage(text) from a click sends text as the user's next message after they confirm (resolves false if declined); await f5.setState(object) tells you the page's current state on the next turn (null clears, 64 KiB max). Call setState only in response to the reader's input, never on load: a reloaded page starts from its initial values and would overwrite the reader's choice. Check for window.f5 first; pages must work without it.";
 
 export const HTML_RENDER_DESCRIPTION = [
   "Show finished HTML inline above your reply (height cap " +
