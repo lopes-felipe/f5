@@ -110741,11 +110741,20 @@
     },
     {
       "createdAt": "2026-11-26T11:10:32.890Z",
-      "decidedAt": "2026-11-29T19:27:18.513Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T20:04:24.107Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/desktop/src/main.ts:4908"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-43036",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "desktop",
