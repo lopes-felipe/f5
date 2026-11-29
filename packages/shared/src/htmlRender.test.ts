@@ -13,13 +13,15 @@ import {
 const theme = { appearance: "dark", variables: {} } as const;
 
 describe("htmlRenderCsp", () => {
-  it("blocks remote images and scripts unless remote content is allowed", () => {
+  it("blocks remote images, media and scripts unless remote content is allowed", () => {
     const strict = htmlRenderCsp();
     expect(strict).toContain("img-src data:;");
+    expect(strict).toContain("media-src data:;");
     expect(strict).toContain("script-src 'unsafe-inline';");
     expect(strict).not.toContain("https:");
     const remote = htmlRenderCsp(true);
     expect(remote).toContain("img-src data: https:;");
+    expect(remote).toContain("media-src data: https:;");
     expect(remote).toContain("script-src 'unsafe-inline' https:;");
   });
 

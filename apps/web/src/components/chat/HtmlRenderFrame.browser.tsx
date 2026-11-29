@@ -642,19 +642,43 @@ it("reflows a full-screen page to the zoomed width instead of magnifying it", as
     page.getByRole("dialog").getByTitle("HTML widget", { exact: true }).element() as HTMLElement;
   await expect.poll(() => fullscreen().offsetWidth).toBeGreaterThan(100);
   const width = fullscreen().offsetWidth;
-  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-  // At 200% the page lays out at half the width, so it fills the box without overflowing.
-  await expect.poll(() => fullscreen().offsetWidth).toBeLessThanOrEqual(Math.ceil(width / 2) + 1);
   const box = fullscreen().parentElement!.parentElement!;
+  const contentWidth = () => {
+    const style = getComputedStyle(box);
+    return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  };
+  const zoom = async (button: "Zoom in" | "Zoom out", times: number) => {
+    for (let index = 0; index < times; index++)
+      await page.getByRole("button", { name: button, exact: true }).click();
+  };
+  // At 200% the page lays out at half the width and still fills the box.
+  await zoom("Zoom in", 4);
+  await expect.poll(() => Math.abs(fullscreen().offsetWidth - width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(fullscreen().getBoundingClientRect().width - contentWidth())).toBeLessThanOrEqual(
+    2,
+  );
+  // At 50% it lays out at twice the width, without overflowing the box.
+  await page.getByRole("button", { name: "Reset zoom", exact: true }).click();
+  await zoom("Zoom out", 2);
+  await expect.poll(() => Math.abs(fullscreen().offsetWidth - width * 2)).toBeLessThanOrEqual(2);
   expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1);
+  expect(Math.abs(fullscreen().getBoundingClientRect().width - contentWidth())).toBeLessThanOrEqual(
+    2,
+  );
 });
 
-it("lets a page's video take the screen", async () => {
+it("lets a page's own video load and take the screen", async () => {
+  source = `<p>Hello</p><video src="data:video/mp4;base64,AAAAIGZ0eXBpc29t"></video><script>
+    addEventListener('securitypolicyviolation',(e)=>parent.postMessage({test:'blocked:'+e.violatedDirective},'*'));
+    parent.postMessage({test:'fullscreen:'+document.fullscreenEnabled},'*');
+    setTimeout(()=>parent.postMessage({test:'settled'},'*'),300);
+  </script>`;
+  using messages = pageMessages();
   await mount();
   const frame = document.querySelector<HTMLIFrameElement>('iframe[title="HTML widget"]')!;
   expect(frame.allow).toBe("fullscreen");
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  await expect.poll(() => messages.received).toContain("settled");
+  expect(messages.received).toContain("fullscreen:true");
+  expect(messages.received.filter((entry) => String(entry).startsWith("blocked:"))).toEqual([]);
 });

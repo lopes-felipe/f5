@@ -43,11 +43,14 @@ const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 // to contain "1vh". `vb` and `vmax` follow the frame height too; `vmin` stays, as the frame
 // width caps it.
 const VIEWPORT_HEIGHT_UNIT =
-  /(?<=^|[\s:(,*])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[sld]?v(?:h|b|max)(?![\w\-+/=.])/i;
-// A script is not markup, so take any style block or style attribute it spells out, skipping
-// HTML comments. Unclosed comments, blocks and quotes run to the end, keeping this linear.
-const SCRIPT_STYLE =
-  /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
+  /(?<=^|[\s:(,*])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[sld]?v(?:h|b|max)(?![\w\-+=.])/i;
+// A script is not markup, so take any style block or style attribute it spells out inside a
+// tag, skipping HTML comments; a JavaScript variable named `style` is not one. Each branch
+// starts with a distinct character and unclosed comments, blocks, tags and quotes run to the
+// end, so one pass over the script stays linear.
+const SCRIPT_MARKUP =
+  /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|(<[a-z][\w:-]*(?=[\s/>])(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)/gi;
+const STYLE_ATTRIBUTE = /\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
 
 /** CSS without comments and quoted strings, so `/* 100vh *\/` and `content:"100vh"` pass. */
 function cssCode(css: string): string {
@@ -61,10 +64,20 @@ function cssCode(css: string): string {
       code += " ";
     } else if (
       (char === "u" || char === "U") &&
-      /^url\((?!\s*["'])/i.test(css.slice(index, index + 8)) &&
+      /^url\(/i.test(css.slice(index, index + 4)) &&
       !/[\w-]/.test(css[index - 1] ?? "")
     ) {
-      // An unquoted url() body is plain text, such as a data URL's base64.
+      // A url() body is plain text, such as a data URL's base64 or a file name with `)` in
+      // quotes. Any whitespace may come before the quote.
+      index += 4;
+      while (index < css.length && /\s/.test(css[index]!)) index++;
+      const quote = css[index];
+      if (quote === '"' || quote === "'") {
+        index++;
+        while (index < css.length && css[index] !== quote && css[index] !== "\n")
+          index += css[index] === "\\" ? 2 : 1;
+        index++;
+      }
       const end = css.indexOf(")", index);
       index = end === -1 ? css.length : end + 1;
       code += " ";
@@ -93,17 +106,22 @@ function cssCode(css: string): string {
   return code;
 }
 
-function rejectViewportHeight(css: string): void {
+function rejectViewportHeight(css: string, where = ""): void {
   const found = VIEWPORT_HEIGHT_UNIT.exec(cssCode(css))?.[0];
   if (found !== undefined)
     throw new HtmlRenderPrepareError(
-      `The page uses a viewport height unit (${found}). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights.`,
+      `The page uses a viewport height unit (${found})${where}. The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights.`,
     );
 }
 
 function rejectScriptViewportHeight(script: string): void {
-  for (const [, ...captures] of script.matchAll(SCRIPT_STYLE))
-    for (const css of captures) if (css !== undefined) rejectViewportHeight(css);
+  const where = " in markup a script writes out";
+  for (const [, block, tag] of script.matchAll(SCRIPT_MARKUP)) {
+    if (block !== undefined) rejectViewportHeight(block, where);
+    if (tag !== undefined)
+      for (const [, ...values] of tag.matchAll(STYLE_ATTRIBUTE))
+        for (const css of values) if (css !== undefined) rejectViewportHeight(css, where);
+  }
 }
 
 type Node = DefaultTreeAdapterMap["node"];

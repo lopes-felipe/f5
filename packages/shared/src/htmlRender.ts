@@ -4,12 +4,12 @@ import { HTML_RENDER_THEME_VARIABLE_PATTERN } from "@t3tools/contracts";
 const THEME_VALUE_UNSAFE = /[;{}<>]/g;
 
 /**
- * Remote HTTPS images and scripts load only when allowed: either one is an
+ * Remote HTTPS images, media and scripts load only when allowed: each is an
  * outbound request an agent-written page makes as soon as it renders.
  */
 export const htmlRenderCsp = (allowRemoteContent = false) => {
   const remote = allowRemoteContent ? " https:" : "";
-  return `default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'; script-src 'unsafe-inline'${remote}; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'`;
+  return `default-src 'none'; img-src data:${remote}; media-src data:${remote}; style-src 'unsafe-inline'; script-src 'unsafe-inline'${remote}; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'`;
 };
 export interface HtmlRenderTheme {
   readonly appearance: "light" | "dark";
@@ -20,6 +20,9 @@ export interface HtmlRenderTheme {
 export const HTML_RENDER_MAX_FIT_HEIGHT = 20_000;
 /** The tallest page height measured, and shown full screen. */
 export const HTML_RENDER_MAX_CONTENT_HEIGHT = 100_000;
+/** A page's image gallery: at most this many images and source characters, around the click. */
+export const HTML_RENDER_GALLERY_MAX_IMAGES = 200;
+export const HTML_RENDER_GALLERY_MAX_CHARS = 32 * 1024 * 1024;
 export const HTML_RENDER_MIN_FIT_HEIGHT = 120;
 /** The default chat column (56rem) less its row padding. */
 export const HTML_RENDER_COLUMN_WIDTH = 880;
@@ -205,8 +208,10 @@ export function nextHtmlRenderFit(
 // around an inline render. In a contained frame it scrolls each scroller inside the page and
 // then the page's own viewport, innermost first, aligning the target as the browser would
 // (block, inline, scroll-margin, scroll-padding, clamped offsets), and stops there. A fixed
-// target or ancestor leaves the viewport alone. Ported from T3 Code (#38832).
-const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v){var o=v!==null&&(typeof v==="object"||typeof v==="function")?v:{block:v===undefined||v===null||v?"start":"end"},B=o.block||"start",I=o.inline||"nearest",H=o.behavior||"auto",m=function(z){return parseFloat(z)||0;},g=getComputedStyle(this),r=this.getBoundingClientRect(),t=r.top-m(g.scrollMarginTop),b=r.bottom+m(g.scrollMarginBottom),l=r.left-m(g.scrollMarginLeft),R=r.right+m(g.scrollMarginRight),x=0,y=0,e=this,f=g.position==="fixed",d=function(a,z,lo,hi,k){var L=z-a>hi-lo;return k==="start"?a-lo:k==="end"?z-hi:k==="center"?(a+z-lo-hi)/2:a<lo&&z>hi?0:a<lo?L?z-hi:a-lo:z>hi?L?a-lo:z-hi:0;},w=function(top,left,c,s,go){var p=function(n){return m(s["scrollPadding"+n]);},n=s.direction==="rtl"?c.clientWidth-c.scrollWidth:0,dy=d(t-y,b-y,top+p("Top"),top+c.clientHeight-p("Bottom"),B),dx=d(l-x,R-x,left+p("Left"),left+c.clientWidth-p("Right"),I);dy=Math.max(-c.scrollTop,Math.min(c.scrollHeight-c.clientHeight-c.scrollTop,dy));dx=Math.max(n-c.scrollLeft,Math.min(n+c.scrollWidth-c.clientWidth-c.scrollLeft,dx));if(dx||dy)go({left:dx,top:dy,behavior:H});x+=dx;y+=dy;},u=document.scrollingElement||document.documentElement;while(!f){e=e.parentElement||(e.getRootNode&&e.getRootNode().host);if(!e)break;if(e===u||e===document.documentElement)continue;var h=getComputedStyle(document.documentElement),s=getComputedStyle(e),c=e.getBoundingClientRect();if(e===document.body&&h.overflowX+h.overflowY==="visiblevisible")continue;if(/auto|scroll|hidden/.test(s.overflowX+s.overflowY))w(c.top+e.clientTop,c.left+e.clientLeft,e,s,e.scrollBy.bind(e));f=s.position==="fixed";}if(!f)w(0,0,u,getComputedStyle(u),window.scrollBy.bind(window));};`;
+// target or ancestor leaves the viewport alone, and an element with no layout box does
+// nothing, as natively. Percentage scroll-padding resolves against the scrollport, and inline
+// start and end follow a right-to-left scroller. Ported from T3 Code (#38832).
+const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v){if(!this.getClientRects().length)return;var o=v!==null&&(typeof v==="object"||typeof v==="function")?v:{block:v===undefined||v===null||v?"start":"end"},B=o.block||"start",I=o.inline||"nearest",H=o.behavior||"auto",m=function(z){return parseFloat(z)||0;},g=getComputedStyle(this),r=this.getBoundingClientRect(),t=r.top-m(g.scrollMarginTop),b=r.bottom+m(g.scrollMarginBottom),l=r.left-m(g.scrollMarginLeft),R=r.right+m(g.scrollMarginRight),x=0,y=0,e=this,f=g.position==="fixed",d=function(a,z,lo,hi,k){var L=z-a>hi-lo;return k==="start"?a-lo:k==="end"?z-hi:k==="center"?(a+z-lo-hi)/2:a<lo&&z>hi?0:a<lo?L?z-hi:a-lo:z>hi?L?a-lo:z-hi:0;},w=function(top,left,c,s,go){var p=function(n){var x=s["scrollPadding"+n];return /%$/.test(x)?parseFloat(x)/100*(n==="Top"||n==="Bottom"?c.clientHeight:c.clientWidth):m(x);},r2=s.direction==="rtl",J=r2&&I==="start"?"end":r2&&I==="end"?"start":I,n=r2?c.clientWidth-c.scrollWidth:0,dy=d(t-y,b-y,top+p("Top"),top+c.clientHeight-p("Bottom"),B),dx=d(l-x,R-x,left+p("Left"),left+c.clientWidth-p("Right"),J);dy=Math.max(-c.scrollTop,Math.min(c.scrollHeight-c.clientHeight-c.scrollTop,dy));dx=Math.max(n-c.scrollLeft,Math.min(n+c.scrollWidth-c.clientWidth-c.scrollLeft,dx));if(dx||dy)go({left:dx,top:dy,behavior:H});x+=dx;y+=dy;},u=document.scrollingElement||document.documentElement;while(!f){e=e.parentElement||(e.getRootNode&&e.getRootNode().host);if(!e)break;if(e===u||e===document.documentElement)continue;var h=getComputedStyle(document.documentElement),s=getComputedStyle(e),c=e.getBoundingClientRect();if(e===document.body&&h.overflowX+h.overflowY==="visiblevisible")continue;if(/auto|scroll|hidden/.test(s.overflowX+s.overflowY))w(c.top+e.clientTop,c.left+e.clientLeft,e,s,e.scrollBy.bind(e));f=s.position==="fixed";}if(!f)w(0,0,u,getComputedStyle(u),window.scrollBy.bind(window));};`;
 
 /** First-policy CSP and an opaque-origin iframe are both required by callers. */
 export function htmlRenderDocument(
@@ -249,8 +254,16 @@ export function htmlRenderDocument(
     const touch=()=>{dirty=true;invalidate()};
     addEventListener('load',touch,true);addEventListener('error',touch,true);addEventListener('resize',invalidate);
     addEventListener('DOMContentLoaded',()=>{const resize=new ResizeObserver(invalidate);resize.observe(root);if(document.body)resize.observe(document.body);mutation=new MutationObserver(touch);mutation.observe(root,{subtree:true,childList:true,characterData:true,attributes:true});document.fonts?.ready.then(touch);document.fonts?.addEventListener('loadingdone',touch);addEventListener('pagehide',()=>{resize.disconnect();mutation.disconnect();clearTimeout(timer);clearTimeout(backstop);cancelAnimationFrame(frame);document.fonts?.removeEventListener('loadingdone',touch);removeEventListener('load',touch,true);removeEventListener('error',touch,true);removeEventListener('resize',invalidate)},{once:true});invalidate()},{once:true});
-    document.addEventListener('click',e=>{if(!e.isTrusted)return;const a=e.composedPath().find(n=>n?.matches?.('a[href]'));if(a){prevent(e);try{const u=new URL(a.getAttribute('href'));if(/^https?:$/.test(u.protocol))emit('link',u.href)}catch{}return}const img=e.composedPath().find(n=>n?.tagName==='IMG');if(!img||img.closest('button'))return;setTimeout(()=>{if(e.defaultPrevented)return;const images=[];let index=-1;for(const m of document.images){const src=m.currentSrc||m.src;if(!src||m.closest('a[href],button'))continue;if(m===img)index=images.length;images.push({src,name:m.alt||m.title||''})}if(index>=0)emit('image',{images,index})})},true);
-    document.addEventListener('click',e=>{const l=e.isTrusted?e.composedPath()[0]?.closest?.('label,a[href],button,input,select,textarea'):null,c=l?.tagName==='LABEL'?l.control:null;if(c&&document.activeElement!==c)c.focus({preventScroll:true})},true);
+    document.addEventListener('click',e=>{if(!e.isTrusted)return;const a=e.composedPath().find(n=>n?.matches?.('a[href]'));if(a){prevent(e);try{const u=new URL(a.getAttribute('href'));if(/^https?:$/.test(u.protocol))emit('link',u.href)}catch{}return}const img=e.composedPath().find(n=>n?.tagName==='IMG');if(!img||img.closest('button'))return;setTimeout(()=>{if(e.defaultPrevented)return;const all=[];let index=-1;for(const m of document.images){if(m.closest('a[href],button'))continue;if(m===img)index=all.length;all.push(m)}if(index<0){all.splice(0,all.length,img);index=0}const item=m=>{const src=m.currentSrc||m.src;return src?{src,name:m.alt||m.title||''}:null},first=item(all[index]);if(!first||first.src.length>` +
+    HTML_RENDER_GALLERY_MAX_CHARS +
+    String.raw`)return;let budget=` +
+    HTML_RENDER_GALLERY_MAX_CHARS +
+    String.raw`-first.src.length;const before=[],after=[];for(let step=1;before.length+after.length+1<` +
+    HTML_RENDER_GALLERY_MAX_IMAGES +
+    String.raw`&&(index-step>=0||index+step<all.length);step++){for(const p of [index-step,index+step]){if(p<0||p>=all.length||before.length+after.length+1>=` +
+    HTML_RENDER_GALLERY_MAX_IMAGES +
+    String.raw`)continue;const v=item(all[p]);if(!v||v.src.length>budget)continue;budget-=v.src.length;(p<index?before:after).push(v)}}const images=[...before.reverse(),first,...after];emit('image',{images,index:before.length})})},true);
+    addEventListener('click',e=>{if(e.defaultPrevented)return;const l=e.isTrusted?e.composedPath()[0]?.closest?.('label,a[href],button,input,select,textarea'):null,c=l?.tagName==='LABEL'?l.control:null;if(c&&document.activeElement!==c)c.focus({preventScroll:true})});
     addEventListener('keydown',e=>{if(!e.isTrusted||read.isComposing(e))return;const key=read.key(e);if(key==='Escape'){prevent(e);emit('escape',null);return}const value={key,code:read.code(e),metaKey:read.metaKey(e),ctrlKey:read.ctrlKey(e),shiftKey:read.shiftKey(e),altKey:read.altKey(e),repeat:read.repeat(e)};if(shortcuts.some(s=>s.key===key.toLowerCase()&&s.metaKey===value.metaKey&&s.ctrlKey===value.ctrlKey&&s.shiftKey===value.shiftKey&&s.altKey===value.altKey)){prevent(e);emit('keydown',value)}},true);
     const movable=(s,x,y)=>(y<0&&s.scrollTop>0)||(y>0&&s.scrollTop+s.clientHeight<s.scrollHeight-1)||(x<0&&s.scrollLeft>0)||(x>0&&s.scrollLeft+s.clientWidth<s.scrollWidth-1);
     const box=(e,x,y)=>{for(const n of e.composedPath()){if(n===root||n===document.body)return false;if(!(n instanceof Element)||(n.scrollHeight<=n.clientHeight&&n.scrollWidth<=n.clientWidth))continue;const c=getComputedStyle(n);if(movable(n,/auto|scroll/.test(c.overflowX)?x:0,/auto|scroll/.test(c.overflowY)?y:0))return true}return false};

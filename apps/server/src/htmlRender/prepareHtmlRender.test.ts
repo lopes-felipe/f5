@@ -87,10 +87,16 @@ it("rejects viewport height units in stylesheets, SVG, templates and decoded sty
     ["<style>main{height:calc(100% - 2*10vh)}</style>", "10vh"],
     ["<style>main{height:max(200px,50vh)}</style>", "50vh"],
     ['<svg height="100vh"><rect width="10" height="10"/></svg>', "100vh"],
+    ["<style>main{height:calc(200vmax/2)}</style>", "200vmax"],
+    [`<style>main{background:url(    "chart)2.png");min-height:120vh}</style>`, "120vh"],
   ] as const)
     await expect(prepareHtmlRender(html, [])).rejects.toThrow(
-      `The page uses a viewport height unit (${unit}).`,
+      `The page uses a viewport height unit (${unit})`,
     );
+  // A unit a script writes out says where it is, since the agent cannot find it in the markup.
+  await expect(
+    prepareHtmlRender(`<script>root.innerHTML='<p style="height:9vh"></p>'</script>`, []),
+  ).rejects.toThrow("(9vh) in markup a script writes out.");
 });
 
 it("allows viewport units outside CSS code", async () => {
@@ -113,6 +119,8 @@ it("allows viewport units outside CSS code", async () => {
     "<script>const html='<!-- <div style=\"height:100vh\"> -->'</script>",
     "<!-- <style>main{height:100vh}</style> -->",
     '<!-- <img src="/missing/not-read.png"> -->',
+    '<script>let style = "50vh"</script>',
+    '<script>const style = "min-height: 40vh"</script>',
   ])
     await expect(prepareHtmlRender(html, [])).resolves.toMatchObject({
       missing: { paths: [], omitted: 0 },
@@ -154,6 +162,8 @@ it("checks a 512 KiB adversarial page quickly", async () => {
     `<script>${" style=".repeat(half / 7)}</script>`,
     `<script>${"<style".repeat(half / 6)}</script>`,
     `<style>${"url(".repeat(half / 4)}</style>`,
+    `<script>${"<a ".repeat(half / 3)}</script>`,
+    `<script>${'<a title="'.repeat(half / 10)}</script>`,
   ]) {
     const started = performance.now();
     await prepareHtmlRender(html, []).catch(() => undefined);

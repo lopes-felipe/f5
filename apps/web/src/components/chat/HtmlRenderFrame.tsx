@@ -29,11 +29,9 @@ import { Maximize2Icon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { readPageGallery } from "./htmlRenderGallery";
 import { replayWheelOnTimeline } from "./timelineMinimapWheel";
-import { observeResize } from "../../lib/observeResize";
-
-const HTML_RENDER_FULLSCREEN_MAX_WIDTH = 1176;
 
 type ShortcutKey = {
   readonly key: string;
@@ -61,41 +59,6 @@ function rememberHeight(attachmentId: string, sizing: RememberedSizing) {
   measuredHeights.set(attachmentId, sizing);
   if (measuredHeights.size > MEASURED_HEIGHTS_LIMIT)
     measuredHeights.delete(measuredHeights.keys().next().value!);
-}
-
-const PAGE_IMAGE_PATTERN = /^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml)[;,])/i;
-const PAGE_GALLERY_LIMIT = 200;
-
-/** The page's images as one gallery, opened at the clicked one; unsafe sources are dropped. */
-export function readPageGallery(value: unknown, attachmentId: string): ExpandedImagePreview | null {
-  if (!value || typeof value !== "object") return null;
-  const { images, index } = value as { images?: unknown; index?: unknown };
-  if (!Array.isArray(images) || typeof index !== "number" || !Number.isInteger(index)) return null;
-  let budget = HTML_RENDER_MAX_PAGE_BYTES * 2;
-  let selected: string | null = null;
-  const items: Array<{
-    id: string;
-    name: string;
-    mimeType: string;
-    previewUrl: string;
-    sourceUrl: string;
-  }> = [];
-  for (const [position, image] of images.slice(0, PAGE_GALLERY_LIMIT).entries()) {
-    const src = (image as { src?: unknown } | null)?.src;
-    if (typeof src !== "string" || src.length > budget || !PAGE_IMAGE_PATTERN.test(src)) continue;
-    budget -= src.length;
-    const id = `${attachmentId}:${position}`;
-    if (position === index) selected = id;
-    const name = (image as { name?: unknown }).name;
-    items.push({
-      id,
-      name: (typeof name === "string" && name ? name : "Rendered image").slice(0, 255),
-      mimeType: /^data:([^;,]+)/i.exec(src)?.[1] ?? "image/png",
-      previewUrl: src,
-      sourceUrl: src,
-    });
-  }
-  return selected ? buildExpandedImagePreview(items, selected) : null;
 }
 
 function scrollableAncestor(element: HTMLElement | null | undefined): HTMLElement | null {
@@ -213,7 +176,7 @@ function HtmlRenderDocumentFrame(props: {
       }
     }
     if (data.type === "image") {
-      const preview = readPageGallery(data.value, current.attachmentId);
+      const preview = readPageGallery(data.value, current.attachmentId, current.allowRemoteContent);
       if (preview) current.onImageExpand(preview);
     }
   };
@@ -445,17 +408,6 @@ export function HtmlRenderFrame({
     onShortcut: shortcut,
     onImageExpand,
   };
-  // Zoom divides the page's layout width, so the page reflows to fill the box at every level.
-  const [boxWidth, setBoxWidth] = useState<number>(HTML_RENDER_FULLSCREEN_MAX_WIDTH);
-  // A callback ref, since the popup mounts after this component's first commit.
-  const measureBox = useCallback((box: HTMLDivElement | null) => {
-    if (!box) return;
-    setBoxWidth(box.clientWidth);
-    return observeResize(box, ([entry]) => {
-      // Rounded like clientWidth, so the two writes agree at fractional widths.
-      if (entry) setBoxWidth(Math.round(entry.contentRect.width));
-    });
-  }, []);
   const zoomBy = (step: number) =>
     setZoom((current) => Math.min(2, Math.max(0.5, Math.round((current + step) * 4) / 4)));
   return (
@@ -560,7 +512,8 @@ export function HtmlRenderFrame({
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg bg-background p-4 ring-1 ring-border">
-            <div ref={measureBox} style={{ zoom }}>
+            {/* Zoom shrinks the wrapper's layout width, so a 100%-wide page reflows to fill the box. */}
+            <div style={{ zoom }}>
               {fullscreen && html !== null ? (
                 // Its own copy of the page; the inline one keeps its state underneath.
                 <HtmlRenderDocumentFrame
@@ -570,10 +523,7 @@ export function HtmlRenderFrame({
                   dialogFocus
                   containScroll={false}
                   onMeasure={measureFullscreen}
-                  style={{
-                    height: `${fullFit.height}px`,
-                    width: `${Math.max(1, boxWidth / zoom)}px`,
-                  }}
+                  style={{ height: `${fullFit.height}px` }}
                 />
               ) : null}
             </div>

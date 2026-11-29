@@ -21,9 +21,12 @@ reloading them, so anything you typed into a page stays.
 - Hover a page (or focus it) and click **Open full screen** in its top corner. Full screen
   zooms from 50% to 200%, and the page reflows to fit at every level; click the percentage to
   reset. Escape returns to the conversation. Full screen opens its own copy of the page; the
-  inline page keeps its state. Videos inside a page can go full screen too.
+  inline page keeps its state. A page's videos can play and go full screen too; in the
+  desktop app, Escape always leaves a video's full screen.
 - Click an image to open F5's image viewer with the page's other images, where you can step
-  through, copy or download them. Images inside links and buttons are left out.
+  through, copy or download them. Images inside links and buttons are left out, and so are
+  remote images unless **Load remote images in chat** is on. The viewer holds up to 200
+  images around the one you clicked.
 - Links open in your browser, or beside the thread for pull requests, like chat links. The
   app's keyboard shortcuts keep working inside a page.
 - Scrolling over a page scrolls the conversation, and scrolling up while a reply streams
@@ -55,7 +58,7 @@ viewport height (`vh`, `svh`, `lvh`, `dvh`, `vb`, `vmax`) in their styles, inclu
 blocks and `style` attributes a script writes out. `vmin` and `vw` are fine. When a page is rejected, or an image path cannot
 be read, the agent gets a message that names the problem and fixes the page.
 
-Remote HTTPS images and scripts load only when **Load remote images in chat** is on in
+Remote HTTPS images, videos and scripts load only when **Load remote images in chat** is on in
 Conversation settings; it is off by default because any remote request a page makes can carry
 data out. `html_preview` screenshots never load remote content.
 
