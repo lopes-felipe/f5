@@ -4646,14 +4646,25 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
-      "decidedAt": "2026-11-29T19:30:51.972Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T19:57:13.554Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "packages/contracts/src/model.ts:299",
+          "packages/contracts/src/settings.ts:716",
+          "apps/server/src/git/Layers/CodexTextGeneration.ts:55"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-13115",
+      "reason": "Already present in f5",
       "relatedTopics": [
         "pr-11347"
       ],
-      "status": "port",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "providers",
