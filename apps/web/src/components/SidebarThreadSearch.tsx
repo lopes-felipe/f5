@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "
 
 import { useOpenGlobalSearchResult } from "../hooks/useOpenGlobalSearchResult";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
+import { useNowMinute } from "../lib/nowTicker";
 import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { ensureNativeApi } from "../nativeApi";
 import { liveThreadActivityAt } from "../threadSelectors";
@@ -219,6 +220,7 @@ export function SidebarThreadSearchResults(props: {
   const navigate = useNavigate();
   const openGlobalSearchResult = useOpenGlobalSearchResult();
   const trimmedQuery = props.query.trim();
+  const now = useNowMinute();
   const parsedImmediateQuery = useMemo(() => parseGlobalSearchQuery(trimmedQuery), [trimmedQuery]);
   const localItems = useMemo(
     () =>
@@ -233,10 +235,12 @@ export function SidebarThreadSearchResults(props: {
           props.onResultOpened();
         },
         activityAtOf: liveThreadActivityAt,
+        now,
         limit: SIDEBAR_LOCAL_RESULT_LIMIT,
       }),
     [
       navigate,
+      now,
       props.activeThreadId,
       props.onResultOpened,
       props.projects,
@@ -345,7 +349,7 @@ export function SidebarThreadSearchResults(props: {
                     <HighlightedText text={result.snippet} query={parsedImmediateQuery.text} />
                   </>
                 }
-                timestamp={formatRelativeTimeLabel(result.createdAt)}
+                timestamp={formatRelativeTimeLabel(result.createdAt, now)}
                 testId={`sidebar-global-search-result-${result.documentKey}`}
                 onClick={() => {
                   props.onResultOpened();

@@ -6,7 +6,8 @@ import { prAttentionText } from "@t3tools/shared/prHub";
 
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
 import { prHubDetailQueryOptions } from "../../lib/prHubReactQuery";
-import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { ensureNativeApi } from "../../nativeApi";
 import { OpenLinkAnchor } from "../OpenLinkAnchor";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
@@ -90,7 +91,7 @@ function SyncDetails({ pr }: { pr: TrackedPullRequest }) {
       <Fact label="Verified">
         {pr.lastVerifiedAt ? (
           <span title={formatAbsoluteTimeLabel(pr.lastVerifiedAt)}>
-            {formatRelativeTimeLabel(pr.lastVerifiedAt)}
+            <RelativeTimeLabel iso={pr.lastVerifiedAt} />
           </span>
         ) : (
           "Not verified yet"
@@ -163,7 +164,7 @@ function SyncDetails({ pr }: { pr: TrackedPullRequest }) {
       </Fact>
       <Fact label="Opened">
         <span title={formatAbsoluteTimeLabel(pr.createdAt)}>
-          {formatRelativeTimeLabel(pr.createdAt)}
+          <RelativeTimeLabel iso={pr.createdAt} />
         </span>
       </Fact>
     </dl>

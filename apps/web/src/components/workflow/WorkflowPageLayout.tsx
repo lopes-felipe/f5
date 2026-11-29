@@ -5,6 +5,7 @@ import { useMemo, type ReactNode } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatUsd } from "../../lib/formatUsd";
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
 import { cn } from "../../lib/utils";
 import {
@@ -65,12 +66,13 @@ export function workflowElapsedLabel(input: {
   readonly state: WorkflowOverallState;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly now: number;
 }): string | null {
   if (input.state === "completed" || input.state === "error") {
     const elapsed = formatElapsed(input.createdAt, input.updatedAt);
     return elapsed ? `Ran ${elapsed}` : null;
   }
-  const started = formatRelativeTimeLabel(input.createdAt);
+  const started = formatRelativeTimeLabel(input.createdAt, input.now);
   return started ? `Started ${started}` : null;
 }
 
@@ -128,6 +130,7 @@ export function WorkflowPageLayout(props: {
   const isWide = useMediaQuery("lg");
   const view = props.view ?? (isWide ? "board" : "list");
   const TypeIcon = WORKFLOW_TYPE_ICON[props.workflowType];
+  const now = useNowMinute();
   const telemetry = useMemo(
     () =>
       computeWorkflowRunTelemetry({
@@ -145,6 +148,7 @@ export function WorkflowPageLayout(props: {
           state: props.overallState,
           createdAt: props.createdAt,
           updatedAt: props.updatedAt,
+          now,
         })
       : null;
   const cost =

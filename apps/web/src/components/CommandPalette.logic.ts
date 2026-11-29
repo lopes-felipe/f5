@@ -220,6 +220,8 @@ export function buildThreadActionItems(input: {
   queuedCountByThreadId?: ReadonlyMap<ThreadListItem["id"], number>;
   /** Live activity time for the label; summaries only carry an ordering key. */
   activityAtOf?: (thread: ThreadListItem) => string | null | undefined;
+  /** Clock for the relative timestamps (`useNowMinute()` in components). */
+  now: number;
   limit?: number;
 }): CommandPaletteActionItem[] {
   const sortedThreads = input.threads
@@ -257,6 +259,7 @@ export function buildThreadActionItems(input: {
       description: descriptionParts.join(" · "),
       timestamp: formatRelativeTimeLabel(
         input.activityAtOf?.(thread) ?? thread.lastInteractionAt ?? thread.createdAt,
+        input.now,
       ),
       statusPill: pillForStatus(thread.status ?? "none"),
       icon: input.icon,

@@ -155,6 +155,7 @@ describe("buildThreadActionItems", () => {
         projectTitleById: new Map([[PROJECT_ID, "Project"]]),
         icon: null,
         runThread: async (_thread) => undefined,
+        now: Date.parse("2026-03-25T12:00:00.000Z"),
       });
 
       expect(items.map((item) => item.value)).toEqual([
@@ -186,6 +187,7 @@ describe("buildThreadActionItems", () => {
       projectTitleById: new Map([[PROJECT_ID, "Project"]]),
       icon: null,
       runThread: async (_thread) => undefined,
+      now: Date.parse("2026-03-25T12:00:00.000Z"),
     });
 
     const groups = filterCommandPaletteGroups({
@@ -252,6 +254,7 @@ describe("buildThreadActionItems", () => {
       projectTitleById: new Map([[PROJECT_ID, "Project"]]),
       icon: null,
       runThread: async (_thread) => undefined,
+      now: Date.parse("2026-03-25T12:00:00.000Z"),
     });
 
     expect(items.map((item) => item.value)).toEqual(["thread:thread-active"]);

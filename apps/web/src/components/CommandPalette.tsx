@@ -99,6 +99,7 @@ import {
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
+import { useNowMinute } from "../lib/nowTicker";
 import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
@@ -317,6 +318,7 @@ function OpenCommandPaletteDialog(props: {
   const clearOpenIntent = useCommandPaletteStore((store) => store.clearOpenIntent);
   const openWorkflowCreateDialog = useWorkflowCreateDialogStore((store) => store.open);
   const [query, setQuery] = useState("");
+  const now = useNowMinute();
   const deferredQuery = useDeferredValue(query);
   const isContentPrefix = props.surfaceMode === "command" && deferredQuery.startsWith("?");
   const searchMode =
@@ -695,6 +697,7 @@ function OpenCommandPaletteDialog(props: {
         projectTitleById,
         queuedCountByThreadId,
         activityAtOf: liveThreadActivityAt,
+        now,
         icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
         runThread: async (thread) => {
           await navigate({
@@ -703,7 +706,7 @@ function OpenCommandPaletteDialog(props: {
           });
         },
       }),
-    [activeThreadId, navigate, projectTitleById, queuedCountByThreadId, sortedActiveThreads],
+    [activeThreadId, navigate, now, projectTitleById, queuedCountByThreadId, sortedActiveThreads],
   );
   const recentThreadItems = allThreadItems.slice(0, RECENT_THREAD_LIMIT);
 
@@ -783,7 +786,7 @@ function OpenCommandPaletteDialog(props: {
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
-        timestamp: formatRelativeTimeLabel(result.createdAt),
+        timestamp: formatRelativeTimeLabel(result.createdAt, now),
         icon:
           result.kind === "fileChange" ? (
             <FileIcon className={ITEM_ICON_CLASS} />
@@ -796,7 +799,7 @@ function OpenCommandPaletteDialog(props: {
           ),
         run: () => openGlobalSearchResult(result),
       })),
-    [globalSearchQuery.data?.results, openGlobalSearchResult],
+    [globalSearchQuery.data?.results, now, openGlobalSearchResult],
   );
 
   function pushPaletteView(view: CommandPaletteView): void {
