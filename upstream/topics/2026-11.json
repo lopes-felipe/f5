@@ -102295,11 +102295,13 @@
     },
     {
       "createdAt": "2026-11-24T11:16:51.565Z",
-      "decidedAt": "2026-11-29T19:27:18.513Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T19:32:56.705Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-41863",
-      "status": "port",
+      "reason": "F5’s PR Hub reads diffs for the current PR or the changes since review, and exposes no diff or file-content endpoint that accepts a caller-selected commit.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "pr-hub",
