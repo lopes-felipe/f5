@@ -8,7 +8,7 @@ import {
   McpAppReadResourceInput,
   McpAppToolInfoInput,
   McpAppEnsureSessionInput,
-  McpAppAllowForSessionInput,
+  McpAppApproveToolCallInput,
   McpAppUpdateModelContextInput,
 } from "./mcpApps";
 import { THREAD_SETTLEMENT_WS_METHODS, SettleProjectIdleInput } from "./threadSettlement";
@@ -846,7 +846,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(MCP_APPS_WS_METHODS.readResource, McpAppReadResourceInput),
   tagRequestBody(MCP_APPS_WS_METHODS.updateModelContext, McpAppUpdateModelContextInput),
   tagRequestBody(MCP_APPS_WS_METHODS.ensureSession, McpAppEnsureSessionInput),
-  tagRequestBody(MCP_APPS_WS_METHODS.allowForSession, McpAppAllowForSessionInput),
+  tagRequestBody(MCP_APPS_WS_METHODS.approveToolCall, McpAppApproveToolCallInput),
   tagRequestBody(THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle, SettleProjectIdleInput),
   tagRequestBody(PR_WATCH_WS_METHODS.list, PullRequestWatchListInput),
   tagRequestBody(PR_WATCH_WS_METHODS.start, PullRequestWatchInput),

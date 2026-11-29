@@ -28,7 +28,7 @@ import {
   mcpAppStyleVariables,
   type McpAppHost,
 } from "../../lib/mcpAppHost";
-import { cn, newCommandId, newMessageId } from "../../lib/utils";
+import { cn, newCommandId, newMessageId, randomUUID } from "../../lib/utils";
 import { isElectron } from "../../env";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -121,7 +121,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
   const frame = useRef<HTMLIFrameElement>(null);
   const host = useRef<McpAppHost | null>(null);
   const [visible, setVisible] = useState(false);
-  const [nonce, setNonce] = useState(() => crypto.randomUUID());
+  const [nonce, setNonce] = useState(() => randomUUID());
   const [html, setHtml] = useState<string | null>(null);
   const [documentScheme, setDocumentScheme] = useState(theme.appearance);
   const [failed, setFailed] = useState(false);
@@ -303,33 +303,33 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
         const api = ensureNativeApi();
         const args = toMcpAppJson(input.arguments);
         const call = { ...base, name: input.name, arguments: args };
-        let info = await api.mcpApps.toolInfo(call);
+        // Asking has no side effect; only a tool the user allowed for this session comes back
+        // with a token.
+        const info = await api.mcpApps.toolInfo(call);
         await active();
-        if (!info.readOnlyHint && !info.preapproved) {
+        let approvalToken = info.approvalToken;
+        if (!info.readOnlyHint && !(info.preapproved && approvalToken)) {
           const decision = await confirm(
             `Allow ${input.name}?`,
             `${info.description ?? "This app wants to call a tool."}\n\n${JSON.stringify(args, null, 2)}`,
             true,
           );
-          if (decision === "session")
-            await api.mcpApps.allowForSession({
-              ...base,
-              name: input.name,
-              sessionIdentity: info.sessionIdentity,
-            });
-          // The server's token is single use and short lived: ask for it after the review, bound
-          // to the same arguments, and refuse if the session changed meanwhile.
-          const reviewed = info.sessionIdentity;
-          info = await api.mcpApps.toolInfo(call);
+          // The Allow mints the server's token: single use, short lived, bound to the reviewed
+          // arguments and session, so a changed session refuses it.
+          ({ approvalToken } = await api.mcpApps.approveToolCall({
+            ...call,
+            sessionIdentity: info.sessionIdentity,
+            ...(decision === "session" ? { forSession: true } : {}),
+          }));
           await active();
-          if (info.sessionIdentity !== reviewed)
-            throw new McpAppHostRefusal("The app session changed. Review the tool call again.");
         }
         return api.mcpApps.callTool({
           ...call,
           sessionIdentity: info.sessionIdentity,
-          operationId: crypto.randomUUID(),
-          ...(info.approvalToken ? { approvalToken: info.approvalToken } : {}),
+          // Receipts only stop a repeat when a request is retried with the same id; an app's own
+          // retry is a new call with a new id.
+          operationId: randomUUID(),
+          ...(approvalToken ? { approvalToken } : {}),
         });
       },
       readResource: async (input) => {
@@ -526,7 +526,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
               variant="outline"
               onClick={() => {
                 setApproval(null);
-                setNonce(crypto.randomUUID());
+                setNonce(randomUUID());
               }}
             >
               Reload app

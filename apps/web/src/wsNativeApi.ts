@@ -2,6 +2,7 @@ import {
   MCP_APPS_WS_METHODS,
   AgentSessionImportResult,
   AgentSessionScanResult,
+  McpAppToolCallApproval,
   McpAppToolInfo,
   McpAppToolResult,
   McpLoginStatusResult,
@@ -668,7 +669,10 @@ export function createWsNativeApi(): NativeApi {
       readResource: requestMethod(MCP_APPS_WS_METHODS.readResource),
       updateModelContext: requestMethod(MCP_APPS_WS_METHODS.updateModelContext),
       ensureSession: requestMethod(MCP_APPS_WS_METHODS.ensureSession),
-      allowForSession: requestMethod(MCP_APPS_WS_METHODS.allowForSession),
+      approveToolCall: async (input) =>
+        Schema.decodeUnknownSync(McpAppToolCallApproval)(
+          await transport.request(MCP_APPS_WS_METHODS.approveToolCall, input),
+        ),
     },
     threadSettlement: {
       settleProjectIdle: requestMethod(THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle),

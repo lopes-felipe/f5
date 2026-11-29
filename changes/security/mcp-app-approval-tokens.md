@@ -1,2 +1,3 @@
-- The server now checks each MCP app tool approval: it covers one call, for 60 seconds, with the
-  exact arguments you reviewed. A retried request never runs the tool a second time.
+- Approving an MCP app tool call now gets a token from the server that binds the arguments you
+  reviewed to one call within 60 seconds, so changed arguments or a new session are refused.
+  A request retried with the same operation id never runs the tool a second time.

@@ -88,10 +88,12 @@ An app stays in the thread after its session goes idle or F5 restarts.
 - **Images:** tool calls made from an open app can return up to 8 MiB, so apps that return images get them. The call that first opens an app must still fit its smaller start-up payload.
 
 An app's tool call that can change something asks you first, showing the exact arguments.
-**Allow** approves that one call; **Allow for this session** stops asking for that tool in that
-app until the agent's session restarts or changes. F5 checks the approval on the server: it is
-good for one call, for 60 seconds, with exactly the arguments you saw. A retried request runs
-the tool at most once and returns the first result.
+
+- **Allow** approves that one call. It gets a token from the server that binds the arguments you saw to one call within 60 seconds. Changed arguments, a new session or a reused token are refused.
+- **Allow for this session** stops asking for that tool in that app, with any arguments, until the agent's session restarts or changes.
+- **Retries:** F5 keeps a receipt for each such call for a day. A request retried with the same operation id never runs the tool again. It returns the first result, or says the call ran when the result was too large to keep.
+  - The receipt only helps when a request is retried with the same id. When an app retries on its own, that is a new call.
+  - Read-only tools keep no receipt.
 
 MCP apps can request full screen only after you click or tap inside the app. On web and
 desktop, input elsewhere in F5 starts a five-second cooldown; if an app tap falls within

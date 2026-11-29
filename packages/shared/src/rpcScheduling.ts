@@ -170,7 +170,7 @@ export const RPC_METHOD_POLICY = {
   "mcpApps.toolInfo": MUTATION_RT,
   "mcpApps.updateModelContext": MUTATION_RT,
   "mcpApps.ensureSession": MUTATION_RT,
-  "mcpApps.allowForSession": MUTATION_RT,
+  "mcpApps.approveToolCall": MUTATION_RT,
 
   "nativeOperation.execute": MUTATION_RT,
   "nativeOperation.fork": MUTATION_RT,

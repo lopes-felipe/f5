@@ -1,9 +1,14 @@
 import { assert, it } from "@effect/vitest";
 import { vi } from "vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { OrchestrationThread, ProjectId, ThreadId, type McpAppCallToolInput } from "@t3tools/contracts";
+import {
+  OrchestrationThread,
+  ProjectId,
+  ThreadId,
+  type McpAppCallToolInput,
+} from "@t3tools/contracts";
 import { MCP_APP_MIME_TYPE } from "@t3tools/shared/mcpApp";
-import { Effect, Layer, Schema, Stream, type Scope } from "effect";
+import { Effect, Fiber, Layer, Schema, Stream, type Scope } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
@@ -55,6 +60,7 @@ const fixture = Effect.gen(function* () {
     reads: 0,
     resultText: "Sunny",
     readonly: false,
+    hang: false,
     hidden: false,
     identity: "session-1",
     changeIdentityDuringRead: false,
@@ -126,7 +132,9 @@ const fixture = Effect.gen(function* () {
               Effect.sync(() => {
                 state.calls++;
                 return { content: [{ type: "text", text: state.resultText }], _meta: null };
-              }),
+              }).pipe(
+                Effect.flatMap((result) => (state.hang ? Effect.never : Effect.succeed(result))),
+              ),
             readResource: () =>
               Effect.sync(() => {
                 state.reads++;
@@ -160,22 +168,21 @@ const fixture = Effect.gen(function* () {
     });
   let operations = 0;
   const op = () => `op-${operations++}`;
-  /** Asks about the call with its arguments, as the client does after the user approves. */
-  const approve = <I extends Omit<McpAppCallToolInput, "operationId" | "approvalToken">>(input: I) =>
+  /** The user's Allow, as the approval dialog sends it. */
+  const approve = <I extends Omit<McpAppCallToolInput, "operationId" | "approvalToken">>(
+    input: I,
+    forSession = false,
+  ) =>
     service
-      .toolInfo({
+      .approveToolCall({
         threadId: input.threadId,
         attachmentId: input.attachmentId,
         name: input.name,
+        sessionIdentity: input.sessionIdentity,
         arguments: input.arguments,
+        ...(forSession ? { forSession: true } : {}),
       })
-      .pipe(
-        Effect.map((info) => ({
-          ...input,
-          ...(info.approvalToken ? { approvalToken: info.approvalToken } : {}),
-          operationId: op(),
-        })),
-      );
+      .pipe(Effect.map(({ approvalToken }) => ({ ...input, approvalToken, operationId: op() })));
   return { sql, service, state, capture, op, approve };
 });
 function run<A, E>(
@@ -257,8 +264,15 @@ it.effect("returns a tool result over 256 KiB, such as one with images, up to 8 
       const app = yield* f.capture();
       const input = { ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" };
       f.state.resultText = "x".repeat(2 * 1024 * 1024);
-      const result = yield* f.service.callTool(yield* f.approve(input));
+      const call = yield* f.approve(input);
+      const result = yield* f.service.callTool(call);
       assert.equal((result.content[0] as { text: string }).text.length, 2 * 1024 * 1024);
+      // A large result is not kept: a retry learns the call ran, and nothing runs again.
+      assert.include(
+        (yield* f.service.callTool(call).pipe(Effect.flip)).message,
+        "too large to keep",
+      );
+      assert.equal(f.state.calls, 1);
       f.state.resultText = "x".repeat(9 * 1024 * 1024);
       assert.equal(
         (yield* f.service.callTool(yield* f.approve(input)).pipe(Effect.result))._tag,
@@ -281,7 +295,7 @@ it.effect("rejects an approval after session replacement or MCP configuration re
             arguments: {},
             sessionIdentity: info.sessionIdentity,
             approvalToken: "stale-token",
-          operationId: f.op(),
+            operationId: f.op(),
           })
           .pipe(Effect.result))._tag,
         "Failure",
@@ -515,10 +529,50 @@ it.effect("approval tokens are single use, bound to the reviewed arguments, and 
         clock.mockRestore();
       }
       assert.equal(f.state.calls, 1);
-      // Asking without arguments, as the client does before review, mints no token.
+      // Asking about a call, with or without its arguments, never mints a token.
+      assert.isUndefined((yield* f.service.toolInfo({ ...app, name: "forecast" })).approvalToken);
       assert.isUndefined(
-        (yield* f.service.toolInfo({ ...app, name: "forecast" })).approvalToken,
+        (yield* f.service.toolInfo({ ...app, name: "forecast", arguments: input.arguments }))
+          .approvalToken,
       );
+    }),
+  ),
+);
+it.effect("an interrupted call leaves a failed receipt, not one stuck running", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      f.state.hang = true;
+      const call = yield* f.approve({
+        ...app,
+        name: "forecast",
+        arguments: {},
+        sessionIdentity: "session-1",
+      });
+      const fiber = yield* f.service.callTool(call).pipe(Effect.forkChild);
+      yield* Effect.promise(() => vi.waitFor(() => assert.equal(f.state.calls, 1)));
+      yield* Fiber.interrupt(fiber);
+      const replayed = yield* f.service.callTool(call).pipe(Effect.flip);
+      assert.include(replayed.message, "did not complete");
+      assert.equal(f.state.calls, 1);
+    }),
+  ),
+);
+it.effect("caps waiting approvals per thread with an explicit error", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const input = { ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" };
+      for (let index = 0; index < 16; index += 1) yield* f.approve(input);
+      const full = yield* f.approve(input).pipe(Effect.flip);
+      assert.include(full.message, "Too many approved MCP app calls");
+      // Expired approvals free their slots.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        yield* f.approve(input);
+      } finally {
+        clock.mockRestore();
+      }
     }),
   ),
 );
@@ -526,17 +580,28 @@ it.effect("Allow for this session skips review until the session identity change
   run((f) =>
     Effect.gen(function* () {
       const app = yield* f.capture();
-      const ask = { ...app, name: "forecast", arguments: {} };
+      const ask = { ...app, name: "forecast", arguments: { city: "Oslo" } };
       assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
-      yield* f.service.allowForSession({ ...app, name: "forecast", sessionIdentity: "session-1" });
-      assert.equal((yield* f.service.toolInfo(ask)).preapproved, true);
+      yield* f.approve({ ...ask, sessionIdentity: "session-1" }, true);
+      const allowed = yield* f.service.toolInfo(ask);
+      assert.equal(allowed.preapproved, true);
+      // Under the allowance, any arguments get a token bound to themselves.
+      const other = yield* f.service.toolInfo({ ...ask, arguments: { city: "Rome" } });
+      yield* f.service.callTool({
+        ...ask,
+        arguments: { city: "Rome" },
+        sessionIdentity: "session-1",
+        approvalToken: other.approvalToken!,
+        operationId: f.op(),
+      });
+      assert.equal(f.state.calls, 1);
       f.state.identity = "session-2";
       assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
       // The allowance is gone, not just hidden, when the old identity returns.
       f.state.identity = "session-1";
       assert.isUndefined((yield* f.service.toolInfo(ask)).preapproved);
-      const stale = yield* f.service
-        .allowForSession({ ...app, name: "forecast", sessionIdentity: "session-2" })
+      const stale = yield* f
+        .approve({ ...ask, sessionIdentity: "session-2" }, true)
         .pipe(Effect.flip);
       assert.include(stale.message, "session changed");
     }),
@@ -556,18 +621,42 @@ it.effect("a retried operation returns the first outcome and never calls the too
       const retried = yield* f.service.callTool(call);
       assert.deepStrictEqual(retried, first);
       assert.equal(f.state.calls, 1);
+      // A repeated id for a different call is refused, not answered with this call's result.
+      for (const mismatch of [
+        { arguments: { city: "Paris" } },
+        { name: "other" },
+        { attachmentId: "elsewhere" },
+      ]) {
+        const refused = yield* f.service.callTool({ ...call, ...mismatch }).pipe(Effect.result);
+        assert.equal(refused._tag, "Failure");
+      }
+      assert.include(
+        (yield* f.service.callTool({ ...call, arguments: { city: "Paris" } }).pipe(Effect.flip))
+          .message,
+        "different tool call",
+      );
       yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='running',result_json=NULL`;
       const running = yield* f.service.callTool(call).pipe(Effect.flip);
       assert.include(running.message, "already running");
+      // A call that never finished, after a crash, reports an unknown outcome.
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET created_at=${new Date(Date.now() - 11 * 60_000).toISOString()}`;
+      assert.include(
+        (yield* f.service.callTool(call).pipe(Effect.flip)).message,
+        "outcome is unknown",
+      );
       assert.equal(f.state.calls, 1);
-      // Receipts older than a day are pruned on the next call, and go with their thread.
-      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET created_at='2000-01-01T00:00:00.000Z'`;
+      // A receipt older than a day is never replayed, even before a prune removes it.
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='done',result_json=${JSON.stringify(first)},created_at='2000-01-01T00:00:00.000Z'`;
+      const expired = yield* f.service.callTool(call).pipe(Effect.flip);
+      assert.include(expired.message, "approval is required");
+      assert.equal(f.state.calls, 1);
+      // Read-only calls keep no receipt. Receipts go with their thread.
       f.state.readonly = true;
       yield* f.service.callTool({ ...call, operationId: f.op() });
-      assert.lengthOf(
-        yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts WHERE operation_id=${call.operationId}`,
-        0,
-      );
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
+      f.state.readonly = false;
+      yield* f.service.callTool(yield* f.approve({ ...call, arguments: { city: "Oslo" } }));
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 1);
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
       assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
     }),

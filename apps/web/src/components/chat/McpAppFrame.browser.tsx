@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   readResource: vi.fn(),
   updateModelContext: vi.fn(),
   ensureSession: vi.fn(),
-  allowForSession: vi.fn(),
+  approveToolCall: vi.fn(),
   openExternal: vi.fn(),
   submit: vi.fn(),
 }));
@@ -169,7 +169,7 @@ beforeEach(() => {
   api.readResource.mockReset().mockResolvedValue({ contents: [] });
   api.updateModelContext.mockReset().mockResolvedValue(undefined);
   api.ensureSession.mockReset().mockResolvedValue(undefined);
-  api.allowForSession.mockReset().mockResolvedValue(undefined);
+  api.approveToolCall.mockReset().mockResolvedValue({ approvalToken: "token-after-review" });
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
     String(input).includes("/attachments/mcp-app-document")
       ? Promise.resolve(new Response(source(), { headers: { "content-type": "text/html" } }))
@@ -261,24 +261,22 @@ it("leaves fullscreen and waits for explicit approval before sending one tool ca
   await expect
     .element(page.getByRole("button", { name: "Return to conversation", exact: true }))
     .not.toBeInTheDocument();
-  // The token is asked for after the review, so it is fresh and bound to the reviewed arguments.
-  api.toolInfo.mockResolvedValue({
-    name: "forecast",
-    readOnlyHint: false,
-    sessionIdentity: "session-1",
-    approvalToken: "token-after-review",
-  });
+  // Only the Allow mints the token, bound to the reviewed arguments.
+  expect(api.approveToolCall).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
+  expect(api.approveToolCall).toHaveBeenCalledWith({
+    threadId,
+    attachmentId: app.reference.attachmentId,
+    name: "forecast",
+    sessionIdentity: "session-1",
+    arguments: { city: "Berlin" },
+  });
   expect(api.callTool.mock.calls[0]?.[0]).toMatchObject({
     approvalToken: "token-after-review",
     sessionIdentity: "session-1",
     arguments: { city: "Berlin" },
   });
-  expect(api.toolInfo).toHaveBeenLastCalledWith(
-    expect.objectContaining({ arguments: { city: "Berlin" } }),
-  );
-  expect(api.allowForSession).not.toHaveBeenCalled();
 });
 
 it("Allow for this session remembers the tool and skips review while the server says so", async () => {
@@ -287,11 +285,13 @@ it("Allow for this session remembers the tool and skips review while the server 
   await page.getByTitle("forecast app", { exact: true }).click();
   await page.getByRole("button", { name: "Allow for this session", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
-  expect(api.allowForSession).toHaveBeenCalledWith({
+  expect(api.approveToolCall).toHaveBeenCalledWith({
     threadId,
     attachmentId: app.reference.attachmentId,
     name: "forecast",
     sessionIdentity: "session-1",
+    arguments: { city: "Berlin" },
+    forSession: true,
   });
   api.toolInfo.mockResolvedValue({
     name: "forecast",
@@ -304,6 +304,7 @@ it("Allow for this session remembers the tool and skips review while the server 
   await expect.poll(() => api.callTool.mock.calls.length).toBe(2);
   expect(page.getByRole("dialog").query()).toBeNull();
   expect(api.callTool.mock.calls[1]?.[0]).toMatchObject({ approvalToken: "preapproved-token" });
+  expect(api.approveToolCall).toHaveBeenCalledTimes(1);
   // Each call has its own operation id, so the server can dedupe a retry of one.
   expect(api.callTool.mock.calls[0]?.[0].operationId).not.toBe(
     api.callTool.mock.calls[1]?.[0].operationId,
