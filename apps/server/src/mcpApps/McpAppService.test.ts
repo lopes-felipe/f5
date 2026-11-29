@@ -16,6 +16,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { McpHub, type McpHubSessionServer } from "../mcp/hub/McpHub.ts";
 import { makeFakeMcpHub } from "../mcp/hub/testing/fakeMcpHub.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeMcpAppService } from "./McpAppService.ts";
 import { snapshotMcpApp } from "./McpAppSnapshot.ts";
 import {
@@ -75,6 +76,7 @@ const fixture = Effect.gen(function* () {
     hubCalls: 0,
     hubReads: 0,
     binding: "slot:1",
+    interactivePages: true,
   };
   const hubServer = {
     get binding() {
@@ -118,6 +120,15 @@ const fixture = Effect.gen(function* () {
             }),
           streamDomainEvents: Stream.empty,
           readEvents: () => Stream.empty,
+        }),
+        Layer.mock(ServerSettingsService)({
+          getSettings: Effect.sync(
+            () =>
+              ({ htmlRenderInteractivity: state.interactivePages }) as Effect.Success<
+                (typeof ServerSettingsService.Service)["getSettings"]
+              >,
+          ),
+          streamChanges: Stream.empty,
         }),
         Layer.mock(ProviderService)({
           streamEvents: Stream.empty,
@@ -190,7 +201,18 @@ const fixture = Effect.gen(function* () {
         ...(forSession ? { forSession: true } : {}),
       })
       .pipe(Effect.map(({ approvalToken }) => ({ ...input, approvalToken, operationId: op() })));
-  return { sql, service, state, capture, op, approve };
+  let pages = 0;
+  /** An html_render page this thread's agent published. */
+  const page = (title = "Trip planner") =>
+    Effect.gen(function* () {
+      const attachmentId = `page-${pages++}`;
+      yield* sql`INSERT INTO attachments(attachment_id,thread_id,type,name,mime_type,size_bytes,content_hash,staging_path,final_path,lifecycle,created_at,updated_at)
+        VALUES(${attachmentId},${threadId},'html',${title},'text/html',1,'h',NULL,'/tmp/page.html','ready',${at},${at})`;
+      yield* sql`INSERT INTO projection_thread_activities(activity_id,thread_id,turn_id,tone,kind,summary,payload_json,created_at)
+        VALUES(${`activity-${attachmentId}`},${threadId},NULL,'tool','htmlRender',${title},${JSON.stringify({ htmlRender: { attachmentId, title, height: 300 } })},${at})`;
+      return { threadId, attachmentId };
+    });
+  return { sql, service, state, capture, op, approve, page };
 });
 function run<A, E>(
   test: (
@@ -738,3 +760,69 @@ it("a Claude slash command carries no app state, so it records no delivery", () 
   assert.isTrue(turnCarriesAppContext("claudeAgent", "Review the diff"));
   assert.isTrue(turnCarriesAppContext("codex", "/review"));
 });
+
+it.effect("interactive pages tell the agent their state only while the reader allows it", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const planner = yield* f.page();
+      const failure = (input: Parameters<typeof f.service.updateHtmlRenderContext>[0]) =>
+        f.service.updateHtmlRenderContext(input).pipe(Effect.flip);
+      f.state.interactivePages = false;
+      assert.include(
+        (yield* failure({ ...planner, structuredContent: { day: 1 } })).message,
+        "Interactive HTML pages are off",
+      );
+      f.state.interactivePages = true;
+      yield* f.service.updateHtmlRenderContext({ ...planner, structuredContent: { day: 2 } });
+      const sessionKey = appContextSessionKey("pi", null);
+      // Pages are not tied to a provider, so a provider without MCP Apps gets them too.
+      const pending = yield* readPendingAppContext({ threadId, provider: "pi", sessionKey });
+      assert.include(pending.text, '{"page":"Trip planner","context":{"day":2}}');
+      yield* recordAppContextDelivered({ threadId, sessionKey, entries: pending.entries });
+      assert.equal(
+        (yield* readPendingAppContext({ threadId, provider: "pi", sessionKey })).text,
+        "",
+      );
+      // Only a page this thread's agent published, and only within its own cap.
+      assert.isDefined(
+        yield* failure({ threadId, attachmentId: "elsewhere", structuredContent: { day: 3 } }),
+      );
+      assert.include(
+        (yield* failure({ ...planner, structuredContent: { text: "x".repeat(70_000) } })).message,
+        "64 KiB",
+      );
+      // Absent content clears it.
+      yield* f.service.updateHtmlRenderContext(planner);
+      assert.equal(yield* readMcpAppModelContext(threadId), "");
+    }),
+  ),
+);
+it.effect("interactive pages share the thread's app state budget", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      for (let index = 0; index < 4; index++) {
+        const next = yield* f.page(`Page ${index}`);
+        yield* f.service.updateHtmlRenderContext({
+          ...next,
+          structuredContent: { text: "x".repeat(60_000), index },
+        });
+      }
+      const app = yield* f.capture();
+      assert.include(
+        (yield* f.service
+          .updateModelContext({ ...app, structuredContent: { text: "x".repeat(30_000) } })
+          .pipe(Effect.flip)).message,
+        "budget",
+      );
+      const last = yield* f.page("Page 4");
+      assert.include(
+        (yield* f.service
+          .updateHtmlRenderContext({ ...last, structuredContent: { text: "x".repeat(30_000) } })
+          .pipe(Effect.flip)).message,
+        "budget",
+      );
+      yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
+    }),
+  ),
+);

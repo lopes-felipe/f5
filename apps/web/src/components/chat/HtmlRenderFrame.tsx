@@ -9,7 +9,11 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { HTML_RENDER_MAX_PAGE_BYTES, type HtmlRenderReference } from "@t3tools/contracts";
+import {
+  HTML_RENDER_MAX_PAGE_BYTES,
+  type HtmlRenderReference,
+  type ThreadId,
+} from "@t3tools/contracts";
 import {
   HTML_RENDER_MAX_CONTENT_HEIGHT,
   HTML_RENDER_MAX_FIT_HEIGHT,
@@ -17,6 +21,7 @@ import {
   initialHtmlRenderFit,
   nextHtmlRenderFit,
   readHtmlRenderMeasurement,
+  readHtmlRenderPageRequest,
   type HtmlRenderFitState,
   type HtmlRenderMeasurement,
   type HtmlRenderTheme,
@@ -32,6 +37,9 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { readPageGallery } from "./htmlRenderGallery";
 import { replayWheelOnTimeline } from "./timelineMinimapWheel";
+import { useSettings } from "../../hooks/useSettings";
+import { HostApprovalDialog } from "./hostApproval";
+import { type HtmlRenderRequestHandler, useHtmlRenderRequests } from "./htmlRenderRequests";
 
 type ShortcutKey = {
   readonly key: string;
@@ -97,6 +105,8 @@ function HtmlRenderDocumentFrame(props: {
   readonly onEscape: () => void;
   readonly onShortcut: (key: ShortcutKey) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
+  /** Present when interactive pages are on: answers the page's `window.f5` calls. */
+  readonly onRequest: HtmlRenderRequestHandler | null;
   readonly style: CSSProperties;
 }) {
   const bindings = useServerKeybindings();
@@ -179,6 +189,30 @@ function HtmlRenderDocumentFrame(props: {
       const preview = readPageGallery(data.value, current.attachmentId, current.allowRemoteContent);
       if (preview) current.onImageExpand(preview);
     }
+    if (data.type === "request") {
+      const request = readHtmlRenderPageRequest(data.value);
+      const channel = port.current;
+      if (!request || !channel) return;
+      const answer = (value: { value: unknown } | { error: string }) => {
+        // A replaced document has its own port; this answer belongs to the retired page.
+        if (port.current === channel)
+          channel.postMessage({ type: "response", id: request.id, ...value });
+      };
+      if (!current.onRequest) {
+        answer({ error: "Interactive HTML pages are off." });
+        return;
+      }
+      current.onRequest(request, frame.current).then(
+        (value) => answer({ value: value ?? null }),
+        (error: unknown) =>
+          answer({
+            error:
+              error instanceof Error && error.message
+                ? error.message.slice(0, 300)
+                : "The request could not complete.",
+          }),
+      );
+    }
   };
   useLayoutEffect(() => {
     port.current?.postMessage({ type: "shortcuts", value: shortcuts });
@@ -192,13 +226,15 @@ function HtmlRenderDocumentFrame(props: {
   // Bootstraps with the theme current when the document is built, not when the frame mounted.
   const themeRef = useRef(props.theme);
   themeRef.current = props.theme;
+  const interactive = props.onRequest !== null;
   const document = useMemo(
     () =>
       htmlRenderDocument(props.html, themeRef.current, bridgeId, {
         allowRemoteContent: props.allowRemoteContent,
         containScroll: props.containScroll,
+        interactive: props.onRequest !== null,
       }),
-    [props.html, bridgeId, props.allowRemoteContent, props.containScroll],
+    [props.html, bridgeId, props.allowRemoteContent, props.containScroll, interactive],
   );
   useLayoutEffect(() => {
     const connect = (event: MessageEvent) => {
@@ -268,12 +304,17 @@ function SizingPausedNotice(props: { readonly onRetry: () => void }) {
 
 export function HtmlRenderFrame({
   reference,
+  threadId,
   onImageExpand,
 }: {
   reference: HtmlRenderReference;
+  /** The thread the page belongs to; without it the page stays display-only. */
+  threadId?: ThreadId | null | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
 }) {
   const theme = useHtmlRenderTheme();
+  const interactivity = useSettings((settings) => settings.htmlRenderInteractivity === true);
+  const onRequest = useHtmlRenderRequests(interactivity && threadId ? threadId : null, reference);
   const host = useRef<HTMLDivElement>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -283,7 +324,8 @@ export function HtmlRenderFrame({
   const [zoom, setZoom] = useState(1);
   // Follows the chat's remote-image setting, so a page cannot reach the network on its own.
   const allowRemoteContent = useAppSettingsSelector((settings) => settings.loadRemoteImagesInChat);
-  const documentKey = `${reference.attachmentId}:${attempt}:${allowRemoteContent}`;
+  // Turning interactivity on or off rebuilds the page, so `window.f5` matches the setting.
+  const documentKey = `${reference.attachmentId}:${attempt}:${allowRemoteContent}:${onRequest !== null}`;
   const startState = () => {
     const remembered = measuredHeights.get(reference.attachmentId);
     return initialHtmlRenderFit(
@@ -407,6 +449,7 @@ export function HtmlRenderFrame({
     onEscape: escape,
     onShortcut: shortcut,
     onImageExpand,
+    onRequest: onRequest?.handle ?? null,
   };
   const zoomBy = (step: number) =>
     setZoom((current) => Math.min(2, Math.max(0.5, Math.round((current + step) * 4) / 4)));
@@ -539,6 +582,9 @@ export function HtmlRenderFrame({
           ) : null}
         </DialogPopup>
       </Dialog>
+      {onRequest ? (
+        <HostApprovalDialog approval={onRequest.approval} onDecide={onRequest.decide} />
+      ) : null}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   initialHtmlRenderFit,
   nextHtmlRenderFit,
   readHtmlRenderMeasurement,
+  readHtmlRenderPageRequest,
   type HtmlRenderFitState,
 } from "./htmlRender";
 
@@ -52,6 +53,41 @@ describe("htmlRenderDocument", () => {
     expect(html).toContain("viewportHeight:innerHeight");
     expect(html).toContain("mode:e.deltaMode");
     expect(html).toContain("color-scheme:light");
+  });
+
+  it("exposes window.f5 only to interactive pages, in a script that parses", () => {
+    const script = (html: string) => /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    const plain = htmlRenderDocument("<p>Hi</p>", theme, "bridge");
+    const interactive = htmlRenderDocument("<p>Hi</p>", theme, "bridge", { interactive: true });
+    expect(plain).not.toContain("window,'f5'");
+    expect(interactive).toContain("window,'f5'");
+    // The bootstrap is built from strings; a syntax error would only show in the frame.
+    for (const html of [plain, interactive]) expect(() => new Function(script(html))).not.toThrow();
+  });
+});
+
+describe("readHtmlRenderPageRequest", () => {
+  it("accepts bounded messages and state requests only", () => {
+    expect(
+      readHtmlRenderPageRequest({ id: 1, type: "sendMessage", value: "Book it", userActive: true }),
+    ).toEqual({ id: 1, type: "sendMessage", value: "Book it", userActive: true });
+    expect(readHtmlRenderPageRequest({ id: 2, type: "sendMessage", value: "Hi" })).toMatchObject({
+      userActive: false,
+    });
+    expect(readHtmlRenderPageRequest({ id: 3, type: "setState", value: { a: 1 } })).toEqual({
+      id: 3,
+      type: "setState",
+      value: { a: 1 },
+    });
+    for (const value of [
+      null,
+      { id: 0, type: "setState", value: {} },
+      { id: 1.5, type: "setState", value: {} },
+      { id: 1, type: "sendMessage", value: "   " },
+      { id: 1, type: "sendMessage", value: "x".repeat(4001) },
+      { id: 1, type: "openLink", value: "https://example.com" },
+    ])
+      expect(readHtmlRenderPageRequest(value)).toBeNull();
   });
 });
 

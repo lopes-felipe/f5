@@ -34,6 +34,23 @@ reloading them, so anything you typed into a page stays.
   scroll inside their frame too; use their scrollbar or keyboard, or open them full screen,
   where the wheel scrolls the page.
 
+### Interactive pages
+
+Pages only display unless you turn on **Interactive HTML pages** in Conversation settings. It
+is off by default. When it is on, the agent learns that a page can use two calls:
+
+- `f5.sendMessage(text)` sends text as your next message. A page can only ask from a click or
+  key press inside it, not right after you clicked elsewhere in F5, and one request can wait
+  at a time. F5 shows the exact text and sends it only when you click **Allow**; it waits
+  behind a running turn like a message you type.
+- `f5.setState(object)` tells the agent what you chose in the page, such as a selected option
+  or a filled form, with your next message. Each page keeps one state of up to 64 KiB, and a
+  new call replaces it; `null` clears it. Pages share the thread's app state budget with MCP
+  apps, and the agent receives each change once, like MCP app state.
+
+Codex, Claude and Pi receive page state. Cursor, Grok and Antigravity do not yet. Turning the
+setting off or on reloads the pages in the thread.
+
 ### Height
 
 A page grows to fit its content, up to 20,000 pixels. A taller page scrolls inside its frame,

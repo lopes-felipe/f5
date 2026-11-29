@@ -697,6 +697,7 @@ export function createWsNativeApi(): NativeApi {
     htmlRender: {
       setHost: requestMethod(HTML_RENDER_WS_METHODS.host),
       respond: requestMethod(HTML_RENDER_WS_METHODS.respond),
+      updateModelContext: requestMethod(HTML_RENDER_WS_METHODS.updateModelContext),
       onRequest: (callback) =>
         transport.subscribe(WS_CHANNELS.htmlRenderRequest, (message) =>
           callback(Schema.decodeUnknownSync(HtmlPreviewHostRequest)(message.data)),

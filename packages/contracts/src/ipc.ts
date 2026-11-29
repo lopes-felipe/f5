@@ -25,6 +25,7 @@ import type {
   HtmlPreviewHostRequest,
   HtmlPreviewResult,
   HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
 } from "./threadTools";
 import type { ReportClientDiagnosticsInput } from "./server";
 import type {
@@ -1092,6 +1093,8 @@ export interface NativeApi {
   htmlRender: {
     setHost: (input: { available: boolean }) => Promise<void>;
     respond: (input: HtmlPreviewResponse) => Promise<void>;
+    /** What an interactive page tells the agent; absent content clears it. */
+    updateModelContext: (input: HtmlRenderUpdateModelContextInput) => Promise<void>;
     onRequest: (callback: (input: HtmlPreviewHostRequest) => void) => () => void;
   };
   chrome?: {

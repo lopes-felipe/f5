@@ -17,7 +17,12 @@ import {
   PullRequestWatchInput,
   PullRequestWatchListInput,
 } from "./pullRequestWatch";
-import { HTML_RENDER_WS_METHODS, HtmlPreviewHostInput, HtmlPreviewResponse } from "./threadTools";
+import {
+  HTML_RENDER_WS_METHODS,
+  HtmlPreviewHostInput,
+  HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
+} from "./threadTools";
 import { ReportClientDiagnosticsInput } from "./server";
 import { Schema, Struct, Tuple } from "effect";
 import {
@@ -636,6 +641,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.previewListLocalServers, PreviewListLocalServersInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.host, HtmlPreviewHostInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.respond, HtmlPreviewResponse),
+  tagRequestBody(HTML_RENDER_WS_METHODS.updateModelContext, HtmlRenderUpdateModelContextInput),
   tagRequestBody(WS_METHODS.previewAutomationRespond, PreviewAutomationResponse),
   tagRequestBody(WS_METHODS.previewAutomationReportOwner, PreviewAutomationOwner),
   tagRequestBody(WS_METHODS.previewAutomationClearOwner, PreviewAutomationClearOwnerInput),

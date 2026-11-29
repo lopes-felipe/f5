@@ -3940,7 +3940,11 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
   ) : workEntry.mcpApp && threadId ? (
     <McpAppFrame app={workEntry.mcpApp} threadId={threadId} />
   ) : workEntry.htmlRender ? (
-    <HtmlRenderFrame reference={workEntry.htmlRender} onImageExpand={props.onImageExpand} />
+    <HtmlRenderFrame
+      reference={workEntry.htmlRender}
+      threadId={threadId}
+      onImageExpand={props.onImageExpand}
+    />
   ) : workEntry.diagnostic ? (
     <DiagnosticWorkEntryRow workEntry={workEntry} />
   ) : workEntry.hookApproval ? (

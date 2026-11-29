@@ -707,6 +707,8 @@ export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableRemoteModelManifest: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** HTML pages agents show may send a confirmed message and tell the agent their state. */
+  htmlRenderInteractivity: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(() => "local" as const satisfies ThreadEnvModeType),
   ),
@@ -933,6 +935,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  htmlRenderInteractivity: Schema.optionalKey(Schema.Boolean),
   textGenerators: Schema.optionalKey(Schema.Record(TextGeneratorId, TextGeneratorConfig)),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleOnPullRequestMerge: Schema.optionalKey(Schema.Boolean),

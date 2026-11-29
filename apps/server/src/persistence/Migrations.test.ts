@@ -224,6 +224,7 @@ const assertUpgrade = (version: PrecedingVersion) =>
       { migration_id: 180, name: "ThreadPullRequestLookupCollation" },
       { migration_id: 181, name: "McpAppToolCallReceipts" },
       { migration_id: 182, name: "AppContextDeliveries" },
+      { migration_id: 183, name: "HtmlRenderModelContext" },
     ]);
     // The queue reads linked threads by pull request; the lookup uses its own index.
     const linkLookup = yield* sql<{

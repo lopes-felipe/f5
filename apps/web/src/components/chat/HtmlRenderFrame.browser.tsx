@@ -15,16 +15,27 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
 const api = vi.hoisted(() => ({
   bindings: [] as import("@t3tools/contracts").ResolvedKeybindingsConfig,
   openExternal: vi.fn(async () => undefined),
+  interactive: false,
+  updateModelContext: vi.fn(async (_input: unknown) => undefined),
+  submit: vi.fn(async (_threadId: unknown, _text: string) => "sent" as const),
 }));
-vi.mock("../../nativeApi", () => ({
-  readNativeApi: () => ({
+vi.mock("../../nativeApi", async () => {
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const nativeApi = () => ({
     shell: api,
-    server: { getConfig: async () => ({ keybindings: api.bindings }) },
-  }),
-  ensureNativeApi: () => ({
-    shell: api,
-    server: { getConfig: async () => ({ keybindings: api.bindings }) },
-  }),
+    server: {
+      getConfig: async () => ({
+        keybindings: api.bindings,
+        settings: { ...DEFAULT_SERVER_SETTINGS, htmlRenderInteractivity: api.interactive },
+      }),
+    },
+    htmlRender: { updateModelContext: api.updateModelContext },
+  });
+  return { readNativeApi: nativeApi, ensureNativeApi: nativeApi };
+});
+vi.mock("./hostApproval", async (original) => ({
+  ...(await original<typeof import("./hostApproval")>()),
+  submitThreadMessage: api.submit,
 }));
 const reference = { attachmentId: "html-page", title: "HTML widget", height: 120 };
 const originalFetch = globalThis.fetch;
@@ -34,6 +45,9 @@ beforeEach(() => {
   source = "<p>Hello</p>";
   api.bindings = [];
   api.openExternal.mockClear();
+  api.interactive = false;
+  api.updateModelContext.mockClear();
+  api.submit.mockClear();
   localStorage.clear();
   window.desktopBridge = {
     openExternal: api.openExternal,
@@ -52,14 +66,18 @@ afterEach(async () => {
   delete window.desktopBridge;
   vi.restoreAllMocks();
 });
-async function mount(onImageExpand = vi.fn(), owner?: ThreadId) {
+async function mount(onImageExpand = vi.fn(), owner?: ThreadId, threadId?: ThreadId) {
   active = await render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <OpenLinkThread.Provider value={owner}>
         <TooltipProvider>
-          <HtmlRenderFrame reference={reference} onImageExpand={onImageExpand} />
+          <HtmlRenderFrame
+            reference={reference}
+            threadId={threadId}
+            onImageExpand={onImageExpand}
+          />
         </TooltipProvider>
       </OpenLinkThread.Provider>
     </QueryClientProvider>,
@@ -702,4 +720,70 @@ it("lets a page's own video load and take the screen", async () => {
   await expect.poll(() => messages.received).toContain("settled");
   expect(messages.received).toContain("fullscreen:true");
   expect(messages.received.filter((entry) => String(entry).startsWith("blocked:"))).toEqual([]);
+});
+
+const INTERACTIVE_PAGE = `<p>Hello</p><button id="go">Book</button><script>
+  const post=(test)=>parent.postMessage({test},'*');
+  post('f5:'+typeof window.f5);
+  if(window.f5){
+    f5.sendMessage('Too early').catch((e)=>post('early:'+e.message));
+    f5.setState({day:2}).then(()=>post('state'));
+    document.getElementById('go').addEventListener('click',()=>post('click'));document.getElementById('go').addEventListener('click',()=>f5.sendMessage('Book it').then((r)=>post('sent:'+r),(e)=>post('error:'+e.message)));
+  }
+</script>`;
+
+it("keeps a page display-only while interactive pages are off", async () => {
+  source = INTERACTIVE_PAGE;
+  using messages = pageMessages();
+  await mount(vi.fn(), undefined, ThreadId.makeUnsafe("thread-1"));
+  await expect.poll(() => messages.received).toContain("f5:undefined");
+  expect(api.updateModelContext).not.toHaveBeenCalled();
+});
+
+it("lets an interactive page tell the agent its state and send a message the user confirms", async () => {
+  api.interactive = true;
+  source = INTERACTIVE_PAGE;
+  using messages = pageMessages();
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  await mount(vi.fn(), undefined, threadId);
+  await expect.poll(() => messages.received).toContain("state");
+  expect(api.updateModelContext).toHaveBeenCalledWith({
+    threadId,
+    attachmentId: "html-page",
+    structuredContent: { day: 2 },
+  });
+  // Without a click in the page, nothing reaches the user.
+  expect(messages.received).toContain("early:Messages can only be sent from a click or key press.");
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  // A dialog that just closed still takes clicks for a moment; retry until the page sees one.
+  const clicks = () => messages.received.filter((entry) => entry === "click").length;
+  const clickBook = async () => {
+    const before = clicks();
+    await expect
+      .poll(async () => {
+        if (clicks() === before) await frame.getByRole("button", { name: "Book" }).click();
+        return clicks();
+      })
+      .toBeGreaterThan(before);
+  };
+  await clickBook();
+  const dialog = page.getByRole("dialog", { name: "Send this message from “HTML widget”?" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText("Book it")).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.poll(() => messages.received).toContain("sent:false");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(api.submit).not.toHaveBeenCalled();
+  // Input in F5 itself also activates the page, so a click right after one does not count.
+  await clickBook();
+  await expect
+    .poll(() => messages.received)
+    .toContain("error:Messages can only be sent from a click or key press in the page.");
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => now() + 6_000);
+  await clickBook();
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect.poll(() => messages.received).toContain("sent:true");
+  expect(api.submit).toHaveBeenCalledWith(threadId, "Book it");
 });

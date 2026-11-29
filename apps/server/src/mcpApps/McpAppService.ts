@@ -1,14 +1,20 @@
-import { formatMcpAppContextEntry, MAX_MCP_APP_CONTEXT_BYTES } from "./McpAppContext.ts";
+import {
+  formatHtmlRenderContextEntry,
+  formatMcpAppContextEntry,
+  MAX_MCP_APP_CONTEXT_BYTES,
+} from "./McpAppContext.ts";
 import { createHash } from "node:crypto";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
-import type {
-  McpAppApproveToolCallInput,
-  McpAppCallToolInput,
-  McpAppEnsureSessionInput,
-  McpAppReadResourceInput,
-  McpAppToolInfoInput,
-  McpAppToolInfo,
-  McpAppUpdateModelContextInput,
+import {
+  HTML_RENDER_MAX_STATE_BYTES,
+  type HtmlRenderUpdateModelContextInput,
+  type McpAppApproveToolCallInput,
+  type McpAppCallToolInput,
+  type McpAppEnsureSessionInput,
+  type McpAppReadResourceInput,
+  type McpAppToolInfoInput,
+  type McpAppToolInfo,
+  type McpAppUpdateModelContextInput,
 } from "@t3tools/contracts";
 import {
   MCP_APP_MAX_TOOL_RESULT_BYTES,
@@ -25,6 +31,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import type { ProviderServiceError } from "../provider/Errors.ts";
 import type { ProviderMcpApps } from "../provider/Services/ProviderAdapter.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 
 const APPROVAL_TOKEN_TTL_MS = 60_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -115,6 +122,7 @@ export const makeMcpAppService = Effect.gen(function* () {
   const engine = yield* OrchestrationEngineService;
   const provider = yield* ProviderService;
   const hub = Option.getOrUndefined(yield* Effect.serviceOption(McpHub));
+  const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const authorize = (input: { threadId: McpAppToolInfoInput["threadId"]; attachmentId: string }) =>
     Effect.gen(function* () {
       const thread = (yield* engine.getReadModel()).threads.find(
@@ -423,7 +431,12 @@ export const makeMcpAppService = Effect.gen(function* () {
             count: number;
             bytes: number;
           }>`SELECT count(*) AS count,coalesce(sum(message_bytes),0) AS bytes FROM mcp_app_model_context WHERE thread_id=${input.threadId} AND NOT (server=${reference.server} AND resource_uri=${reference.resourceUri})`)[0];
-          if (!usage || usage.bytes + messageBytes > MAX_MCP_APP_CONTEXT_BYTES)
+          // Interactive pages share the turn's block, so their state counts against it too.
+          if (
+            !usage ||
+            usage.bytes + (yield* pageBytes(input.threadId)) + messageBytes >
+              MAX_MCP_APP_CONTEXT_BYTES
+          )
             return yield* new McpAppError({
               message: "This thread's MCP app context budget is full.",
             });
@@ -442,6 +455,83 @@ export const makeMcpAppService = Effect.gen(function* () {
    */
   const resumeTarget = (input: McpAppEnsureSessionInput) =>
     authorize(input).pipe(Effect.map(({ reference }) => mcpAppReferenceProvider(reference)));
-  return { toolInfo, approveToolCall, callTool, readResource, updateModelContext, resumeTarget };
+  const pageBytes = (threadId: string, exceptAttachmentId = "") =>
+    sql<{ bytes: number }>`
+      SELECT coalesce(sum(message_bytes),0) AS bytes FROM html_render_model_context
+      WHERE thread_id=${threadId} AND attachment_id<>${exceptAttachmentId}`.pipe(
+      Effect.map((rows) => rows[0]?.bytes ?? 0),
+    );
+  /**
+   * What an interactive HTML page tells the agent. Only pages an agent published in this
+   * thread qualify, and only while the reader has interactive pages on.
+   */
+  const updateHtmlRenderContext = (input: HtmlRenderUpdateModelContextInput) =>
+    Effect.gen(function* () {
+      const enabled = settings
+        ? (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined)))
+            ?.htmlRenderInteractivity === true
+        : false;
+      if (!enabled)
+        return yield* new McpAppError({
+          message: "Interactive HTML pages are off. Turn them on in Settings → Conversation.",
+        });
+      const thread = (yield* engine.getReadModel()).threads.find(
+        (thread) => thread.id === input.threadId && !thread.deletedAt && !thread.archivedAt,
+      );
+      if (!thread) return yield* new McpAppError({ message: "This thread is unavailable." });
+      const page = (yield* sql<{ title: string | null }>`
+        SELECT json_extract(payload_json,'$.htmlRender.title') AS title FROM projection_thread_activities
+        WHERE thread_id=${input.threadId} AND kind='htmlRender'
+        AND json_extract(payload_json,'$.htmlRender.attachmentId')=${input.attachmentId} LIMIT 1`)[0];
+      if (!page?.title) return yield* failure();
+      if (input.structuredContent === undefined) {
+        yield* sql`DELETE FROM html_render_model_context WHERE attachment_id=${input.attachmentId} AND thread_id=${input.threadId}`;
+        return;
+      }
+      const json = yield* encode(input.structuredContent, HTML_RENDER_MAX_STATE_BYTES).pipe(
+        Effect.mapError(
+          () =>
+            new McpAppError({
+              message: `A page's state can be at most ${HTML_RENDER_MAX_STATE_BYTES / 1024} KiB.`,
+            }),
+        ),
+      );
+      const message = formatHtmlRenderContextEntry(page.title, input.structuredContent);
+      if (!message) return yield* failure();
+      const messageBytes = Buffer.byteLength(message) + 1;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const apps =
+            (yield* sql<{ bytes: number }>`
+            SELECT coalesce(sum(message_bytes),0) AS bytes FROM mcp_app_model_context WHERE thread_id=${input.threadId}`)[0]
+              ?.bytes ?? 0;
+          const pages =
+            (yield* sql<{ count: number }>`
+            SELECT count(*) AS count FROM html_render_model_context WHERE thread_id=${input.threadId} AND attachment_id<>${input.attachmentId}`)[0]
+              ?.count ?? 0;
+          if (
+            apps + (yield* pageBytes(input.threadId, input.attachmentId)) + messageBytes >
+            MAX_MCP_APP_CONTEXT_BYTES
+          )
+            return yield* new McpAppError({ message: "This thread's app state budget is full." });
+          if (pages >= 20)
+            return yield* new McpAppError({
+              message: "This thread has reached its interactive page limit.",
+            });
+          yield* sql`INSERT INTO html_render_model_context(attachment_id,thread_id,title,context_json,message_bytes,updated_at)
+            VALUES(${input.attachmentId},${input.threadId},${page.title},${json},${messageBytes},${new Date().toISOString()})
+            ON CONFLICT(attachment_id) DO UPDATE SET title=excluded.title,context_json=excluded.context_json,message_bytes=excluded.message_bytes,updated_at=excluded.updated_at`;
+        }),
+      );
+    }).pipe(Effect.mapError((error) => (error instanceof McpAppError ? error : failure())));
+  return {
+    toolInfo,
+    approveToolCall,
+    callTool,
+    readResource,
+    updateModelContext,
+    updateHtmlRenderContext,
+    resumeTarget,
+  };
 });
 export const McpAppServiceLive = Layer.effect(McpAppService, makeMcpAppService);

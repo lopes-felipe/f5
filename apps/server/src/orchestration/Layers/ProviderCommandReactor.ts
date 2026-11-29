@@ -386,6 +386,11 @@ interface AppContextForTurn {
   readonly commit: Effect.Effect<void>;
 }
 const NO_APP_CONTEXT: AppContextForTurn = { text: "", commit: Effect.void };
+/**
+ * Providers whose turns carry app state. Pi has no MCP Apps, but it reads interactive page
+ * state; ACP providers have nowhere to put it yet.
+ */
+const APP_CONTEXT_PROVIDERS: ReadonlySet<string> = new Set([...MCP_APP_PROVIDERS, "pi"]);
 
 function providerSwitchRefused(detail: string, retryable = true): ProviderTurnDeliveryError {
   return new ProviderTurnDeliveryError({ certainty: "not_sent", retryable, detail });
@@ -495,7 +500,7 @@ const make = Effect.gen(function* () {
   ) => {
     if (
       provider === undefined ||
-      !MCP_APP_PROVIDERS.has(provider) ||
+      !APP_CONTEXT_PROVIDERS.has(provider) ||
       Option.isNone(sqlOption) ||
       // A turn that drops the state must not record it as delivered.
       !turnCarriesAppContext(provider, text)

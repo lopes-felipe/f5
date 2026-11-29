@@ -105,8 +105,18 @@ export const HtmlPreviewResponse = Schema.Struct({
 });
 export type HtmlPreviewResponse = typeof HtmlPreviewResponse.Type;
 export const HtmlPreviewHostInput = Schema.Struct({ available: Schema.Boolean });
+/** What an interactive page tells the agent; one entry per page, replaced on every call. */
+export const HTML_RENDER_MAX_STATE_BYTES = 64 * 1024;
+export const HtmlRenderUpdateModelContextInput = Schema.Struct({
+  threadId: ThreadId,
+  attachmentId: HtmlRenderReference.fields.attachmentId,
+  /** Absent clears the page's state. */
+  structuredContent: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type HtmlRenderUpdateModelContextInput = typeof HtmlRenderUpdateModelContextInput.Type;
 export const HTML_RENDER_WS_METHODS = {
   host: "htmlRender.host",
   respond: "htmlRender.respond",
+  updateModelContext: "htmlRender.updateModelContext",
 } as const;
 export const HTML_RENDER_REQUEST_CHANNEL = "htmlRender.request";

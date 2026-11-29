@@ -28,10 +28,10 @@ import {
   mcpAppStyleVariables,
   type McpAppHost,
 } from "../../lib/mcpAppHost";
-import { cn, newCommandId, newMessageId, randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { isElectron } from "../../env";
 import { Button } from "../ui/button";
-import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { HostApprovalDialog, submitThreadMessage, useHostApproval } from "./hostApproval";
 
 const approvalsByActivities = new WeakMap<Thread["activities"], boolean>();
 const RESUME_TIMEOUT_MS = 30_000;
@@ -90,14 +90,6 @@ function resumeAppSession(
 }
 // Parent input also activates the page; frame focus alone can be forged by the app.
 const PAGE_ACTIVATION_MS = 5_000;
-type ApprovalDecision = "deny" | "allow" | "session";
-interface Approval {
-  title: string;
-  detail: string;
-  /** Tool calls can be allowed for the rest of the session. */
-  allowSession: boolean;
-  finish: (decision: ApprovalDecision) => void;
-}
 export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: ThreadId }) {
   const theme = useHtmlRenderTheme();
   const appProvider = mcpAppReferenceProvider(app.reference);
@@ -129,8 +121,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
   const [fullscreen, setFullscreen] = useState(false);
   const [height, setHeight] = useState(320);
   const [width, setWidth] = useState(0);
-  const [approval, setApproval] = useState<Approval | null>(null);
-  const approvalRef = useRef<Approval | null>(null);
+  const { approval, pending: approvalRef, request: requestApproval, decide } = useHostApproval();
   const loads = useRef(0);
   const lastPageInputAt = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
@@ -252,11 +243,8 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       if (approvalRef.current)
         throw new McpAppHostRefusal("Another app request is awaiting your decision.");
       setFullscreen(false);
-      const decision = await new Promise<ApprovalDecision>((finish) => {
-        const value = { title, detail, allowSession, finish };
-        approvalRef.current = value;
-        setApproval(value);
-      });
+      // Tool calls can be allowed for the rest of the session.
+      const decision = await requestApproval(title, detail, allowSession);
       if (decision === "deny") throw new McpAppHostRefusal("Declined by user.");
       await active();
       return decision;
@@ -359,27 +347,9 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
       sendMessage: async (text) => {
         await active();
         await confirm("Send this message?", text);
-        const thread = selectThreadById(useStore.getState(), threadId);
-        if (!thread || thread.archivedAt)
-          throw new McpAppHostRefusal("This thread is unavailable.");
-        const commandId = newCommandId();
-        const result = await ensureNativeApi().nextTurnQueue.submit({
-          submissionId: commandId,
-          intent: "auto",
-          command: {
-            type: "thread.turn.start",
-            commandId,
-            threadId,
-            message: { messageId: newMessageId(), role: "user", text, attachments: [] },
-            model: thread.model,
-            ...(thread.modelSelection ? { modelSelection: thread.modelSelection } : {}),
-            runtimeMode: thread.runtimeMode,
-            interactionMode: thread.interactionMode,
-            createdAt: new Date().toISOString(),
-          },
-        });
-        if (["canceled", "cleared", "rejected"].includes(result.disposition))
-          throw new McpAppHostRefusal("The message was not accepted.");
+        const outcome = await submitThreadMessage(threadId, text);
+        if (outcome === "unavailable") throw new McpAppHostRefusal("This thread is unavailable.");
+        if (outcome === "rejected") throw new McpAppHostRefusal("The message was not accepted.");
       },
       requestDisplayMode: async (mode, context) => {
         if (mode === "fullscreen" && !context.userActive)
@@ -472,12 +442,6 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
     host.current?.updateHostContext();
   }, [theme, width, fullscreen]);
   const srcDoc = html ?? undefined;
-  const decide = (decision: ApprovalDecision) => {
-    const value = approvalRef.current;
-    approvalRef.current = null;
-    setApproval(null);
-    value?.finish(decision);
-  };
   return (
     <>
       <div
@@ -525,7 +489,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
               size="sm"
               variant="outline"
               onClick={() => {
-                setApproval(null);
+                decide("deny");
                 setNonce(randomUUID());
               }}
             >
@@ -564,30 +528,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
           <p className="px-3 py-4 text-sm text-muted-foreground">Loading app…</p>
         )}
       </div>
-      <Dialog
-        open={approval !== null}
-        onOpenChange={(open) => {
-          if (!open) decide("deny");
-        }}
-      >
-        <DialogPopup className="max-w-xl gap-3 p-6">
-          <DialogTitle className="shrink-0 break-words pr-6">{approval?.title}</DialogTitle>
-          <pre className="max-h-[min(24rem,60dvh)] min-h-0 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded border p-3 text-xs select-text">
-            {approval?.detail}
-          </pre>
-          <div className="flex shrink-0 justify-end gap-2">
-            <Button variant="outline" onClick={() => decide("deny")}>
-              Cancel
-            </Button>
-            {approval?.allowSession ? (
-              <Button variant="outline" onClick={() => decide("session")}>
-                Allow for this session
-              </Button>
-            ) : null}
-            <Button onClick={() => decide("allow")}>Allow</Button>
-          </div>
-        </DialogPopup>
-      </Dialog>
+      <HostApprovalDialog approval={approval} onDecide={decide} />
     </>
   );
 }

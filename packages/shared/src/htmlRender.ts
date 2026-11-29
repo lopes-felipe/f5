@@ -213,6 +213,46 @@ export function nextHtmlRenderFit(
 // start and end follow a right-to-left scroller. Ported from T3 Code (#38832).
 const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v){if(!this.getClientRects().length)return;var o=v!==null&&(typeof v==="object"||typeof v==="function")?v:{block:v===undefined||v===null||v?"start":"end"},B=o.block||"start",I=o.inline||"nearest",H=o.behavior||"auto",m=function(z){return parseFloat(z)||0;},g=getComputedStyle(this),r=this.getBoundingClientRect(),t=r.top-m(g.scrollMarginTop),b=r.bottom+m(g.scrollMarginBottom),l=r.left-m(g.scrollMarginLeft),R=r.right+m(g.scrollMarginRight),x=0,y=0,e=this,f=g.position==="fixed",d=function(a,z,lo,hi,k){var L=z-a>hi-lo;return k==="start"?a-lo:k==="end"?z-hi:k==="center"?(a+z-lo-hi)/2:a<lo&&z>hi?0:a<lo?L?z-hi:a-lo:z>hi?L?a-lo:z-hi:0;},w=function(top,left,c,s,go){var p=function(n){var x=s["scrollPadding"+n];return /%$/.test(x)?parseFloat(x)/100*(n==="Top"||n==="Bottom"?c.clientHeight:c.clientWidth):m(x);},r2=s.direction==="rtl",J=r2&&I==="start"?"end":r2&&I==="end"?"start":I,n=r2?c.clientWidth-c.scrollWidth:0,dy=d(t-y,b-y,top+p("Top"),top+c.clientHeight-p("Bottom"),B),dx=d(l-x,R-x,left+p("Left"),left+c.clientWidth-p("Right"),J);dy=Math.max(-c.scrollTop,Math.min(c.scrollHeight-c.clientHeight-c.scrollTop,dy));dx=Math.max(n-c.scrollLeft,Math.min(n+c.scrollWidth-c.clientWidth-c.scrollLeft,dx));if(dx||dy)go({left:dx,top:dy,behavior:H});x+=dx;y+=dy;},u=document.scrollingElement||document.documentElement;while(!f){e=e.assignedSlot||e.parentElement||(e.getRootNode&&e.getRootNode().host);if(!e)break;if(e===u||e===document.documentElement)continue;var h=getComputedStyle(document.documentElement),s=getComputedStyle(e),c=e.getBoundingClientRect();if(e===document.body&&h.overflowX+h.overflowY==="visiblevisible")continue;if(/auto|scroll|hidden/.test(s.overflowX+s.overflowY))w(c.top+e.clientTop,c.left+e.clientLeft,e,s,e.scrollBy.bind(e));f=s.position==="fixed";}if(!f)w(0,0,u,getComputedStyle(u),window.scrollBy.bind(window));};`;
 
+export const HTML_RENDER_MAX_MESSAGE_CHARS = 4000;
+/** A page request to the host; the host answers each id once over the same port. */
+export type HtmlRenderPageRequest =
+  | {
+      readonly id: number;
+      readonly type: "sendMessage";
+      readonly value: string;
+      /** The page's own user activation, read with the getter captured before page scripts. */
+      readonly userActive: boolean;
+    }
+  | { readonly id: number; readonly type: "setState"; readonly value: unknown };
+
+export function readHtmlRenderPageRequest(value: unknown): HtmlRenderPageRequest | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const id = record.id;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) return null;
+  if (record.type === "sendMessage") {
+    const text = record.value;
+    if (typeof text !== "string" || !text.trim() || text.length > HTML_RENDER_MAX_MESSAGE_CHARS)
+      return null;
+    return { id, type: "sendMessage", value: text, userActive: record.userActive === true };
+  }
+  if (record.type === "setState") return { id, type: "setState", value: record.value };
+  return null;
+}
+
+// window.f5 for interactive pages. Requests go over the bridge port with an id; the host
+// answers each once. Activation is read with the native getter captured before page scripts
+// run, so a page cannot claim a click it never had. One message can be pending at a time.
+const INTERACTIVE_API = String.raw`
+    const activation=navigator.userActivation,isActive=activation&&Object.getOwnPropertyDescriptor(Object.getPrototypeOf(activation),'isActive')?.get?.bind(activation);
+    const waiting=new Map();let nextId=0,sending=false;
+    const settle=d=>{const p=waiting.get(d.id);if(!p)return;waiting.delete(d.id);if(typeof d.error==='string')p.fail(new Error(d.error));else p.ok(d.value)};
+    const ask=(type,value,extra)=>new Promise((ok,fail)=>{const id=++nextId;try{send({f5HtmlRender:__f5Bridge,type:'request',value:{id,type,value,...extra}})}catch(error){fail(new TypeError('This value cannot be sent to F5.'));return}waiting.set(id,{ok,fail})});
+    Object.defineProperty(window,'f5',{value:Object.freeze({
+      sendMessage(text){if(typeof text!=='string'||!text.trim()||text.length>${HTML_RENDER_MAX_MESSAGE_CHARS})return Promise.reject(new TypeError('A message is 1 to ${HTML_RENDER_MAX_MESSAGE_CHARS} characters.'));if(sending)return Promise.reject(new Error('Another message is awaiting the user.'));const userActive=isActive?.()===true;if(!userActive)return Promise.reject(new Error('Messages can only be sent from a click or key press.'));sending=true;return ask('sendMessage',text,{userActive}).finally(()=>{sending=false})},
+      setState(state){if(state!==null&&state!==undefined&&(typeof state!=='object'||Array.isArray(state)))return Promise.reject(new TypeError('State is a plain object, or null to clear it.'));return ask('setState',state??null)}
+    }),enumerable:true});`;
+
 /** First-policy CSP and an opaque-origin iframe are both required by callers. */
 export function htmlRenderDocument(
   html: string,
@@ -222,6 +262,8 @@ export function htmlRenderDocument(
     readonly allowRemoteContent?: boolean;
     /** Keeps the page's scrollIntoView calls inside it, for frames inline in the chat. */
     readonly containScroll?: boolean;
+    /** Exposes `window.f5`, so the page can send a message or tell the agent its state. */
+    readonly interactive?: boolean;
   } = {},
 ): string {
   const variables = Object.entries(theme.variables)
@@ -240,7 +282,10 @@ export function htmlRenderDocument(
     const read={};for(const key of ['key','code','metaKey','ctrlKey','shiftKey','altKey','repeat','isComposing']){const getter=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,key)?.get;if(getter)read[key]=Function.prototype.call.bind(getter)}
     const prevent=Function.prototype.call.bind(Event.prototype.preventDefault);
     const root=document.documentElement;
-    let shortcuts=[],scroll=false,inner=false,mutation;channel.port1.onmessage=e=>{if(e.data?.type==='shortcuts')shortcuts=e.data.value;if(e.data?.type==='sizing'){const v=e.data.value;scroll=v==='scroll'||v==='scroll-inner';inner=v==='scroll-inner';if(scroll)root.style.setProperty('overflow','auto');else root.style.removeProperty('overflow');mutation?.takeRecords();last='';invalidate()}if(e.data?.type==='theme'){const t=e.data.value,s=document.getElementById('f5-html-theme');if(s&&t){let css=':root{color-scheme:'+(t.appearance==='light'?'light':'dark')+';';for(const key in t.variables)if(` +
+    ` +
+    (options.interactive ? INTERACTIVE_API : "const settle=()=>{};") +
+    String.raw`
+    let shortcuts=[],scroll=false,inner=false,mutation;channel.port1.onmessage=e=>{if(e.data?.type==='response'){settle(e.data);return}if(e.data?.type==='shortcuts')shortcuts=e.data.value;if(e.data?.type==='sizing'){const v=e.data.value;scroll=v==='scroll'||v==='scroll-inner';inner=v==='scroll-inner';if(scroll)root.style.setProperty('overflow','auto');else root.style.removeProperty('overflow');mutation?.takeRecords();last='';invalidate()}if(e.data?.type==='theme'){const t=e.data.value,s=document.getElementById('f5-html-theme');if(s&&t){let css=':root{color-scheme:'+(t.appearance==='light'?'light':'dark')+';';for(const key in t.variables)if(` +
     HTML_RENDER_THEME_VARIABLE_PATTERN +
     String.raw`.test(key))css+=key+':'+String(t.variables[key]).replace(` +
     THEME_VALUE_UNSAFE +
