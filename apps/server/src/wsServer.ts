@@ -2650,7 +2650,7 @@ export const createServer = Effect.fn(function* (
         };
       },
       uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids)),
-      submit: (submission, requestHash, beforeAdmission, uploadScope) =>
+      submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
         runPromise(
           submitTurnSubmission(submission, {
             submissionSource: "human",
@@ -2659,6 +2659,7 @@ export const createServer = Effect.fn(function* (
             requestHash,
             beforeAdmission,
             ...(uploadScope && { uploadScope }),
+            ...(implementationRevision && { implementationRevision }),
             requireCurrentSettings: true,
           }).pipe(
             Effect.catchIf(

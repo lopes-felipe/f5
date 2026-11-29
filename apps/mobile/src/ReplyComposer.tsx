@@ -61,6 +61,7 @@ export function ReplyComposer({
   threadId,
   replyRevision,
   imageLimits,
+  implementationRevision,
   runningTurn,
   steerTurnId,
   stop,
@@ -71,6 +72,7 @@ export function ReplyComposer({
   threadId: string;
   replyRevision: string | undefined;
   imageLimits: typeof MobileThreadTail.Type.replyImageLimits;
+  implementationRevision: string | undefined;
   runningTurn: string | null;
   steerTurnId: string | null;
   stop: ReactNode;
@@ -196,7 +198,12 @@ export function ReplyComposer({
           )
             mobileSync.retry();
         }
-        if (mounted.current) setNotice(receiptNotice(receipt));
+        if (mounted.current)
+          setNotice(
+            pending.implementationRevision && receipt.reason === "stale-defaults"
+              ? "The proposed plan or conversation settings changed. Review the plan before trying again."
+              : receiptNotice(receipt),
+          );
       } catch (error) {
         if (mounted.current) {
           if (error instanceof ReplyDraftChanged) load();
@@ -214,7 +221,13 @@ export function ReplyComposer({
     if (ready && loaded && current.current.pending) void run("check", current.current.pending);
   }, [ready, loaded, run]);
   useEffect(() => {
-    if (!ready || !loaded || draft.pending?.intent !== "steer") return;
+    if (
+      !ready ||
+      !loaded ||
+      !draft.pending ||
+      (draft.pending.intent !== "steer" && !draft.pending.implementationRevision)
+    )
+      return;
     const pending = draft.pending;
     const timer = setInterval(() => void run("check", pending), 5000);
     return () => clearInterval(timer);
@@ -314,6 +327,20 @@ export function ReplyComposer({
       }),
       replyRevision,
       ...(observedTurnId === undefined ? {} : { observedTurnId }),
+    });
+  }
+
+  function implement() {
+    if (!replyRevision || !implementationRevision || current.current.pending) return;
+    void run("send", {
+      threadId,
+      submissionId: timeOrderedUuid(uuid.v4()),
+      messageId: timeOrderedUuid(uuid.v4()),
+      createdAt: new Date().toISOString(),
+      intent: "auto",
+      text: "Implement the proposed plan.",
+      replyRevision,
+      implementationRevision,
     });
   }
 
@@ -457,6 +484,22 @@ export function ReplyComposer({
         />
       )}
       {stop}
+      {implementationRevision && !draft.pending && runningTurn === null && (
+        <Action
+          label="Implement plan"
+          disabled={!ready || !loaded || working || attaching}
+          onPress={() =>
+            Alert.alert(
+              "Implement plan?",
+              "This starts a Build turn with the conversation’s current access mode.",
+              [
+                { text: "Cancel", style: "cancel" },
+                { text: "Implement", onPress: implement },
+              ],
+            )
+          }
+        />
+      )}
     </View>
   );
 }
