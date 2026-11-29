@@ -437,7 +437,9 @@ markers. F5 exports only to the collectors set in this card: it ignores
 `OTEL_EXPORTER_OTLP_*_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` and the `*_HEADERS`
 variables, which usually configure other tools on the machine, and logs a warning
 at startup when they are set. Traces and metrics use the fixed service name
-`f5-server` in the `f5` namespace. `OTEL_RESOURCE_ATTRIBUTES` can still replace
+`f5-server` in the `f5` namespace. F5 ignores `OTEL_SERVICE_NAME` and the
+`service.name` and `service.namespace` entries in `OTEL_RESOURCE_ATTRIBUTES`.
+`OTEL_RESOURCE_ATTRIBUTES` can still replace
 `host.name` or add labels such as `deployment.environment.name`.
 `OTEL_EXPORTER_OTLP_PROTOCOL` (or its per-signal form) still picks
 JSON or protobuf over HTTP. `OTEL_SDK_DISABLED=true` disables observability, and
