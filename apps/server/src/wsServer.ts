@@ -1001,7 +1001,7 @@ function formatRouteFailure(
   if (squashed instanceof WorkspaceRequiresNewWorktreeError)
     return { message: squashed.message, code: squashed.code };
   if (Schema.is(AttachmentIngressError)(squashed)) {
-    return { message: squashed.message, code: "AttachmentIngressError" };
+    return { message: squashed.message };
   }
   if (Schema.is(OpenError)(squashed)) {
     // Generic launch failures ("failed to spawn detached process") keep the
@@ -3441,7 +3441,11 @@ export const createServer = Effect.fn(function* (
   const toSubmissionError = (error: { readonly message: string; readonly code?: unknown }) =>
     new RouteRequestError({
       message: error.message,
-      ...(typeof error.code === "string" ? { code: error.code } : {}),
+      ...(Schema.is(AttachmentIngressError)(error)
+        ? { code: "AttachmentIngressError" }
+        : typeof error.code === "string"
+          ? { code: error.code }
+          : {}),
     });
   const turnSubmissions = makeTurnSubmissionService({
     nextTurnQueueStore,

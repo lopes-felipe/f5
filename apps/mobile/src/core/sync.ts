@@ -662,15 +662,21 @@ export const mobileSync = {
     )
       throw new MobileRpcError("starting");
     const selection = link.selection;
-    const upload = await uploadReplyImage(
-      link.socket.origin,
-      server,
-      threadId,
-      bytes,
-      link.controller.signal,
-    );
-    if (!owns(link, selection)) throw new MobileRpcError("stale-action");
-    return upload;
+    try {
+      const upload = await uploadReplyImage(
+        link.socket.origin,
+        server,
+        threadId,
+        bytes,
+        link.controller.signal,
+      );
+      if (!owns(link, selection)) throw new MobileRpcError("stale-action");
+      return upload;
+    } catch (error) {
+      if (owns(link, selection) && error instanceof MobileConnectionError)
+        disconnected(link, error);
+      throw error;
+    }
   },
   async presence() {
     const link = current;
