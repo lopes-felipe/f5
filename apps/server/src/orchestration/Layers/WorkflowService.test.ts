@@ -5137,7 +5137,10 @@ describe("WorkflowService", () => {
     "recovered",
     "already fits",
     "verified rename",
-    "learned local branch",
+    "recorded local branch",
+    "late local branch discovery",
+    "unobserved local branch switch",
+    "unknown local branch in Git",
     "unverified local branch",
     "changed local branch",
     "changed local worktree",
@@ -5206,7 +5209,9 @@ describe("WorkflowService", () => {
         branch:
           scenario === "verified rename" || scenario === "unverified checkout"
             ? buildPlaceholderBranchName({ sourceText: "implement plan" })
-            : scenario.includes("local") && scenario !== "changed local branch"
+            : scenario === "late local branch discovery" ||
+                scenario === "unknown local branch in Git" ||
+                scenario === "unverified local branch"
               ? null
               : "implementation-branch",
         worktreePath: scenario.includes("local") ? null : "/tmp/project/worktrees/implementation",
@@ -5214,7 +5219,12 @@ describe("WorkflowService", () => {
     });
     const implementationThread = makeThread({
       id: threadId,
-      branch: scenario === "changed local branch" ? "other-branch" : "implementation-branch",
+      branch:
+        scenario === "changed local branch"
+          ? "other-branch"
+          : scenario === "unknown local branch in Git"
+            ? null
+            : "implementation-branch",
       worktreePath:
         scenario.includes("local") && scenario !== "changed local worktree"
           ? null
@@ -5255,9 +5265,10 @@ describe("WorkflowService", () => {
         threads: [implementationThread, ...reviews.map((review) => review.thread)],
       }),
       {
-        checkoutBranch: "implementation-branch",
+        checkoutBranch:
+          scenario === "unobserved local branch switch" ? "other-branch" : "implementation-branch",
         readEvents: () =>
-          scenario === "verified rename" || scenario === "learned local branch"
+          scenario === "verified rename" || scenario === "late local branch discovery"
             ? Stream.succeed({
                 ...makeEvent("thread.meta-updated", {
                   threadId,
@@ -5390,7 +5401,7 @@ describe("WorkflowService", () => {
       scenario === "recovered" ||
       scenario === "already fits" ||
       scenario === "verified rename" ||
-      scenario === "learned local branch"
+      scenario === "recorded local branch"
     ) {
       await waitFor(() => starts().length === 1);
       expect(starts()[0]?.message.text).toContain(reportA);
@@ -5400,7 +5411,7 @@ describe("WorkflowService", () => {
       expect(current()?.branch).toBe("implementation-branch");
       expect(
         harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
-      ).toBe(scenario === "learned local branch" ? null : "/tmp/project/worktrees/implementation");
+      ).toBe(scenario === "recorded local branch" ? null : "/tmp/project/worktrees/implementation");
       const summary = summarizePlanningWorkflow(harness.getSnapshot().planningWorkflows[0]!);
       expect(summary.implementation).not.toHaveProperty("revisionCompaction");
       expect(summary.implementation).not.toHaveProperty("revisionDispatchCommandId");
@@ -5610,6 +5621,9 @@ describe("WorkflowService", () => {
       const details = {
         "unverified checkout": "checkout changed",
         "unverified local branch": "checkout changed",
+        "late local branch discovery": "checkout changed",
+        "unobserved local branch switch": "checkout changed",
+        "unknown local branch in Git": "checkout changed",
         "changed local branch": "checkout changed",
         "changed local worktree": "checkout changed",
         "intrinsically oversized": "maximum",

@@ -3573,46 +3573,23 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
           const branchChanged =
             implementation.branch !== undefined && implementation.branch !== thread.branch;
-          // Older Local implementations were started before their branch was
-          // discovered. Accept only server discovery in the same checkout,
-          // verified against Git; a user workspace switch still requires repair.
-          let verifiedLocalDiscovery = false;
+          let localCheckoutChanged = false;
           if (
-            branchChanged &&
-            implementation.branch === null &&
+            !branchChanged &&
+            implementation.branch !== undefined &&
             implementation.worktreePath === null &&
-            thread.worktreePath === null &&
-            thread.branch !== null
+            thread.worktreePath === null
           ) {
-            const changes = yield* orchestrationEngine
-              .readEvents(0, { threadId, eventTypes: ["thread.meta-updated"] })
-              .pipe(
-                Stream.filter(
-                  (event) =>
-                    event.type === "thread.meta-updated" &&
-                    (event.payload.branch !== undefined ||
-                      event.payload.worktreePath !== undefined),
-                ),
-                Stream.runCollect,
-              );
             const project = snapshot.projects.find((entry) => entry.id === thread.projectId);
-            if (
+            const identity =
               project &&
-              changes.length > 0 &&
-              changes.every(
-                (event) =>
-                  event.type === "thread.meta-updated" &&
-                  event.commandId?.startsWith("server:workspace-branch:") &&
-                  event.payload.branch === thread.branch &&
-                  event.payload.worktreePath === undefined,
-              )
-            ) {
-              const identity = yield* gitCore
-                .inspectCheckoutIdentity(project.workspaceRoot)
-                .pipe(Effect.option);
-              verifiedLocalDiscovery =
-                Option.isSome(identity) && identity.value.branch === thread.branch;
-            }
+              (yield* gitCore.inspectCheckoutIdentity(project.workspaceRoot).pipe(Effect.option));
+            // An attached branch must match the recorded implementation branch.
+            // A missing Git checkout is expected for non-Git Local projects only.
+            localCheckoutChanged =
+              !identity || Option.isNone(identity)
+                ? implementation.branch !== null
+                : identity.value.branch !== implementation.branch;
           }
           const sameWorktreeRename =
             branchChanged &&
@@ -3653,13 +3630,14 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||
-            (branchChanged && !verifiedRename && !verifiedLocalDiscovery)
+            (branchChanged && !verifiedRename) ||
+            localCheckoutChanged
           ) {
             return yield* fail(
               "The implementation checkout changed. Restore it before applying the saved reviews.",
             );
           }
-          if (verifiedRename || verifiedLocalDiscovery) {
+          if (verifiedRename) {
             implementation = { ...implementation, branch: thread.branch };
             workflow = { ...workflow, implementation, updatedAt };
             yield* writeWorkflow(workflow);

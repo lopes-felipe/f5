@@ -1,2 +1,2 @@
-- Local workflow implementations record their Git branch before starting. Apply Reviews can recover an older workflow's verified branch discovery without treating it as a checkout switch, while still refusing real workspace changes.
+- Local workflow implementations record their Git branch before starting. Apply Reviews checks the recorded branch against the actual local Git checkout before continuing.
 - Implementation agents are reminded to keep changes in the checkout used by workflow reviews and checkpoints.
