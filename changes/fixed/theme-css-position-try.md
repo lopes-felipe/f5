@@ -1,0 +1,1 @@
+- Custom themes can now use `@position-try` rules for positioning anchored elements.
