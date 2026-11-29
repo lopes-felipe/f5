@@ -71,7 +71,7 @@ export function writeReplyDraft(
     const current = await read(path);
     if (
       current.text !== expected.text ||
-      JSON.stringify(current.images) !== JSON.stringify(expected.images) ||
+      JSON.stringify(current.images ?? []) !== JSON.stringify(expected.images ?? []) ||
       current.pending?.submissionId !== expected.pending?.submissionId
     )
       throw new ReplyDraftChanged();

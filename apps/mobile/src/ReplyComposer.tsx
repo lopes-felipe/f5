@@ -224,6 +224,10 @@ export function ReplyComposer({
       if (images.length >= imageLimits.maxCount) return;
       const remaining =
         imageLimits.maxImagesBytes - images.reduce((sum, image) => sum + image.sizeBytes, 0);
+      if (remaining <= 0) {
+        setNotice("The draft has reached its photo size limit.");
+        return;
+      }
       const bytes = await prepareReplyImage(source, Math.min(remaining, imageLimits.maxImageBytes));
       if (!bytes) return;
       // A system picker or permission prompt can temporarily suspend the socket.
@@ -247,6 +251,7 @@ export function ReplyComposer({
       current.current = next;
       setDraft(next);
     } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
       if (mounted.current && generation === focus.current)
         setNotice(
           error instanceof Error && error.message.startsWith("Allow camera")
@@ -271,7 +276,8 @@ export function ReplyComposer({
       await persist(next, before);
       current.current = next;
       if (mounted.current) setDraft(next);
-    } catch {
+    } catch (error) {
+      if (error instanceof ReplyDraftChanged) load();
       if (mounted.current) setNotice("Could not remove the photo from the draft.");
     } finally {
       busy.current = false;
@@ -398,7 +404,12 @@ export function ReplyComposer({
           <Action
             label="Retry send"
             quiet
-            disabled={working || !ready || !replyRevision}
+            disabled={
+              working ||
+              !ready ||
+              !replyRevision ||
+              (!!draft.pending.attachments?.length && !imageLimits)
+            }
             onPress={() => draft.pending && void run("retry", draft.pending)}
           />
           <Action

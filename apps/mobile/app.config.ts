@@ -42,11 +42,17 @@ const config: ExpoConfig = {
   plugins: [
     "expo-router",
     "expo-secure-store",
-    ["expo-camera", { cameraPermission: "Scan an F5 pairing code.", recordAudioAndroid: false }],
+    [
+      "expo-camera",
+      {
+        cameraPermission: "Scan an F5 pairing code or take a photo to attach to a reply.",
+        recordAudioAndroid: false,
+      },
+    ],
     [
       "expo-image-picker",
       {
-        cameraPermission: "Take a photo to attach to an F5 reply.",
+        cameraPermission: "Scan an F5 pairing code or take a photo to attach to a reply.",
         photosPermission: "Choose a photo to attach to an F5 reply.",
         microphonePermission: false,
       },
