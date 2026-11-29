@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ProviderKind, ThreadId } from "@t3tools/contracts";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import { Data, Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { nativeSessionIdentity } from "../provider/nativeSessionIdentity.ts";
 
 export const MAX_MCP_APP_CONTEXT_BYTES = 256 * 1024 - 1024;
 class McpAppContextError extends Data.TaggedError("McpAppContextError") {}
@@ -63,6 +64,8 @@ const formatRows = (rows: ReadonlyArray<AppContextRow>) =>
  * Every acknowledged app state for the thread. Writes reserve the aggregate budget, so it all
  * fits in one user turn. With `provider`, only apps that provider captured are included, so a
  * handoff never carries another provider's app state.
+ *
+ * Tests only: turns read `readPendingAppContext`, which leaves out what the session received.
  */
 export const readMcpAppModelContext = (threadId: ThreadId, provider?: string) =>
   readRows(threadId, provider).pipe(Effect.flatMap(formatRows));
@@ -142,10 +145,30 @@ export const recordAppContextDelivered = (input: {
     );
   });
 
-/** The provider session a delivery belongs to: a new resume id means a session without it. */
-export function appContextSessionKey(provider: string, resumeCursor: unknown): string {
-  return `${provider}:${createHash("sha256")
-    .update(JSON.stringify(resumeCursor ?? null) ?? "null")
-    .digest("hex")
-    .slice(0, 32)}`;
+/**
+ * The provider session a delivery belongs to: the provider-native conversation the resume cursor
+ * points at. A new conversation means a session without the state. Per-turn cursor fields, such
+ * as Claude's turn boundaries, do not change it. Rewinds and native compactions clear the
+ * deliveries instead (`clearAppContextDeliveries`).
+ */
+export function appContextSessionKey(provider: ProviderKind, resumeCursor: unknown): string {
+  return `${provider}:${nativeSessionIdentity(provider, resumeCursor) ?? "none"}`;
+}
+
+/**
+ * Forgets what the thread's session received, so the next turn sends the current state again.
+ * For a rewind or a native compaction, which can remove the turns that carried it.
+ */
+export const clearAppContextDeliveries = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM app_context_deliveries WHERE thread_id=${threadId}`;
+  });
+
+/**
+ * Whether the provider receives app state with this turn. Claude drops it from a slash command,
+ * which would read it as arguments (`buildPromptText`), so that turn delivers nothing.
+ */
+export function turnCarriesAppContext(provider: ProviderKind, text: string | undefined): boolean {
+  return provider !== "claudeAgent" || !(text?.trim() ?? "").startsWith("/");
 }

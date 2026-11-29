@@ -20,8 +20,10 @@ import { makeMcpAppService } from "./McpAppService.ts";
 import { snapshotMcpApp } from "./McpAppSnapshot.ts";
 import {
   appContextSessionKey,
+  clearAppContextDeliveries,
   readMcpAppModelContext,
   readPendingAppContext,
+  turnCarriesAppContext,
   recordAppContextDelivered,
 } from "./McpAppContext.ts";
 const at = "2026-10-19T12:00:00.000Z";
@@ -694,9 +696,45 @@ it.effect("sends each app state change to a provider session once", () =>
       assert.equal((yield* pending(sessionA)).text, "");
       // A compaction after the delivery may have dropped it, so it goes again.
       assert.include((yield* pending(sessionA, "2999-01-01T00:00:00.000Z")).text, "Paris");
+      // A native compaction or rewind under the same native thread clears the deliveries.
+      yield* clearAppContextDeliveries(threadId);
+      assert.include((yield* deliver(sessionA)).text, "Paris");
+      assert.equal((yield* pending(sessionA)).text, "");
       // State written before a context reset belongs to the cleared context and is not sent.
       yield* f.sql`INSERT INTO thread_context_boundaries(thread_id,message_id,created_at,prepared) VALUES(${threadId},'m','2999-01-01T00:00:00.000Z',1)`;
       assert.equal((yield* pending(sessionB)).text, "");
+      // Nor does it use up the budget: the next write removes it.
+      const other = yield* f.capture("ui://weather/other");
+      yield* f.service.updateModelContext({ ...other, structuredContent: { after: "clear" } });
+      assert.lengthOf(
+        yield* f.sql`SELECT 1 FROM mcp_app_model_context WHERE attachment_id=${app.attachmentId}`,
+        0,
+      );
     }),
   ),
 );
+it("keys a Claude session by its conversation, not by per-turn cursor fields", () => {
+  const before = {
+    threadId: "f5-thread",
+    resume: "00000000-0000-4000-8000-000000000001",
+    resumeSessionAt: "message-1",
+    turnCount: 1,
+  };
+  const after = { ...before, resumeSessionAt: "message-2", turnCount: 2 };
+  assert.equal(
+    appContextSessionKey("claudeAgent", before),
+    appContextSessionKey("claudeAgent", after),
+  );
+  assert.notEqual(
+    appContextSessionKey("claudeAgent", before),
+    appContextSessionKey("claudeAgent", {
+      ...before,
+      resume: "00000000-0000-4000-8000-000000000002",
+    }),
+  );
+});
+it("a Claude slash command carries no app state, so it records no delivery", () => {
+  assert.isFalse(turnCarriesAppContext("claudeAgent", "  /review the diff"));
+  assert.isTrue(turnCarriesAppContext("claudeAgent", "Review the diff"));
+  assert.isTrue(turnCarriesAppContext("codex", "/review"));
+});

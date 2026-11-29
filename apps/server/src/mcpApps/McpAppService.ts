@@ -415,6 +415,10 @@ export const makeMcpAppService = Effect.gen(function* () {
             yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id=${input.threadId} AND server=${reference.server} AND resource_uri=${reference.resourceUri}`;
             return;
           }
+          // State written before the thread's last context reset is never delivered, so it
+          // must not use up the budget either.
+          yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id=${input.threadId}
+            AND updated_at < coalesce((SELECT created_at FROM thread_context_boundaries WHERE thread_id=${input.threadId} AND prepared=1),'')`;
           const usage = (yield* sql<{
             count: number;
             bytes: number;

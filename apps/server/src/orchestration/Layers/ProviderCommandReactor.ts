@@ -5,6 +5,7 @@ import {
   appContextSessionKey,
   readPendingAppContext,
   recordAppContextDelivered,
+  turnCarriesAppContext,
 } from "../../mcpApps/McpAppContext.ts";
 import { MCP_APP_PROVIDERS } from "@t3tools/shared/mcpApp";
 import { registerShutdown } from "../../shutdown.ts";
@@ -487,8 +488,18 @@ const make = Effect.gen(function* () {
    * The app state this turn carries: only what the provider session has not received. `commit`
    * records it once the turn reached the provider; a turn that never did sends it again.
    */
-  const appContextForTurn = (threadId: ThreadId, provider: ProviderKind | undefined) => {
-    if (provider === undefined || !MCP_APP_PROVIDERS.has(provider) || Option.isNone(sqlOption))
+  const appContextForTurn = (
+    threadId: ThreadId,
+    provider: ProviderKind | undefined,
+    text: string | undefined,
+  ) => {
+    if (
+      provider === undefined ||
+      !MCP_APP_PROVIDERS.has(provider) ||
+      Option.isNone(sqlOption) ||
+      // A turn that drops the state must not record it as delivered.
+      !turnCarriesAppContext(provider, text)
+    )
       return Effect.succeed<AppContextForTurn>(NO_APP_CONTEXT);
     const sql = sqlOption.value;
     return Effect.gen(function* () {
@@ -2291,8 +2302,10 @@ const make = Effect.gen(function* () {
     }
     // Nothing reaches the provider before sendTurn, so an earlier failure,
     // such as a session that cannot resume, is certainly not sent.
-    const { request, handoff, consumedWithReceipt, appContextCommit } =
-      yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
+    const { request, handoff, consumedWithReceipt, appContextCommit } = yield* prepareTurnForThread(
+      input,
+      thread,
+    ).pipe(Effect.mapError(toPreSendDeliveryError));
     const result = yield* providerService
       .sendTurn(request)
       .pipe(
@@ -2648,6 +2661,7 @@ const make = Effect.gen(function* () {
     const appContext = yield* appContextForTurn(
       input.threadId,
       input.submissionSource !== "automation" ? recoveryProvider : undefined,
+      normalizedInput,
     );
     const mcpAppContext = appContext.text;
     yield* providerSessionDirectory.upsert({
@@ -3144,6 +3158,7 @@ const make = Effect.gen(function* () {
         submissionSource !== "automation"
           ? providerFromSessionName(thread.session?.providerName)
           : undefined,
+        providerInput,
       );
       const mcpAppContext = appContext.text;
       yield* requireDeliverableThread(thread.id);

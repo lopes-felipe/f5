@@ -49,6 +49,7 @@ export const threadPurgePolicy: Readonly<
   mcp_app_instances: { kind: "cascade" },
   mcp_app_tool_call_receipts: { kind: "cascade" },
   mcp_app_model_context: { kind: "cascade" },
+  app_context_deliveries: { kind: "cascade" },
   mcp_thread_server_overrides: { kind: "cascade" },
   // The MCP call log has no foreign key, so it outlives a deleted thread until purge.
   mcp_tool_calls: { kind: "explicit" },

@@ -1,3 +1,5 @@
 - What an MCP app tells the agent reaches it once per change instead of with every message,
-  which saves tokens on long threads. It is sent again after the agent's session restarts, a
-  provider handoff or a compaction, and state from before a context clear is no longer sent.
+  which saves tokens on long threads, with Codex and Claude alike. It is sent again in a new
+  agent conversation, after a provider handoff, a compaction (including Codex's own) or a
+  rewind. A Claude slash command does not count as delivering it. State from before a context
+  clear is no longer sent and no longer counts toward the app state limit.

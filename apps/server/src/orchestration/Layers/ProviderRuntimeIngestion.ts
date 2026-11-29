@@ -70,6 +70,7 @@ import {
   Schema,
 } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { clearAppContextDeliveries } from "../../mcpApps/McpAppContext.ts";
 import { enqueueBackgroundWork, makeBackgroundWorker } from "../../backgroundWorker.ts";
 import { isBlockingUserInput } from "@t3tools/shared/pendingUserInputs";
 import { reconcileElicitationsOnStartup } from "../elicitationSubmission.ts";
@@ -2690,6 +2691,17 @@ const make = Effect.gen(function* () {
           yield* providerTerminalEventRepository.markApplied(incomingEvent.eventId);
         return;
       }
+      // A provider's own compaction (Codex auto-compaction) can summarize away app state the
+      // session received under the same native thread: the next turn sends it again.
+      if (
+        event.type === "item.completed" &&
+        event.payload.itemType === "context_compaction" &&
+        Option.isSome(sqlOption)
+      )
+        yield* clearAppContextDeliveries(event.threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sqlOption.value),
+          Effect.ignore,
+        );
       if (
         event.sessionGeneration !== undefined &&
         thread.compaction?.retiredSessionGeneration !== undefined &&
