@@ -484,6 +484,7 @@ export default function ThreadScreen() {
         threadId={threadId}
         replyRevision={detail?.replyRevision}
         imageLimits={detail?.replyImageLimits}
+        implementationRevision={detail?.implementationRevision}
         runningTurn={runningTurn}
         steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
         stop={runningTurn !== null && stopTurn}

@@ -22,11 +22,13 @@ import {
 import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
+import { threadReferencesToLabels } from "@t3tools/shared/threadReferences";
 import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { RouteRequestError } from "../turnSubmissionErrors.ts";
 import { workflowEntries } from "../orchestration/workflowArchiveLifecycle.ts";
+import { mobilePlanAction } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError } from "./listener.ts";
 import { mobileAttachmentScope } from "./attachmentScope.ts";
 
@@ -57,6 +59,16 @@ export function mobileReplyAvailable(thread: OrchestrationThread, model: Orchest
         threadIds.includes(thread.id),
     )
   );
+}
+
+export function mobileImplementation(thread: OrchestrationThread, model: OrchestrationReadModel) {
+  if (
+    workflowEntries(model).some(
+      ({ workflow, threadIds }) => workflow.deletedAt === null && threadIds.includes(thread.id),
+    )
+  )
+    return null;
+  return mobilePlanAction(thread);
 }
 
 const replyRejectionReasons = new Map([
@@ -116,6 +128,7 @@ export function makeMobileReplies(options: {
       model: OrchestrationReadModel,
     ) => RouteRequestError | undefined,
     uploadScope?: ThreadId,
+    implementationRevision?: string,
   ) => Promise<TurnSubmissionResult>;
 }) {
   function readRecord(input: Submission) {
@@ -159,6 +172,7 @@ export function makeMobileReplies(options: {
       thread: OrchestrationThread | undefined,
       authorized: () => boolean,
       deviceId?: string,
+      model?: OrchestrationReadModel,
     ): Promise<Receipt> {
       if (!authorized()) throw new MobileRouteError("forbidden");
       // Hash the immutable mobile request, including the intent and the observed defaults.
@@ -195,6 +209,15 @@ export function makeMobileReplies(options: {
       const expectedTurnId = intent === "steer" ? activeSteerTurnId(thread) : null;
       if (intent === "steer" && expectedTurnId !== body.observedTurnId)
         return { disposition: "rejected", reason: "stale-turn" };
+      const implementation =
+        body.implementationRevision && model ? mobileImplementation(thread, model) : null;
+      if (
+        body.implementationRevision &&
+        (intent !== "auto" ||
+          attachments.length ||
+          implementation?.revision !== body.implementationRevision)
+      )
+        return { disposition: "rejected", reason: "stale-defaults" };
       const uploadScope =
         deviceId && attachments.length ? mobileAttachmentScope(deviceId, thread.id) : undefined;
       if (attachments.length) {
@@ -233,10 +256,17 @@ export function makeMobileReplies(options: {
             message: {
               messageId: MessageId.makeUnsafe(body.messageId),
               role: "user",
-              text,
+              text: implementation
+                ? "PLEASE IMPLEMENT THIS PLAN:\n" +
+                  threadReferencesToLabels(implementation.plan.planMarkdown.trim())
+                : text,
               attachments,
             },
             ...replyDefaults(thread),
+            ...(implementation && {
+              interactionMode: "default" as const,
+              sourceProposedPlan: { threadId: thread.id, planId: implementation.plan.id },
+            }),
             ...(expectedTurnId && { expectedTurnId }),
           },
         },
@@ -259,9 +289,18 @@ export function makeMobileReplies(options: {
               message: "The active turn or its steering capability changed.",
               code: "SteerTargetChanged",
             });
+          if (
+            implementation &&
+            mobileImplementation(current, model)?.revision !== implementation.revision
+          )
+            return new RouteRequestError({
+              message: "The proposed plan changed.",
+              code: "MobileReplyDefaultsChanged",
+            });
           return undefined;
         },
         uploadScope,
+        implementation?.revision,
       );
       if (result.disposition === "queued")
         return { disposition: result.snapshot.paused ? "paused" : "queued" };

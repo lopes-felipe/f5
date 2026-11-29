@@ -67,5 +67,6 @@ export function applyReceipt(draft: ReplyDraft, receipt: Receipt): ReplyDraft {
   if (receipt.disposition === "unknown") return draft;
   const { pending, ...saved } = draft;
   if (receipt.disposition === "rejected") return saved;
+  if (pending?.implementationRevision) return saved;
   return !pending?.attachments?.length && draft.text !== pending?.text ? saved : emptyDraft;
 }

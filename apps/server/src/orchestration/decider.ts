@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { CommandId, EventId, MessageId } from "@t3tools/contracts";
 import { answerMessageIdFor } from "@t3tools/shared/answerDelivery";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
+import { mobilePlanAction } from "./mobilePlanAction.ts";
 import {
   MAX_PINNED_THREADS,
   PROVIDER_DISPLAY_NAMES,
@@ -1791,6 +1792,20 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         threadId: command.threadId,
       });
       const steering = command.type === "thread.turn.steer";
+      const plan = command.implementationRevision ? mobilePlanAction(targetThread) : null;
+      if (
+        command.implementationRevision &&
+        (steering ||
+          command.interactionMode !== "default" ||
+          plan?.revision !== command.implementationRevision ||
+          command.sourceProposedPlan?.planId !== plan.plan.id ||
+          command.sourceProposedPlan.threadId !== targetThread.id ||
+          workflowEntries(readModel).some(
+            ({ workflow, threadIds }) =>
+              workflow.deletedAt === null && threadIds.includes(targetThread.id),
+          ))
+      )
+        return yield* changed();
       if (steering && command.freshContext)
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
@@ -1816,7 +1831,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       if (
         command.requireCurrentSettings === true &&
         (targetThread.runtimeMode !== command.runtimeMode ||
-          targetThread.interactionMode !== command.interactionMode ||
+          (!plan && targetThread.interactionMode !== command.interactionMode) ||
           (command.model !== undefined && targetThread.model !== command.model) ||
           ((command.model !== undefined || command.modelSelection !== undefined) &&
             canonicalJson(targetThread.modelSelection) !== canonicalJson(command.modelSelection)))

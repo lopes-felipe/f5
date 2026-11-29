@@ -59,6 +59,7 @@ export function ReplyComposer({
   threadId,
   replyRevision,
   imageLimits,
+  implementationRevision,
   runningTurn,
   steerTurnId,
   stop,
@@ -69,6 +70,7 @@ export function ReplyComposer({
   threadId: string;
   replyRevision: string | undefined;
   imageLimits: typeof MobileThreadTail.Type.replyImageLimits;
+  implementationRevision: string | undefined;
   runningTurn: string | null;
   steerTurnId: string | null;
   stop: ReactNode;
@@ -303,6 +305,20 @@ export function ReplyComposer({
     });
   }
 
+  function implement() {
+    if (!replyRevision || !implementationRevision || current.current.pending) return;
+    void run("send", {
+      threadId,
+      submissionId: timeOrderedUuid(uuid.v4()),
+      messageId: timeOrderedUuid(uuid.v4()),
+      createdAt: new Date().toISOString(),
+      intent: "auto",
+      text: "Implement the proposed plan.",
+      replyRevision,
+      implementationRevision,
+    });
+  }
+
   const images = draft.images ?? [];
   if (!replyRevision && !draft.pending && !draft.text && !images.length) return null;
   const sendDisabled =
@@ -437,6 +453,13 @@ export function ReplyComposer({
         />
       )}
       {stop}
+      {implementationRevision && !draft.pending && (
+        <Action
+          label="Implement plan"
+          disabled={!ready || !loaded || working || attaching}
+          onPress={implement}
+        />
+      )}
     </View>
   );
 }

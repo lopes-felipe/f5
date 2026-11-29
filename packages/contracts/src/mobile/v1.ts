@@ -133,6 +133,7 @@ export const MobileThreadTail = Schema.Struct({
   replyImageLimits: Schema.optionalKey(
     Schema.Struct({ maxCount: Sequence, maxImageBytes: Sequence, maxImagesBytes: Sequence }),
   ),
+  implementationRevision: Schema.optionalKey(Id),
   hasOlderMessages: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(MobileMessage),
   approvals: Schema.Array(MobileApproval),
@@ -197,6 +198,7 @@ export const MobileSubmitReply = Schema.Struct({
   attachments: Schema.optionalKey(
     Schema.Array(UploadedAttachmentRef).check(Schema.isMaxLength(20)),
   ),
+  implementationRevision: Schema.optionalKey(Id),
 });
 export const MobileReplyReceipt = Schema.Struct({
   disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),

@@ -50,8 +50,14 @@ import type {
 } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
+import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
-import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
+import {
+  mobileImplementation,
+  mobileReplyAvailable,
+  mobileReplyRevision,
+  type makeMobileReplies,
+} from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -348,6 +354,7 @@ export function makeMobileApi(options: {
           thread && mobileReplyAvailable(thread, model) ? thread : undefined,
           authorized,
           deviceId,
+          model,
         );
       }
       const engine = await options.engine();
@@ -410,12 +417,14 @@ export function makeMobileApi(options: {
         const plan = readPlan(thread);
         const canReply = mobileReplyAvailable(thread, current);
         const replyImageLimits = canReply ? await options.replies.imageLimits?.(thread) : undefined;
+        const implementation = canReply ? mobileImplementation(thread, current) : null;
         return {
           snapshotSequence: current.snapshotSequence,
           ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
           }),
           ...(replyImageLimits && { replyImageLimits }),
+          ...(implementation && { implementationRevision: implementation.revision }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||
@@ -427,7 +436,7 @@ export function makeMobileApi(options: {
             ),
             128 * 1024,
           ),
-          plan: plan ? boundedText(plan.planMarkdown, 48 * 1024) : null,
+          plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
           activity: thread.activities
             .filter(
               (item) =>

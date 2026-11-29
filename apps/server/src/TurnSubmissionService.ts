@@ -90,6 +90,7 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly supersedeUsageResume?: boolean;
       readonly requestHash?: string;
       readonly uploadScope?: ThreadId;
+      readonly implementationRevision?: string;
       readonly requireCurrentSettings?: true;
       readonly beforeAdmission?: (
         thread: OrchestrationThread | undefined,
@@ -321,9 +322,13 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           submissionId: body.submissionId,
           requestHash,
           itemId,
-          command: options.requireCurrentSettings
-            ? { ...queuedCommand, requireCurrentSettings: true }
-            : queuedCommand,
+          command: {
+            ...queuedCommand,
+            ...(options.requireCurrentSettings && { requireCurrentSettings: true as const }),
+            ...(options.implementationRevision && {
+              implementationRevision: options.implementationRevision,
+            }),
+          },
           submissionSource: options.submissionSource,
           resumeQueue:
             options.submissionSource === "human" &&
