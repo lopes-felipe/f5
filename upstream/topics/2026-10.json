@@ -58195,11 +58195,20 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/chat/ProviderInstanceModelPicker.tsx:964"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-25358",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "composer",
@@ -58219,11 +58228,13 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-25359",
-      "status": "port",
+      "reason": "F5 uses its own orchestration instructions and has no one-child-per-model rule.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "providers",
@@ -58388,11 +58399,22 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/chat/AssistantResponseCard.tsx:20",
+          "apps/web/src/components/ChatView.tsx:1030",
+          "apps/web/src/lib/orchestrationReactQuery.ts:885"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-25371",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "timeline"
@@ -74507,11 +74529,20 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.096Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/themePalette.ts:628"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-6665",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "settings",
@@ -77936,11 +77967,13 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.096Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-9726",
-      "status": "port",
+      "reason": "F5 reconnects a global orchestration subscription that requires contiguous events across threads.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "server",
@@ -78058,11 +78091,21 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-10-28T22:28:29.041Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/server/src/orchestration/Layers/ProviderCommandReactor.ts:916",
+          "apps/server/src/orchestration/Layers/OrchestrationEngine.ts:1255"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-9758",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "server",
