@@ -29,6 +29,7 @@ import {
   normalizeCompactToolLabel,
   normalizedSearchSummary,
   normalizedWorkEntryHeading,
+  parseJsonObject,
 } from "../MessagesTimeline.logic";
 import { relativePathForDisplay } from "~/lib/attachedFiles";
 import {
@@ -597,7 +598,30 @@ function formatMcpIdentifier(value: string): string {
     .join(" ");
 }
 
+export function batchPullRequestHeading(workEntry: TimelineWorkEntry): string | undefined {
+  const linking = workEntry.mcpToolName === "link_pull_requests";
+  if (!linking && workEntry.mcpToolName !== "unlink_pull_requests") return undefined;
+  // The Pi bridge uses f5, while other providers use f5_thread with a collision suffix.
+  if (!/^_*(?:f5|f5_thread(?:_\d+)?)$/.test(workEntry.mcpServerName ?? "")) return undefined;
+  if (workEntry.status !== "completed")
+    return linking ? "Link pull requests" : "Unlink pull requests";
+  const completed = linking ? "Linked" : "Unlinked";
+  const countKey = linking ? "linkedCount" : "unlinkedCount";
+  const result = workEntry.mcpResult;
+  // The server puts this scalar first so it survives work-log result truncation.
+  const prefix = result?.endsWith("…")
+    ? /^\s*\{\s*"(linkedCount|unlinkedCount)"\s*:\s*(\d+)\s*,/.exec(result)
+    : null;
+  const count = prefix?.[1] === countKey ? Number(prefix[2]) : parseJsonObject(result)?.[countKey];
+  if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+    return `${completed} ${count} pull request${count === 1 ? "" : "s"}`;
+  }
+  return `${completed} pull requests`;
+}
+
 export function formatMcpToolHeading(workEntry: TimelineWorkEntry): string {
+  const batchHeading = batchPullRequestHeading(workEntry);
+  if (batchHeading) return batchHeading;
   if (workEntry.mcpServerName && workEntry.mcpToolName) {
     return `${formatMcpIdentifier(workEntry.mcpServerName)}: ${formatMcpIdentifier(
       workEntry.mcpToolName,

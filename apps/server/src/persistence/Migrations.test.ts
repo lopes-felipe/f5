@@ -221,12 +221,13 @@ const assertUpgrade = (version: PrecedingVersion) =>
       { migration_id: 177, name: "McpRepositoryTrust" },
       { migration_id: 178, name: "MobileDevices" },
       { migration_id: 179, name: "PendingApprovalActivityLookup" },
+      { migration_id: 180, name: "ThreadPullRequestLookupCollation" },
     ]);
     // The queue reads linked threads by pull request; the lookup uses its own index.
     const linkLookup = yield* sql<{
       detail: string;
     }>`EXPLAIN QUERY PLAN SELECT thread_id FROM projection_thread_pull_requests
-      WHERE provider = 'github' AND host = 'github.com' AND repository = 'octo/repo' AND number = 1`;
+      WHERE provider = 'github' AND host = 'github.com' AND repository = 'octo/repo' COLLATE NOCASE AND number = 1`;
     expect(linkLookup.map((step) => step.detail).join(" ")).toContain(
       "projection_thread_pull_requests_pull_request_idx",
     );

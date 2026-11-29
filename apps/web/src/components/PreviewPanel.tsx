@@ -62,6 +62,8 @@ import { usePreviewPresentationStore } from "../previewPresentationStore";
 import {
   readReadyWebContentsId,
   readReadyWebviewValue,
+  resolvePreviewAutomationOpen,
+  resolvePreviewAutomationUrl,
   type PreviewWebviewReaderElement,
 } from "./PreviewPanel.logic";
 import { PreviewAutomationResponseCache } from "./PreviewAutomationResponseCache";
@@ -349,24 +351,6 @@ function withPreviewAutomationTimeout<T>(
       },
     );
   });
-}
-
-function resolveAutomationNavigateUrl(input: PreviewAutomationNavigateInput): string {
-  if (input.url) return input.url;
-  const target = input.target;
-  if (!target) {
-    throw makePreviewAutomationError(
-      "PreviewAutomationExecutionError",
-      "Preview navigation target is missing.",
-    );
-  }
-  if (target.kind === "url") {
-    return target.url;
-  }
-  const protocol = target.protocol ?? "http";
-  const targetPath = target.path && target.path.length > 0 ? target.path : "/";
-  const normalizedPath = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
-  return `${protocol}://127.0.0.1:${target.port}${normalizedPath}`;
 }
 
 function PreviewBrowserWebview(props: {
@@ -1419,13 +1403,14 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       }
       if (request.operation === "open") {
         const input = request.input as PreviewAutomationOpenInput;
+        const { url, createTab } = resolvePreviewAutomationOpen(input, currentSession != null);
         let session = currentSession;
         let createdSession = false;
-        if (!session || input.reuseExistingTab === false) {
+        if (!session || createTab) {
           const openedSession = await api.preview.open({
             threadId,
             colorScheme: previewSettings.previewDefaults.colorScheme,
-            ...(input.url ? { url: input.url } : {}),
+            ...(url ? { url } : {}),
           });
           session = openedSession;
           createdSession = true;
@@ -1447,11 +1432,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
           // A reused tab may come straight from the initial load, before its webview mounts.
           if (!createdSession) await waitForAttachedTab(session.tabId);
 
-          if (input.url) {
+          if (url) {
             const snapshot = await api.preview.navigate({
               threadId,
               tabId: session.tabId,
-              url: input.url,
+              url,
             });
             setSessions((current) =>
               applyPreviewEvent(current, {
@@ -1492,7 +1477,13 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
           case "navigate": {
             const tabId = requireTabId();
             const input = request.input as PreviewAutomationNavigateInput;
-            const url = resolveAutomationNavigateUrl(input);
+            const url = resolvePreviewAutomationUrl(input);
+            if (!url) {
+              throw makePreviewAutomationError(
+                "PreviewAutomationExecutionError",
+                "Preview navigation target is missing.",
+              );
+            }
             const snapshot = await api.preview.navigate({ threadId, tabId, url });
             setSessions((current) =>
               applyPreviewEvent(current, {

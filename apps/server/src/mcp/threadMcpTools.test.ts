@@ -187,6 +187,8 @@ it.effect(
         assert.deepStrictEqual(
           tools.body.result?.tools?.map((tool) => tool.name),
           [
+            "link_pull_requests",
+            "unlink_pull_requests",
             "pull_request_read",
             "pull_request_list",
             "pull_request_create",

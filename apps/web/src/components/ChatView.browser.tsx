@@ -16,8 +16,8 @@ import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resetProtocolStateForTests, setServerBootstrap } from "../protocolState";
-import { resetNativeApiForTests } from "../nativeApi";
-import { resetWsConnectionStateForTests } from "../wsConnectionState";
+import { ensureNativeApi, resetNativeApiForTests } from "../nativeApi";
+import { getWsConnectionState, resetWsConnectionStateForTests } from "../wsConnectionState";
 import { serverBootstrapFixture as baseServerBootstrapFixture } from "../test/serverBootstrap";
 // Production CSS is part of the behavior under test because row height depends on it.
 import "../index.css";
@@ -8944,6 +8944,73 @@ describe("ChatView timeline (full app)", () => {
       await mounted.cleanup();
     }
   });
+
+  it.each([false, true])(
+    "regenerates the active title only when idle (pending: %s)",
+    async (pending) => {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: MessageId.makeUnsafe("title-shortcut"),
+        targetText: "Regenerate title shortcut",
+        fillerPairCount: 1,
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: {
+          ...snapshot,
+          threads: snapshot.threads.map((thread) => ({
+            ...thread,
+            titleRegeneration: pending
+              ? { requestId: "pending-title" as never, startedAt: isoAt(201) }
+              : null,
+          })),
+        },
+        configureFixture: (next) => {
+          next.serverConfig = {
+            ...next.serverConfig,
+            keybindings: [createModKeybinding("thread.regenerateTitle", "y")],
+          };
+        },
+      });
+      try {
+        const thread = await waitForElement(
+          () =>
+            getWsConnectionState().synchronized
+              ? document.querySelector(`[data-chat-thread="${THREAD_ID}"]`)
+              : null,
+          "Waiting for the active thread to synchronize",
+          25_000,
+        );
+        const useMetaForMod = isMacPlatform(navigator.platform);
+        const pressShortcut = () => {
+          const shortcut = new KeyboardEvent("keydown", {
+            key: "y",
+            metaKey: useMetaForMod,
+            ctrlKey: !useMetaForMod,
+            bubbles: true,
+            cancelable: true,
+          });
+          thread.dispatchEvent(shortcut);
+          expect(shortcut.defaultPrevented).toBe(true);
+        };
+        pressShortcut();
+        pressShortcut();
+        // Wait for a later command on the same connection before counting the shortcut writes.
+        await ensureNativeApi().orchestration.dispatchCommand({
+          type: "thread.meta.update",
+          commandId: CommandId.makeUnsafe("title-shortcut-test-marker"),
+          threadId: THREAD_ID,
+          title: "Title shortcut test marker",
+        });
+        expect(getDispatchCommandRequests("thread.meta.update")).toMatchObject([
+          ...(pending ? [] : [{ command: { threadId: THREAD_ID, regenerateTitle: true } }]),
+          { command: { threadId: THREAD_ID, title: "Title shortcut test marker" } },
+        ]);
+      } finally {
+        await mounted.cleanup();
+      }
+    },
+    60_000,
+  );
 
   it("keeps bare shortcuts away from a steered working ribbon", async () => {
     const plainKeybinding = (

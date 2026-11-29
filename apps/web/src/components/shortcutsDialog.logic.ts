@@ -109,6 +109,7 @@ const SHORTCUT_SECTION_DEFINITIONS: ReadonlyArray<{
       "chat.sendAndNew",
       "workflow.new",
       "thread.stop",
+      "thread.regenerateTitle",
       "thread.togglePin",
       "project.togglePin",
       "thread.toggleSettled",
