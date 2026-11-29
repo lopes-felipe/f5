@@ -214,6 +214,78 @@ export function workflowActivityAt<T extends ActivityThread>(input: {
   return input.finished || newest > input.updatedAt ? newest : input.updatedAt;
 }
 
+/** A workflow thread's live state, as a collapsed workflow's lines show it. */
+export type WorkflowLiveThreadState = "running" | "needs-attention";
+
+/** A live thread status: whether it runs or waits on the user, and the word its line shows. */
+export interface WorkflowLiveThreadStatus {
+  state: WorkflowLiveThreadState;
+  word: string;
+}
+
+const WORKFLOW_LIVE_THREAD_STATUS: Readonly<Record<string, WorkflowLiveThreadStatus>> = {
+  Working: { state: "running", word: "running" },
+  Connecting: { state: "running", word: "connecting" },
+  "Pending Approval": { state: "needs-attention", word: "pending approval" },
+  "Awaiting Input": { state: "needs-attention", word: "awaiting input" },
+};
+
+/** The live status a thread status pill label stands for; null when the thread is idle. */
+export function workflowLiveThreadStatus(
+  label: string | null | undefined,
+): WorkflowLiveThreadStatus | null {
+  return label ? (WORKFLOW_LIVE_THREAD_STATUS[label] ?? null) : null;
+}
+
+export interface WorkflowLiveThreadLine<T, S extends { state: WorkflowLiveThreadState }> {
+  thread: T;
+  /** The step's own label ("Implementation", "Review A Cross"). */
+  label: string;
+  status: S;
+}
+
+/**
+ * The threads a collapsed workflow lists under its row because they are running or wait on
+ * the user, so a follow-up turn doesn't hide behind the fold. A finished workflow lists them
+ * all. An unfinished one already names its current step and shows active phases in its strip,
+ * so it leaves out the current step's thread and running threads of active steps; a parallel
+ * active step that waits on the user is still listed. Those waiting on the user come first,
+ * then the newest by `activityOf` (the summaries' `lastInteractionAt` by default).
+ */
+export function liveWorkflowThreadLines<
+  T extends ActivityThread,
+  S extends { state: WorkflowLiveThreadState },
+>(input: {
+  readonly groups: readonly WorkflowSidebarGroup<T>[];
+  readonly finished: boolean;
+  readonly currentStepThreadId: ThreadId | null;
+  readonly liveStatusOf: (thread: T) => S | null;
+  readonly activityOf?: ((thread: T) => string) | undefined;
+}): WorkflowLiveThreadLine<T, S>[] {
+  const activityOf = input.activityOf ?? ((thread: T) => thread.lastInteractionAt);
+  const lines: Array<WorkflowLiveThreadLine<T, S> & { at: string }> = [];
+  for (const group of input.groups) {
+    if (group.kind !== "phase") continue;
+    for (const row of group.rows) {
+      const status = input.liveStatusOf(row.thread);
+      if (status === null) continue;
+      if (!input.finished) {
+        if (row.thread.id === input.currentStepThreadId) continue;
+        if (row.stepState === "active" && status.state === "running") continue;
+      }
+      lines.push({ thread: row.thread, label: row.fullLabel, status, at: activityOf(row.thread) });
+    }
+  }
+  lines.sort((left, right) => {
+    if (left.status.state !== right.status.state) {
+      return left.status.state === "needs-attention" ? -1 : 1;
+    }
+    if (left.at === right.at) return 0;
+    return left.at > right.at ? -1 : 1;
+  });
+  return lines.map(({ thread, label, status }) => ({ thread, label, status }));
+}
+
 /** The thread with the newest `lastInteractionAt`, or null when there are none. */
 export function newestActivityThread<T extends ActivityThread>(threads: readonly T[]): T | null {
   let newest: T | null = null;
