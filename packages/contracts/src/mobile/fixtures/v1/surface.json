@@ -72,6 +72,17 @@
               "maxLength": 128
             }
           ]
+        },
+        "observedTurnId": {
+          "type": "string",
+          "allOf": [
+            {
+              "minLength": 1
+            },
+            {
+              "maxLength": 128
+            }
+          ]
         }
       },
       "required": [
@@ -1702,6 +1713,24 @@
                 ]
               },
               "activeTurnId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "allOf": [
+                      {
+                        "minLength": 1
+                      },
+                      {
+                        "maxLength": 128
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "steerTurnId": {
                 "anyOf": [
                   {
                     "type": "string",

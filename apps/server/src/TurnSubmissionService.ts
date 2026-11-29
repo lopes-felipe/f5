@@ -285,12 +285,15 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
         body.intent === "steer" &&
         (!steeringThread?.session?.activeTurnId ||
           steeringThread.runtimeMode !== command.runtimeMode ||
-          steeringThread.interactionMode !== command.interactionMode)
+          steeringThread.interactionMode !== command.interactionMode ||
+          (options.requireCurrentSettings === true &&
+            body.command.expectedTurnId !== steeringThread.session.activeTurnId))
       ) {
         yield* removePersistedTurnAttachments(command);
         return yield* new RouteRequestError({
           message:
             "Steering requires an active turn with the same Build/Plan and permission modes.",
+          ...(options.requireCurrentSettings ? { code: "SteerTargetChanged" } : {}),
         });
       }
       const queuedCommand = steeringThread?.session?.activeTurnId

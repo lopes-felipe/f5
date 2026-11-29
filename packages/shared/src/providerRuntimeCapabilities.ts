@@ -1,6 +1,7 @@
 import { compareCodexCliVersions, parseCodexCliVersion } from "./codexCliVersion";
 import {
   isKnownProviderKind,
+  type OrchestrationThread,
   type ProviderRuntimeCapabilities,
   type ProviderSessionAction,
   type ProviderSessionCapabilities,
@@ -139,4 +140,14 @@ export function isSessionActionSupported(
 ): boolean {
   const support = session?.actions.find((entry) => entry.action === action);
   return support ? support.supported : fallback;
+}
+
+/** Steering requires a live turn whose session advertises support for the current access mode. */
+export function activeSteerTurnId(thread: Pick<OrchestrationThread, "runtimeMode" | "session">) {
+  const session = thread.session;
+  return session?.status === "running" &&
+    session.runtimeMode === thread.runtimeMode &&
+    isSessionActionSupported(session.capabilities, "steer", false)
+    ? session.activeTurnId
+    : null;
 }

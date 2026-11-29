@@ -5,7 +5,7 @@ import { get } from "node:http";
 import { MAX_QUEUED_TURNS_PER_THREAD, OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
@@ -16,6 +16,10 @@ import {
 import { createServer } from "../wsServer.ts";
 import { pendingApprovalActivities } from "../orchestration/pendingApprovals.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
+import {
+  ProviderService,
+  type ProviderServiceShape,
+} from "../provider/Services/ProviderService.ts";
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
@@ -73,12 +77,16 @@ function readFrame(ws: WebSocket, accepts: (frame: Record<string, unknown>) => b
 describe("Phone access", () => {
   const h = createWsServerTestHarness();
 
-  async function fixture(largeTranscript = false) {
+  async function fixture(
+    largeTranscript = false,
+    providerLayer?: Layer.Layer<ProviderService, never>,
+  ) {
     let engine: OrchestrationEngineShape | undefined;
     const cwd = h.makeTempDir("f5-phone-project-");
     h.server = await h.createTestServer({
       cwd,
       authToken: mainToken,
+      ...(providerLayer && { providerLayer }),
       createServerFactory: () =>
         createServer({
           detectMobileInterface: async () => ({ address, detection: "cli" }),
@@ -357,6 +365,9 @@ describe("Phone access", () => {
       ok: true,
       body: { disposition: "rejected", reason: "desktop-composer" },
     });
+    expect(
+      await rpc("submitReply", { ...reply, intent: "steer", observedTurnId: "old-turn" }),
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-turn" } });
     const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
     const pause = await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
       threadId,
@@ -391,6 +402,7 @@ describe("Phone access", () => {
       submissionId: "mobile-fill-" + index,
       messageId: "message-fill-" + index,
       text: "$HOME is empty",
+      intent: "queue-tail",
     });
     for (let index = 1; index < MAX_QUEUED_TURNS_PER_THREAD; index++) {
       expect(await rpc("submitReply", extra(index))).toMatchObject({
@@ -398,6 +410,16 @@ describe("Phone access", () => {
         body: { disposition: "paused" },
       });
     }
+    const explicitQueue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    expect(explicitQueue.result).toMatchObject({
+      paused: true,
+      items: [
+        { submissionId: reply.submissionId },
+        ...Array.from({ length: MAX_QUEUED_TURNS_PER_THREAD - 1 }, (_, index) => ({
+          submissionId: extra(index + 1).submissionId,
+        })),
+      ],
+    });
     expect(await rpc("submitReply", extra(MAX_QUEUED_TURNS_PER_THREAD))).toMatchObject({
       ok: true,
       body: { disposition: "rejected", reason: "queue-full" },
@@ -555,6 +577,125 @@ describe("Phone access", () => {
     expect((await revoked)[0]).toBe(MOBILE_CLOSE.revoked);
     expect((await request(shellUrl, { headers })).status).toBe(401);
   }, 30_000);
+
+  it("steers only the observed active turn and delivers it once across retries", async () => {
+    const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
+    const { desktop, pairing, origin, engine } = await fixture(
+      false,
+      Layer.succeed(ProviderService, h.makeTurnCapturingProviderService(sends)),
+    );
+    const response = await fetch(origin + "/mobile/v1/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: pairing.code,
+        deviceName: "Steering fixture",
+        platform: "ios",
+        appVersion: "0.1.0",
+        bundleId: "io.github.lopesfelipe.f5.mobile",
+      }),
+    });
+    expect(response.ok).toBe(true);
+    const { deviceToken } = (await response.json()) as { deviceToken: string };
+    const socket = new WebSocket(origin.replace("http", "ws") + "/mobile/v1/socket?mobileApi=1", {
+      headers: { Authorization: "Bearer " + deviceToken },
+    });
+    h.connections.push(socket);
+    await readFrame(socket, (frame) => frame.channel === "mobile.welcome");
+    let id = 0;
+    function rpc(method: string, body: object) {
+      const key = String(++id);
+      const reply = readFrame(socket, (frame) => frame.id === key);
+      socket.send(JSON.stringify({ id: key, method, body }));
+      return reply;
+    }
+
+    const createdAt = new Date().toISOString();
+    async function setActiveTurn(activeTurnId: string) {
+      await Effect.runPromise(
+        engine.dispatch(
+          Schema.decodeUnknownSync(OrchestrationCommand)({
+            type: "thread.session.set",
+            commandId: "mobile-session-" + activeTurnId,
+            threadId,
+            createdAt,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              runtimeMode: "approval-required",
+              activeTurnId,
+              lastError: null,
+              updatedAt: createdAt,
+              capabilities: {
+                generation: 1,
+                discovery: "static",
+                checkedAt: createdAt,
+                actions: [{ action: "steer", supported: true }],
+              },
+            },
+          }),
+        ),
+      );
+    }
+    await setActiveTurn("mobile-running-turn");
+    expect(await rpc("getThreadShells", { threadIds: [threadId] })).toMatchObject({
+      ok: true,
+      body: { threads: [{ steerTurnId: "mobile-running-turn" }] },
+    });
+    const tail = await rpc("getThreadTail", { threadId, messageLimit: 50 });
+    const reply = {
+      threadId,
+      submissionId: "mobile-steer-submission",
+      messageId: "mobile-steer-message",
+      text: "Use the smaller example.",
+      intent: "steer",
+      observedTurnId: "mobile-running-turn",
+      replyRevision: (tail.body as { replyRevision: string }).replyRevision,
+      createdAt,
+    };
+    expect(await rpc("submitReply", reply)).toMatchObject({
+      ok: true,
+      body: { disposition: "steered" },
+    });
+    await setActiveTurn("mobile-new-turn");
+    expect(await rpc("submitReply", reply)).toMatchObject({
+      ok: true,
+      body: { disposition: "started" },
+    });
+    expect(
+      await rpc("submitReply", {
+        ...reply,
+        submissionId: "mobile-stale-steer-submission",
+        messageId: "mobile-stale-steer-message",
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-turn" } });
+
+    async function setPaused(paused: boolean) {
+      const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+      const result = await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
+        threadId,
+        paused,
+        expectedRevision: (queue.result as { revision: number }).revision,
+      });
+      expect(result.result).toMatchObject({ paused });
+    }
+    const held = {
+      threadId,
+      submissionId: "mobile-held-steer-submission",
+      messageId: "mobile-held-steer-message",
+    };
+    await setPaused(true);
+    expect(
+      await rpc("submitReply", { ...reply, ...held, observedTurnId: "mobile-new-turn" }),
+    ).toMatchObject({ ok: true, body: { disposition: "paused" } });
+    await setActiveTurn("mobile-replacement-turn");
+    await setPaused(false);
+    await expect
+      .poll(() => rpc("submissionStatus", held))
+      .toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-turn" } });
+    expect(sends).toEqual([expect.objectContaining({ expectedTurnId: "mobile-running-turn" })]);
+  }, 15_000);
 
   it.skipIf(!identityFile)(
     "serves a paired approval fixture for the iOS simulator",

@@ -55,6 +55,7 @@ export const MobileThreadShell = Schema.Struct({
   runtimeMode: Schema.String,
   sessionStatus: Schema.NullOr(Schema.String),
   activeTurnId: OptionalId,
+  steerTurnId: Schema.optionalKey(OptionalId),
   latestTurn: Schema.NullOr(
     Schema.Struct({
       turnId: Id,
@@ -181,6 +182,7 @@ export const MobileSubmitReply = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MOBILE_REPLY_MAX_CHARS)),
   intent: Schema.String,
   replyRevision: Id,
+  observedTurnId: Schema.optionalKey(Id),
 });
 export const MobileReplyReceipt = Schema.Struct({
   disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),

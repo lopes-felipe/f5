@@ -2,7 +2,7 @@ import { MOBILE_REPLY_MAX_CHARS } from "@t3tools/contracts/mobile/v1";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { uuid } from "expo";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Text, View } from "react-native";
 import { useMobileModel } from "./core/model";
 import { readReplyDraft, ReplyDraftChanged, writeReplyDraft } from "./core/replyStorage";
@@ -27,12 +27,17 @@ function receiptNotice(receipt: Receipt) {
     case "paused":
       return "Host accepted the reply. Its queue is paused.";
     case "started":
-    case "steered":
       return "Reply sent.";
+    case "steered":
+      return "Reply sent to the running turn.";
     case "rejected":
       switch (receipt.reason) {
         case "stale-defaults":
           return "The conversation settings changed. Review and send again.";
+        case "stale-turn":
+          return "The active turn changed or can no longer be steered. Your draft was kept.";
+        case "queue-full":
+          return "The host queue is full. Your draft was kept.";
         case "desktop-composer":
           return "Use the desktop composer for commands and skills.";
         case "workspace-unavailable":
@@ -47,12 +52,18 @@ export function ReplyComposer({
   deviceId,
   threadId,
   replyRevision,
+  runningTurn,
+  steerTurnId,
+  stop,
   ready,
   bottom,
 }: {
   deviceId: string;
   threadId: string;
   replyRevision: string | undefined;
+  runningTurn: string | null;
+  steerTurnId: string | null;
+  stop: ReactNode;
   ready: boolean;
   bottom: number;
 }) {
@@ -60,6 +71,7 @@ export function ReplyComposer({
   const [loaded, setLoaded] = useState(false);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
+  const [optionsTurn, setOptionsTurn] = useState<string | null>(null);
   const current = useRef(draft);
   const busy = useRef(false);
   const mounted = useRef(false);
@@ -167,7 +179,11 @@ export function ReplyComposer({
           const next = applyReceipt(saved, receipt);
           await persist(next, saved);
           update(next);
-          if (receipt.reason === "stale-defaults" && isSelected()) mobileSync.retry();
+          if (
+            (receipt.reason === "stale-defaults" || receipt.reason === "stale-turn") &&
+            isSelected()
+          )
+            mobileSync.retry();
         }
         if (mounted.current) setNotice(receiptNotice(receipt));
       } catch (error) {
@@ -187,7 +203,25 @@ export function ReplyComposer({
     if (ready && loaded && current.current.pending) void run("check", current.current.pending);
   }, [ready, loaded, run]);
 
+  function submit(intent: "auto" | "queue-tail" | "steer", observedTurnId?: string) {
+    const text = current.current.text;
+    if (!replyRevision || !text.trim() || current.current.pending) return;
+    setOptionsTurn(null);
+    void run("send", {
+      threadId,
+      submissionId: timeOrderedUuid(uuid.v4()),
+      messageId: timeOrderedUuid(uuid.v4()),
+      createdAt: new Date().toISOString(),
+      intent,
+      text,
+      replyRevision,
+      ...(observedTurnId === undefined ? {} : { observedTurnId }),
+    });
+  }
+
   if (!replyRevision && !draft.pending && !draft.text) return null;
+  const sendDisabled = !loaded || !ready || !replyRevision || working || !draft.text.trim();
+  const showOptions = runningTurn !== null && optionsTurn === runningTurn;
   return (
     <View
       style={{
@@ -261,25 +295,27 @@ export function ReplyComposer({
             }
           />
         </View>
+      ) : showOptions ? (
+        <View style={styles.row}>
+          <Action label="Queue next" disabled={sendDisabled} onPress={() => submit("queue-tail")} />
+          {steerTurnId && (
+            <Action
+              label="Steer now"
+              quiet
+              disabled={sendDisabled}
+              onPress={() => submit("steer", steerTurnId)}
+            />
+          )}
+          <Action label="Hide options" quiet onPress={() => setOptionsTurn(null)} />
+        </View>
       ) : (
         <Action
-          label="Send"
-          disabled={!loaded || !ready || !replyRevision || working || !draft.text.trim()}
-          onPress={() => {
-            const text = current.current.text;
-            if (!replyRevision || !text.trim() || current.current.pending) return;
-            void run("send", {
-              threadId,
-              submissionId: timeOrderedUuid(uuid.v4()),
-              messageId: timeOrderedUuid(uuid.v4()),
-              createdAt: new Date().toISOString(),
-              intent: "auto",
-              text,
-              replyRevision,
-            });
-          }}
+          label={runningTurn === null ? "Send" : "Send options"}
+          disabled={runningTurn === null ? sendDisabled : !ready}
+          onPress={() => (runningTurn === null ? submit("auto") : setOptionsTurn(runningTurn))}
         />
       )}
+      {stop}
     </View>
   );
 }
