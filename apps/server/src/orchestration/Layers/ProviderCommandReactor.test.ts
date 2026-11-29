@@ -7196,4 +7196,51 @@ describe("ProviderCommandReactor", () => {
       });
     });
   });
+
+  it("resumes an idle app thread's session in its workspace without a turn, and refuses archived threads", async () => {
+    const harness = await createHarness();
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const at = new Date().toISOString();
+    const setSession = (status: "stopped" | "ready", providerName: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`cmd-app-session-${status}-${providerName}`),
+          threadId,
+          session: {
+            threadId,
+            status,
+            providerName,
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: at,
+          },
+          createdAt: at,
+        }),
+      );
+    await setSession("stopped", "cursor");
+    await expect(Effect.runPromise(harness.reactor.resumeSessionForApps(threadId))).rejects.toThrow(
+      "cannot run MCP apps",
+    );
+    expect(harness.startSession).not.toHaveBeenCalled();
+
+    await setSession("stopped", "codex");
+    await Effect.runPromise(harness.reactor.resumeSessionForApps(threadId));
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ cwd: harness.workspaceRoot });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.makeUnsafe("cmd-app-session-archive"),
+        threadId,
+        createdAt: at,
+      }),
+    );
+    await expect(Effect.runPromise(harness.reactor.resumeSessionForApps(threadId))).rejects.toThrow(
+      "This thread is unavailable.",
+    );
+  });
 });

@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   callTool: vi.fn(),
   readResource: vi.fn(),
   updateModelContext: vi.fn(),
+  ensureSession: vi.fn(),
   openExternal: vi.fn(),
   submit: vi.fn(),
 }));
@@ -165,6 +166,7 @@ beforeEach(() => {
   api.openExternal.mockReset().mockResolvedValue(undefined);
   api.readResource.mockReset().mockResolvedValue({ contents: [] });
   api.updateModelContext.mockReset().mockResolvedValue(undefined);
+  api.ensureSession.mockReset().mockResolvedValue(undefined);
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
     String(input).includes("/attachments/mcp-app-document")
       ? Promise.resolve(new Response(source(), { headers: { "content-type": "text/html" } }))
@@ -342,14 +344,49 @@ it("leaves fullscreen for native approval while keeping the app bridge connected
   await page.getByTitle("forecast app", { exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
 });
-it("shows the reconnect message when the native session is absent", async () => {
-  useStore.setState({ threads: [{ ...thread, session: null }] });
+it("loads an idle session's app and resumes the session on its first tool call", async () => {
+  const idle: NonNullable<Thread["session"]> = {
+    ...thread.session!,
+    status: "closed",
+    orchestrationStatus: "stopped",
+  };
+  useStore.setState({ threads: [{ ...thread, session: idle }] });
+  api.ensureSession.mockImplementation(async () => {
+    useStore.setState({ threads: [thread] });
+  });
   await mount();
   await expect
-    .element(page.getByText("Send a message to reconnect.", { exact: true }))
+    .element(page.getByText("Not connected; reconnects when the app needs it", { exact: false }))
+    .toBeVisible();
+  await ready();
+  expect(api.ensureSession).not.toHaveBeenCalled();
+  await page.getByTitle("forecast app", { exact: true }).click();
+  await expect.poll(() => api.ensureSession.mock.calls.length).toBe(1);
+  expect(api.ensureSession).toHaveBeenCalledWith({ threadId });
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
+});
+
+it("does not host an app that belongs to another provider's session", async () => {
+  useStore.setState({
+    threads: [{ ...thread, session: { ...thread.session!, provider: "cursor" } }],
+  });
+  await mount();
+  await expect
+    .element(page.getByText("This app belongs to an earlier provider session in this thread."))
     .toBeVisible();
   expect(document.querySelector("iframe")).toBeNull();
   expect(api.toolInfo).not.toHaveBeenCalled();
+});
+
+it("paints in the host's color scheme before the app initializes", async () => {
+  await mount();
+  await ready();
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[title="forecast app"]')!;
+  const scheme = frame.style.colorScheme;
+  expect(["light", "dark"]).toContain(scheme);
+  expect(frame.srcdoc).toContain(`document.documentElement.style.colorScheme="${scheme}"`);
+  expect((reports[0] as { hostContext?: { theme?: string } }).hostContext?.theme).toBe(scheme);
 });
 
 it("returns fullscreen to inline on a trusted Escape inside the opaque frame", async () => {

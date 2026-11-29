@@ -933,7 +933,7 @@ describe("MessagesTimeline (LegendList)", () => {
         expect(
           host.querySelector('[data-slot="work-group-summary"]')?.getAttribute("aria-expanded"),
         ).toBe("false");
-        expect(host.textContent).toContain("Send a message to reconnect.");
+        expect(host.textContent).toContain("Not connected; reconnects when the app needs it");
       });
       expect(host.textContent).not.toContain("src/weather.ts");
     } finally {

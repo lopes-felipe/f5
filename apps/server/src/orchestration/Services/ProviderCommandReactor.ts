@@ -14,6 +14,7 @@ import type {
   McpApplyToLiveSessionsResult,
   OrchestrationEvent,
   ProviderTurnStartResult,
+  ThreadId,
 } from "@t3tools/contracts";
 
 export type ProviderTurnStartRequestedEvent = Extract<
@@ -54,6 +55,12 @@ export interface ProviderCommandReactorShape {
   readonly applyMcpConfigToLiveSessions: (
     input: McpApplyToLiveSessionsRequest,
   ) => Effect.Effect<McpApplyToLiveSessionsResult, Error>;
+
+  /**
+   * Resumes an idle or unloaded thread's provider session so its MCP apps can call tools,
+   * without sending a turn. Refuses archived threads and providers that cannot host apps.
+   */
+  readonly resumeSessionForApps: (threadId: ThreadId) => Effect.Effect<void, Error>;
 }
 
 /**

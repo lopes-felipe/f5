@@ -52,6 +52,7 @@ const fixture = Effect.gen(function* () {
     }),
     calls: 0,
     reads: 0,
+    resultText: "Sunny",
     readonly: false,
     hidden: false,
     identity: "session-1",
@@ -123,7 +124,7 @@ const fixture = Effect.gen(function* () {
             callTool: () =>
               Effect.sync(() => {
                 state.calls++;
-                return { content: [{ type: "text", text: "Sunny" }], _meta: null };
+                return { content: [{ type: "text", text: state.resultText }], _meta: null };
               }),
             readResource: () =>
               Effect.sync(() => {
@@ -223,6 +224,22 @@ it.effect(
         assert.equal(f.state.calls, 2);
       }),
     ),
+);
+it.effect("returns a tool result over 256 KiB, such as one with images, up to 8 MiB", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const app = yield* f.capture();
+      const input = { ...app, name: "forecast", arguments: {}, sessionIdentity: "session-1" };
+      f.state.resultText = "x".repeat(2 * 1024 * 1024);
+      const result = yield* f.service.callTool({ ...input, approved: true });
+      assert.equal((result.content[0] as { text: string }).text.length, 2 * 1024 * 1024);
+      f.state.resultText = "x".repeat(9 * 1024 * 1024);
+      assert.equal(
+        (yield* f.service.callTool({ ...input, approved: true }).pipe(Effect.result))._tag,
+        "Failure",
+      );
+    }),
+  ),
 );
 it.effect("rejects an approval after session replacement or MCP configuration reload", () =>
   run((f) =>

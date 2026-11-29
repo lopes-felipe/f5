@@ -8,6 +8,7 @@ import type {
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
   McpAppToolInfo,
   McpAppToolResult,
   McpAppUpdateModelContextInput,
@@ -1074,6 +1075,7 @@ export interface NativeApi {
     callTool: (input: McpAppCallToolInput) => Promise<McpAppToolResult>;
     readResource: (input: McpAppReadResourceInput) => Promise<unknown>;
     updateModelContext: (input: McpAppUpdateModelContextInput) => Promise<void>;
+    ensureSession: (input: McpAppEnsureSessionInput) => Promise<void>;
   };
   threadSettlement: {
     settleProjectIdle: (input: { projectId: ProjectId }) => Promise<{ settled: number }>;

@@ -3565,6 +3565,39 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  const resumeSessionForApps: ProviderCommandReactorShape["resumeSessionForApps"] = (threadId) =>
+    Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      if (!thread || thread.deletedAt !== null || thread.archivedAt !== null)
+        return yield* Effect.fail(new Error("This thread is unavailable."));
+      const providerName = thread.session?.providerName;
+      if (!providerName || !MCP_APP_PROVIDERS.has(providerName))
+        return yield* Effect.fail(
+          new Error("This thread's provider cannot run MCP apps. Send a message to reconnect."),
+        );
+      if (thread.session?.status === "ready" || thread.session?.status === "running") return;
+      // Same session start as turn delivery: the thread's own workspace and worktree, with the
+      // binding's resume cursor, and no turn.
+      yield* withThreadTurnGate(
+        threadId,
+        Effect.gen(function* () {
+          const current = yield* resolveThread(threadId);
+          if (current?.session?.status === "ready" || current?.session?.status === "running")
+            return;
+          yield* ensureSessionForThread(threadId, new Date().toISOString(), {
+            keepWorkflowExecutionProfile: true,
+            reportWorkspaceFailure: false,
+          });
+        }),
+      );
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof Error && cause.message
+          ? cause
+          : new Error("The app's session could not be resumed. Send a message to reconnect."),
+      ),
+    );
+
   const applyMcpConfigToLiveSessions: ProviderCommandReactorShape["applyMcpConfigToLiveSessions"] =
     (input) =>
       Effect.gen(function* () {
@@ -4421,6 +4454,7 @@ const make = Effect.gen(function* () {
     deliverTurnStart,
     recordTurnStartFailure,
     applyMcpConfigToLiveSessions,
+    resumeSessionForApps,
   } satisfies ProviderCommandReactorShape;
 });
 

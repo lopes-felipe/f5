@@ -28,6 +28,9 @@ export const McpAppUpdateModelContextInput = Schema.Struct({
   structuredContent: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });
 export type McpAppUpdateModelContextInput = typeof McpAppUpdateModelContextInput.Type;
+/** Resumes the thread's provider session for its apps, without sending a turn. */
+export const McpAppEnsureSessionInput = Schema.Struct({ threadId: ThreadId });
+export type McpAppEnsureSessionInput = typeof McpAppEnsureSessionInput.Type;
 export const McpAppToolInfo = Schema.Struct({
   name: Name,
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
@@ -47,4 +50,5 @@ export const MCP_APPS_WS_METHODS = {
   callTool: "mcpApps.callTool",
   readResource: "mcpApps.readResource",
   updateModelContext: "mcpApps.updateModelContext",
+  ensureSession: "mcpApps.ensureSession",
 } as const;

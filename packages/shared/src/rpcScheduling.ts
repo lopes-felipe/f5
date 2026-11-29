@@ -169,6 +169,7 @@ export const RPC_METHOD_POLICY = {
   "mcpApps.readResource": MUTATION_RT,
   "mcpApps.toolInfo": MUTATION_RT,
   "mcpApps.updateModelContext": MUTATION_RT,
+  "mcpApps.ensureSession": MUTATION_RT,
 
   "nativeOperation.execute": MUTATION_RT,
   "nativeOperation.fork": MUTATION_RT,

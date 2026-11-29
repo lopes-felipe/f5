@@ -8,6 +8,7 @@ import type {
   McpAppUpdateModelContextInput,
 } from "@t3tools/contracts";
 import {
+  MCP_APP_MAX_TOOL_RESULT_BYTES,
   MCP_APP_PROVIDERS,
   mcpAppReferenceProvider,
   readMcpAppReference,
@@ -152,7 +153,7 @@ export const makeMcpAppService = Effect.gen(function* () {
         sessionIdentity: input.sessionIdentity,
         approved: input.approved === true,
       });
-      yield* encode(response, 256 * 1024);
+      yield* encode(response, MCP_APP_MAX_TOOL_RESULT_BYTES);
       const result = readMcpAppToolResult(response);
       if (!result) return yield* failure();
       return result;

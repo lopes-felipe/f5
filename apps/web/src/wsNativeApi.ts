@@ -667,6 +667,7 @@ export function createWsNativeApi(): NativeApi {
         ),
       readResource: requestMethod(MCP_APPS_WS_METHODS.readResource),
       updateModelContext: requestMethod(MCP_APPS_WS_METHODS.updateModelContext),
+      ensureSession: requestMethod(MCP_APPS_WS_METHODS.ensureSession),
     },
     threadSettlement: {
       settleProjectIdle: requestMethod(THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle),

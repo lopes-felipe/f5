@@ -77,6 +77,13 @@ Deleting the thread also reclaims its pages.
 
 ## MCP apps
 
+An app stays in the thread after its session goes idle or F5 restarts. It shows **Not connected**
+until it needs the agent's session; its first tool call or resource read resumes the session
+in the thread's own workspace, without sending a message. An app captured under another
+provider, before a handoff, stays visible but cannot run. A tool call that fails while asking
+you to finish in a form still opens its app, and the tool row and result stay beside the app.
+Tool results can carry up to 8 MiB, so apps that return images get them.
+
 MCP apps can request full screen only after you click or tap inside the app. On web and
 desktop, input elsewhere in F5 starts a five-second cooldown; if an app tap falls within
 that cooldown, tap again after it ends. Use **Return to conversation** or Escape to exit.
