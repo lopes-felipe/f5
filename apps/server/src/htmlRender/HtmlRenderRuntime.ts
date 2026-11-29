@@ -94,6 +94,17 @@ export const makeHtmlRenderRuntime = (input: {
       });
     const publish = (threadId: ThreadId, value: HtmlRenderInput) =>
       Effect.gen(function* () {
+        // Checked first, so a wrong id costs the agent no preparation.
+        if (value.replaces !== undefined) {
+          const shown = yield* sql<{ found: number }>`
+            SELECT 1 AS found FROM projection_thread_activities
+            WHERE thread_id=${threadId} AND kind='htmlRender'
+            AND json_extract(payload_json,'$.htmlRender.attachmentId')=${value.replaces} LIMIT 1`;
+          if (shown.length === 0)
+            return yield* new ThreadToolError({
+              message: `replaces must be the attachmentId of a page html_render showed in this thread; ${JSON.stringify(value.replaces.slice(0, 256))} is not one. Omit replaces to add a new page.`,
+            });
+        }
         const { html, missing } = yield* prepare(threadId, value);
         if (missing.paths.length)
           return yield* new ThreadToolError({
@@ -134,6 +145,7 @@ export const makeHtmlRenderRuntime = (input: {
             HTML_RENDER_MIN_REFERENCE_HEIGHT,
             Math.min(HTML_RENDER_MAX_REFERENCE_HEIGHT, value.height),
           ),
+          ...(value.replaces !== undefined ? { replaces: value.replaces } : {}),
         };
         yield* input.engine.dispatch({
           type: "thread.activity.append",
@@ -150,10 +162,12 @@ export const makeHtmlRenderRuntime = (input: {
             createdAt,
           },
         });
+        // What the superseded page told the agent no longer describes what the reader sees.
+        if (value.replaces !== undefined)
+          yield* sql`DELETE FROM html_render_model_context WHERE thread_id=${threadId} AND attachment_id=${value.replaces}`;
         return {
           htmlRender: reference,
-          message:
-            "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
+          message: `Shown to the reader above your reply${value.replaces !== undefined ? ", replacing the earlier version" : ""}. Don't mention or describe the page; reply with only what it doesn't already say. To update this page later, call html_render with replaces: "${reference.attachmentId}".`,
         };
       }).pipe(
         Effect.mapError((error) =>

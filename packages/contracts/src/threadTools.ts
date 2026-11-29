@@ -18,18 +18,21 @@ const HtmlSource = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(HTML_RENDER_MAX_SOURCE_BYTES),
 );
+const HtmlRenderAttachmentId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
 export const HtmlRenderInput = Schema.Struct({
   html: Schema.optional(HtmlSource),
   path: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
   /** The preview's contentHeight; publishing clamps it for the stored reference. */
   height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 })),
+  /** A page shown earlier in this thread that this one supersedes. */
+  replaces: Schema.optional(HtmlRenderAttachmentId),
 });
 export type HtmlRenderInput = typeof HtmlRenderInput.Type;
 export const HTML_RENDER_MIN_REFERENCE_HEIGHT = 120;
 export const HTML_RENDER_MAX_REFERENCE_HEIGHT = 2000;
 export const HtmlRenderReference = Schema.Struct({
-  attachmentId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  attachmentId: HtmlRenderAttachmentId,
   title: HtmlRenderInput.fields.title,
   /** The height shown while the page loads, before it is measured. */
   height: Schema.Int.check(
@@ -38,6 +41,8 @@ export const HtmlRenderReference = Schema.Struct({
       maximum: HTML_RENDER_MAX_REFERENCE_HEIGHT,
     }),
   ),
+  /** The earlier page this one supersedes; the thread shows that one collapsed. */
+  replaces: Schema.optional(HtmlRenderAttachmentId),
 });
 export type HtmlRenderReference = typeof HtmlRenderReference.Type;
 export const HtmlPreviewInput = Schema.Struct({

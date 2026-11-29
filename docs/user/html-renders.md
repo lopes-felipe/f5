@@ -68,6 +68,14 @@ resumes fitting when its content or the window width changes its height. Click
 **Retry sizing** to measure it again. A script that rebuilds the page from the frame height
 every time keeps changing it, so that page grows to the 20,000-pixel limit instead.
 
+### Updated pages
+
+An agent can show a new version of a page it showed earlier in the thread instead of adding
+another one. The earlier version collapses to one line, "replaced by a newer version", with
+**Show newest** to jump to the latest version and **Show this version** to open the old one
+in place. Every version stays in the thread's history. State an interactive page told the
+agent goes away with the version it came from.
+
 ## Limits
 
 `html_render` accepts up to 512 KiB of HTML and a title up to 80 characters. Absolute local
