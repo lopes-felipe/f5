@@ -65,7 +65,7 @@ export function AboutSettings() {
                 <button
                   type="button"
                   aria-label={`Copy version ${APP_VERSION}`}
-                  className="rounded text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+                  className="rounded text-xs font-medium text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   onClick={() => copyToClipboard(APP_VERSION)}
                 >
                   <code>{APP_VERSION}</code>

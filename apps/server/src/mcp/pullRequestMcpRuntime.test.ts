@@ -15,8 +15,10 @@ import {
   parseSourceControlPullRequestUrl,
 } from "@t3tools/shared/sourceControl";
 import type { PrHubAccountRuntime } from "../prHub/Layers/PrHubFederation";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors";
 import { SourceControlProviderError } from "../sourceControl/SourceControlProvider";
 import { makePullRequestMcpHandler, REPOSITORY_FILE_BYTE_LIMIT } from "./pullRequestMcpRuntime";
+import { decodePullRequestMcpRequest } from "./pullRequestMcpTools";
 
 const ref: SourceControlPullRequestRef = {
   provider: "github",
@@ -49,6 +51,7 @@ function fixture(
     reviewThreads?: readonly Record<string, unknown>[];
     pullRequests?: readonly Record<string, unknown>[];
     knownStates?: readonly { key: PullRequestKey | string; state: PrPullRequestState }[];
+    failDispatchNumber?: number;
     /** False for a thread whose workspace has no recognized forge repository. */
     home?: boolean;
     /** The forge identity lookup fails with this error. */
@@ -130,6 +133,16 @@ function fixture(
     engine: {
       dispatch: (command) => {
         if (command.type !== "thread.meta.update") return never();
+        if (
+          options.failDispatchNumber !== undefined &&
+          (command.pullRequest ?? command.pullRequestUnlink)?.number === options.failDispatchNumber
+        )
+          return Effect.fail(
+            new OrchestrationCommandInvariantError({
+              commandType: command.type,
+              detail: "Dispatch refused",
+            }),
+          );
         dispatched.push(command);
         return Effect.succeed({ sequence: dispatched.length });
       },
@@ -212,6 +225,55 @@ function fixture(
 }
 
 describe("pull request MCP routing", () => {
+  it("bounds the batch size and each URL at the tool boundary", () => {
+    const decode = (urls: string[]) => decodePullRequestMcpRequest("link_pull_requests", { urls });
+    expect(decode(Array(100).fill(detail.url))).toBeDefined();
+    expect(() => decode(Array(101).fill(detail.url))).toThrow();
+    expect(() => decode(["x".repeat(2049)])).toThrow();
+  });
+
+  it("reports committed links and failed dispatches separately", async () => {
+    const { callWithLinks, dispatched } = fixture({ failDispatchNumber: 14 });
+    await expect(
+      callWithLinks(
+        {
+          name: "link_pull_requests",
+          input: {
+            urls: [13, 14, 15].map((number) => `https://github.com/team/repo/pull/${number}`),
+          },
+        },
+        [],
+      ),
+    ).resolves.toEqual({
+      linkedCount: 2,
+      linked: [{ host: "github.com", repository: "team/repo", numbers: [13, 15] }],
+      alreadyLinked: [],
+      failed: [{ host: "github.com", repository: "team/repo", numbers: [14] }],
+    });
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("reports committed unlinks, failed dispatches and links remaining", async () => {
+    const links = [12, 13, 14].map((number) => ({ ...ref, number }));
+    const { callWithLinks } = fixture({
+      knownStates: links.map((link) => ({
+        key: formatSourceControlPullRequestKey(link),
+        state: "merged",
+      })),
+      failDispatchNumber: 13,
+    });
+    await expect(
+      callWithLinks({ name: "unlink_pull_requests", input: { states: ["merged"] } }, links),
+    ).resolves.toEqual({
+      unlinkedCount: 2,
+      unlinked: [
+        { host: "github.com", repository: "team/repo", state: "merged", numbers: [12, 14] },
+      ],
+      remaining: 1,
+      failed: [{ host: "github.com", repository: "team/repo", state: "merged", numbers: [13] }],
+    });
+  });
+
   it("links unique URLs across repositories and reports already linked and invalid URLs", async () => {
     const { call, dispatched } = fixture();
     await expect(
@@ -220,20 +282,20 @@ describe("pull request MCP routing", () => {
         input: {
           urls: [
             detail.url,
-            "https://github.com/team/other/pull/14",
-            "https://github.com/TEAM/OTHER/pull/14/files",
+            "https://github.com/TEAM/Other/pull/14",
+            "https://github.com/team/other/pull/14/files",
             "https://github.com/team/other/issues/14",
           ],
         },
       }),
     ).resolves.toEqual({
-      linked: [{ host: "github.com", repository: "team/other", numbers: [14] }],
+      linked: [{ host: "github.com", repository: "TEAM/Other", numbers: [14] }],
       alreadyLinked: [{ host: "github.com", repository: "team/repo", numbers: [12] }],
       linkedCount: 2,
       invalidUrls: ["https://github.com/team/other/issues/14"],
     });
     expect(dispatched).toMatchObject([
-      { threadId: thread.id, pullRequest: { repository: "team/other", number: 14 } },
+      { threadId: thread.id, pullRequest: { repository: "TEAM/Other", number: 14 } },
     ]);
   });
 

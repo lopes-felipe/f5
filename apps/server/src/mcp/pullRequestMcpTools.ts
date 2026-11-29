@@ -56,14 +56,14 @@ const tool = <const N extends string, const S extends z.ZodRawShape>(
 const linkPullRequests = tool(
   "link_pull_requests",
   "Link pull requests to thread",
-  "Link several PR URLs to this thread in one call. Unrecognized URLs are returned in invalidUrls.",
-  { urls: z.array(z.string().trim().min(1)).min(1) },
+  "Link several PR URLs to this thread in one call. Unrecognized URLs appear in invalidUrls and unsuccessful updates in failed.",
+  { urls: z.array(z.string().trim().min(1).max(2048)).min(1).max(100) },
   false,
 );
 const unlinkPullRequests = tool(
   "unlink_pull_requests",
   "Unlink pull requests by state",
-  "Unlink every PR on this thread whose last known PR Hub state is in states. PRs with unknown state stay linked.",
+  "Unlink every PR on this thread whose last known PR Hub state is in states. PRs with unknown state stay linked. Unsuccessful updates appear in failed.",
   { states: z.array(z.enum(["open", "closed", "merged"])).min(1) },
   false,
   true,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compactThreadActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
 
 import {
   changedFilesForPreview,
@@ -19,11 +20,39 @@ describe("timelineWorkEntryHelpers", () => {
     expect(
       toolWorkEntryHeading({
         itemType: "mcp_tool_call",
+        mcpServerName: "f5_thread_2",
         mcpToolName,
         mcpResult,
         status: "completed",
       } as never),
     ).toBe(`MCP Call - ${heading}`);
+  });
+
+  it("shows the batch count after the work log truncates a long result", () => {
+    const payload = compactThreadActivityPayload({
+      kind: "tool.completed",
+      payload: {
+        itemType: "mcp_tool_call",
+        mcpServerName: "f5_thread",
+        mcpToolName: "link_pull_requests",
+        status: "completed",
+        mcpResult: JSON.stringify({ linkedCount: 3, invalidUrls: ["x".repeat(5000)] }),
+      },
+    });
+    expect(payload.mcpResult).toMatch(/…$/);
+    expect(toolWorkEntryHeading(payload as never)).toBe("MCP Call - Linked 3 pull requests");
+  });
+
+  it("preserves the heading of an external MCP tool with the same name", () => {
+    expect(
+      toolWorkEntryHeading({
+        itemType: "mcp_tool_call",
+        mcpServerName: "github",
+        mcpToolName: "link_pull_requests",
+        mcpResult: '{"linkedCount":3}',
+        status: "completed",
+      } as never),
+    ).toBe("MCP Call - Github: Link Pull Requests");
   });
 
   it("parses JSON file read details and classifies work tones", () => {

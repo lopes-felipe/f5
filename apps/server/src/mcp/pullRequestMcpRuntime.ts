@@ -175,6 +175,7 @@ export function makePullRequestMcpHandler(deps: {
         }
         const linked: ThreadPullRequestLink[] = [];
         const alreadyLinked: ThreadPullRequestLink[] = [];
+        const failed: ThreadPullRequestLink[] = [];
         const existingKeys = new Set(
           links.map((ref) => formatSourceControlPullRequestKey(ref).toLowerCase()),
         );
@@ -183,13 +184,14 @@ export function makePullRequestMcpHandler(deps: {
             alreadyLinked.push(link);
             continue;
           }
-          yield* dispatchLinkChange({ pullRequest: link });
-          linked.push(link);
+          const result = yield* Effect.result(dispatchLinkChange({ pullRequest: link }));
+          (result._tag === "Success" ? linked : failed).push(link);
         }
         return {
+          linkedCount: linked.length + alreadyLinked.length,
           linked: groupPullRequestNumbers(linked),
           alreadyLinked: groupPullRequestNumbers(alreadyLinked),
-          linkedCount: targets.size,
+          ...(failed.length > 0 ? { failed: groupPullRequestNumbers(failed) } : {}),
           ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
         };
       }
@@ -220,13 +222,18 @@ export function makePullRequestMcpHandler(deps: {
           const state = known.get(key.toLowerCase());
           if (state && input.states.includes(state)) matching.push({ ...ref, state });
         }
-        for (const { state: _state, ...ref } of matching) {
-          yield* dispatchLinkChange({ pullRequestUnlink: ref });
+        const unlinked: typeof matching = [];
+        const failed: typeof matching = [];
+        for (const match of matching) {
+          const { state: _state, ...ref } = match;
+          const result = yield* Effect.result(dispatchLinkChange({ pullRequestUnlink: ref }));
+          (result._tag === "Success" ? unlinked : failed).push(match);
         }
         return {
-          unlinked: groupPullRequestNumbers(matching),
-          unlinkedCount: matching.length,
-          remaining: links.length - matching.length,
+          unlinkedCount: unlinked.length,
+          unlinked: groupPullRequestNumbers(unlinked),
+          remaining: links.length - unlinked.length,
+          ...(failed.length > 0 ? { failed: groupPullRequestNumbers(failed) } : {}),
         };
       }
       const workspace = threadWorkspaceCwd(thread, project);

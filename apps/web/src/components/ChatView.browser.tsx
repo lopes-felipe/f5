@@ -16,7 +16,7 @@ import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resetProtocolStateForTests, setServerBootstrap } from "../protocolState";
-import { resetNativeApiForTests } from "../nativeApi";
+import { ensureNativeApi, resetNativeApiForTests } from "../nativeApi";
 import { getWsConnectionState, resetWsConnectionStateForTests } from "../wsConnectionState";
 import { serverBootstrapFixture as baseServerBootstrapFixture } from "../test/serverBootstrap";
 // Production CSS is part of the behavior under test because row height depends on it.
@@ -8981,24 +8981,30 @@ describe("ChatView timeline (full app)", () => {
           25_000,
         );
         const useMetaForMod = isMacPlatform(navigator.platform);
-        const shortcut = new KeyboardEvent("keydown", {
-          key: "y",
-          metaKey: useMetaForMod,
-          ctrlKey: !useMetaForMod,
-          bubbles: true,
-          cancelable: true,
+        const pressShortcut = () => {
+          const shortcut = new KeyboardEvent("keydown", {
+            key: "y",
+            metaKey: useMetaForMod,
+            ctrlKey: !useMetaForMod,
+            bubbles: true,
+            cancelable: true,
+          });
+          thread.dispatchEvent(shortcut);
+          expect(shortcut.defaultPrevented).toBe(true);
+        };
+        pressShortcut();
+        pressShortcut();
+        // Wait for a later command on the same connection before counting the shortcut writes.
+        await ensureNativeApi().orchestration.dispatchCommand({
+          type: "thread.meta.update",
+          commandId: CommandId.makeUnsafe("title-shortcut-test-marker"),
+          threadId: THREAD_ID,
+          title: "Title shortcut test marker",
         });
-        thread.dispatchEvent(shortcut);
-        expect(shortcut.defaultPrevented).toBe(true);
-        if (pending) {
-          expect(getDispatchCommandRequests("thread.meta.update")).toHaveLength(0);
-        } else {
-          await vi.waitFor(() =>
-            expect(getDispatchCommandRequests("thread.meta.update")).toMatchObject([
-              { command: { threadId: THREAD_ID, regenerateTitle: true } },
-            ]),
-          );
-        }
+        expect(getDispatchCommandRequests("thread.meta.update")).toMatchObject([
+          ...(pending ? [] : [{ command: { threadId: THREAD_ID, regenerateTitle: true } }]),
+          { command: { threadId: THREAD_ID, title: "Title shortcut test marker" } },
+        ]);
       } finally {
         await mounted.cleanup();
       }

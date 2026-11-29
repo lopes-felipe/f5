@@ -62,6 +62,8 @@ import { usePreviewPresentationStore } from "../previewPresentationStore";
 import {
   readReadyWebContentsId,
   readReadyWebviewValue,
+  resolvePreviewAutomationOpen,
+  resolvePreviewAutomationUrl,
   type PreviewWebviewReaderElement,
 } from "./PreviewPanel.logic";
 import { PreviewAutomationResponseCache } from "./PreviewAutomationResponseCache";
@@ -349,26 +351,6 @@ function withPreviewAutomationTimeout<T>(
       },
     );
   });
-}
-
-function resolveAutomationNavigateUrl(
-  input: Pick<PreviewAutomationNavigateInput, "url" | "target">,
-): string {
-  if (input.url) return input.url;
-  const target = input.target;
-  if (!target) {
-    throw makePreviewAutomationError(
-      "PreviewAutomationExecutionError",
-      "Preview navigation target is missing.",
-    );
-  }
-  if (target.kind === "url") {
-    return target.url;
-  }
-  const protocol = target.protocol ?? "http";
-  const targetPath = target.path && target.path.length > 0 ? target.path : "/";
-  const normalizedPath = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
-  return `${protocol}://127.0.0.1:${target.port}${normalizedPath}`;
 }
 
 function PreviewBrowserWebview(props: {
@@ -1421,12 +1403,10 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       }
       if (request.operation === "open") {
         const input = request.input as PreviewAutomationOpenInput;
-        const url = input.target
-          ? resolveAutomationNavigateUrl({ target: input.target })
-          : input.url;
+        const { url, createTab } = resolvePreviewAutomationOpen(input, currentSession != null);
         let session = currentSession;
         let createdSession = false;
-        if (!session || input.reuseExistingTab === false) {
+        if (!session || createTab) {
           const openedSession = await api.preview.open({
             threadId,
             colorScheme: previewSettings.previewDefaults.colorScheme,
@@ -1497,7 +1477,13 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
           case "navigate": {
             const tabId = requireTabId();
             const input = request.input as PreviewAutomationNavigateInput;
-            const url = resolveAutomationNavigateUrl(input);
+            const url = resolvePreviewAutomationUrl(input);
+            if (!url) {
+              throw makePreviewAutomationError(
+                "PreviewAutomationExecutionError",
+                "Preview navigation target is missing.",
+              );
+            }
             const snapshot = await api.preview.navigate({ threadId, tabId, url });
             setSessions((current) =>
               applyPreviewEvent(current, {

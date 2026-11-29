@@ -1,1 +1,1 @@
-- Agents can link several pull requests to a thread or unlink all linked pull requests in selected states in one call. The work log shows how many pull requests the call handled.
+- Agents can link up to 100 pull request URLs to a thread or unlink all thread links in selected states in one call. Batch results identify any updates that failed, and the work log shows the successful count.
