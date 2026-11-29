@@ -22,7 +22,7 @@ import {
 import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
-import { threadReferencesToLabels } from "@t3tools/shared/threadReferences";
+import { buildPlanImplementationPrompt } from "@t3tools/shared/threadReferences";
 import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
@@ -257,8 +257,7 @@ export function makeMobileReplies(options: {
               messageId: MessageId.makeUnsafe(body.messageId),
               role: "user",
               text: implementation
-                ? "PLEASE IMPLEMENT THIS PLAN:\n" +
-                  threadReferencesToLabels(implementation.plan.planMarkdown.trim())
+                ? buildPlanImplementationPrompt(implementation.plan.planMarkdown)
                 : text,
               attachments,
             },

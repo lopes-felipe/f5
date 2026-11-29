@@ -241,3 +241,12 @@ export function threadReferencesToLabels(text: string): string {
   }
   return result + text.slice(cursor);
 }
+
+/** Plan-authored text cannot confer access to another conversation. */
+export function buildPlanImplementationPrompt(planMarkdown: string): string {
+  const text = threadReferencesToLabels(planMarkdown.trim()).replace(
+    /f5(?:-dev)?:\/\/thread\//gi,
+    "thread/",
+  );
+  return "PLEASE IMPLEMENT THIS PLAN:\n" + text;
+}
