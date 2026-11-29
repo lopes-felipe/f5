@@ -3,10 +3,54 @@ import "../index.css";
 import { Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
+import { page } from "vitest/browser";
 
 import { setCodeHighlightWorkerFactoryForTests } from "../lib/codeHighlightWorkerClient";
 import type { DiffThemeName } from "../lib/diffRendering";
 import { SuspenseShikiCodeBlock, createHighlightCacheKey } from "./ChatMarkdown";
+import { MarkdownTable } from "./chat/MarkdownTable";
+
+it.each([
+  ["Markdown", "| Name | Value |\n| --- | --- |\n| Example | a, b \\| c |"],
+  ["CSV", 'Name,Value\r\nExample,"a, b | c"'],
+])("copies tables as %s without the async clipboard", async (format, expected) => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  const copy = vi.spyOn(document, "execCommand").mockImplementation(() => {
+    expect(document.activeElement).toBeInstanceOf(HTMLTextAreaElement);
+    expect((document.activeElement as HTMLTextAreaElement).value).toBe(
+      expected.replaceAll("\r\n", "\n"),
+    );
+    return true;
+  });
+  const screen = await render(
+    <MarkdownTable wordWrap={false}>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Example</td>
+          <td>a, b | c</td>
+        </tr>
+      </tbody>
+    </MarkdownTable>,
+  );
+  try {
+    await page.getByRole("button", { name: "Copy table" }).click();
+    await page.getByRole("menuitem", { name: "Copy as " + format }).click();
+    await expect.element(page.getByRole("button", { name: "Copied" })).toBeVisible();
+    expect(copy).toHaveBeenCalledWith("copy");
+  } finally {
+    await screen.unmount();
+    copy.mockRestore();
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
 
 const highlightCalls: Array<{ code: string; lang: string; theme: string }> = [];
 

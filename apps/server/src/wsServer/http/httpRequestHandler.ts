@@ -44,6 +44,7 @@ import type { makeWorkspaceAssetAuthorizer } from "../../WorkspaceAssetAuthorize
 import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "../protocol.ts";
 import {
   buildStaticAssetResponseHeaders,
+  readImmutableBuildAssets,
   DESKTOP_RENDERER_ORIGIN,
   PRIVATE_CORS_ALLOW_HEADERS,
   PRIVATE_CORS_HEADERS,
@@ -123,6 +124,7 @@ export function createHttpRequestListener(
     fileSystem,
     path,
   });
+  let immutableBuildAssets: ReturnType<typeof readImmutableBuildAssets> | undefined;
 
   return (req, res) => {
     const respond = (
@@ -596,6 +598,8 @@ export function createHttpRequestListener(
         const contentType = Mime.getType(filePath) ?? "application/octet-stream";
         yield* Effect.promise(async () => {
           try {
+            const buildAssets = await (immutableBuildAssets ??=
+              readImmutableBuildAssets(staticDir));
             const file = await openContainedFile(resolved.staticRoot, relative);
             await streamFileHandle(
               req,
@@ -604,8 +608,9 @@ export function createHttpRequestListener(
               buildStaticAssetResponseHeaders({
                 relativePath: relative,
                 contentType,
-                pathSep: path.sep,
+                immutableBuildAssets: buildAssets,
               }),
+              { validators: true },
             );
           } catch {
             if (res.headersSent) res.destroy();

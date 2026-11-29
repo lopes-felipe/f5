@@ -583,9 +583,33 @@ describe("WebSocket Server", () => {
       "camera=(), microphone=(), geolocation=()",
     );
     expect(response.headers.get("x-frame-options")).toBe("DENY");
+    const etag = response.headers.get("etag")!;
+    const modified = response.headers.get("last-modified")!;
+    expect(etag).toMatch(/^W\/"/u);
+    expect(Date.parse(modified)).not.toBeNaN();
+    const url = `http://127.0.0.1:${port}/index.html`;
+    const conditionals: ReadonlyArray<Record<string, string>> = [
+      {
+        "If-None-Match": '"unrelated", ' + etag.slice(2),
+        "If-Modified-Since": new Date(0).toUTCString(),
+      },
+      { "If-Modified-Since": modified },
+    ];
+    for (const headers of conditionals) {
+      const unchanged = await fetch(url, { method: "HEAD", headers });
+      expect(unchanged.status).toBe(304);
+      expect(unchanged.headers.get("etag")).toBe(etag);
+      expect(unchanged.headers.get("cache-control")).toBe("no-cache");
+      expect(await unchanged.text()).toBe("");
+    }
+    const nonMatch = await fetch(url, {
+      headers: { "If-None-Match": '"different"', "If-Modified-Since": modified },
+    });
+    expect(nonMatch.status).toBe(200);
+    await nonMatch.text();
     fs.writeFileSync(path.join(staticDir, "index.html"), "<h1>updated app</h1>", "utf8");
     const refreshed = await fetch(`http://127.0.0.1:${port}/index.html`, {
-      headers: { "If-None-Match": "old-client" },
+      headers: { "If-None-Match": etag },
     });
     expect(refreshed.status).toBe(200);
     expect(refreshed.headers.get("cache-control")).toBe("no-cache");
@@ -599,6 +623,11 @@ describe("WebSocket Server", () => {
     const stateDir = makeTempDir("f5-streamed-state-"),
       staticDir = makeTempDir("f5-streamed-app-");
     fs.mkdirSync(path.join(staticDir, "assets"));
+    fs.mkdirSync(path.join(staticDir, ".vite"));
+    fs.writeFileSync(
+      path.join(staticDir, ".vite", "manifest.json"),
+      JSON.stringify({ "src/main.ts": { file: "assets/main-abcdef12.js" } }),
+    );
     fs.writeFileSync(path.join(staticDir, "index.html"), "<h1>Application shell</h1>");
     fs.writeFileSync(
       path.join(staticDir, "assets", "main-abcdef12.js"),
@@ -611,8 +640,8 @@ describe("WebSocket Server", () => {
     expect(await bundle.text()).toBe("globalThis.bundleLoaded = true;");
     expect(bundle.headers.get("cache-control")).toContain("immutable");
     expect(bundle.headers.get("content-security-policy")).toBeNull();
-    fs.writeFileSync(path.join(staticDir, "assets", "code-highlight-worker.js"), "// worker");
-    const worker = await fetch(`http://127.0.0.1:${port}/assets/code-highlight-worker.js`);
+    fs.writeFileSync(path.join(staticDir, "assets", "custom-abcdef12.js"), "// worker");
+    const worker = await fetch(`http://127.0.0.1:${port}/assets/custom-abcdef12.js`);
     expect(worker.headers.get("cache-control")).toBe("no-cache");
     expect(await worker.text()).toBe("// worker");
     const head = await fetch(`http://127.0.0.1:${port}/assets/main-abcdef12.js`, {
@@ -639,6 +668,10 @@ describe("WebSocket Server", () => {
     expect(navigation.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(navigation.headers.get("referrer-policy")).toBe("no-referrer");
     expect(navigation.headers.get("x-frame-options")).toBe("DENY");
+    const cachedNavigation = await fetch(`http://127.0.0.1:${port}/thread/client-route`, {
+      headers: { Accept: "text/html", "If-None-Match": navigation.headers.get("etag")! },
+    });
+    expect(cachedNavigation.status).toBe(304);
     const htmlHead = await fetch(`http://127.0.0.1:${port}/index.html`, { method: "HEAD" });
     expect(htmlHead.status).toBe(200);
     expect(htmlHead.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");

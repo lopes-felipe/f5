@@ -85,6 +85,7 @@ const LOG = [
 ].join("\r\n");
 
 interface State {
+  summaryRefreshes: string[];
   checks: unknown[];
   /** The head GitHub reports with the checks, and the head the hub tracks (null: untracked). */
   head: string;
@@ -119,6 +120,7 @@ const fixture = (options: FixtureOptions) =>
     const sql = yield* SqlClient.SqlClient;
     const config = yield* ServerConfig;
     const state: State = {
+      summaryRefreshes: [],
       checks: [
         job(501, "static", "FAILURE"),
         job(502, "test", null),
@@ -174,6 +176,10 @@ const fixture = (options: FixtureOptions) =>
       },
     } as unknown as ForgeProvider;
     const hub = {
+      refreshTrackedSummary: (input: { key: string }) =>
+        Effect.sync(() => {
+          state.summaryRefreshes.push(input.key);
+        }),
       getSnapshot: Effect.sync(() => ({
         account: { generation: account.generation },
         pullRequests: state.trackedHead ? [{ key, headRefOid: state.trackedHead }] : [],
@@ -261,12 +267,14 @@ it.effect("lists the head commit's checks and reuses a recent read until forced"
       state.checks = [job(501, "static", "SUCCESS")];
       assert.strictEqual((yield* engine.getChecks({ key })).checks.length, 3);
       assert.strictEqual(graphqlReads(state), 1);
+      assert.deepStrictEqual(state.summaryRefreshes, []);
       const forced = yield* engine.getChecks({ key, mode: "force" });
       assert.deepStrictEqual(
         forced.checks.map((check) => check.status),
         ["success"],
       );
       assert.strictEqual(graphqlReads(state), 2);
+      assert.deepStrictEqual(state.summaryRefreshes, [key]);
     }),
   ),
 );

@@ -6,12 +6,13 @@ import {
   LoaderCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, type MouseEvent as ReactMouseEvent } from "react";
 
 import { ZoomableImage } from "./ZoomableImage";
 import { Button } from "../ui/button";
 import type { ImageAttachmentActionItem } from "./imageAttachmentActions";
 import { findSnapshotContext } from "../../lib/snapshotClipboard";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import type { ImageAttachmentAction } from "./useImageAttachmentActions";
 
 export interface ExpandedImageItem extends ImageAttachmentActionItem {
@@ -123,51 +124,54 @@ export function ExpandedImageDialog({
 }) {
   const item = preview.images[preview.index];
 
-  useEffect(() => {
-    if (!item) {
+  const onKeyDown = useStableCallback((event: KeyboardEvent) => {
+    if (!item || event.defaultPrevented || event.isComposing) return;
+    if (event.key === "Escape") {
+      if (event.repeat) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
       return;
     }
-
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (
-        !event.repeat &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "c" &&
-        canCopyImage &&
-        !pendingAction
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        onAction("copy", item);
-        return;
-      }
-      if (preview.images.length <= 1) {
-        return;
-      }
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        event.stopPropagation();
-        onNavigate(-1);
-        return;
-      }
-      if (event.key === "ArrowRight") {
-        event.preventDefault();
-        event.stopPropagation();
-        onNavigate(1);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canCopyImage, item, onAction, onClose, onNavigate, pendingAction, preview.images.length]);
+    if (
+      !event.repeat &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "c" &&
+      canCopyImage &&
+      !pendingAction
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      onAction("copy", item);
+      return;
+    }
+    if (preview.images.length <= 1) {
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      onNavigate(-1);
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      event.stopPropagation();
+      onNavigate(1);
+    }
+  });
+  const attachDialog = useCallback(
+    (element: HTMLDivElement | null) => {
+      const window = element?.ownerDocument.defaultView;
+      if (!window) return;
+      // The context menu handles Escape in the capture phase before the gallery.
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    },
+    [onKeyDown],
+  );
 
   if (!item) {
     return null;
@@ -185,6 +189,7 @@ export function ExpandedImageDialog({
 
   return (
     <div
+      ref={attachDialog}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 py-6 [-webkit-app-region:no-drag]"
       role="dialog"
       aria-modal="true"

@@ -1337,7 +1337,32 @@ export const makePrHubExtensions = Effect.gen(function* () {
     checksPermit.withPermits(1)(
       resolve(input).pipe(
         Effect.flatMap(({ runtime, ref, snapshot }) =>
-          readChecks(runtime, ref, input, trackedHeadOf(snapshot, input.key)),
+          Effect.gen(function* () {
+            const checks = yield* readChecks(
+              runtime,
+              ref,
+              input,
+              trackedHeadOf(snapshot, input.key),
+            );
+            if (
+              input.mode === "force" &&
+              runtime.hub.refreshTrackedSummary &&
+              [...snapshot.pullRequests, ...snapshot.recentlyResolved].some((pr) =>
+                sourceControlPullRequestKeysEqual(pr.key, input.key),
+              )
+            ) {
+              // Merge availability depends on the forge's branch rules and merge state as
+              // well as CI. Publish a fresh summary through the hub's normal change stream.
+              yield* runtime.hub.refreshTrackedSummary(input).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("PR Hub could not refresh the summary after reading checks", {
+                    detail: error.detail,
+                  }),
+                ),
+              );
+            }
+            return checks;
+          }),
         ),
       ),
     );
