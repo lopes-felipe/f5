@@ -47,6 +47,48 @@ async function fixture() {
   return { root, cwd, home, file, source: { provider: "codex" as const, instanceId, home } };
 }
 describe("agent project discovery", () => {
+  it("preserves the newest saved Codex title at the first complete record in the index tail", async () => {
+    const f = await fixture();
+    const index = join(f.home, "session_index.jsonl");
+    const older = jsonl({ id: sessionId, thread_name: "Old name" });
+    const rename = jsonl({ id: sessionId, thread_name: "  New name  " });
+    const blankName = jsonl({ id: sessionId, thread_name: " " });
+    const other = jsonl({ id: "22222222-2222-4222-8222-222222222222", thread_name: "Other" });
+    const padding = "x".repeat(1024 * 1024 - Buffer.byteLength(rename + blankName + other) - 1);
+    const scanner = new AgentSessionScanner();
+    const signal = new AbortController().signal;
+    const scan = await scanner.scan([f.source], [], join(f.root, "worktrees"), signal);
+    const [transcript] = scanner.get(scan.candidates[0]!.id, f.cwd).transcripts;
+    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("Fix the bug");
+    await writeFile(index, older + rename + blankName + other + "\n" + padding);
+    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("New name");
+  });
+
+  it("uses the shared Codex index when the shadow home has no local saved name", async () => {
+    const f = await fixture();
+    const sharedHome = join(f.root, "shared");
+    await mkdir(sharedHome);
+    await writeFile(
+      join(sharedHome, "session_index.jsonl"),
+      jsonl({ id: sessionId, thread_name: "Shared title" }),
+    );
+    const scanner = new AgentSessionScanner();
+    const signal = new AbortController().signal;
+    const scan = await scanner.scan(
+      [{ ...f.source, sharedHome }],
+      [],
+      join(f.root, "worktrees"),
+      signal,
+    );
+    const [transcript] = scanner.get(scan.candidates[0]!.id, f.cwd).transcripts;
+    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("Shared title");
+    await writeFile(
+      join(f.home, "session_index.jsonl"),
+      jsonl({ id: sessionId, thread_name: "Shadow title" }),
+    );
+    expect((await scanner.read(transcript!, f.cwd, signal))?.title).toBe("Shadow title");
+  });
+
   it("discovers projects with large first metadata records and flags records beyond the cap", async () => {
     const f = await fixture();
     const contents = (length: number) =>

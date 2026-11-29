@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type {
@@ -15,6 +15,8 @@ export interface AgentSessionHome {
   readonly provider: AgentSessionSource;
   readonly instanceId: ProviderInstanceId;
   readonly home: string;
+  /** The configured Codex home for a shadow home's shared session state. */
+  readonly sharedHome?: string;
 }
 interface Transcript {
   root: string;
@@ -41,6 +43,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+const MAX_CODEX_SESSION_INDEX_BYTES = 1024 * 1024;
 
 function metadata(text: string, provider: AgentSessionSource, fallback: string) {
   for (const line of text.split("\n", 1000)) {
@@ -69,6 +72,54 @@ function metadata(text: string, provider: AgentSessionSource, fallback: string) 
   return undefined;
 }
 
+async function readChunk(handle: FileHandle, start: number, length: number) {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, start + offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
+}
+
+async function readCodexThreadName(home: string, sessionId: string) {
+  try {
+    const handle = await open(
+      path.join(home, "session_index.jsonl"),
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) return undefined;
+      // Read one extra byte so a newline at the boundary preserves the first complete record.
+      const start = Math.max(0, info.size - MAX_CODEX_SESSION_INDEX_BYTES - 1);
+      const tail = await readChunk(handle, start, info.size - start);
+      const newline = start > 0 ? tail.indexOf(10) : -1;
+      if (start > 0 && newline < 0) return undefined;
+      let title: string | undefined;
+      for (const line of tail
+        .subarray(newline + 1)
+        .toString("utf8")
+        .split("\n")) {
+        try {
+          const entry = record(JSON.parse(line));
+          if (entry?.id !== sessionId || typeof entry.thread_name !== "string") continue;
+          const name = entry.thread_name.trim();
+          if (name) title = name;
+        } catch {
+          /* A malformed or partially written entry does not supersede the last valid name. */
+        }
+      }
+      return title;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 async function readBounded(file: string, maximum: number, expected?: Transcript) {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -77,17 +128,11 @@ async function readBounded(file: string, maximum: number, expected?: Transcript)
       throw new Error("Session transcript is too large.");
     if (expected && (info.size !== expected.size || info.mtimeMs !== expected.mtimeMs))
       throw new Error("The CLI session changed. Scan for projects again.");
-    const buffer = Buffer.alloc(Math.min(maximum, info.size));
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
+    const buffer = await readChunk(handle, 0, Math.min(maximum, info.size));
     const after = await handle.stat();
     if (after.size !== info.size || after.mtimeMs !== info.mtimeMs)
       throw new Error("The CLI session changed. Scan for projects again.");
-    return { text: buffer.subarray(0, offset).toString("utf8"), info };
+    return { text: buffer.toString("utf8"), info };
   } finally {
     await handle.close();
   }
@@ -305,12 +350,21 @@ export class AgentSessionScanner {
     )
       throw new Error("The session's project changed. Scan for projects again.");
     signal.throwIfAborted();
-    return parseAgentSessionTranscript({
+    const history = parseAgentSessionTranscript({
       contents: text,
       source: transcript.source.provider,
       providerInstanceId: transcript.source.instanceId,
       fallbackSessionId: transcript.sessionId,
       lastActiveAtMs: transcript.mtimeMs,
     });
+    if (!history || transcript.source.provider !== "codex") return history;
+    const { home, sharedHome } = transcript.source;
+    const title =
+      (await readCodexThreadName(home, meta.sessionId)) ??
+      (sharedHome === undefined
+        ? undefined
+        : await readCodexThreadName(sharedHome, meta.sessionId));
+    signal.throwIfAborted();
+    return title === undefined ? history : { ...history, title };
   }
 }

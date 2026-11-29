@@ -18,6 +18,12 @@ const MAX_SCAN_BYTES = 8_000_000;
 const MAX_SCAN_ENTRIES = 10_000;
 const MAX_INHERIT_DEPTH = 10;
 const SKILL_READ_CHUNK_BYTES = 1024;
+const PLUGIN_MANIFEST_PATHS = [
+  [".antigravity-plugin", "plugin.json"],
+  [".gemini-plugin", "plugin.json"],
+  ["plugin.json"],
+] as const;
+const AGENT_PLUGINS_SCHEMA_PREFIX = "https://agent-plugins.org/schemas/";
 
 interface SkillConfigEntry {
   readonly path: string;
@@ -34,6 +40,23 @@ const EMPTY_FILTER: SkillEntryFilter = { includeGroups: [], excludeNames: [] };
 
 const stringList = (value: unknown): ReadonlyArray<string> | undefined =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
+
+function parsePluginSkillPaths(raw: string): ReadonlyArray<string> | undefined {
+  try {
+    const value: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const { $schema, skills } = value as Record<string, unknown>;
+    const paths = typeof skills === "string" ? [skills] : stringList(skills ?? []);
+    if (paths === undefined) return undefined;
+    if (typeof $schema === "string" && $schema.startsWith(AGENT_PLUGINS_SCHEMA_PREFIX)) {
+      // agy ignores custom skill paths in manifests using the Agent Plugins spec.
+      return [];
+    }
+    return paths;
+  } catch {
+    return undefined;
+  }
+}
 
 function decodeEntries(value: unknown): SkillConfigEntry[] {
   if (!Array.isArray(value)) return [];
@@ -145,6 +168,12 @@ export async function discoverAntigravitySkills(input: {
   readonly profileDirectory: string;
 }): Promise<ServerProviderSkill[]> {
   const budget = { bytes: MAX_SCAN_BYTES, entries: MAX_SCAN_ENTRIES };
+  // Charge configured paths before touching the filesystem, including missing paths.
+  const chargeEntry = () => {
+    if (budget.entries === 0) return false;
+    budget.entries--;
+    return true;
+  };
   const skills = new Map<string, ServerProviderSkill>();
   const allowedRoots = [
     input.userHome,
@@ -357,15 +386,8 @@ export async function discoverAntigravitySkills(input: {
     const parsed = parseAntigravitySkillsConfig(raw);
     if (!parsed) return;
     const nextVisited = new Set(visited).add(resolved);
-    // Each configured path costs one entry before any filesystem call, so a small file listing
-    // thousands of paths can't do unbounded work; siblings stop once the budget is spent.
-    const charge = () => {
-      if (budget.entries === 0) return false;
-      budget.entries--;
-      return true;
-    };
     for (const inherited of parsed.inherits) {
-      if (!charge()) return;
+      if (!chargeEntry()) return;
       const inheritedPath = resolveConfigPath(inherited.path, baseDir);
       await scanConfig(
         inheritedPath,
@@ -377,11 +399,23 @@ export async function discoverAntigravitySkills(input: {
       );
     }
     for (const entry of parsed.entries) {
-      if (!charge()) return;
+      if (!chargeEntry()) return;
       const directory = resolveConfigPath(entry.path, baseDir);
       if (!(await allowed(directory))) continue;
       await scanDirectory(directory, scope, true, narrowFilter(filter, entry), true);
     }
+  };
+
+  // agy reads only the first manifest present and skips the plugin if that manifest is invalid.
+  const readPluginSkillPaths = async (directory: string) => {
+    for (const segments of PLUGIN_MANIFEST_PATHS) {
+      const manifest = NodePath.join(directory, ...segments);
+      if (!(await statOrUndefined(manifest))?.isFile()) continue;
+      if (!(await allowed(manifest))) return undefined;
+      const raw = await readBounded(manifest, Math.min(MAX_SKILL_BYTES, budget.bytes));
+      return raw === undefined ? undefined : parsePluginSkillPaths(raw);
+    }
+    return undefined;
   };
 
   const gemini = NodePath.join(input.userHome, ".gemini");
@@ -457,7 +491,19 @@ export async function discoverAntigravitySkills(input: {
       if (disabled.has(plugin)) continue;
       const directory = NodePath.join(pluginsDirectory, plugin);
       if (!(await statOrUndefined(directory))?.isDirectory()) continue;
+      const skillPaths = await readPluginSkillPaths(directory);
+      if (skillPaths === undefined) continue;
       await scanDirectory(NodePath.join(directory, "skills"), "user", true);
+      for (const skillPath of skillPaths) {
+        if (!chargeEntry()) break;
+        await scanDirectory(
+          resolveConfigPath(skillPath, directory),
+          "user",
+          true,
+          EMPTY_FILTER,
+          true,
+        );
+      }
     }
   }
   return [...skills.values()].toSorted((left, right) => left.name.localeCompare(right.name));

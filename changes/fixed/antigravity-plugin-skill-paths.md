@@ -1,0 +1,1 @@
+- The Antigravity skill picker now shows skills from custom paths declared by installed plugins.

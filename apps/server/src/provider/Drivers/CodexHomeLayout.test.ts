@@ -215,13 +215,24 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         yield* fileSystem.makeDirectory(path.join(sharedHome, "sessions"));
         yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
         yield* writeTextFile(path.join(sharedHome, "models_cache.json"), '{"models":["shared"]}\n');
+        const localCache = "models_cache.codex_work_desktop.json";
+        const linkedCache = "models_cache.codex_work_cca.json";
+        const sharedOnlyCache = "models_cache.orbit_cca_desktop.json";
+        yield* writeTextFile(path.join(sharedHome, localCache), "shared");
+        yield* writeTextFile(path.join(sharedHome, linkedCache), "shared");
+        yield* writeTextFile(path.join(sharedHome, sharedOnlyCache), "shared");
         yield* writeTextFile(path.join(sharedHome, "auth.json"), '{"shared":true}\n');
         yield* fileSystem.makeDirectory(shadowHome, { recursive: true });
         yield* writeTextFile(path.join(shadowHome, "auth.json"), '{"shadow":true}\n');
+        yield* writeTextFile(path.join(shadowHome, localCache), "shadow");
         if (process.platform !== "win32") {
           yield* fileSystem.symlink(
             path.join(sharedHome, "models_cache.json"),
             path.join(shadowHome, "models_cache.json"),
+          );
+          yield* fileSystem.symlink(
+            path.join(sharedHome, linkedCache),
+            path.join(shadowHome, linkedCache),
           );
         }
 
@@ -234,6 +245,12 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
 
         yield* materializeCodexShadowHome(layout);
         yield* materializeCodexShadowHome(layout);
+
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, localCache))).toBe("shadow");
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, localCache))).toBe("shared");
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, linkedCache))).toBe("shared");
+        expect(yield* fileSystem.exists(path.join(shadowHome, linkedCache))).toBe(false);
+        expect(yield* fileSystem.exists(path.join(shadowHome, sharedOnlyCache))).toBe(false);
 
         const sessionsTarget = yield* fileSystem.readLink(path.join(shadowHome, "sessions"));
         const configPath = path.join(shadowHome, "config.toml");
