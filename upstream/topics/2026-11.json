@@ -13894,11 +13894,22 @@
     },
     {
       "createdAt": "2026-11-02T10:32:38.196Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T18:15:46.456Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/server/src/sourceControl/ForgeSourceControlProvider.ts:691",
+          "apps/server/src/sourceControl/ForgeSourceControlProvider.ts:783",
+          "apps/server/src/prHub/readModel.ts:106"
+        ],
+        "f5Refs": [
+          "b19fe2778e8615f9d555feaaa23690a798f35881"
+        ]
+      },
       "id": "pr-26877",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -21091,11 +21102,21 @@
     },
     {
       "createdAt": "2026-11-03T10:28:38.430Z",
-      "decidedAt": "2026-11-03T10:30:22.437Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T18:15:46.455Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/server/src/git/Layers/GitCore.ts:3468",
+          "apps/server/src/git/Layers/GitCore.extended.testkit.ts:2663"
+        ],
+        "f5Refs": [
+          "b19fe2778e8615f9d555feaaa23690a798f35881"
+        ]
+      },
       "id": "pr-28373",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "git",
