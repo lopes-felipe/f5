@@ -2,7 +2,7 @@ const toastAdd = vi.hoisted(() => vi.fn());
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: toastAdd } }));
 vi.mock("../lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "http://localhost" }));
 
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createComposerMention } from "../composer-editor-mentions";
@@ -12,6 +12,10 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { useStore } from "../store";
+import {
+  stripInlineTerminalContextPlaceholders,
+  type TerminalContextDraft,
+} from "../lib/terminalContext";
 import type { Project } from "../types";
 import type { CreateProjectBackedDraftThreadResult } from "./useCreateProjectBackedDraftThread";
 import { type SwitchDraftProjectDeps, switchDraftProject } from "./useSwitchDraftProject";
@@ -22,6 +26,16 @@ const SCRATCH_PROJECT = ProjectId.makeUnsafe("project-scratch");
 const SOURCE_THREAD = ThreadId.makeUnsafe("thread-source");
 const TARGET_THREAD = ThreadId.makeUnsafe("thread-target");
 const SCRATCH_THREAD = ThreadId.makeUnsafe("thread-scratch");
+const sourceTerminalSelection: TerminalContextDraft = {
+  id: "terminal-selection",
+  threadId: SOURCE_THREAD,
+  terminalId: "default",
+  terminalLabel: "Terminal",
+  lineStart: 1,
+  lineEnd: 1,
+  text: "Selected output",
+  createdAt: "2026-11-04T00:00:00.000Z",
+};
 
 function makeProject(id: ProjectId, name: string, cwd: string, kind?: "scratch"): Project {
   return {
@@ -140,6 +154,32 @@ describe("switchDraftProject", () => {
         worktreePath: null,
       }),
     ).toBeNull();
+  });
+
+  it("leaves terminal selections available in a terminal-only source draft", async () => {
+    useComposerDraftStore.getState().addTerminalContext(SOURCE_THREAD, sourceTerminalSelection);
+    const deps = makeDeps();
+    expect(await switchDraftProject(SOURCE_THREAD, toTarget, deps)).toBe("moved");
+    expect(draftOf(SOURCE_THREAD)?.terminalContexts).toHaveLength(1);
+    expect(draftOf(TARGET_THREAD)?.terminalContexts ?? []).toEqual([]);
+    expect(stashedPrompts()).toEqual([]);
+    expect(toastAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Terminal selections stayed in the original draft" }),
+    );
+  });
+
+  it("moves a reply reference on its own and removes the empty source draft", async () => {
+    const replyTo = {
+      version: 1 as const,
+      kind: "response" as const,
+      threadId: SOURCE_THREAD,
+      messageId: MessageId.make("assistant-response"),
+      text: "Response to follow up on",
+    };
+    useComposerDraftStore.getState().setReplyTo(SOURCE_THREAD, replyTo);
+    expect(await switchDraftProject(SOURCE_THREAD, toTarget, makeDeps())).toBe("moved");
+    expect(draftOf(TARGET_THREAD)?.replyTo).toEqual(replyTo);
+    expect(draftThreadOf(SOURCE_THREAD)).toBeNull();
   });
 
   it("moves the typed prompt into the target draft and keeps the target's model", async () => {
@@ -307,6 +347,7 @@ describe("switchDraftProject", () => {
 
   it("returns the prompt to the source and drops the empty target when restoring fails", async () => {
     useComposerDraftStore.getState().setPrompt(SOURCE_THREAD, "Bring me back");
+    useComposerDraftStore.getState().addTerminalContext(SOURCE_THREAD, sourceTerminalSelection);
     const restore = useComposerDraftStore.getState().restorePromptStash;
     useComposerDraftStore.setState({
       restorePromptStash: vi.fn(async (input) =>
@@ -318,7 +359,10 @@ describe("switchDraftProject", () => {
 
     expect(await switchDraftProject(SOURCE_THREAD, toTarget, makeDeps())).toBe("failed");
 
-    expect(draftOf(SOURCE_THREAD)?.prompt).toBe("Bring me back");
+    expect(stripInlineTerminalContextPlaceholders(draftOf(SOURCE_THREAD)?.prompt ?? "")).toBe(
+      "Bring me back",
+    );
+    expect(draftOf(SOURCE_THREAD)?.terminalContexts).toEqual([sourceTerminalSelection]);
     expect(stashedPrompts()).toEqual([]);
     expect(draftThreadOf(TARGET_THREAD)).toBeNull();
     expect(toastAdd).toHaveBeenCalledWith(

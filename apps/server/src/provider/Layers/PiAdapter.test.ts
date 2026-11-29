@@ -133,15 +133,18 @@ it("keeps keyed extension status in the session and publishes replacements and c
                 event.payload.config.extensionStatuses.length > 0,
             ).length,
           ).toBeLessThanOrEqual(2);
+          const beforeSend = events.length;
           yield* adapter.sendTurn({ threadId, input: "Continue" });
           yield* Effect.promise(() =>
             expect
               .poll(() =>
-                events.some(
-                  (event) =>
-                    event.type === "session.configured" &&
-                    JSON.stringify(event.payload.config.extensionStatuses) === "[]",
-                ),
+                events
+                  .slice(beforeSend)
+                  .some(
+                    (event) =>
+                      event.type === "session.configured" &&
+                      JSON.stringify(event.payload.config.extensionStatuses) === "[]",
+                  ),
               )
               .toBe(true),
           );

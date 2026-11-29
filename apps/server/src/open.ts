@@ -13,7 +13,7 @@ import NodePath from "node:path";
 import { promisify } from "node:util";
 
 import { EDITORS, type EditorId } from "@t3tools/contracts";
-import { Cause, Effect, Exit, Layer, Schema, ServiceMap } from "effect";
+import { Cause, Effect, Exit, Layer, Option, Schema, ServiceMap } from "effect";
 
 import { editorLaunchTotal, increment } from "./observability/Metrics.ts";
 import {
@@ -249,6 +249,19 @@ export async function resolveAvailableEditors(
   }
 
   return available;
+}
+
+export function resolveAvailableEditorsForConfig(
+  discovery: Effect.Effect<ReadonlyArray<EditorId>, OpenError> = Effect.tryPromise({
+    try: () => resolveAvailableEditors(),
+    catch: (cause) => new OpenError({ message: "Editor discovery failed", cause }),
+  }),
+) {
+  return discovery.pipe(
+    Effect.timeoutOption("5 seconds"),
+    Effect.map(Option.getOrElse(() => [])),
+    Effect.catch(() => Effect.succeed([])),
+  );
 }
 
 /**

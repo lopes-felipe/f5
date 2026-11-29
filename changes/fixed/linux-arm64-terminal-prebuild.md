@@ -1,0 +1,1 @@
+- F5 servers can start on Linux ARM64 using the bundled terminal binary.
