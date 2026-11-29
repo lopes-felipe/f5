@@ -21,7 +21,12 @@ import {
 } from "./model";
 import type { PairedServer } from "./pairing";
 import { readPairedServer, writePairedServer } from "./storage";
-import { clearReplyDrafts, pruneReplyDrafts } from "./replyStorage";
+import {
+  clearReplyDrafts,
+  pruneReplyDrafts,
+  readThreadVisits,
+  recordThreadVisit,
+} from "./replyStorage";
 import {
   connectMobile,
   MobileConnectionError,
@@ -463,6 +468,13 @@ export const mobileSync = {
       if (identity !== identityGeneration) return;
       void pruneReplyDrafts(server?.deviceId).catch(() => {});
       set({ server, loaded: true });
+      if (server)
+        void readThreadVisits(server.deviceId)
+          .then((visits) => {
+            if (identity === identityGeneration)
+              set(({ visits: current }) => ({ visits: { ...visits, ...current } }));
+          })
+          .catch(() => {});
       void start();
     })();
     return loaded;
@@ -535,6 +547,13 @@ export const mobileSync = {
     if (get().selected === threadId) return;
     set({ selected: threadId, stale: true });
     if (current) void hydrate(current, true);
+  },
+  visit(threadId: string) {
+    const { server, selected, stale, status } = get();
+    if (!server || selected !== threadId || stale || status !== "ready") return;
+    const at = new Date().toISOString();
+    set(({ visits }) => ({ visits: { ...visits, [threadId]: at } }));
+    void recordThreadVisit(server.deviceId, threadId, at).catch(() => {});
   },
   networkChanged() {
     if (!get().active || !get().server || get().status === "revoked") return;

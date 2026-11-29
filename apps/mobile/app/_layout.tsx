@@ -81,6 +81,7 @@ export default function RootLayout() {
           <Stack.Screen name="pair" options={{ title: "Pair a phone" }} />
           <Stack.Screen name="settings" options={{ title: "Settings" }} />
           <Stack.Screen name="diagnostics" options={{ title: "Connection checks" }} />
+          <Stack.Screen name="new-conversation" options={{ title: "New conversation" }} />
           <Stack.Screen name="thread/[serverId]/[threadId]" options={{ title: "Conversation" }} />
         </Stack>
         {!active && (

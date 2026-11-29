@@ -1,4 +1,8 @@
-import { MobileReplyReceipt, MobileSubmitReply } from "@t3tools/contracts/mobile/v1";
+import {
+  MobileReplyReceipt,
+  MobileStartConversation,
+  MobileSubmitReply,
+} from "@t3tools/contracts/mobile/v1";
 import { Schema } from "effect";
 import { MobileRpcError } from "./wsClient";
 
@@ -7,6 +11,7 @@ export type Receipt = typeof MobileReplyReceipt.Type;
 export const ReplyDraft = Schema.Struct({
   text: Schema.String,
   pending: Schema.optionalKey(MobileSubmitReply),
+  newConversation: Schema.optionalKey(MobileStartConversation),
 });
 export type ReplyDraft = typeof ReplyDraft.Type;
 export const emptyDraft: ReplyDraft = { text: "" };

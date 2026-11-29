@@ -12,6 +12,8 @@ import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
 import { ReplyComposer } from "../../../src/ReplyComposer";
+import { MessageMarkdown } from "../../../src/MessageMarkdown";
+import { ThreadActivity } from "../../../src/ThreadActivity";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -328,6 +330,10 @@ export default function ThreadScreen() {
       return () => mobileSync.select(null);
     }, [server?.serverId, serverId, threadId]),
   );
+  const completedAt = shell?.latestTurn?.completedAt;
+  useEffect(() => {
+    if (threadId && status === "ready" && !stale && detail) mobileSync.visit(threadId);
+  }, [threadId, status, stale, completedAt, detail !== undefined]);
   if (!server || server.serverId !== serverId || !threadId)
     return (
       <View style={[styles.screen, styles.content]}>
@@ -376,6 +382,12 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
+              {detail?.replyModel && shell && (
+                <Text style={styles.muted}>
+                  {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}
+                  {shell.runtimeMode}
+                </Text>
+              )}
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>
@@ -415,18 +427,14 @@ export default function ThreadScreen() {
                 item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
               }
             >
-              <Text selectable style={styles.text}>
-                {item.text || (item.streaming ? "…" : "")}
-              </Text>
+              <MessageMarkdown text={item.text} streaming={item.streaming} />
             </Card>
           )}
           ListFooterComponent={
             <View style={{ gap: 12 }}>
               {detail?.plan && (
                 <Card title="Proposed plan">
-                  <Text selectable style={styles.text}>
-                    {detail.plan}
-                  </Text>
+                  <MessageMarkdown text={detail.plan} />
                 </Card>
               )}
               {detail?.approvals.map((approval) => (
@@ -445,6 +453,14 @@ export default function ThreadScreen() {
                   disabled={disabled}
                 />
               ))}
+              {detail && (
+                <ThreadActivity
+                  key={threadId}
+                  threadId={threadId}
+                  activity={detail.activity}
+                  ready={!disabled}
+                />
+              )}
               {activeTurn && (
                 <StopTurnCard
                   key={threadId + ":" + activeTurn}

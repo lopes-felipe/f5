@@ -7,6 +7,7 @@ import {
   ProviderApprovalPresentation,
   ThreadId,
   TurnId,
+  ToolLifecycleItemType,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationMessage,
@@ -49,8 +50,12 @@ import type {
 } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
+import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
+import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
 import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
+import type { makeMobileNewConversations } from "./newConversations.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -248,6 +253,8 @@ type ApiCall = Exclude<
       | "registerPush"
       | "setPresence"
       | "setNotificationPrefs"
+      | "getDevicePreferences"
+      | "renameDevice"
       | "unregisterPush";
   }
 >;
@@ -258,6 +265,7 @@ export function makeMobileApi(options: {
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
   replies: ReturnType<typeof makeMobileReplies>;
+  conversations: ReturnType<typeof makeMobileNewConversations>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -293,7 +301,7 @@ export function makeMobileApi(options: {
         ? []
         : model.projects
             .filter((p) => p.deletedAt === null)
-            .map((p) => ({ id: p.id, name: p.title })),
+            .map((p) => ({ id: p.id, name: p.title, canStartConversation: !isScratchProject(p) })),
       threads: model.threads
         .filter((thread) => thread.deletedAt === null && (!selected || selected.has(thread.id)))
         .map((thread) =>
@@ -329,6 +337,10 @@ export function makeMobileApi(options: {
     async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
+      if (call.method === "getNewConversationDefaults")
+        return options.conversations.defaults(call.body.projectId, await readModel());
+      if (call.method === "startConversation")
+        return options.conversations.start(call.body, await readModel(), authorized);
       if (call.method === "submitReply") {
         if (/^\s*[/$][a-z]/i.test(call.body.text)) {
           const engine = await options.engine();
@@ -409,6 +421,7 @@ export function makeMobileApi(options: {
           snapshotSequence: current.snapshotSequence,
           ...(mobileReplyAvailable(thread, current) && {
             replyRevision: mobileReplyRevision(thread),
+            replyModel: boundedText(thread.model, 256),
           }),
           messages,
           hasOlderMessages:
@@ -430,12 +443,33 @@ export function makeMobileApi(options: {
                 item.kind === "runtime.error",
             )
             .slice(-24)
-            .map(({ id, createdAt, kind, summary }) => ({
-              id,
-              createdAt,
-              kind,
-              summary: summary.slice(0, 300),
-            })),
+            .map(({ id, createdAt, kind, summary, payload }) => {
+              const data = payload as Record<string, unknown> | undefined;
+              const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
+                ? data?.itemType
+                : undefined;
+              const providerItemId =
+                typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
+              const executionId =
+                itemType === "command_execution" && providerItemId
+                  ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
+                  : null;
+              const display = itemType
+                ? deriveToolActivityPresentation({
+                    itemType,
+                    title: typeof data?.title === "string" ? data.title : undefined,
+                    data: data?.data,
+                    fallbackSummary: summary,
+                  }).summary
+                : summary;
+              return {
+                id,
+                createdAt,
+                kind,
+                summary: boundedText(display, 300),
+                ...(executionId && executionId.length <= 128 && { executionId }),
+              };
+            }),
         } satisfies typeof MobileThreadTail.Type;
       }
       const base = {

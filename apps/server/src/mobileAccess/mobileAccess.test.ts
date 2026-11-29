@@ -5,7 +5,7 @@ import { get } from "node:http";
 import { MAX_QUEUED_TURNS_PER_THREAD, OrchestrationCommand, WS_METHODS } from "@t3tools/contracts";
 import { MOBILE_CLOSE, MobileShell, type MobilePairingCode } from "@t3tools/contracts/mobile/v1";
 import { derivePendingApprovals } from "@t3tools/shared/pendingApprovals";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
@@ -16,6 +16,10 @@ import {
 import { createServer } from "../wsServer.ts";
 import { pendingApprovalActivities } from "../orchestration/pendingApprovals.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
+import {
+  ProviderService,
+  type ProviderServiceShape,
+} from "../provider/Services/ProviderService.ts";
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
@@ -73,12 +77,16 @@ function readFrame(ws: WebSocket, accepts: (frame: Record<string, unknown>) => b
 describe("Phone access", () => {
   const h = createWsServerTestHarness();
 
-  async function fixture(largeTranscript = false) {
+  async function fixture(
+    largeTranscript = false,
+    providerLayer?: Layer.Layer<ProviderService, never>,
+  ) {
     let engine: OrchestrationEngineShape | undefined;
     const cwd = h.makeTempDir("f5-phone-project-");
     h.server = await h.createTestServer({
       cwd,
       authToken: mainToken,
+      ...(providerLayer && { providerLayer }),
       createServerFactory: () =>
         createServer({
           detectMobileInterface: async () => ({ address, detection: "cli" }),
@@ -555,6 +563,93 @@ describe("Phone access", () => {
     expect((await revoked)[0]).toBe(MOBILE_CLOSE.revoked);
     expect((await request(shellUrl, { headers })).status).toBe(401);
   }, 30_000);
+
+  it("starts a local project conversation once and rejects stale defaults", async () => {
+    const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
+    const { pairing, origin, engine } = await fixture(
+      false,
+      Layer.succeed(ProviderService, h.makeTurnCapturingProviderService(sends)),
+    );
+    const pair = await fetch(origin + "/mobile/v1/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: pairing.code,
+        deviceName: "New conversation fixture",
+        platform: "ios",
+        appVersion: "0.1.0",
+        bundleId: "io.github.lopesfelipe.f5.mobile",
+      }),
+    });
+    expect(pair.ok).toBe(true);
+    const { deviceToken } = (await pair.json()) as { deviceToken: string };
+    const socket = new WebSocket(origin.replace("http", "ws") + "/mobile/v1/socket?mobileApi=1", {
+      headers: { Authorization: "Bearer " + deviceToken },
+    });
+    h.connections.push(socket);
+    await readFrame(socket, (frame) => frame.channel === "mobile.welcome");
+    let id = 0;
+    function rpc(method: string, body: object) {
+      const key = String(++id);
+      const reply = readFrame(socket, (frame) => frame.id === key);
+      socket.send(JSON.stringify({ id: key, method, body }));
+      return reply;
+    }
+    const projectId = "mobile-fixture-project";
+    const reply = await rpc("getNewConversationDefaults", { projectId });
+    expect(reply).toMatchObject({ ok: true, body: { revision: expect.any(String) } });
+    const preferences = await rpc("getDevicePreferences", {});
+    expect(preferences).toMatchObject({
+      ok: true,
+      body: {
+        name: "New conversation fixture",
+        notifications: { completed: false, previews: false },
+      },
+    });
+    const previous = (preferences.body as { notifications: Record<string, boolean> }).notifications;
+    expect(await rpc("setNotificationPrefs", { ...previous, completed: true })).toMatchObject({
+      ok: true,
+    });
+    expect(await rpc("renameDevice", { name: "My phone" })).toMatchObject({ ok: true });
+    expect(await rpc("getDevicePreferences", {})).toMatchObject({
+      ok: true,
+      body: {
+        name: "My phone",
+        notifications: { completed: true, previews: false },
+      },
+    });
+    const attempt = {
+      threadId: "new-mobile-thread",
+      messageId: "new-mobile-message",
+      submissionId: "new-mobile-submission",
+      text: "Write a short example.",
+      projectId,
+      createdAt: new Date().toISOString(),
+      defaultsRevision: (reply.body as { revision: string }).revision,
+    };
+    expect(await rpc("startConversation", { ...attempt, defaultsRevision: "old" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-defaults" },
+    });
+    for (const response of await Promise.all([
+      rpc("startConversation", attempt),
+      rpc("startConversation", attempt),
+    ])) {
+      expect(response).toMatchObject({ ok: true, body: { disposition: "started" } });
+    }
+    expect(
+      await rpc("submissionStatus", {
+        threadId: attempt.threadId,
+        messageId: attempt.messageId,
+        submissionId: attempt.submissionId,
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "started" } });
+    const model = await Effect.runPromise(engine.getReadModel());
+    const thread = model.threads.find(({ id }) => id === attempt.threadId);
+    expect(thread).toMatchObject({ projectId, worktreePath: null });
+    expect(thread?.messages.filter(({ id }) => id === attempt.messageId)).toHaveLength(1);
+    await expect.poll(() => sends.length).toBe(1);
+  }, 15_000);
 
   it.skipIf(!identityFile)(
     "serves a paired approval fixture for the iOS simulator",

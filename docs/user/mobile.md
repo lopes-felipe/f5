@@ -15,6 +15,8 @@ Phone access binds to the Tailscale interface and starts with port 37730. F5 sav
 
 Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside a paired device to invalidate its token and force it to pair again. **Forget server** on the phone deletes its local credentials. A restored host profile receives a fresh identity and requires new pairing. Upload the APNs private key again to resume notifications after a restore.
 
+Use **New conversation** on Home to send a first text message in an existing project checkout. Review the model and access mode from the host before sending. Long-press a conversation to settle, snooze, or archive it. The phone tracks unread completions using visits on this device.
+
 ## Apple setup and TestFlight
 
 Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.

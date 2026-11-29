@@ -15,6 +15,26 @@ const retired = new Set<string>();
 let writes: Promise<unknown> = Promise.resolve();
 const decodeDraft = Schema.decodeUnknownSync(ReplyDraft);
 const decodeText = Schema.decodeUnknownOption(Schema.Struct({ text: Schema.String }));
+const decodeVisits = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String));
+export async function readThreadVisits(deviceId: string): Promise<Record<string, string>> {
+  const path = directory(deviceId) + "visits.json";
+  if (retired.has(deviceId) || !(await getInfoAsync(path)).exists) return {};
+  return decodeVisits(JSON.parse(await readAsStringAsync(path)));
+}
+
+export function recordThreadVisit(deviceId: string, threadId: string, at: string) {
+  return serialize(async () => {
+    if (retired.has(deviceId) || !(await getInfoAsync(root() + ".backup-excluded")).exists) return;
+    const visits = await readThreadVisits(deviceId);
+    const next = Object.fromEntries(
+      [[threadId, at], ...Object.entries(visits).filter(([id]) => id !== threadId)].slice(0, 500),
+    );
+    const folder = directory(deviceId);
+    if (!(await getInfoAsync(folder)).exists)
+      await makeDirectoryAsync(folder, { intermediates: true });
+    await writeAsStringAsync(folder + "visits.json", JSON.stringify(next));
+  });
+}
 
 function root() {
   if (!documentDirectory) throw new Error("Draft storage unavailable");
@@ -71,10 +91,11 @@ export function writeReplyDraft(
     const current = await read(path);
     if (
       current.text !== expected.text ||
+      current.newConversation?.submissionId !== expected.newConversation?.submissionId ||
       current.pending?.submissionId !== expected.pending?.submissionId
     )
       throw new ReplyDraftChanged();
-    if (!draft.text && !draft.pending) {
+    if (!draft.text && !draft.pending && !draft.newConversation) {
       await deleteAsync(path, { idempotent: true });
       return;
     }

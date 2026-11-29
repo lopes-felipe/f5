@@ -90,6 +90,9 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
       readonly supersedeUsageResume?: boolean;
       readonly requestHash?: string;
       readonly requireCurrentSettings?: true;
+      readonly beforeBootstrap?: (
+        model: OrchestrationReadModel,
+      ) => Effect.Effect<void, RouteRequestError>;
       readonly beforeAdmission?: (
         thread: OrchestrationThread | undefined,
         model: OrchestrationReadModel,
@@ -173,6 +176,8 @@ export function makeTurnSubmissionService(deps: TurnSubmissionDependencies) {
           body.submissionId,
           requestHash,
           Effect.gen(function* () {
+            if (options.beforeBootstrap)
+              yield* options.beforeBootstrap(yield* orchestrationEngine.getReadModel());
             const dispatched = yield* runBootstrapTurnStart({
               command: fallbackCommand,
               orchestrationEngine,

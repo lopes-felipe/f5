@@ -30,6 +30,7 @@ export interface MobileModel {
   details: ReadonlyMap<string, Detail>;
   stale: boolean;
   syncTimedOut: boolean;
+  visits: Readonly<Record<string, string>>;
 }
 
 export const initialModel: MobileModel = {
@@ -43,6 +44,7 @@ export const initialModel: MobileModel = {
   details: new Map(),
   stale: true,
   syncTimedOut: false,
+  visits: {},
 };
 export const useMobileModel = create<MobileModel>(() => initialModel);
 

@@ -33,6 +33,8 @@ export const MobileBootstrap = Schema.Struct({
   profileName: Schema.String,
   backendIncarnation: Id,
   ready: Schema.Boolean,
+  newConversations: Schema.optionalKey(Schema.Boolean),
+  devicePreferences: Schema.optionalKey(Schema.Boolean),
   health: Schema.Literals(["ok", "degraded"]),
   attachmentLimits: Schema.Struct({
     maxCount: Schema.Int,
@@ -75,7 +77,13 @@ export const MobileThreadShell = Schema.Struct({
 export const MobileShell = Schema.Struct({
   snapshotSequence: Sequence,
   backendIncarnation: Id,
-  projects: Schema.Array(Schema.Struct({ id: Id, name: Schema.String })),
+  projects: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      name: Schema.String,
+      canStartConversation: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   threads: Schema.Array(MobileThreadShell),
 });
 export const MobileMessage = Schema.Struct({
@@ -121,6 +129,7 @@ export const MobilePendingInput = Schema.Struct({
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
   replyRevision: Schema.optionalKey(Id),
+  replyModel: Schema.optionalKey(Schema.String),
   hasOlderMessages: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(MobileMessage),
   approvals: Schema.Array(MobileApproval),
@@ -132,6 +141,7 @@ export const MobileThreadTail = Schema.Struct({
       createdAt: Schema.String,
       kind: Schema.String,
       summary: Schema.String,
+      executionId: Schema.optionalKey(Id),
     }),
   ),
 });
@@ -186,6 +196,22 @@ export const MobileReplyReceipt = Schema.Struct({
   disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),
   reason: Schema.optionalKey(Schema.String),
 });
+export const MobileNewConversationDefaults = Schema.Struct({
+  revision: Id,
+  model: Schema.String,
+  runtimeMode: Schema.String,
+  interactionMode: Schema.String,
+});
+export const MobileStartConversation = Schema.Struct({
+  ...SubmissionKey,
+  projectId: Id,
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MOBILE_REPLY_MAX_CHARS)),
+  createdAt: Id,
+  defaultsRevision: Id,
+  overrides: Schema.optionalKey(
+    Schema.Struct({ interactionMode: Schema.Literals(["default", "plan"]) }),
+  ),
+});
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
 export const mobileMethods = {
   subscribe: Schema.Struct({
@@ -202,6 +228,8 @@ export const mobileMethods = {
   }),
   getCommandExecution: Schema.Struct({ ...Thread, id: Id }),
   submitReply: MobileSubmitReply,
+  getNewConversationDefaults: Schema.Struct({ projectId: Id }),
+  startConversation: MobileStartConversation,
   submissionStatus: Schema.Struct(SubmissionKey),
   respondToApproval: Schema.Struct({
     ...Decision,
@@ -228,6 +256,8 @@ export const mobileMethods = {
   }),
   setPresence: Schema.Struct({ foreground: Schema.Boolean, viewingThreadId: OptionalId }),
   setNotificationPrefs: MobileNotificationPrefs,
+  getDevicePreferences: Schema.Struct({}),
+  renameDevice: Schema.Struct({ name: Id }),
   unregisterPush: Schema.Struct({}),
 } as const;
 export const MobileRequestEnvelope = Schema.Struct({ id: Id, method: Id, body: Schema.Unknown });
@@ -260,6 +290,8 @@ export const mobileResults = {
   getThreadHistory: MobileHistory,
   getCommandExecution: MobileCommandExecution,
   submitReply: MobileReplyReceipt,
+  getNewConversationDefaults: MobileNewConversationDefaults,
+  startConversation: MobileReplyReceipt,
   submissionStatus: MobileReplyReceipt,
   respondToApproval: SequenceReceipt,
   respondToQuestion: SequenceReceipt,
@@ -273,6 +305,8 @@ export const mobileResults = {
   registerPush: Schema.Struct({ registered: Schema.Literal(true) }),
   setPresence: Schema.Struct({ updated: Schema.Literal(true) }),
   setNotificationPrefs: Schema.Struct({ updated: Schema.Literal(true) }),
+  getDevicePreferences: Schema.Struct({ name: Id, notifications: MobileNotificationPrefs }),
+  renameDevice: Schema.Struct({ name: Id }),
   unregisterPush: Schema.Struct({ updated: Schema.Literal(true) }),
 } satisfies Record<keyof typeof mobileMethods, Schema.Top>;
 
