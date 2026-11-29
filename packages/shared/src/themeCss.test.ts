@@ -47,3 +47,34 @@ it("keeps comments, strings and nested tokens together while finding declaration
   ).toBe(`a {${safe}; mask-size: auto }`);
   expect(candidates).toEqual([dropped.slice(0, -1)]);
 });
+
+it.each([
+  {
+    name: "a mismatched closer inside a function",
+    css: "a { background: var(--image, ( ] ; url(/image.png))); color: red }",
+    candidates: [" background: var(--image, ( ] ; url(/image.png)))"],
+  },
+  {
+    name: "an escaped property name",
+    css: String.raw`a { c\6flor: red; border: var(--edge); border-left-width: 0 }`,
+    candidates: [String.raw` c\6flor: red`],
+  },
+  {
+    name: "an escaped closer and a semicolon inside an unquoted URL",
+    css: String.raw`a { background: url(a\)b;c); mask: var(--image, url(/mask.png)) }`,
+    candidates: [String.raw` background: url(a\)b;c)`, " mask: var(--image, url(/mask.png)) "],
+  },
+  {
+    name: "an unclosed string that ends at a newline",
+    css: 'a { content: "unfinished;\n; mask: var(--image, url(/mask.png)); color: red }',
+    candidates: [' content: "unfinished;\n', " mask: var(--image, url(/mask.png))"],
+  },
+])("finds candidates around $name and keeps accepted declarations", ({ css, candidates }) => {
+  const inspected: string[] = [];
+  const result = themeCssWithoutDeclarations(css, (candidate) => {
+    inspected.push(candidate);
+    return false;
+  });
+  expect(inspected).toEqual(candidates);
+  expect(result).toBe(css);
+});

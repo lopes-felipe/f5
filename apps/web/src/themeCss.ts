@@ -35,6 +35,8 @@ function withoutFetchingShorthands(css: string): string {
     for (const text of [`x{${candidate}}`, candidate]) {
       probe.replaceSync(text);
       for (const style of parsedStyles(probe.cssRules)) {
+        // CSSOM exposes all as one property even when it holds a pending substitution.
+        if (themeCssValueFetches(style.getPropertyValue("all"))) return true;
         const pending = pendingLonghands(style);
         if (pending.length === 0) continue;
         if (themeCssValueFetches(style.cssText)) return true;

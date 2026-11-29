@@ -93,3 +93,34 @@ it("preserves safe variable shorthands and position-try rules", () => {
     probe.remove();
   }
 });
+
+it.each([
+  {
+    name: "all with a variable fallback",
+    declarations: 'all: var(--absent, url("/theme-test.png")); font-size: 12px;',
+    expected: { fontSize: "12px", backgroundImage: "none" },
+  },
+  {
+    name: "a conditional value containing a semicolon",
+    declarations:
+      'list-style: if(style(--absent: 1): none; else: url("/theme-test.png")); list-style-type: disc;',
+    expected: { listStyleType: "disc", listStyleImage: "none" },
+  },
+  {
+    name: "a cross-fade in a variable fallback",
+    declarations:
+      'mask: var(--absent, -webkit-cross-fade(url("/theme-test.png"), url("/theme-other.png"), 50%)); mask-size: auto;',
+    expected: { maskSize: "auto", maskImage: "none" },
+  },
+])("removes fetching declarations from $name", ({ declarations, expected }) => {
+  const probe = document.body.appendChild(document.createElement("div"));
+  probe.className = "theme-probe";
+  try {
+    applyThemeCss(`.theme-probe { ${declarations} }`);
+    expect(getComputedStyle(probe)).toMatchObject(expected);
+    expect(appliedRules()).not.toContain("/theme-test.png");
+  } finally {
+    applyThemeCss(undefined);
+    probe.remove();
+  }
+});
