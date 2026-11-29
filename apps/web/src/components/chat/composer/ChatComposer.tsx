@@ -18,6 +18,7 @@ import { buildPendingUserInputAnswers } from "~/pendingUserInput";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { isKeyboardEventComposing } from "~/lib/keyboardComposition";
 import { hasVisibleFocusPopup } from "~/lib/keyboardFocus";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { stepPromptHistory, type PromptHistoryPosition } from "./promptHistory";
 import type * as React from "react";
 import { proposedPlanTitle } from "~/proposedPlan";
@@ -242,18 +243,20 @@ export function ChatComposer({
             pendingText.length,
             activePendingProgress?.activeDraft?.mentions,
           );
-  const onEditorChange: ChatComposerProps["onPromptChange"] = (...args) => {
-    if (pendingQuestionKey !== null) {
-      setPendingCursor({ key: pendingQuestionKey, value: args[0], cursor: args[1] });
-    }
-    onPromptChange(...args);
-  };
+  const onEditorChange = useStableCallback<Parameters<ChatComposerProps["onPromptChange"]>, void>(
+    (...args) => {
+      if (pendingQuestionKey !== null) {
+        setPendingCursor({ key: pendingQuestionKey, value: args[0], cursor: args[1] });
+      }
+      onPromptChange(...args);
+    },
+  );
   const isComposerQuestionState = !activePendingApproval && pendingUserInputs.length > 0;
   const freshArm = useFreshSessionStore((state) => state.arms[threadId]);
   // The editor points at the highlighted option only while the list is on screen.
   const composerSuggestionsVisible = composerMenuOpen && !isComposerApprovalState;
   const { interactionMode, showPlanFollowUpPrompt, activeProposedPlan } = modeControls;
-  const { isConnecting, isPendingTurnDispatchBlocked, phase, revertInProgress } = sendControls;
+  const { isPendingTurnDispatchBlocked, phase, revertInProgress } = sendControls;
   const {
     composerImages,
     isDragOverComposer,
@@ -345,7 +348,6 @@ export function ChatComposer({
       const active = document.activeElement;
       if (
         collapsed ||
-        isConnecting ||
         isComposerApprovalState ||
         isPendingTurnDispatchBlocked ||
         // Refocusing an already focused editor collapses its live selection
@@ -363,14 +365,16 @@ export function ChatComposer({
     collapsed,
     composerEditorRef,
     composerFormRef,
-    isConnecting,
     isComposerApprovalState,
     isPendingTurnDispatchBlocked,
   ]);
 
   // Escape order: an open composer popup closes itself (it holds focus), then
   // ChatView dismisses suggestions, then an expanded editor shrinks.
-  const handleCommandKey: ChatComposerProps["onComposerCommandKey"] = (key, event) => {
+  const handleCommandKey = useStableCallback<
+    Parameters<ChatComposerProps["onComposerCommandKey"]>,
+    boolean
+  >((key, event) => {
     if (key === "Escape" && isKeyboardEventComposing(event)) return false;
     if (onComposerCommandKey(key, event)) return true;
     if (key === "Escape" && expanded) {
@@ -417,10 +421,10 @@ export function ChatComposer({
       { suppressAutocomplete: true },
     );
     return true;
-  };
+  });
 
   // Insert "@" at the caret so the file autocomplete opens, as if typed.
-  const handleMentionFile = () => {
+  const handleMentionFile = useStableCallback(() => {
     const current = composerEditorRef.current?.readSnapshot();
     if (!current) return;
     const next = insertComposerMentionTrigger(
@@ -442,7 +446,7 @@ export function ChatComposer({
       next.mentions,
     );
     composerEditorRef.current?.focusAt(nextCursor);
-  };
+  });
 
   const expandToggleVisible =
     expandBudget !== null &&
@@ -452,7 +456,7 @@ export function ChatComposer({
     (expanded ||
       prompt.length >= EXPAND_TOGGLE_MIN_CHARS ||
       hasAtLeastNewlines(prompt, EXPAND_TOGGLE_MIN_NEWLINES));
-  const toggleExpanded = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const toggleExpanded = useStableCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     setExpandedFor(expanded ? null : threadId);
     // A pointer press never took focus (see onMouseDown), so the editor kept its
     // selection. Keyboard activation moved focus here: hand it back without
@@ -462,7 +466,7 @@ export function ChatComposer({
         ?.querySelector<HTMLElement>(EDITOR_SELECTOR)
         ?.focus({ preventScroll: true });
     }
-  };
+  });
 
   return (
     <PopupOwnerAttributesContext value={expanded ? EXPANDED_POPUP_OWNER_ATTRIBUTES : undefined}>
@@ -934,7 +938,6 @@ export function ChatComposer({
                               : "Ask F5 to build, fix, or explain... (@ files, / commands)"
                 }
                 disabled={
-                  isConnecting ||
                   isComposerApprovalState ||
                   isPendingTurnDispatchBlocked ||
                   activePendingProgress?.activeQuestion?.allowCustomAnswer === false

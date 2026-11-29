@@ -4873,6 +4873,12 @@ describe("ChatView timeline (full app)", () => {
       expect(document.body.textContent).not.toContain(hiddenPlanTitle);
       expect(document.body.textContent).not.toContain(hiddenWorkSummary);
       expect(document.body.textContent).not.toContain("Send a message to start the conversation.");
+      const timeline = document.querySelector('[data-slot="messages-scroll-container"]');
+      expect(timeline).not.toBeNull();
+      const editor = page.getByRole("textbox", { name: "Message", exact: true });
+      await editor.fill("Draft while messages load");
+      const send = page.getByRole("button", { name: /send message/i });
+      await expect.element(send).toBeDisabled();
 
       fixture.snapshot = {
         ...fixture.snapshot,
@@ -4905,6 +4911,8 @@ describe("ChatView timeline (full app)", () => {
         expect(document.body.textContent).toContain(hiddenWorkSummary);
         expect(document.body.textContent).not.toContain("Loading thread details...");
       });
+      expect(document.querySelector('[data-slot="messages-scroll-container"]')).toBe(timeline);
+      await expect.element(send).toBeEnabled();
     } finally {
       await mounted.cleanup();
     }
@@ -7360,6 +7368,13 @@ describe("ChatView timeline (full app)", () => {
         "Waiting for connecting button",
       );
       expect(connecting.disabled).toBe(true);
+      const editor = page.getByRole("textbox", { name: "Message", exact: true });
+      await editor.fill("Typed while reconnecting");
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt).toBe(
+          "Typed while reconnecting",
+        ),
+      );
       connecting.click();
       setServerBootstrap(serverBootstrapFixture);
       const button = await waitForSendButton();

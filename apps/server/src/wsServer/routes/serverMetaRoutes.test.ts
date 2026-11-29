@@ -23,7 +23,7 @@ function makeRoutes(overrides?: {
     serverConfig: {} as never,
     cwd: "/tmp",
     keybindingsConfigPath: "/tmp/keybindings.json",
-    availableEditors: [],
+    availableEditors: Effect.succeed([]),
     sql: {} as SqlClient.SqlClient,
     clientDiagnosticsReporter: { report: () => Effect.void } as never,
     currentRuntimeReadiness: () => ({ phase: "ready" }) as never,

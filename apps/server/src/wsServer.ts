@@ -338,7 +338,7 @@ import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderUpdateAdvisor } from "./provider/Services/ProviderUpdateAdvisor.ts";
 import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuery";
 import { CheckpointStore } from "./checkpointing/Services/CheckpointStore";
-import { Open, OpenError, resolveAvailableEditors } from "./open";
+import { Open, OpenError, resolveAvailableEditorsForConfig } from "./open";
 import { ServerConfig } from "./config";
 import { GitCore } from "./git/Services/GitCore.ts";
 import { makeWorkspaceAssetAuthorizer } from "./WorkspaceAssetAuthorizer";
@@ -1114,7 +1114,7 @@ export const createServer = Effect.fn(function* (
     ],
     ...(serverConfig.trustedProxies ? { trustedProxies: serverConfig.trustedProxies } : {}),
   });
-  const availableEditors = yield* Effect.promise(() => resolveAvailableEditors());
+  const availableEditors = yield* Effect.cached(resolveAvailableEditorsForConfig());
 
   const gitManager = yield* GitManager;
   const terminalManager = yield* TerminalManager;

@@ -58,7 +58,7 @@ export interface ServerMetaRouteDependencies {
   readonly serverConfig: typeof ServerConfig.Service;
   readonly cwd: string;
   readonly keybindingsConfigPath: string;
-  readonly availableEditors: ReadonlyArray<EditorId>;
+  readonly availableEditors: Effect.Effect<ReadonlyArray<EditorId>>;
   readonly sql: SqlClient.SqlClient;
   readonly clientDiagnosticsReporter: ReturnType<typeof makeClientDiagnosticsReporter>;
   readonly currentRuntimeReadiness: () => ServerRuntimeReadiness;
@@ -245,7 +245,7 @@ export const serverMetaRoutes = ({
           customKeybindings: keybindingsConfig.customKeybindings,
           issues: keybindingsConfig.issues,
           providers,
-          availableEditors,
+          availableEditors: yield* availableEditors,
           settings,
           diagnostics: publicOtlpConfiguration(
             resolveOtlpConfiguration(settings.observability, process.env),

@@ -1,0 +1,1 @@
+- Switching a draft’s project carries its prompt and images while keeping terminal selections and reply context in the original draft.

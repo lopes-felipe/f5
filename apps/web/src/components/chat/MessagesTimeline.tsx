@@ -54,7 +54,6 @@ import type { InlineExactFileChangeDiffProps } from "./InlineExactFileChangeDiff
 import type { InlineFileChangeDiffProps } from "./InlineFileChangeDiff";
 import { LegendList, type LegendListRef, type OnViewableItemsChanged } from "@legendapp/list/react";
 import {
-  deriveTimelineEntries,
   timelineEntriesStructure,
   formatDuration,
   formatElapsed,
@@ -326,6 +325,7 @@ interface MessagesTimelineProps {
     | undefined;
   threadId?: ThreadId | null;
   hasMessages: boolean;
+  loading?: boolean;
   isWorking: boolean;
   activeTurnStartedAt: string | null;
   /**
@@ -349,7 +349,7 @@ interface MessagesTimelineProps {
   isLoadingOlderHistory?: boolean;
   hasHistoryLoadError?: boolean;
   onLoadOlderHistory?: ((signal: AbortSignal) => Promise<void>) | undefined;
-  timelineEntries: ReturnType<typeof deriveTimelineEntries>;
+  timelineEntries: ReadonlyArray<TimelineEntry>;
   completionDividerBeforeEntryId: string | null;
   completionSummary: string | null;
   turnDiffSummaryByAssistantMessageId: Map<MessageId, TurnDiffSummary>;
@@ -519,6 +519,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   nativeSessionCapabilities,
   threadId = null,
   hasMessages,
+  loading = false,
   isWorking,
   activeTurnStartedAt,
   activeTurnId,
@@ -1803,7 +1804,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       )
     : null;
 
-  if (!hasMessages && !isWorking) {
+  if (!hasMessages && !isWorking && !loading) {
     // Render the header slot above the empty-state message so that any
     // ThreadTasksPanel passed in by ChatView still shows on threads that have
     // tasks but no timeline rows yet (e.g. freshly loaded detail before the

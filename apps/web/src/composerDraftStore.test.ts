@@ -831,6 +831,42 @@ describe("composerDraftStore prompt stash", () => {
     expect(useComposerDraftStore.getState().promptStashes).toHaveLength(1);
   });
 
+  it("stashes the transferable draft while keeping terminal context on the source", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(sourceThreadId, "Review " + INLINE_TERMINAL_CONTEXT_PLACEHOLDER);
+    store.addTerminalContext(sourceThreadId, makeTerminalContext({ id: "ctx-source" }));
+    store.addImage(sourceThreadId, makeImage({ id: "img-transfer", previewUrl: "blob:transfer" }));
+    const stash = await store.stashPromptDraft({
+      threadId: sourceThreadId,
+      projectId,
+      keepThreadContext: true,
+    });
+    expect(stash).toMatchObject({
+      status: "stored",
+      stash: { draft: { prompt: "Review ", terminalContexts: [] } },
+    });
+    if (stash.status !== "stored") throw new Error(stash.status);
+    expect(
+      await store.restorePromptStash({
+        stashId: stash.stash.id,
+        threadId: destinationThreadId,
+        projectId,
+        workspaceRoots: ["/other"],
+      }),
+    ).toMatchObject({ status: "restored" });
+    const drafts = useComposerDraftStore.getState().draftsByThreadId;
+    expect(drafts[sourceThreadId]).toMatchObject({
+      prompt: INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
+      images: [],
+      terminalContexts: [{ id: "ctx-source" }],
+    });
+    expect(drafts[destinationThreadId]).toMatchObject({
+      prompt: "Review ",
+      images: [{ id: "img-transfer" }],
+      terminalContexts: [],
+    });
+  });
+
   it("rolls back the composer if durable stash persistence fails", async () => {
     useComposerDraftStore.getState().setPrompt(sourceThreadId, "Never lose this");
     baseStorage.setItem.mockImplementation(() => {

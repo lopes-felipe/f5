@@ -94,7 +94,7 @@ export function ComposerPrimaryAction(props: {
             disabled={
               pending.activePendingIsResponding ||
               (activePendingProgress.isLastQuestion
-                ? !pending.activePendingResolvedAnswers
+                ? send.mutationsUnavailable || isConnecting || !pending.activePendingResolvedAnswers
                 : !activePendingProgress.canAdvance)
             }
           >
