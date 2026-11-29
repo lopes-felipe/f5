@@ -8699,6 +8699,15 @@ describe("ChatView timeline (full app)", () => {
     try {
       const editor = page.elementLocator(await waitForComposerEditor());
       const compact = page.getByRole("option", { name: /^\/compact\b/ });
+      const autoCompact = page.getByRole("option", { name: /^\/autocompact\b/ });
+      await editor.fill("/compa");
+      await expect.element(autoCompact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("c");
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await editor.fill("");
+      await expect.element(compact).not.toBeInTheDocument();
       await editor.fill("/compa");
       await expect.element(compact).toBeVisible();
 

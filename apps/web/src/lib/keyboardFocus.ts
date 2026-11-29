@@ -65,7 +65,12 @@ export function isEventInFindScope(event: ShortcutEventLike, scope: "diff" | "pr
 
 /** Shadow inputs retarget keyboard events to their host at the window listener. */
 export function isDiffSearchInputFocused(event: ShortcutEventLike): boolean {
-  return isEventInFindScope(event, "diff") && isEditableFocused();
+  if (!isEventInFindScope(event, "diff")) return false;
+  const active = resolveDeepFocus(document.activeElement);
+  return (
+    active instanceof HTMLElement &&
+    (active.matches("input, textarea, select") || active.isContentEditable)
+  );
 }
 
 /** Keep typing, editing and find navigation in CodeView; modified app

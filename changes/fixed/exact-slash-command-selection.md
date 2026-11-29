@@ -1,1 +1,1 @@
-- Typing `/compact` during an active turn keeps the exact command selected, so you can queue it without accidentally choosing `/autocompact`.
+- The slash menu defaults to an exact command match, so typing `/compact` can no longer default to `/autocompact`.

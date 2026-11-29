@@ -58,6 +58,7 @@ interface UserInputQuestionStepProps {
   /** Keep a single-select pick on the last question from auto-advancing. */
   suppressAutoSubmit?: boolean;
   shortcutScope: UserInputShortcutScope;
+  hasComposerCustomAnswer?: boolean;
   footer?: ReactNode;
 }
 
@@ -84,6 +85,7 @@ export function UserInputQuestionStep({
   onForward,
   suppressAutoSubmit = false,
   shortcutScope,
+  hasComposerCustomAnswer = false,
   footer,
 }: UserInputQuestionStepProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -175,14 +177,20 @@ export function UserInputQuestionStep({
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
-      if (isEditableFocused(target)) return;
+      // An empty composer lets digits pick an option before a custom answer starts.
+      const isEmptyComposer =
+        !hasComposerCustomAnswer &&
+        target instanceof HTMLElement &&
+        target.isContentEditable &&
+        target.closest('[data-testid="composer-editor"]') !== null;
+      if (!isEmptyComposer && isEditableFocused(target)) return;
       // Digits typed inside a panel-scoped step belong to that step only.
       if (target instanceof Element && target.closest(PANEL_SCOPE_SELECTOR)) return;
       if (applyDigitShortcutRef.current(event.key)) event.preventDefault();
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [collapsed, disabled, shortcutScope]);
+  }, [collapsed, disabled, hasComposerCustomAnswer, shortcutScope]);
 
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (shortcutScope !== "panel" || disabled || collapsed) return;

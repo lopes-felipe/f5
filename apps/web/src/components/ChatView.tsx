@@ -7430,13 +7430,6 @@ export default memo(function ChatView({
         return;
       }
       typingGuard.onDraftChange();
-      const nextTrigger =
-        options?.suppressAutocomplete || cursorAdjacentToMention
-          ? null
-          : detectComposerTrigger(nextPrompt, expandedCursor);
-      if (nextTrigger?.kind === "slash-command" && nextPrompt !== promptRef.current) {
-        setComposerHighlightedItemId(null);
-      }
       promptRef.current = nextPrompt;
       setPrompt(nextPrompt, mentions);
       if (!terminalContextIdListsEqual(composerTerminalContexts, terminalContextIds)) {
@@ -7446,7 +7439,11 @@ export default memo(function ChatView({
         );
       }
       setComposerCursor(nextCursor);
-      setComposerTrigger(nextTrigger);
+      setComposerTrigger(
+        options?.suppressAutocomplete || cursorAdjacentToMention
+          ? null
+          : detectComposerTrigger(nextPrompt, expandedCursor),
+      );
     },
   );
 
