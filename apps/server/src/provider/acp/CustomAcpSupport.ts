@@ -33,9 +33,12 @@ export function makeCustomAcpRuntime(config: AcpSettings, input: GrokAcpRuntimeI
         ...input,
         spawn: customAcpSpawn(config, input.cwd, input.environment ?? {}),
         customModels: config.customModels.map(customModelSlug),
+        clientCapabilities: {
+          elicitation: { form: {} },
+          ...(routing ? { _meta: copilotAcpCapabilities } : {}),
+        },
         ...(routing
           ? {
-              clientCapabilities: { _meta: copilotAcpCapabilities },
               normalizeSessionUpdate: routing.normalize,
             }
           : {}),

@@ -1,0 +1,1 @@
+- Home-relative file links open in the read-only file panel outside your project, with media previews and browsable breadcrumbs.

@@ -26,7 +26,18 @@ export function mapAcpToAdapterError(
   error: EffectAcpErrors.AcpError,
   scrubDiagnostic: (value: string) => string = (value) => value,
   sensitiveConfiguration = false,
+  selectedModel?: string,
 ): ProviderAdapterError {
+  if (selectedModel && error._tag === "AcpRequestError" && error.code === -32602) {
+    return new ProviderAdapterRequestError({
+      provider,
+      method,
+      detail: `The agent did not accept the model "${scrubDiagnostic(selectedModel).slice(0, 1000)}". Choose another model for this provider, then retry.`,
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: false,
+      cause: { _tag: error._tag, code: error.code },
+    });
+  }
   const setup =
     sensitiveConfiguration &&
     (["session/new", "session/load", "session/resume"].includes(method) ||

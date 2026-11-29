@@ -12,6 +12,7 @@ import { Effect, Layer } from "effect";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
+import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -1098,6 +1099,58 @@ describe("WebSocket Server", () => {
       truncated: false,
       contentSha256: sha256Hex("# Plan\n\n- step 1\n"),
     });
+  });
+
+  it("reads and lists home-relative files while the project is elsewhere", async () => {
+    const workspace = makeTempDir("f5-home-link-project-");
+    const directory = fs.mkdtempSync(path.join(homedir(), "f5-home-link-"));
+    try {
+      fs.writeFileSync(path.join(directory, "report.md"), "# Home");
+      h.server = await createTestServer({ cwd: workspace, autoBootstrapProjectFromCwd: true });
+      const addr = h.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const [ws, welcome] = await connectAndAwaitWelcome(port);
+      connections.push(ws);
+      const cwd = "~/" + path.basename(directory);
+      const read = await sendRequest(ws, WS_METHODS.projectsReadFile, {
+        cwd,
+        relativePath: "report.md",
+      });
+      expect(read.error).toBeUndefined();
+      expect(read.result).toMatchObject({
+        contents: "# Home",
+        workspaceIdentity: fs.realpathSync(directory),
+      });
+      const list = await sendRequest(ws, WS_METHODS.projectsListDirectory, {
+        cwd,
+        relativePath: "",
+        includeIgnored: true,
+      });
+      expect(list.error).toBeUndefined();
+      expect(list.result).toMatchObject({ entries: [{ path: "report.md", kind: "file" }] });
+      fs.writeFileSync(path.join(directory, "report.pdf"), "%PDF-1.4\n");
+      const assets = await sendRequest(ws, WS_METHODS.projectsIssueAssetUrl, {
+        identity: {
+          kind: "project",
+          projectId: (welcome.data as { bootstrapProjectId: string }).bootstrapProjectId,
+        },
+        files: [
+          { relativePath: cwd + "/report.pdf", grant: "file" },
+          { relativePath: cwd + "/report.md", grant: "file" },
+          { relativePath: cwd + "/report.pdf", grant: "html-document" },
+        ],
+      });
+      expect(assets.error).toBeUndefined();
+      const [pdf, text, document] = assets.result as Array<{ url: string } | null>;
+      expect(text).toBeNull();
+      expect(document).toBeNull();
+      const response = await fetch("http://127.0.0.1:" + port + pdf!.url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("application/pdf");
+      expect(await response.text()).toBe("%PDF-1.4\n");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("reads an external preview through a canonicalized parent without changing the project root", async () => {

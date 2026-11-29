@@ -1,4 +1,5 @@
 import type { TurnId } from "@t3tools/contracts";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { splitPathAndPosition } from "../terminal-links";
 import { relativePathForDisplay } from "./attachedFiles";
 
@@ -16,7 +17,8 @@ export function normalizeFilePathForDiffLookup(
   workspaceRelative: boolean;
 } | null {
   const { path, line, column } = splitPathAndPosition(filePath);
-  const normalized = relativePathForDisplay(path, workspaceRoot);
+  const homeRelative = isHomeRelativePath(path);
+  const normalized = homeRelative ? path : relativePathForDisplay(path, workspaceRoot);
   if (!normalized) {
     return null;
   }
@@ -24,7 +26,7 @@ export function normalizeFilePathForDiffLookup(
     path: normalized,
     line: line ? Number.parseInt(line, 10) : undefined,
     column: column ? Number.parseInt(column, 10) : undefined,
-    workspaceRelative: !looksLikeAbsoluteFilePath(normalized),
+    workspaceRelative: !homeRelative && !looksLikeAbsoluteFilePath(normalized),
   };
 }
 

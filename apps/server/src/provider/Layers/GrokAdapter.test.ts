@@ -15,6 +15,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderRuntimeEvent,
+  RuntimeTaskId,
   ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -65,6 +66,47 @@ const GrokAdapterHardeningTestLayer = Layer.effect(
 );
 
 it.layer(GrokAdapterHardeningTestLayer)("GrokAdapterLive ACP hardening", (it) => {
+  it.effect("settles a Grok command that fails before the prompt reply", () =>
+    Effect.gen(function* () {
+      const adapter = yield* GrokAdapter;
+      const threadId = ThreadId.make("grok-early-background-completion");
+      yield* adapter.startSession({
+        threadId,
+        provider: "grok",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const events = yield* adapter.streamEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.threadId === threadId &&
+            (event.type === "task.started" ||
+              event.type === "task.completed" ||
+              event.type === "turn.completed"),
+        ),
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* adapter.sendTurn({
+        threadId,
+        input: "finish-background-command-test",
+        attachments: [],
+      });
+      const observed = yield* Fiber.join(events);
+      assert.deepEqual(
+        observed.map((event) => event.type),
+        ["task.started", "task.completed", "turn.completed"],
+      );
+      const completion = observed.find((event) => event.type === "task.completed");
+      assert.deepEqual(completion?.payload, {
+        taskId: RuntimeTaskId.make("background-command"),
+        status: "failed",
+        summary: "command failed",
+      });
+      yield* adapter.stopSession(threadId);
+    }),
+  );
   it.effect(
     "classifies and sends leading catalog skills through the same native command path",
     () =>

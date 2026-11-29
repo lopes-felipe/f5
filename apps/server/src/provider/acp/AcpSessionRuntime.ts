@@ -12,6 +12,7 @@ import {
   Ref,
   Scope,
   Schema,
+  Semaphore,
   ServiceMap,
   Stream,
 } from "effect";
@@ -346,6 +347,12 @@ const makeAcpSessionRuntime = (
         ? { epoch: crypto.randomUUID().slice(0, 8) }
         : {}),
     });
+    const textPermit = yield* Semaphore.make(1);
+    const textDeltas = makeAcpTextDeltas(eventQueue, runtimeScope, textPermit);
+    const closeText = closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
+    const closeSegment = textPermit.withPermit(
+      Effect.suspend(() => textDeltas.close()).pipe(Effect.andThen(closeText)),
+    );
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
     const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
     const acceptedSessionIdRef = yield* Ref.make<string | null>(
@@ -434,11 +441,16 @@ const makeAcpSessionRuntime = (
     const acpContext = yield* Layer.build(
       EffectAcpClient.layerChildProcess(child, {
         onTermination: () =>
-          Queue.offer(eventQueue, {
-            _tag: "TransportTerminated",
-            message:
-              "ACP transport closed unexpectedly. Reconnect the provider session to continue.",
-          }).pipe(Effect.asVoid),
+          closeSegment.pipe(
+            Effect.andThen(
+              Queue.offer(eventQueue, {
+                _tag: "TransportTerminated",
+                message:
+                  "ACP transport closed unexpectedly. Reconnect the provider session to continue.",
+              }),
+            ),
+            Effect.asVoid,
+          ),
         ...(options.transformStdoutLine
           ? { transformStdoutLine: options.transformStdoutLine }
           : {}),
@@ -528,20 +540,23 @@ const makeAcpSessionRuntime = (
         ) {
           lastProgressAt = yield* Clock.currentTimeMillis;
         }
-        yield* handleSessionUpdate({
-          queue: eventQueue,
-          modeStateRef,
-          toolCallsRef,
-          toolEmissions,
-          shownToolCallIds,
-          assistantSegmentRef,
-          params: normalized,
-          ...(hardeningEnabled
-            ? {
-                onActivity: recordReplayActivity,
-              }
-            : {}),
-        });
+        yield* textPermit.withPermit(
+          handleSessionUpdate({
+            queue: eventQueue,
+            modeStateRef,
+            toolCallsRef,
+            toolEmissions,
+            shownToolCallIds,
+            assistantSegmentRef,
+            textDeltas,
+            params: normalized,
+            ...(hardeningEnabled
+              ? {
+                  onActivity: recordReplayActivity,
+                }
+              : {}),
+          }),
+        );
       }),
     );
 
@@ -983,15 +998,18 @@ const makeAcpSessionRuntime = (
           ? options.normalizeSessionUpdate(update)
           : update;
         if (!normalized) continue;
-        yield* handleSessionUpdate({
-          queue: eventQueue,
-          modeStateRef,
-          toolCallsRef,
-          toolEmissions,
-          shownToolCallIds,
-          assistantSegmentRef,
-          params: normalized,
-        });
+        yield* textPermit.withPermit(
+          handleSessionUpdate({
+            queue: eventQueue,
+            modeStateRef,
+            toolCallsRef,
+            toolEmissions,
+            shownToolCallIds,
+            assistantSegmentRef,
+            textDeltas,
+            params: normalized,
+          }),
+        );
       }
       yield* Ref.set(modeStateRef, parseSessionModeState(sessionSetupResult));
       yield* Ref.set(configOptionsRef, sessionConfigOptionsFromSetup(sessionSetupResult));
@@ -1052,10 +1070,11 @@ const makeAcpSessionRuntime = (
 
     const awaitEventBarrier = Effect.gen(function* () {
       const acknowledgement = yield* Deferred.make<void>();
-      yield* Queue.offer(eventQueue, {
-        _tag: "EventBarrier",
-        acknowledgement,
-      });
+      yield* textPermit.withPermit(
+        Effect.suspend(() => textDeltas.flush()).pipe(
+          Effect.andThen(Queue.offer(eventQueue, { _tag: "EventBarrier", acknowledgement })),
+        ),
+      );
       const timeoutMs = Math.max(
         1,
         options.hardening?.eventBarrierTimeoutMs ?? DEFAULT_EVENT_BARRIER_TIMEOUT_MS,
@@ -1135,10 +1154,7 @@ const makeAcpSessionRuntime = (
               sessionId: started.sessionId,
               ...payload,
             } satisfies EffectAcpSchema.PromptRequest;
-            return closeActiveAssistantSegment({
-              queue: eventQueue,
-              assistantSegmentRef,
-            }).pipe(
+            return closeSegment.pipe(
               Effect.andThen(
                 runLoggedRequest(
                   "session/prompt",
@@ -1146,12 +1162,7 @@ const makeAcpSessionRuntime = (
                   acp.agent.prompt(requestPayload),
                 ),
               ),
-              Effect.tap(() =>
-                closeActiveAssistantSegment({
-                  queue: eventQueue,
-                  assistantSegmentRef,
-                }),
-              ),
+              Effect.onExit(() => closeSegment),
             );
           }),
         ),
@@ -1247,6 +1258,7 @@ const handleSessionUpdate = ({
   toolEmissions,
   shownToolCallIds,
   assistantSegmentRef,
+  textDeltas,
   params,
   onActivity,
 }: {
@@ -1256,6 +1268,7 @@ const handleSessionUpdate = ({
   readonly toolEmissions: Map<string, { length: number | undefined; skipped: number }>;
   readonly shownToolCallIds: Set<string>;
   readonly assistantSegmentRef: Ref.Ref<AcpAssistantSegmentState>;
+  readonly textDeltas: ReturnType<typeof makeAcpTextDeltas>;
   readonly params: EffectAcpSchema.SessionNotification;
   readonly onActivity?: Effect.Effect<void>;
 }): Effect.Effect<void> =>
@@ -1280,7 +1293,10 @@ const handleSessionUpdate = ({
           }
           // A call still running is already on screen, even if it aged out.
           const running = (yield* Ref.get(toolCallsRef)).has(toolCallId);
-          if (!running) yield* closeActiveAssistantSegment({ queue, assistantSegmentRef });
+          if (!running) {
+            yield* textDeltas.close();
+            yield* closeActiveAssistantSegment({ queue, assistantSegmentRef });
+          }
         }
         const { previous, merged } = yield* Ref.modify(toolCallsRef, (current) => {
           const previous = current.get(toolCallId);
@@ -1308,6 +1324,7 @@ const handleSessionUpdate = ({
             skipped: decision.skippedSinceEmit,
           });
         if (!decision.emit) continue;
+        yield* textDeltas.flush();
         yield* Queue.offer(queue, {
           _tag: "ToolCallUpdated",
           toolCall: merged,
@@ -1327,15 +1344,55 @@ const handleSessionUpdate = ({
           assistantSegmentRef,
           sessionId: params.sessionId,
         });
-        yield* Queue.offer(queue, {
+        yield* textDeltas.append({
           ...event,
           itemId,
         });
         continue;
       }
+      yield* textDeltas.flush();
       yield* Queue.offer(queue, event);
     }
   });
+
+type AcpTextDelta = Extract<AcpParsedSessionEvent, { _tag: "ContentDelta" }>;
+
+function makeAcpTextDeltas(
+  queue: Queue.Queue<AcpRuntimeQueueEntry>,
+  scope: Scope.Scope,
+  permit: Semaphore.Semaphore,
+) {
+  const seen = new Set<AcpTextDelta["streamKind"]>();
+  let pending:
+    | { kind: AcpTextDelta["streamKind"]; event: AcpTextDelta; chunks: string[] }
+    | undefined;
+  const flush = () =>
+    Effect.suspend(() => {
+      const batch = pending;
+      pending = undefined;
+      return batch
+        ? Queue.offer(queue, { ...batch.event, text: batch.chunks.join("") }).pipe(Effect.asVoid)
+        : Effect.void;
+    });
+  const append = Effect.fnUntraced(function* (event: AcpTextDelta) {
+    const kind = event.streamKind;
+    if (pending && pending.kind !== kind) yield* flush();
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      yield* Queue.offer(queue, event);
+    } else if (pending) {
+      pending.chunks.push(event.text);
+    } else {
+      const batch = { kind, event, chunks: [event.text] };
+      pending = batch;
+      yield* permit
+        .withPermit(Effect.suspend(() => (pending === batch ? flush() : Effect.void)))
+        .pipe(Effect.delay("50 millis"), Effect.forkIn(scope));
+    }
+  });
+  const close = () => flush().pipe(Effect.andThen(Effect.sync(() => seen.clear())));
+  return { append, flush, close };
+}
 
 function updateModeState(modeState: AcpSessionModeState, nextModeId: string): AcpSessionModeState {
   const normalized = nextModeId.trim();

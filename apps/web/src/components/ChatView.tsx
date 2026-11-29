@@ -72,6 +72,7 @@ import { findWorkspaceBasenameFile, isWorkspaceBasenameLookup } from "../lib/wor
 import { resolveChatAssetTarget } from "../lib/chatAssetTarget";
 import { isExternalTextPreviewPath, resolveFilePreviewTarget } from "../lib/filePreviewTarget";
 import { WorkspaceMediaView } from "./WorkspaceMediaView";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog";
 import { PROVIDER_DISPLAY_NAMES, type ProjectIssueAssetUrlInput } from "@t3tools/contracts";
@@ -7584,6 +7585,13 @@ export default memo(function ChatView({
         });
       };
       if (!parsed.workspaceRelative) {
+        if (
+          isHomeRelativePath(parsed.path) &&
+          resolveFilePreviewTarget(parsed.path, workspaceRoot)
+        ) {
+          openFile(parsed.path);
+          return true;
+        }
         const roots = useStore.getState();
         const target = resolveChatAssetTarget(
           filePath,

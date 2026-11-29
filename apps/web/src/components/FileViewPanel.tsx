@@ -12,6 +12,8 @@ import {
   useServerMutationsAvailable,
 } from "../wsConnectionState";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
+import { isHomeRelativePath } from "@t3tools/shared/path";
+import { isHomeMediaPreviewPath } from "@t3tools/shared/filePreview";
 import { WorkspaceMediaView, workspaceMediaKind } from "./WorkspaceMediaView";
 import ChatMarkdown from "./ChatMarkdown";
 import { File as FileViewer } from "@pierre/diffs/react";
@@ -146,8 +148,10 @@ export default function FileViewPanel({
   const fileEndLine = surface?.endLine ?? fileSearch.fileEndLine;
   const fileColumn = surface?.column ?? fileSearch.fileColumn;
   const previewTarget = resolveFilePreviewTarget(filePath, workspaceRoot);
+  const homeRelative = filePath !== undefined && isHomeRelativePath(filePath);
   const canDisplayFileInPanel = Boolean(
-    previewTarget && (!previewTarget.readOnly || isExternalTextPreviewPath(filePath ?? "")),
+    previewTarget &&
+    (homeRelative || !previewTarget.readOnly || isExternalTextPreviewPath(filePath ?? "")),
   );
   const readOnly = previewTarget?.readOnly ?? false;
   const positionBadge = useMemo(
@@ -159,7 +163,10 @@ export default function FileViewPanel({
     [fileEndLine, fileLine],
   );
   const [showSource, setShowSource] = useState(false);
-  const mediaKind = filePath && !readOnly ? workspaceMediaKind(filePath) : null;
+  const mediaKind =
+    filePath && (!readOnly || (homeRelative && isHomeMediaPreviewPath(filePath)))
+      ? workspaceMediaKind(filePath)
+      : null;
   const renderedMarkdown = Boolean(
     filePath && /\.(?:md|mdown|markdown)$/iu.test(filePath) && !showSource,
   );
@@ -625,6 +632,19 @@ export default function FileViewPanel({
           <FileBreadcrumbs
             path={filePath}
             {...(activeThreadId && !readOnly ? { threadId: activeThreadId } : {})}
+            {...(homeRelative && routeThreadId
+              ? {
+                  onOpenHostFile: (path: string) =>
+                    void navigate({
+                      to: "/$threadId",
+                      params: { threadId: routeThreadId },
+                      search: (previous) => ({
+                        ...clearFileViewSearchParams(previous),
+                        fileViewPath: path,
+                      }),
+                    }),
+                }
+              : {})}
           />
         ) : null}
       </div>
@@ -735,7 +755,7 @@ export default function FileViewPanel({
             </div>
           </div>
         </div>
-      ) : !readOnly &&
+      ) : (!readOnly || (homeRelative && mediaKind)) &&
         (mediaKind ||
           fileQuery.data?.truncated ||
           (fileQuery.isError &&
@@ -746,7 +766,7 @@ export default function FileViewPanel({
         <WorkspaceMediaView
           name={filePath}
           projectId={activeProjectId}
-          relativePath={previewTarget?.relativePath ?? filePath}
+          relativePath={homeRelative ? filePath : (previewTarget?.relativePath ?? filePath)}
           cwd={previewTarget?.cwd}
           {...(activeThread ? { threadId: activeThread.id } : {})}
         />

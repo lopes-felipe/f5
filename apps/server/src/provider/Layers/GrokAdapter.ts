@@ -61,6 +61,7 @@ import {
   acpElicitationResponse,
   type AcpElicitationResponse,
 } from "../acp/AcpElicitationForm.ts";
+import { droidElicitation } from "../acp/DroidElicitation.ts";
 import { ElicitationRegistry, type ElicitationTerminalReceipt } from "../elicitationRegistry.ts";
 import {
   antigravityApprovalOptions,
@@ -196,6 +197,7 @@ import {
   makeXAiAskUserQuestionCancelledResponse,
   makeXAiAskUserQuestionResponse,
   XAiAskUserQuestionRequest,
+  XAiTaskCompletion,
 } from "../acp/XAiAcpExtension.ts";
 import { type GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import {
@@ -207,6 +209,7 @@ import { buildProviderAttachmentRuntimeContext } from "../attachmentRuntimeConte
 
 import {
   buildGrokBackgroundTaskEvents,
+  GrokBackgroundTaskCompletions,
   type GrokBackgroundTaskRecord,
 } from "../acp/XAiBackgroundTasks.ts";
 
@@ -342,6 +345,7 @@ interface GrokSessionContext {
   stopped: boolean;
   transportFailure?: string | undefined;
   readonly backgroundTasks: Map<string, GrokBackgroundTaskRecord>;
+  readonly backgroundTaskCompletions: GrokBackgroundTaskCompletions;
   readonly antigravityTasks: AntigravityTasks;
   readonly normalizeAntigravityTool: ReturnType<typeof makeAntigravityToolNormalizer>;
   nativeChildrenPolling: boolean;
@@ -523,6 +527,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           | EffectAcpErrors.AcpError
           | AntigravityModelUnavailableError
           | AntigravityModeUnavailableError,
+        selectedModel?: string,
       ) =>
         cause instanceof AntigravityModelUnavailableError ||
         cause instanceof AntigravityModeUnavailableError
@@ -538,6 +543,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               cause,
               automationCatalogs.get(threadId)?.scrubDiagnostic,
               automationCatalogs.get(threadId)?.hasSensitiveConfiguration() ?? false,
+              selectedModel,
             );
     const observeAntigravityCatalog = (
       acp: AcpSessionRuntimeShape,
@@ -813,6 +819,22 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       return pending;
     };
 
+    const emitBackgroundTaskCompletions = (ctx: GrokSessionContext, turnId?: TurnId) =>
+      Effect.suspend(() =>
+        Effect.forEach(
+          ctx.backgroundTaskCompletions.drain(ctx.backgroundTasks, turnId),
+          (task) =>
+            Effect.gen(function* () {
+              yield* offerRuntimeEvent({
+                ...task,
+                ...(yield* makeEventStamp(ctx)),
+                provider: PROVIDER,
+                threadId: ctx.threadId,
+              });
+            }),
+          { discard: true },
+        ),
+      );
     const getPendingUserInputsForRequest = (threadId: ThreadId) => {
       const ctx = sessions.get(threadId);
       if (ctx && !ctx.stopped) {
@@ -1267,6 +1289,27 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               });
           }
           const started = yield* Effect.gen(function* () {
+            if (PROVIDER === "grok")
+              yield* Effect.forEach(
+                ["x.ai/task_completed", "_x.ai/task_completed"] as const,
+                (method) =>
+                  acp.handleExtNotification(method, XAiTaskCompletion, (notification) =>
+                    Effect.gen(function* () {
+                      const live = sessions.get(input.threadId);
+                      if (
+                        !live ||
+                        live.stopped ||
+                        live.acp !== acp ||
+                        live.acpSessionId !== notification.sessionId
+                      )
+                        return;
+                      live.backgroundTaskCompletions.remember(notification);
+                      if (live.promptsInFlight === 0 || live.completedTurnId === live.activeTurnId)
+                        yield* emitBackgroundTaskCompletions(live);
+                    }),
+                  ),
+                { discard: true },
+              );
             yield* Effect.forEach(
               ["x.ai/ask_user_question", "_x.ai/ask_user_question"] as const,
               (method) =>
@@ -1320,7 +1363,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 ),
               { discard: true },
             );
-            if (PROVIDER === "antigravity")
+            if (PROVIDER !== "grok")
               yield* acp.handleElicitation((params) =>
                 mapAcpCallbackFailure(
                   Effect.gen(function* () {
@@ -1347,6 +1390,48 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         },
                       });
                       return cancelled;
+                    }
+                    const droid = PROVIDER === "acp" ? droidElicitation(params) : undefined;
+                    if (droid) {
+                      const turnId = live?.activeTurnId;
+                      if (!live || !turnId || live.promptsInFlight === 0) return cancelled;
+                      const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+                      const runtimeRequestId = RuntimeRequestId.make(requestId);
+                      const resolution = yield* Deferred.make<PendingUserInputResolution>();
+                      const done = yield* Deferred.make<void>();
+                      pendingUserInputs.set(requestId, {
+                        resolution,
+                        interaction: { turnId, done },
+                      });
+                      return yield* Effect.gen(function* () {
+                        yield* offerRuntimeEvent({
+                          type: "user-input.requested",
+                          ...(yield* makeEventStamp(live)),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: { questions: droid.questions },
+                        });
+                        const result = yield* Deferred.await(resolution);
+                        const answers = result._tag === "answered" ? result.answers : {};
+                        yield* offerRuntimeEvent({
+                          type: "user-input.resolved",
+                          ...(yield* makeEventStamp(live)),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: { answers },
+                        });
+                        return droid.respond(answers);
+                      }).pipe(
+                        Effect.ensuring(
+                          Effect.sync(() => {
+                            pendingUserInputs.delete(requestId);
+                          }).pipe(Effect.andThen(Deferred.succeed(done, undefined))),
+                        ),
+                      );
                     }
                     const descriptor = acpElicitationDescriptor(params);
                     if (!descriptor.ok) {
@@ -1391,7 +1476,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   }),
                 ),
               );
-            if (PROVIDER === "antigravity")
+            if (PROVIDER !== "grok")
               yield* acp.handleElicitationComplete((notification) =>
                 Effect.gen(function* () {
                   // Correlated native completion of a URL request.
@@ -1870,6 +1955,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       cause,
                       automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                       automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                      requestedStartModelId,
                     ),
                 });
 
@@ -1914,6 +2000,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             currentModelId: boundModelId,
             stopped: false,
             backgroundTasks: new Map(),
+            backgroundTaskCompletions: new GrokBackgroundTaskCompletions(),
             antigravityTasks: new AntigravityTasks(),
             // Write targets are snapshotted only while a prompt runs, so a replayed or
             // between-turn update is never diffed against the file as it is now.
@@ -2106,6 +2193,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       ? []
                       : buildGrokBackgroundTaskEvents({
                           tasks: ctx.backgroundTasks,
+                          completions: ctx.backgroundTaskCompletions,
                           toolCallId: event.toolCall.toolCallId,
                           rawInput: event.toolCall.data.rawInput,
                           rawOutput: event.toolCall.data.rawOutput,
@@ -2119,6 +2207,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         threadId: ctx.threadId,
                       });
                     }
+                    if (PROVIDER === "grok" && ctx.promptsInFlight === 0)
+                      yield* emitBackgroundTaskCompletions(ctx);
                     yield* logNative(ctx.threadId, "session/update", event.rawPayload);
                     // Seen before sanitization, which trims the plan's text.
                     if (!computerCall && PROVIDER === "antigravity" && ctx.activeTurnId)
@@ -2477,6 +2567,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                           automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                           automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ??
                             false,
+                          requestedTurnModelId,
                         ),
                     });
 
@@ -2924,6 +3015,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     },
                   });
                 ctx.completedTurnId = prepared.turnId;
+                if (PROVIDER === "grok") yield* emitBackgroundTaskCompletions(ctx, prepared.turnId);
                 const usageLimit =
                   nativeFailure?.class === "usage_limit"
                     ? {
@@ -2990,9 +3082,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               if (liveCtx !== prepared.context) return Effect.void;
               liveCtx.promptsInFlight = Math.max(0, liveCtx.promptsInFlight - 1);
               // A failed prompt ends its turn too; the success path already closed the cards.
-              return liveCtx.promptsInFlight === 0
-                ? settleInteractionQuestions(liveCtx.pendingUserInputs, prepared.turnId)
-                : Effect.void;
+              if (liveCtx.promptsInFlight !== 0) return Effect.void;
+              return emitBackgroundTaskCompletions(liveCtx).pipe(
+                Effect.andThen(
+                  settleInteractionQuestions(liveCtx.pendingUserInputs, prepared.turnId),
+                ),
+              );
             }),
           ),
         );
