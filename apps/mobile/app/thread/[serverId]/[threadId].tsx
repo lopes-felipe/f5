@@ -3,6 +3,7 @@ import type {
   MobileMessage,
   MobilePendingInput,
 } from "@t3tools/contracts/mobile/v1";
+import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +13,8 @@ import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
 import { ReplyComposer } from "../../../src/ReplyComposer";
+import { MessageMarkdown } from "../../../src/MessageMarkdown";
+import { ThreadActivity } from "../../../src/ThreadActivity";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -331,6 +334,10 @@ export default function ThreadScreen() {
       return () => mobileSync.select(null);
     }, [server?.serverId, serverId, threadId]),
   );
+  const completedAt = shell?.latestTurn?.completedAt;
+  useEffect(() => {
+    if (threadId && status === "ready" && !stale && detail) mobileSync.visit(threadId);
+  }, [threadId, status, stale, completedAt, detail !== undefined]);
   if (!server || server.serverId !== serverId || !threadId)
     return (
       <View style={[styles.screen, styles.content]}>
@@ -359,7 +366,7 @@ export default function ThreadScreen() {
       threadId={threadId}
       turnId={activeTurn}
       disabled={disabled}
-      compact={runningTurn !== null}
+      compact
     />
   );
 
@@ -392,6 +399,12 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
+              {detail?.replyModel && shell && (
+                <Text style={styles.muted}>
+                  {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}
+                  {shell.runtimeMode}
+                </Text>
+              )}
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>
@@ -431,18 +444,23 @@ export default function ThreadScreen() {
                 item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
               }
             >
-              <Text selectable style={styles.text}>
-                {item.text || (item.streaming ? "…" : "")}
-              </Text>
+              {(!isImageOnlyBootstrapPrompt(item.text) || !item.imageCount) && (
+                <MessageMarkdown text={item.text} streaming={item.streaming} />
+              )}
+              {item.imageCount ? (
+                <Text style={styles.muted}>
+                  {item.imageCount === 1
+                    ? "Photo attachment"
+                    : item.imageCount + " photo attachments"}
+                </Text>
+              ) : null}
             </Card>
           )}
           ListFooterComponent={
             <View style={{ gap: 12 }}>
               {detail?.plan && (
                 <Card title="Proposed plan">
-                  <Text selectable style={styles.text}>
-                    {detail.plan}
-                  </Text>
+                  <MessageMarkdown text={detail.plan} />
                 </Card>
               )}
               {detail?.approvals.map((approval) => (
@@ -461,7 +479,14 @@ export default function ThreadScreen() {
                   disabled={disabled}
                 />
               ))}
-              {runningTurn === null && stopTurn}
+              {detail && (
+                <ThreadActivity
+                  key={threadId}
+                  threadId={threadId}
+                  activity={detail.activity}
+                  ready={!disabled}
+                />
+              )}
             </View>
           }
         />
@@ -483,12 +508,18 @@ export default function ThreadScreen() {
         deviceId={server.deviceId}
         threadId={threadId}
         replyRevision={detail?.replyRevision}
+        imageLimits={detail?.replyImageLimits}
+        implementationRevision={detail?.implementationRevision}
         runningTurn={runningTurn}
         steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
-        stop={runningTurn !== null && stopTurn}
         ready={Boolean(shell && detail && !disabled)}
-        bottom={keyboardVisible ? 8 : insets.bottom}
+        bottom={keyboardVisible || stopTurn ? 8 : insets.bottom}
       />
+      {stopTurn && (
+        <View style={{ paddingHorizontal: 16, paddingBottom: keyboardVisible ? 8 : insets.bottom }}>
+          {stopTurn}
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }

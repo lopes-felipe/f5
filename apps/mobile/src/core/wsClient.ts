@@ -2,6 +2,7 @@ import {
   MOBILE_API_VERSION,
   MOBILE_CLOSE,
   MOBILE_ROOT,
+  MobileImageUpload,
   type MobileBootstrap,
   MobilePairResponse,
   MobileStatus,
@@ -49,7 +50,8 @@ async function http<T = unknown>(
   path: string,
   options: {
     token?: string;
-    payload?: { body: string; headers: Record<string, string> };
+    payload?: { body: string | ArrayBuffer; headers: Record<string, string> };
+    timeoutMs?: number;
     signal?: AbortSignal;
   } = {},
   read: (response: Response) => Promise<T> = (response) => response.json() as Promise<T>,
@@ -62,7 +64,7 @@ async function http<T = unknown>(
   const timeout = setTimeout(() => {
     timedOut = true;
     abort();
-  }, DEADLINE);
+  }, options.timeoutMs ?? DEADLINE);
   try {
     const response = await fetch(origin + MOBILE_ROOT + path, {
       redirect: "error",
@@ -188,6 +190,31 @@ export async function checkMobileAttachment(
     response.text(),
   );
   if (downloaded !== text) throw new MobileRpcError("attachment-mismatch");
+}
+
+export async function uploadReplyImage(
+  origin: string,
+  server: PairedServer,
+  threadId: string,
+  bytes: ArrayBuffer,
+  signal: AbortSignal,
+) {
+  const response = await http(
+    origin,
+    "/attachments/uploads?threadId=" + encodeURIComponent(threadId),
+    {
+      token: server.deviceToken,
+      signal,
+      timeoutMs: 120_000,
+      payload: {
+        body: bytes,
+        headers: { "Content-Type": "image/jpeg", "X-F5-File-Name": "photo.jpg" },
+      },
+    },
+  );
+  const upload = Schema.decodeUnknownSync(MobileImageUpload)(response);
+  if (upload.draftThreadId !== threadId) throw new MobileRpcError("invalid-upload-receipt");
+  return upload;
 }
 
 type Pending = {

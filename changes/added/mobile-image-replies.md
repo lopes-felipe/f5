@@ -1,0 +1,1 @@
+- Take or choose photos to attach to iPhone replies, with saved drafts and safe retries after a disconnect.

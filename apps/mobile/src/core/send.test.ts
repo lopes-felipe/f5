@@ -83,3 +83,19 @@ it("keeps an unresolved draft and avoids a network send if storage fails", async
   expect(transport.send).not.toHaveBeenCalled();
   expect(applyReceipt(draft, { disposition: "unknown" })).toBe(draft);
 });
+
+it("retains uploaded image references through a restart and definite rejection", () => {
+  const uploadId = "12345678-abcd-abcd-abcd-123456789abc";
+  const imageDraft = {
+    text: "",
+    images: [{ uploadId, sizeBytes: 100 }],
+    pending: { ...pending, attachments: [{ type: "upload", uploadId }] },
+  };
+  const restored = Schema.decodeUnknownSync(ReplyDraft)(JSON.parse(JSON.stringify(imageDraft)));
+  expect(applyReceipt(restored, { disposition: "unknown" })).toEqual(imageDraft);
+  expect(applyReceipt(restored, { disposition: "rejected" })).toEqual({
+    text: "",
+    images: imageDraft.images,
+  });
+  expect(applyReceipt(restored, { disposition: "started" })).toEqual({ text: "" });
+});

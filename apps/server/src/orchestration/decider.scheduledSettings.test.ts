@@ -4,6 +4,7 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
+  TurnId,
   type OrchestrationCommand,
 } from "@t3tools/contracts";
 import { Effect, Exit } from "effect";
@@ -11,6 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { decideOrchestrationCommand } from "./decider.ts";
 import { createEmptyReadModel, projectEvent } from "./projector.ts";
+import { mobilePlanAction } from "./mobilePlanAction.ts";
 
 const NOW = "2026-08-15T09:00:00.000Z";
 const THREAD = ThreadId.makeUnsafe("thread-bound");
@@ -93,4 +95,63 @@ describe("thread-bound scheduled turns", () => {
     expect(types).not.toContain("thread.runtime-mode-set");
     expect(types).not.toContain("thread.interaction-mode-set");
   });
+});
+
+it("implements the displayed plan in Build mode and refuses a newer plan or access mode", async () => {
+  const model = await readModel();
+  const turnId = TurnId.makeUnsafe("plan-turn");
+  const plan = {
+    id: "proposed-plan",
+    turnId,
+    planMarkdown: "Implement the example.",
+    implementedAt: null,
+    implementationThreadId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const thread = {
+    ...model.threads[0]!,
+    interactionMode: "plan" as const,
+    latestTurn: {
+      turnId,
+      state: "completed" as const,
+      requestedAt: NOW,
+      startedAt: NOW,
+      completedAt: NOW,
+      assistantMessageId: null,
+    },
+    proposedPlans: [plan],
+  };
+  const action = mobilePlanAction(thread);
+  expect(action?.revision).toBeDefined();
+  const command = turnStart({
+    requireCurrentSettings: true,
+    runtimeMode: "approval-required",
+    implementationRevision: action!.revision,
+    sourceProposedPlan: { threadId: THREAD, planId: plan.id },
+  });
+  const decide = (candidate: typeof thread) =>
+    decideOrchestrationCommand({ readModel: { ...model, threads: [candidate] }, command });
+  const decision = await Effect.runPromise(decide(thread));
+  expect(decision).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: "thread.interaction-mode-set",
+        payload: expect.objectContaining({ interactionMode: "default" }),
+      }),
+      expect.objectContaining({
+        type: "thread.turn-start-requested",
+        payload: expect.objectContaining({
+          sourceProposedPlan: { threadId: THREAD, planId: plan.id },
+        }),
+      }),
+    ]),
+  );
+  for (const changed of [
+    { ...thread, proposedPlans: [{ ...plan, planMarkdown: "Changed after display" }] },
+    { ...thread, runtimeMode: "full-access" as const },
+  ]) {
+    const exit = await Effect.runPromiseExit(decide(changed));
+    expect(JSON.stringify(exit)).toContain("ThreadSettingsChangedError");
+  }
 });

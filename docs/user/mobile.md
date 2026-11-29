@@ -15,11 +15,15 @@ Phone access binds to the Tailscale interface and starts with port 37730. F5 sav
 
 Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside a paired device to invalidate its token and force it to pair again. **Forget server** on the phone deletes its local credentials. A restored host profile receives a fresh identity and requires new pairing. Upload the APNs private key again to resume notifications after a restore.
 
+Use **New conversation** on Home to send a first text message in an existing project checkout. Review the model and access mode from the host before sending. Long-press a conversation to settle, snooze, or archive it. The phone tracks unread completions using visits on this device.
+
 ## Reply from the phone
 
 Open an existing conversation and write a text reply. The app saves the draft on your phone. For a running turn, choose **Send options** and then **Queue next** to add the reply to the end of the host queue. Choose **Steer now** when the running provider session supports it. **Stop turn** targets the turn shown on the phone. A paused host queue stays paused.
 
 If the app loses the send response, it checks the host for the reply when it reconnects. Use **Check outcome** to check again or **Retry send** to retry the saved request.
+
+Choose **Take photo** or **Choose photo** to attach an image. Choose **Implement plan** to start a Build turn for the displayed proposal.
 
 ## Apple setup and TestFlight
 
@@ -51,3 +55,14 @@ Connection checks authenticate to every saved address. Regular sync tries the pr
 - Switch Wi-Fi to cellular during a response, toggle Tailscale, revoke the device, and put the host to sleep. Check reconnection, duplicate-free text, credential removal on revocation, and the offline state.
 
 If iOS App Transport Security rejects every plain HTTP origin, hold rollout and validate a Tailscale HTTPS endpoint before using it with credentials. The phone still needs a verified connection to the same server.
+
+## iPhone reply and conversation acceptance
+
+Use a TestFlight build and host version that both include these features. Check each flow with Codex and Claude where the provider supports it.
+
+- Send a reply to an idle thread and verify that it appears once on the host. For a running turn, try **Queue next** and **Steer now**. Pause the host queue and confirm that sending from the phone leaves it paused.
+- Write a draft, close and reopen F5, and check that the text remains. Switch Wi-Fi to cellular during a send and check the receipt and conversation for duplicate messages.
+- Attach a photo captured on the phone and a 10 MB HEIC from the photo library. Confirm that the host receives each photo and that image-only replies show an attachment marker on the phone.
+- Open a completed proposed plan and choose **Implement plan**. The host should start a Build turn linked to that plan with the same access mode.
+- Start a conversation in an existing project. Confirm that it uses the project checkout and that the host starts one turn. Change the project default before sending from a previously opened phone screen and verify that F5 asks you to review the new defaults while keeping the text.
+- Test Home actions, command output, large text, and VoiceOver on a long conversation. In Settings, verify that notification toggles persist and lock-screen notifications hide project and conversation names until previews are enabled.
