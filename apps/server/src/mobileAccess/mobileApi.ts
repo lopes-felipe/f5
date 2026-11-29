@@ -29,6 +29,7 @@ import {
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
+import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
   archivedWorkflowThreadIds,
   threadIdsForPlanningWorkflow,
@@ -163,6 +164,7 @@ export function mobileThreadShell(
     runtimeMode: thread.runtimeMode,
     sessionStatus: status === "starting" ? "connecting" : status,
     activeTurnId: thread.session?.activeTurnId ?? null,
+    steerTurnId: activeSteerTurnId(thread),
     latestTurn: latest && {
       turnId: latest.turnId,
       state: latest.state,
@@ -539,6 +541,8 @@ export function mobileEventAffectsShell(event: OrchestrationEvent): boolean {
     case "thread.message-sent":
       return !event.payload.streaming;
     case "thread.session-set":
+    case "thread.runtime-mode-set":
+    case "thread.interaction-mode-set":
     case "thread.turn-start-requested":
     case "thread.user-input-resolved":
     case "thread.proposed-plan-upserted":

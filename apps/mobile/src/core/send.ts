@@ -58,6 +58,11 @@ export async function sendReply(
 
 export function applyReceipt(draft: ReplyDraft, receipt: Receipt): ReplyDraft {
   if (receipt.disposition === "unknown") return draft;
+  if (
+    draft.pending?.intent === "steer" &&
+    (receipt.disposition === "queued" || receipt.disposition === "paused")
+  )
+    return draft;
   if (receipt.disposition === "rejected") return { text: draft.text };
   return draft.text === draft.pending?.text ? emptyDraft : { text: draft.text };
 }

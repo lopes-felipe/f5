@@ -46,16 +46,25 @@ it("persists the exact request before sending and recovers a lost response after
 });
 
 it("checks status before retrying and resends the same request when still unknown", async () => {
+  const steer = { ...pending, intent: "steer", observedTurnId: "turn-seen-before-disconnect" };
+  const reloaded = Schema.decodeUnknownSync(ReplyDraft)(
+    JSON.parse(JSON.stringify({ ...draft, pending: steer })),
+  );
   const transport = {
-    send: vi.fn(async () => ({ disposition: "paused" })),
+    send: vi.fn(async () => ({ disposition: "steered" })),
     status: vi.fn(async () => ({ disposition: "unknown" })),
   };
-  const receipt = await sendReply(draft, async () => {}, transport, true);
+  const receipt = await sendReply(
+    { ...reloaded, pending: reloaded.pending! },
+    async () => {},
+    transport,
+    true,
+  );
   expect(transport.status.mock.invocationCallOrder[0]).toBeLessThan(
     transport.send.mock.invocationCallOrder[0]!,
   );
-  expect(transport.send).toHaveBeenCalledExactlyOnceWith(pending);
-  expect(applyReceipt(draft, receipt)).toEqual({ text: "" });
+  expect(transport.send).toHaveBeenCalledExactlyOnceWith(steer);
+  expect(applyReceipt(reloaded, receipt)).toEqual({ text: "" });
   expect(applyReceipt(draft, { disposition: "rejected" })).toEqual({ text: draft.text });
 });
 

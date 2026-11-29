@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { CommandId, EventId, MessageId } from "@t3tools/contracts";
 import { answerMessageIdFor } from "@t3tools/shared/answerDelivery";
+import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
   MAX_PINNED_THREADS,
   PROVIDER_DISPLAY_NAMES,
@@ -1798,6 +1799,8 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       if (
         steering &&
         (targetThread.session?.activeTurnId !== command.expectedTurnId ||
+          (command.requireCurrentSettings === true &&
+            activeSteerTurnId(targetThread) !== command.expectedTurnId) ||
           targetThread.interactionMode !== command.interactionMode ||
           targetThread.runtimeMode !== command.runtimeMode ||
           (command.model !== undefined && targetThread.model !== command.model) ||

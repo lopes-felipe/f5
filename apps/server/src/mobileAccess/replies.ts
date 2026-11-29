@@ -18,6 +18,7 @@ import {
   rewriteComposerRuntimeSkillInvocationForSend,
 } from "@t3tools/shared/slashCommands";
 import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
+import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
@@ -57,6 +58,7 @@ export function mobileReplyAvailable(thread: OrchestrationThread, model: Orchest
 const replyRejectionReasons = new Map([
   ["MobileReplyDefaultsChanged", "stale-defaults"],
   ["MobileReplyThreadUnavailable", "thread-unavailable"],
+  ["SteerTargetChanged", "stale-turn"],
   ["WorkspaceUnavailable", "workspace-unavailable"],
   ["NextTurnQueueLimitExceededError", "queue-full"],
   ["NextTurnQueueConflictError", "queue-conflict"],
@@ -64,6 +66,7 @@ const replyRejectionReasons = new Map([
   ["NextTurnQueueBootstrapNotAllowedError", "send-rejected"],
   ["NextTurnQueueIdempotencyConflictError", "id-conflict"],
 ]);
+const knownRejectionReasons = new Set(replyRejectionReasons.values());
 export function mobileReplyRejectionReason(code?: string) {
   return code === undefined ? undefined : replyRejectionReasons.get(code);
 }
@@ -121,13 +124,13 @@ export function makeMobileReplies(options: {
   async function receipt(record: NextTurnQueueSubmissionRecord): Promise<Receipt> {
     switch (record.disposition) {
       case "started":
-        return { disposition: "started" };
+        return { disposition: record.reasonCode === "steered" ? "steered" : "started" };
       case "pending":
       case "queued":
         return { disposition: (await options.paused(record.threadId)) ? "paused" : "queued" };
       default:
-        return record.reasonCode === "stale-defaults"
-          ? { disposition: "rejected", reason: "stale-defaults" }
+        return record.reasonCode && knownRejectionReasons.has(record.reasonCode)
+          ? { disposition: "rejected", reason: record.reasonCode }
           : rejected;
     }
   }
@@ -164,19 +167,26 @@ export function makeMobileReplies(options: {
         return { disposition: "rejected", reason: "stale-defaults" };
       if (isDesktopInvocation(thread, body.text))
         return { disposition: "rejected", reason: "desktop-composer" };
+      const { intent } = body;
       if (
         !body.text.trim() ||
         !Number.isFinite(Date.parse(body.createdAt)) ||
-        body.intent !== "auto"
+        (intent !== "auto" && intent !== "queue-tail" && intent !== "steer") ||
+        (intent === "steer") !== (body.observedTurnId !== undefined)
       )
         return { disposition: "rejected", reason: "invalid-reply" };
+      const expectedTurnId = intent === "steer" ? activeSteerTurnId(thread) : null;
+      if (intent === "steer" && expectedTurnId !== body.observedTurnId)
+        return { disposition: "rejected", reason: "stale-turn" };
+      if (intent === "steer" && (await options.paused(thread.id)))
+        return { disposition: "rejected", reason: "queue-paused" };
       if (!authorized()) throw new MobileRouteError("forbidden");
 
       const submissionId = CommandId.makeUnsafe(body.submissionId);
       const result = await options.submit(
         {
           submissionId,
-          intent: "auto",
+          intent,
           command: {
             type: "thread.turn.start",
             commandId: submissionId,
@@ -189,6 +199,7 @@ export function makeMobileReplies(options: {
               attachments: [],
             },
             ...replyDefaults(thread),
+            ...(expectedTurnId && { expectedTurnId }),
           },
         },
         requestHash,
@@ -205,6 +216,11 @@ export function makeMobileReplies(options: {
               message: "The conversation settings changed.",
               code: "MobileReplyDefaultsChanged",
             });
+          if (expectedTurnId && activeSteerTurnId(current) !== expectedTurnId)
+            return new RouteRequestError({
+              message: "The active turn or its steering capability changed.",
+              code: "SteerTargetChanged",
+            });
           return undefined;
         },
       );
@@ -212,7 +228,7 @@ export function makeMobileReplies(options: {
         return { disposition: result.snapshot.paused ? "paused" : "queued" };
       if (result.disposition === "started" || result.disposition === "steered")
         return { disposition: result.disposition };
-      if ([...replyRejectionReasons.values()].includes(result.reasonCode))
+      if (knownRejectionReasons.has(result.reasonCode))
         return { disposition: "rejected", reason: result.reasonCode };
       return rejected;
     },

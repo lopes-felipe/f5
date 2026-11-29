@@ -73,14 +73,16 @@ function StopTurnCard({
   threadId,
   turnId,
   disabled,
+  compact = false,
 }: {
   threadId: string;
   turnId: string;
   disabled: boolean;
+  compact?: boolean;
 }) {
   const stop = useDecision();
-  return (
-    <Card>
+  const controls = (
+    <>
       <Action
         label="Stop turn"
         quiet
@@ -92,8 +94,9 @@ function StopTurnCard({
           {stop.message}
         </Text>
       )}
-    </Card>
+    </>
   );
+  return compact ? <View style={styles.row}>{controls}</View> : <Card>{controls}</Card>;
 }
 
 function ApprovalCard({
@@ -346,6 +349,19 @@ export default function ThreadScreen() {
     );
   const activeTurn = shell?.activeTurnId;
   const disabled = stale || status !== "ready";
+  const runningTurn =
+    shell?.steerTurnId !== undefined && detail?.replyRevision
+      ? (activeTurn ?? (shell.sessionStatus === "running" ? "starting" : null))
+      : null;
+  const stopTurn = activeTurn && (
+    <StopTurnCard
+      key={threadId + ":" + activeTurn}
+      threadId={threadId}
+      turnId={activeTurn}
+      disabled={disabled}
+      compact={runningTurn !== null}
+    />
+  );
 
   return (
     <KeyboardAvoidingView
@@ -445,14 +461,7 @@ export default function ThreadScreen() {
                   disabled={disabled}
                 />
               ))}
-              {activeTurn && (
-                <StopTurnCard
-                  key={threadId + ":" + activeTurn}
-                  threadId={threadId}
-                  turnId={activeTurn}
-                  disabled={disabled}
-                />
-              )}
+              {runningTurn === null && stopTurn}
             </View>
           }
         />
@@ -474,6 +483,9 @@ export default function ThreadScreen() {
         deviceId={server.deviceId}
         threadId={threadId}
         replyRevision={detail?.replyRevision}
+        runningTurn={runningTurn}
+        steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
+        stop={runningTurn !== null && stopTurn}
         ready={Boolean(shell && detail && !disabled)}
         bottom={keyboardVisible ? 8 : insets.bottom}
       />

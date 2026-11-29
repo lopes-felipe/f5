@@ -2,7 +2,7 @@
 
 The iPhone companion uses iOS 17 or later. Agents, projects, and files stay on the F5 host. Closing the app or losing the connection leaves turns running on the host.
 
-Milestone 0 covers pairing, live conversations, approvals, questions, Stop, and APNs. The reply composer, durable sends, and new conversations follow physical TestFlight acceptance.
+The iPhone app supports pairing, live conversations, approvals, questions, text replies, and APNs notifications. Text replies require an F5 host that supports the mobile composer.
 
 ## Pair a phone
 
@@ -14,6 +14,12 @@ Milestone 0 covers pairing, live conversations, approvals, questions, Stop, and 
 Phone access binds to the Tailscale interface and starts with port 37730. F5 saves the selected port for the profile. Keep Tailscale connected on the phone before pairing or reconnecting. Use MagicDNS when available and use the numeric origin shown for the host while Tailscale is active. If iOS denies local-network access, allow it in iOS Settings before retrying.
 
 Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside a paired device to invalidate its token and force it to pair again. **Forget server** on the phone deletes its local credentials. A restored host profile receives a fresh identity and requires new pairing. Upload the APNs private key again to resume notifications after a restore.
+
+## Reply from the phone
+
+Open an existing conversation and write a text reply. The app saves the draft on your phone. For a running turn, choose **Send options** and then **Queue next** to add the reply to the end of the host queue. Choose **Steer now** when the running provider session supports it. **Stop turn** targets the turn shown on the phone. A paused host queue stays paused.
+
+If the app loses the send response, it checks the host for the reply when it reconnects. Use **Check outcome** to check again or **Retry send** to retry the saved request.
 
 ## Apple setup and TestFlight
 
