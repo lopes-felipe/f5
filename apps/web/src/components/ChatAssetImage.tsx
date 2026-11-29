@@ -12,6 +12,7 @@ import { getServerHttpOrigin } from "../lib/serverHttpOrigin";
 import { useAppSettingsSelector } from "../appSettings";
 import { chatAssetQueryKeys } from "../lib/chatAssetQueryKeys";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 
 type ImageGrant = {
   url: string;
@@ -121,7 +122,6 @@ export function ChatAssetImage({
             undefined,
           ) ?? cwd)
         : undefined;
-  useWatchedWorkspacePaths(targetCwd, target ? [target.path] : [], []);
   const queryClient = useQueryClient();
   const grant = useQuery({
     queryKey: [...chatAssetQueryKeys.file(targetCwd, target?.path), identity],
@@ -140,6 +140,15 @@ export function ChatAssetImage({
     staleTime: 25 * 60 * 1000,
     refetchInterval: visible ? 25 * 60 * 1000 : false,
   });
+  // A successful grant proves the path is contained and has no symlink segments.
+  const watchPath =
+    target &&
+    grant.data &&
+    !isHomeRelativePath(target.path) &&
+    !target.path.split(/[\\/]/).some((segment) => segment.toLowerCase() === ".git")
+      ? target.path
+      : null;
+  useWatchedWorkspacePaths(targetCwd, watchPath ? [watchPath] : [], []);
   const url = remote ? (loadRemoteImagesInChat ? src : undefined) : grant.data?.url;
   const error =
     visible && !remote && !target

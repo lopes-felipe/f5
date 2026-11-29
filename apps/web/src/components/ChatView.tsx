@@ -6430,8 +6430,14 @@ export default memo(function ChatView({
 
     const restorePlanFollowUp = (failedDraft: PendingTurnDispatchRollback) => {
       const liveDraft = useComposerDraftStore.getState().draftsByThreadId[threadIdForSend];
-      if (!liveDraft || !hasSendableComposerDraftContent(liveDraft))
+      if (!liveDraft || !hasSendableComposerDraftContent(liveDraft)) {
         restoreComposerRollback(failedDraft);
+      } else {
+        setComposerDraftInteractionMode(threadIdForSend, failedDraft.interactionMode);
+        if (draftThread) {
+          setDraftThreadContext(threadIdForSend, { interactionMode: failedDraft.interactionMode });
+        }
+      }
     };
 
     try {

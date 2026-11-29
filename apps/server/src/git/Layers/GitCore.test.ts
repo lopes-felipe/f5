@@ -1835,6 +1835,7 @@ describe("real repositories", () => {
 
     const status = await Effect.runPromise(core.statusDetails(cwd));
     expect(status.aheadCount).toBe(1);
+    expect(status.upstreamRef).toBe("origin/main");
     expect(runGit(origin, ["rev-parse", "refs/heads/main"])).toBe(first);
     const result = await Effect.runPromise(core.pushCurrentBranch(cwd, null));
     expect(result).toMatchObject({ status: "pushed", upstreamBranch: "origin/main" });

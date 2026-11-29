@@ -97,10 +97,9 @@ export function PrPageActions({
   const can = prPageActionAvailability(pr);
   const forge = pr.provider === "github" ? "GitHub" : "the forge";
   const mergeIsPrimary = primary?.kind === "merge";
-  const { stack, disabledReason } = usePrStack(pr);
-  const stackOwnsMerge = pr.forgeCapabilities?.stackActions && !!stack;
+  const { disabledReason } = usePrStack(pr);
   const mergeBlockedReason = pr.forgeCapabilities?.stackActions ? disabledReason : undefined;
-  const showMerge = !stackOwnsMerge && (can.canMerge || can.canMergeWhenReady);
+  const showMerge = can.canMerge || can.canMergeWhenReady;
   const reviewChoices = can.canApprove || can.canComment || can.canRequestChanges;
   const primaryIsAgent = primary !== null && PR_AGENT_ACTIONS.has(primary.kind);
   const primaryBusy = isOpeningInF5 && primaryIsAgent;

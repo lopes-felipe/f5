@@ -630,15 +630,7 @@ const makeKeybindings = Effect.gen(function* () {
           return yield* persistConfigState(nextConfig);
         }),
       ),
-    resetKeybindingRules: upsertSemaphore.withPermits(1)(
-      Effect.gen(function* () {
-        const state = yield* loadConfigStateFromDisk;
-        const entries = state.issues.some((issue) => issue.kind === "keybindings.malformed-config")
-          ? []
-          : yield* loadWritableCustomKeybindingsConfig();
-        return yield* persistConfigState(entries.filter(({ rule }) => !rule));
-      }),
-    ),
+    resetKeybindingRules: upsertSemaphore.withPermits(1)(persistConfigState([])),
   } satisfies KeybindingsShape;
 });
 

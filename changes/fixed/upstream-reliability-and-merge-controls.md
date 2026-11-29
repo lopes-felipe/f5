@@ -1,5 +1,5 @@
 - Git status and push use the correct remote tracking branch when a local branch shares its name.
-- Pull request watches resume after forge outages and pause when the forge rate-limits reads.
+- Pull request watches recover after forge outages and stop after repeated access or confirmed not-found errors.
 - Turn and review diffs keep blank context lines and the correct line numbers even with Git's blank context suppression enabled.
 - Chat images reload when an agent changes the file at the same path.
 - Editing keyboard shortcuts preserves unreadable rules and reports where they appear in the configuration.

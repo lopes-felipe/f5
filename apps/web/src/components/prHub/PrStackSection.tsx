@@ -16,13 +16,14 @@ export function usePrStack(pr: TrackedPullRequest) {
   });
   return {
     stack: enabled ? query.data : null,
-    disabledReason: !enabled
-      ? undefined
-      : query.isError
-        ? "Couldn’t check stack membership"
-        : query.isPending || query.isFetching
-          ? "Checking stack membership…"
-          : undefined,
+    disabledReason:
+      !enabled || query.data !== undefined
+        ? undefined
+        : query.isError
+          ? "Couldn’t check stack membership"
+          : query.isPending
+            ? "Checking stack membership…"
+            : undefined,
   };
 }
 

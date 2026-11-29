@@ -10940,16 +10940,22 @@ describe("ChatView timeline (full app)", () => {
       });
       const mounted = await mountChatView({
         viewport: DEFAULT_VIEWPORT,
-        snapshot: createMergeWorkflowPlanFollowUpSnapshot(),
+        snapshot: nextDraft
+          ? createPlanFollowUpSnapshot()
+          : createMergeWorkflowPlanFollowUpSnapshot(),
         configureFixture: (nextFixture) => {
           nextFixture.resolveWsRequest = (body) => (getSubmittedTurnCommand(body) ? promise : null);
         },
       });
       try {
-        await page.elementLocator(await waitForComposerEditor(20_000)).fill(original);
-        (await waitForButtonByText("Refine")).click();
+        const editor = await waitForComposerEditor(20_000);
+        if (!nextDraft) await page.elementLocator(editor).fill(original);
+        (await waitForButtonByText(nextDraft ? "Implement" : "Refine")).click();
         await vi.waitFor(() =>
           expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(1),
+        );
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.interactionMode).toBe(
+          nextDraft ? "default" : "plan",
         );
         useComposerDraftStore.getState().setPrompt(THREAD_ID, nextDraft);
         if (leaveThread) await mounted.router.navigate({ to: "/" });
@@ -10959,9 +10965,10 @@ describe("ChatView timeline (full app)", () => {
             expect(document.body.textContent).toContain("Plan feedback was rejected."),
           );
         await vi.waitFor(() =>
-          expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt).toBe(
-            nextDraft || original,
-          ),
+          expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]).toMatchObject({
+            prompt: nextDraft || original,
+            interactionMode: "plan",
+          }),
         );
         if (leaveThread) expect(mounted.router.state.location.pathname).toBe("/");
       } finally {

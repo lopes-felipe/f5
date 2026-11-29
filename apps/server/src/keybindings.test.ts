@@ -630,6 +630,11 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
           key: "mod+shift+r",
           command: "script.run-tests.run",
         });
+        assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), [
+          { key: "mod+shift+d+o", command: "terminal.new" },
+          { key: "mod+k", command: "future.command", extra: { keep: true } },
+          { key: "mod+shift+r", command: "script.run-tests.run" },
+        ]);
         const reset = yield* keybindings.resetKeybindingRules;
         return [added, updated, removed, upserted, reset] as const;
       });
@@ -638,18 +643,9 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         states.map(({ issues }) =>
           issues.map((issue) => issue.kind === "keybindings.invalid-entry" && issue.index),
         ),
-        [
-          [1, 2],
-          [1, 2],
-          [1, 2],
-          [0, 1],
-          [0, 1],
-        ],
+        [[1, 2], [1, 2], [1, 2], [0, 1], []],
       );
-      assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), [
-        { key: "mod+shift+d+o", command: "terminal.new" },
-        { key: "mod+k", command: "future.command", extra: { keep: true } },
-      ]);
+      assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), []);
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 

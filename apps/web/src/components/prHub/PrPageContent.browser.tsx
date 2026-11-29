@@ -170,6 +170,7 @@ async function mount(props: PrPageContentProps) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 const lastPayload = () => api.prepareOperation.mock.calls.at(-1)?.[0].payload;
@@ -360,6 +361,34 @@ it("keeps merge controls mounted and inert when stack membership cannot be check
   (mergeElement as HTMLButtonElement).click();
   (stackElement as HTMLButtonElement).click();
   expect(api.prepareOperation).not.toHaveBeenCalled();
+});
+
+it("keeps both merge actions available after a background stack refresh fails", async () => {
+  api.getStack.mockResolvedValue({ number: 3, fingerprint: "stack-head", layers: [] });
+  const client = await mount({
+    pr: makePr({
+      attentionState: "ready_to_merge",
+      checkRollup: "success",
+      forgeCapabilities: { ...GITHUB_FORGE_CAPABILITIES, stacks: true, stackActions: true },
+    }),
+  });
+  const merge = page.getByRole("button", { name: "Merge", exact: true });
+  const stack = page.getByRole("button", { name: "Prepare merge stack", exact: true });
+  await expect.element(stack).toBeEnabled();
+  await expect.element(merge).toBeEnabled();
+  let reject!: (error: Error) => void;
+  api.getStack.mockReturnValue(
+    new Promise((_resolve, fail) => {
+      reject = fail;
+    }),
+  );
+  const refresh = client.invalidateQueries({ queryKey: ["prHub", "stack"] });
+  await expect.element(merge).toBeEnabled();
+  await expect.element(stack).toBeEnabled();
+  reject(new Error("offline"));
+  await refresh;
+  await expect.element(merge).toBeEnabled();
+  await expect.element(stack).toBeEnabled();
 });
 
 it("runs each checklist step where it belongs", async () => {
