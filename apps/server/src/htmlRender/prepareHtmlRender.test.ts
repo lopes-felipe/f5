@@ -76,7 +76,14 @@ it("rejects viewport height units in stylesheets, SVG, templates and decoded sty
     ['<template><div style="height:10lvh"></div></template>', "10lvh"],
     ['<div style="height:100&#118;h">x</div>', "100vh"],
     ["<style>main{height:100\\76h}</style>", "100vh"],
-    ["<style>main{margin-top:-10vh}</style>", "10vh"],
+    ["<style>main{margin-top:-10vh}</style>", "-10vh"],
+    ["<style>main{height:+100vh}</style>", "+100vh"],
+    ["<style>main{height:1e2vh}</style>", "1e2vh"],
+    ["<style>main{height:1.5E+1vh}</style>", "1.5E+1vh"],
+    ["<style>main{min-height:50vmax}</style>", "50vmax"],
+    ['<div style="height:10vb">x</div>', "10vb"],
+    [`<script>root.innerHTML='<div style="height:100vh"></div>'</script>`, "100vh"],
+    ["<script>const css=`<style>main{height:40dvh}</style>`</script>", "40dvh"],
     ["<style>main{height:calc(100% - 2*10vh)}</style>", "10vh"],
     ["<style>main{height:max(200px,50vh)}</style>", "50vh"],
     ['<svg height="100vh"><rect width="10" height="10"/></svg>', "100vh"],
@@ -99,6 +106,13 @@ it("allows viewport units outside CSS code", async () => {
     "<style>.min-h-100vh{min-height:200px}</style>",
     '<div style="background:url(chart-1vh.png)"></div>',
     '<div data-height="100vh" title="100vh">x</div>',
+    "<style>main{height:50vmin;width:20vw}</style>",
+    "<style>.h-100vmax{height:200px}.h-10vb{height:1px}</style>",
+    '<div style="background:url(data:image/png;base64,1vh+1e2vh/50vmax)"></div>',
+    "<script>el.style.height = '100vh'</script>",
+    "<script>const html='<!-- <div style=\"height:100vh\"> -->'</script>",
+    "<!-- <style>main{height:100vh}</style> -->",
+    '<!-- <img src="/missing/not-read.png"> -->',
   ])
     await expect(prepareHtmlRender(html, [])).resolves.toMatchObject({
       missing: { paths: [], omitted: 0 },
@@ -137,6 +151,9 @@ it("checks a 512 KiB adversarial page quickly", async () => {
     `<style>${"1".repeat(half)}${"/*".repeat(half / 4)}</style>`,
     `<div style="${"1.".repeat(half / 2)}">x</div>`,
     `<style>${'"\\'.repeat(half / 3)}</style>`,
+    `<script>${" style=".repeat(half / 7)}</script>`,
+    `<script>${"<style".repeat(half / 6)}</script>`,
+    `<style>${"url(".repeat(half / 4)}</style>`,
   ]) {
     const started = performance.now();
     await prepareHtmlRender(html, []).catch(() => undefined);

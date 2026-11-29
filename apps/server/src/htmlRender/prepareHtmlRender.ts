@@ -38,9 +38,16 @@ const shorten = (value: string) =>
 const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 
 // Only a value counts: the number starts a declaration value, a function argument or a
-// calc() operand. That skips class names (`.min-h-100vh`), file names (`chart-1vh.png`)
-// and base64 runs that happen to contain "1vh".
-const VIEWPORT_HEIGHT_UNIT = /(?<=(?:^|[\s:(,*])-?)(?:\d+(?:\.\d+)?|\.\d+)[sld]?vh(?![\w\-+/=.])/i;
+// calc() operand, with an optional sign and exponent. That skips class names
+// (`.min-h-100vh`, `.h-100vmax`), file names (`chart-1vh.png`) and base64 runs that happen
+// to contain "1vh". `vb` and `vmax` follow the frame height too; `vmin` stays, as the frame
+// width caps it.
+const VIEWPORT_HEIGHT_UNIT =
+  /(?<=^|[\s:(,*])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[sld]?v(?:h|b|max)(?![\w\-+/=.])/i;
+// A script is not markup, so take any style block or style attribute it spells out, skipping
+// HTML comments. Unclosed comments, blocks and quotes run to the end, keeping this linear.
+const SCRIPT_STYLE =
+  /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
 
 /** CSS without comments and quoted strings, so `/* 100vh *\/` and `content:"100vh"` pass. */
 function cssCode(css: string): string {
@@ -51,6 +58,15 @@ function cssCode(css: string): string {
     if (char === "/" && css[index + 1] === "*") {
       const end = css.indexOf("*/", index + 2);
       index = end === -1 ? css.length : end + 2;
+      code += " ";
+    } else if (
+      (char === "u" || char === "U") &&
+      /^url\((?!\s*["'])/i.test(css.slice(index, index + 8)) &&
+      !/[\w-]/.test(css[index - 1] ?? "")
+    ) {
+      // An unquoted url() body is plain text, such as a data URL's base64.
+      const end = css.indexOf(")", index);
+      index = end === -1 ? css.length : end + 1;
       code += " ";
     } else if (char === '"' || char === "'") {
       index++;
@@ -83,6 +99,11 @@ function rejectViewportHeight(css: string): void {
     throw new HtmlRenderPrepareError(
       `The page uses a viewport height unit (${found}). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights.`,
     );
+}
+
+function rejectScriptViewportHeight(script: string): void {
+  for (const [, ...captures] of script.matchAll(SCRIPT_STYLE))
+    for (const css of captures) if (css !== undefined) rejectViewportHeight(css);
 }
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -155,6 +176,11 @@ export async function prepareHtmlRender(
     // The browser applies a style element's direct text, in HTML and SVG alike.
     if (node.tagName === "style")
       rejectViewportHeight(
+        node.childNodes.map((child) => ("value" in child ? child.value : "")).join(""),
+      );
+    // A script can write styles too; check the ones it spells out as markup.
+    if (node.tagName === "script")
+      rejectScriptViewportHeight(
         node.childNodes.map((child) => ("value" in child ? child.value : "")).join(""),
       );
     const names = imageAttributes(node.tagName);

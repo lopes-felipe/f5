@@ -31,6 +31,9 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { replayWheelOnTimeline } from "./timelineMinimapWheel";
+import { observeResize } from "../../lib/observeResize";
+
+const HTML_RENDER_FULLSCREEN_MAX_WIDTH = 1176;
 
 type ShortcutKey = {
   readonly key: string;
@@ -58,6 +61,41 @@ function rememberHeight(attachmentId: string, sizing: RememberedSizing) {
   measuredHeights.set(attachmentId, sizing);
   if (measuredHeights.size > MEASURED_HEIGHTS_LIMIT)
     measuredHeights.delete(measuredHeights.keys().next().value!);
+}
+
+const PAGE_IMAGE_PATTERN = /^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml)[;,])/i;
+const PAGE_GALLERY_LIMIT = 200;
+
+/** The page's images as one gallery, opened at the clicked one; unsafe sources are dropped. */
+export function readPageGallery(value: unknown, attachmentId: string): ExpandedImagePreview | null {
+  if (!value || typeof value !== "object") return null;
+  const { images, index } = value as { images?: unknown; index?: unknown };
+  if (!Array.isArray(images) || typeof index !== "number" || !Number.isInteger(index)) return null;
+  let budget = HTML_RENDER_MAX_PAGE_BYTES * 2;
+  let selected: string | null = null;
+  const items: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    previewUrl: string;
+    sourceUrl: string;
+  }> = [];
+  for (const [position, image] of images.slice(0, PAGE_GALLERY_LIMIT).entries()) {
+    const src = (image as { src?: unknown } | null)?.src;
+    if (typeof src !== "string" || src.length > budget || !PAGE_IMAGE_PATTERN.test(src)) continue;
+    budget -= src.length;
+    const id = `${attachmentId}:${position}`;
+    if (position === index) selected = id;
+    const name = (image as { name?: unknown }).name;
+    items.push({
+      id,
+      name: (typeof name === "string" && name ? name : "Rendered image").slice(0, 255),
+      mimeType: /^data:([^;,]+)/i.exec(src)?.[1] ?? "image/png",
+      previewUrl: src,
+      sourceUrl: src,
+    });
+  }
+  return selected ? buildExpandedImagePreview(items, selected) : null;
 }
 
 function scrollableAncestor(element: HTMLElement | null | undefined): HTMLElement | null {
@@ -90,6 +128,8 @@ function HtmlRenderDocumentFrame(props: {
    */
   readonly sizingMode: "fit" | "scroll" | "scroll-inner";
   readonly dialogFocus: boolean;
+  /** Keeps the page's scrollIntoView calls from scrolling the chat around an inline frame. */
+  readonly containScroll: boolean;
   readonly onMeasure: (measurement: HtmlRenderMeasurement) => void;
   readonly onEscape: () => void;
   readonly onShortcut: (key: ShortcutKey) => void;
@@ -172,25 +212,8 @@ function HtmlRenderDocumentFrame(props: {
         /* Invalid page link. */
       }
     }
-    if (data.type === "image" && typeof data.value?.src === "string") {
-      const src: string = data.value.src;
-      if (
-        src.length > HTML_RENDER_MAX_PAGE_BYTES * 2 ||
-        !/^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml)[;,])/i.test(src)
-      )
-        return;
-      const preview = buildExpandedImagePreview(
-        [
-          {
-            id: current.attachmentId,
-            name: String(data.value.name ?? "Rendered image").slice(0, 255),
-            mimeType: /^data:([^;,]+)/i.exec(src)?.[1] ?? "image/png",
-            previewUrl: src,
-            sourceUrl: src,
-          },
-        ],
-        current.attachmentId,
-      );
+    if (data.type === "image") {
+      const preview = readPageGallery(data.value, current.attachmentId);
       if (preview) current.onImageExpand(preview);
     }
   };
@@ -210,8 +233,9 @@ function HtmlRenderDocumentFrame(props: {
     () =>
       htmlRenderDocument(props.html, themeRef.current, bridgeId, {
         allowRemoteContent: props.allowRemoteContent,
+        containScroll: props.containScroll,
       }),
-    [props.html, bridgeId, props.allowRemoteContent],
+    [props.html, bridgeId, props.allowRemoteContent, props.containScroll],
   );
   useLayoutEffect(() => {
     const connect = (event: MessageEvent) => {
@@ -257,6 +281,8 @@ function HtmlRenderDocumentFrame(props: {
       ref={frame}
       title={props.title}
       sandbox="allow-scripts"
+      // Lets a page's video or image viewer take the screen.
+      allow="fullscreen"
       referrerPolicy="no-referrer"
       srcDoc={document}
       onLoad={loaded}
@@ -419,6 +445,17 @@ export function HtmlRenderFrame({
     onShortcut: shortcut,
     onImageExpand,
   };
+  // Zoom divides the page's layout width, so the page reflows to fill the box at every level.
+  const [boxWidth, setBoxWidth] = useState<number>(HTML_RENDER_FULLSCREEN_MAX_WIDTH);
+  // A callback ref, since the popup mounts after this component's first commit.
+  const measureBox = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    setBoxWidth(box.clientWidth);
+    return observeResize(box, ([entry]) => {
+      // Rounded like clientWidth, so the two writes agree at fractional widths.
+      if (entry) setBoxWidth(Math.round(entry.contentRect.width));
+    });
+  }, []);
   const zoomBy = (step: number) =>
     setZoom((current) => Math.min(2, Math.max(0.5, Math.round((current + step) * 4) / 4)));
   return (
@@ -452,6 +489,7 @@ export function HtmlRenderFrame({
             {...frameProps}
             sizingMode={fit.mode === "fit" ? "fit" : "scroll"}
             dialogFocus={false}
+            containScroll
             onMeasure={measureInline}
             style={{ height: `${fit.height}px` }}
           />
@@ -483,7 +521,11 @@ export function HtmlRenderFrame({
         </p>
       ) : null}
       <Dialog open={fullscreen} onOpenChange={setFullscreen}>
-        <DialogPopup className="h-[90dvh] max-w-[95vw] gap-2 p-4" bottomStickOnMobile={false}>
+        {/* Pages are written for the reply column and stretch badly beyond 1176px. */}
+        <DialogPopup
+          className="h-[90dvh] w-[min(95vw,1176px)] max-w-[min(95vw,1176px)] gap-2 p-4"
+          bottomStickOnMobile={false}
+        >
           {/* Clear of the dialog's own close button. */}
           <div className="flex items-center justify-between gap-2 pe-10">
             <DialogTitle className="truncate">{reference.title}</DialogTitle>
@@ -517,18 +559,24 @@ export function HtmlRenderFrame({
               </Button>
             </div>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg bg-background p-4 ring-1 ring-border">
-            {fullscreen && html !== null ? (
-              // Its own copy of the page; the inline one keeps its state underneath.
-              <HtmlRenderDocumentFrame
-                key={`${documentKey}:fullscreen`}
-                {...frameProps}
-                sizingMode={fullFit.mode === "fit" ? "fit" : "scroll-inner"}
-                dialogFocus
-                onMeasure={measureFullscreen}
-                style={{ height: `${fullFit.height}px`, zoom }}
-              />
-            ) : null}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg bg-background p-4 ring-1 ring-border">
+            <div ref={measureBox} style={{ zoom }}>
+              {fullscreen && html !== null ? (
+                // Its own copy of the page; the inline one keeps its state underneath.
+                <HtmlRenderDocumentFrame
+                  key={`${documentKey}:fullscreen`}
+                  {...frameProps}
+                  sizingMode={fullFit.mode === "fit" ? "fit" : "scroll-inner"}
+                  dialogFocus
+                  containScroll={false}
+                  onMeasure={measureFullscreen}
+                  style={{
+                    height: `${fullFit.height}px`,
+                    width: `${Math.max(1, boxWidth / zoom)}px`,
+                  }}
+                />
+              ) : null}
+            </div>
           </div>
           {fullFit.mode === "paused" ? (
             <SizingPausedNotice

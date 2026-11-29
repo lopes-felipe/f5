@@ -19,9 +19,11 @@ a custom theme, fonts or light/dark mode restyles pages already in the thread, w
 reloading them, so anything you typed into a page stays.
 
 - Hover a page (or focus it) and click **Open full screen** in its top corner. Full screen
-  zooms from 50% to 200%; click the percentage to reset. Escape returns to the conversation.
-  Full screen opens its own copy of the page; the inline page keeps its state.
-- Click an image to open F5's image viewer, where you can copy or download it.
+  zooms from 50% to 200%, and the page reflows to fit at every level; click the percentage to
+  reset. Escape returns to the conversation. Full screen opens its own copy of the page; the
+  inline page keeps its state. Videos inside a page can go full screen too.
+- Click an image to open F5's image viewer with the page's other images, where you can step
+  through, copy or download them. Images inside links and buttons are left out.
 - Links open in your browser, or beside the thread for pull requests, like chat links. The
   app's keyboard shortcuts keep working inside a page.
 - Scrolling over a page scrolls the conversation, and scrolling up while a reply streams
@@ -48,8 +50,9 @@ every time keeps changing it, so that page grows to the 20,000-pixel limit inste
 image paths are inlined only from the thread's project, worktree or attachment folders; a
 scratch thread uses its own scratch folder and the attachments folder, never its siblings'.
 Images must be at most 10 MiB each,
-and the prepared page must fit within 25 MiB. F5 rejects pages that use viewport height units
-(`vh`, `svh`, `lvh`, `dvh`) in their styles. When a page is rejected, or an image path cannot
+and the prepared page must fit within 25 MiB. F5 rejects pages that use units that follow the
+viewport height (`vh`, `svh`, `lvh`, `dvh`, `vb`, `vmax`) in their styles, including style
+blocks and `style` attributes a script writes out. `vmin` and `vw` are fine. When a page is rejected, or an image path cannot
 be read, the agent gets a message that names the problem and fixes the page.
 
 Remote HTTPS images and scripts load only when **Load remote images in chat** is on in

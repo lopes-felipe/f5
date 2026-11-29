@@ -565,3 +565,96 @@ it("scrolls the thread sideways when the wheel turns horizontally over a page", 
   await userEvent.wheel(page.getByTitle("HTML widget", { exact: true }), { delta: { x: 120 } });
   await expect.poll(() => thread.scrollLeft).toBeGreaterThan(0);
 });
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function pageMessages() {
+  const received: unknown[] = [];
+  const listener = (event: MessageEvent) => {
+    if (event.data?.test) received.push(event.data.test);
+  };
+  window.addEventListener("message", listener);
+  return { received, [Symbol.dispose]: () => window.removeEventListener("message", listener) };
+}
+
+async function mountInThread(height = 400) {
+  active = await render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <div data-testid="thread" style={{ height: `${height}px`, overflowY: "auto" }}>
+          <div style={{ height: "100px" }} />
+          <HtmlRenderFrame reference={reference} onImageExpand={vi.fn()} />
+          <div style={{ height: "100px" }} />
+        </div>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return page.getByTestId("thread").element();
+}
+
+it("opens a clicked image with the rest of the page's images, skipping linked and button images", async () => {
+  const image = vi.fn();
+  source = `<p style="display:none">Hello</p>
+    <img alt="First" style="display:block;height:40px;width:40px" src="${PIXEL}">
+    <a href="https://example.test/"><img alt="Linked" src="${PIXEL}"></a>
+    <button><img alt="Button" src="${PIXEL}"></button>
+    <img id="second" title="Second" style="display:block;height:40px;width:40px" src="${PIXEL}#2">`;
+  await mount(image);
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  await frame.getByTitle("Second", { exact: true }).click();
+  await expect.poll(() => image.mock.calls.length).toBe(1);
+  const preview = image.mock.calls[0]![0];
+  expect(preview.images.map((entry: { name: string }) => entry.name)).toEqual(["First", "Second"]);
+  expect(preview.index).toBe(1);
+});
+
+it("keeps the chat in place when a label far from its hidden radio is clicked", async () => {
+  source = `<p style="display:none">Hello</p><style>.r>input{position:absolute;opacity:0;pointer-events:none}</style>
+    <div class="r"><input type="radio" name="o" id="a" checked><input type="radio" name="o" id="b">
+    <label for="a">Top A</label><div style="height:1400px"></div><label for="b">Bottom B</label></div>
+    <script>document.getElementById('b').addEventListener('change',()=>parent.postMessage({test:'changed'},'*'))</script>`;
+  using messages = pageMessages();
+  const thread = await mountInThread();
+  const frame = page.getByTitle("HTML widget", { exact: true });
+  await expect.poll(() => frame.query()?.getBoundingClientRect().height).toBeGreaterThan(1400);
+  thread.scrollTop = thread.scrollHeight;
+  const scrollTop = thread.scrollTop;
+  await page.frameLocator(frame).getByText("Bottom B", { exact: true }).click();
+  await expect.poll(() => messages.received).toContain("changed");
+  expect(thread.scrollTop).toBe(scrollTop);
+});
+
+it("keeps a page's scrollIntoView inside an inline frame", async () => {
+  source = `<p>Hello</p><div style="height:800px"></div><div id="box" style="height:100px;overflow:auto"><div style="height:500px"></div><p id="target">Target</p></div>
+    <script>setTimeout(()=>{document.getElementById('target').scrollIntoView();parent.postMessage({test:'box:'+document.getElementById('box').scrollTop},'*')},300)</script>`;
+  using messages = pageMessages();
+  const thread = await mountInThread();
+  await expect.poll(() => String(messages.received.at(-1) ?? "")).toMatch(/^box:[1-9]/);
+  expect(thread.scrollTop).toBe(0);
+});
+
+it("reflows a full-screen page to the zoomed width instead of magnifying it", async () => {
+  await mount();
+  await page.getByRole("figure", { name: "HTML render: HTML widget" }).hover();
+  await page.getByRole("button", { name: "Open full screen", exact: true }).click();
+  const fullscreen = () =>
+    page.getByRole("dialog").getByTitle("HTML widget", { exact: true }).element() as HTMLElement;
+  await expect.poll(() => fullscreen().offsetWidth).toBeGreaterThan(100);
+  const width = fullscreen().offsetWidth;
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  // At 200% the page lays out at half the width, so it fills the box without overflowing.
+  await expect.poll(() => fullscreen().offsetWidth).toBeLessThanOrEqual(Math.ceil(width / 2) + 1);
+  const box = fullscreen().parentElement!.parentElement!;
+  expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1);
+});
+
+it("lets a page's video take the screen", async () => {
+  await mount();
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[title="HTML widget"]')!;
+  expect(frame.allow).toBe("fullscreen");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+});
