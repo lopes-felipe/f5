@@ -110,10 +110,7 @@ export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateAction
   return result.accepted && !result.completed;
 }
 
-export function getDesktopUpdateStatusSummary(
-  state: DesktopUpdateState,
-  nowMs: number,
-): string {
+export function getDesktopUpdateStatusSummary(state: DesktopUpdateState, nowMs: number): string {
   switch (state.status) {
     case "disabled":
       return state.message ?? "Updates are disabled.";
