@@ -1,4 +1,4 @@
-import type { BrowserPerformanceCounters } from "./performanceCounters";
+import type { BrowserPerformanceCounters } from "../src/lib/performanceCounters";
 
 /** Serialized into Playwright before startup; never imported by the application. */
 export function installBrowserPerformanceCounters(captureReducer = false) {

@@ -104,3 +104,28 @@ it.skipIf(process.platform !== "linux")(
   },
   12_000,
 );
+
+it.skipIf(process.platform !== "linux")(
+  "stops an identified process group when interrupted during the drain",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "f5-audit-drain-signal-"));
+    const file = path.join(directory, "audit.json");
+    const child = launch(file, ["/bin/sh", "-c", "sleep 15 & sleep 1.5; echo leaving"]);
+    try {
+      const closed = once(child, "close", { signal: AbortSignal.timeout(6000) });
+      await once(child.stdout!, "data", { signal: AbortSignal.timeout(4000) });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      child.kill("SIGINT");
+      expect((await closed)[0]).toBe(130);
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+        interrupted: "SIGINT",
+        exitCode: 130,
+        cleanupIncomplete: false,
+      });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  10_000,
+);

@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { installBrowserPerformanceCounters } from "../src/lib/browserPerformanceCollector.ts";
+import { installBrowserPerformanceCounters } from "./browserPerformanceCollector.ts";
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
