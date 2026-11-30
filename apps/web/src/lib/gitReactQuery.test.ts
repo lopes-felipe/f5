@@ -195,18 +195,25 @@ describe("gitStatusQueryOptions", () => {
     );
     const client = new QueryClient();
     const options = gitStatusQueryOptions({ cwd: "/progress" });
+    const local = { branch: "feature", pr: null } as GitStatusResult;
     client.setQueryData(
       gitStatusQueryOptions({ cwd: "/progress", includeRemote: false }).queryKey,
       {
-        branch: "feature",
-        pr: { number: 5 },
+        ...local,
+        pr: {
+          number: 5,
+          title: "Known pull request",
+          url: "https://github.com/test/repo/pull/5",
+          baseBranch: "main",
+          headBranch: "feature",
+          state: "open",
+        },
       },
     );
     try {
       const result = client.fetchQuery(options);
       await vi.waitFor(() => expect(status).toHaveBeenCalledOnce());
       const { progressId } = status.mock.calls[0]![0];
-      const local = { branch: "feature", pr: null } as GitStatusResult;
       listener({ progressId: "wrong-request", status: local });
       expect(client.getQueryData(options.queryKey)).toBeUndefined();
       listener({ progressId, status: local });
