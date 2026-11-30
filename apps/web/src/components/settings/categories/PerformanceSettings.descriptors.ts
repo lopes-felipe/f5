@@ -18,7 +18,7 @@ const items = [
   [
     "performance.server-health",
     "Server health",
-    "See slow requests, event loop delay, and heap usage.",
+    "See slow requests, slow database statements, and event loop delay.",
   ],
   [
     "performance.diagnose",
@@ -33,7 +33,20 @@ export const PERFORMANCE_SETTINGS_DESCRIPTORS: readonly SettingsItemDescriptor[]
     ...SETTINGS_ITEM_ROUTES[id],
     label,
     description,
-    keywords: ["performance", "cpu", "memory", "processes", "activity"],
+    keywords:
+      id === "performance.server-health"
+        ? [
+            "performance",
+            "slow",
+            "sql",
+            "database",
+            "latency",
+            "memory",
+            "event loop",
+            "lag",
+            "F5_LOG_WS_EVENTS",
+          ]
+        : ["performance", "cpu", "memory", "processes", "activity"],
     targetSelector: '[data-settings-search-target="' + id + '"]',
   }),
 );

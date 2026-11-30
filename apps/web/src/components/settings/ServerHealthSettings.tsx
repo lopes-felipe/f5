@@ -1,6 +1,7 @@
 import type { ServerHealth, ServerHealthSlowOperation } from "@t3tools/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCwIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { serverHealthQueryOptions } from "../../lib/serverReactQuery";
@@ -8,6 +9,7 @@ import { formatDuration } from "../../session-logic";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { SettingsCard } from "./SettingsCard";
+import { useServerCapability } from "../../protocolState";
 
 const formatMegabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 /** `formatDuration` rounds anything under a millisecond up to 1ms; a delay of zero is a real answer. */
@@ -73,6 +75,7 @@ export function SlowOperations(props: {
 }
 
 function Summary({ health }: { readonly health: ServerHealth }) {
+  const intervalDelay = useServerCapability("resource-usage");
   const facts: ReadonlyArray<readonly [label: string, value: string]> = [
     ["Running for", formatDuration(health.uptimeMs)],
     [
@@ -82,7 +85,9 @@ function Summary({ health }: { readonly health: ServerHealth }) {
     [
       "Event loop delay",
       health.eventLoopDelay
-        ? `median interval p50 ${formatDelay(health.eventLoopDelay.p50Ms)}, worst interval p99 ${formatDelay(health.eventLoopDelay.p99Ms)}, max ${formatDelay(health.eventLoopDelay.maxMs)}`
+        ? intervalDelay
+          ? `median interval p50 ${formatDelay(health.eventLoopDelay.p50Ms)}, worst interval p99 ${formatDelay(health.eventLoopDelay.p99Ms)}, max ${formatDelay(health.eventLoopDelay.maxMs)}`
+          : `typical ${formatDelay(health.eventLoopDelay.p50Ms)}, 99th percentile ${formatDelay(health.eventLoopDelay.p99Ms)}, worst ${formatDelay(health.eventLoopDelay.maxMs)}`
         : "Not measured",
     ],
   ];
@@ -102,8 +107,11 @@ function Summary({ health }: { readonly health: ServerHealth }) {
  * What has been slow in the server since it started. The server already logs
  * each of these; this shows the totals without reading the log.
  */
-export function ServerHealthSettings() {
-  const health = useQuery(serverHealthQueryOptions());
+export function ServerHealthSettings({
+  enabled = true,
+  children,
+}: { enabled?: boolean; children?: ReactNode } = {}) {
+  const health = useQuery({ ...serverHealthQueryOptions(), enabled });
   return (
     <SettingsCard
       title="Server health"
@@ -113,7 +121,7 @@ export function ServerHealthSettings() {
         <Button
           size="xs"
           variant="outline"
-          disabled={health.isFetching}
+          disabled={!enabled || health.isFetching}
           onClick={() => void health.refetch()}
         >
           <RefreshCwIcon className="size-3.5" />
@@ -149,6 +157,7 @@ export function ServerHealthSettings() {
           {health.isError ? "Server health could not be loaded." : "Loading…"}
         </p>
       )}
+      {children}
     </SettingsCard>
   );
 }

@@ -126,8 +126,31 @@ it("polls visible views, bounds the process table and stops polling while paused
   bootstrap(["resource-usage"]);
   noteWsConnectionOpened();
   rpc.resource.mockImplementation(async (input: ResourceUsageInput) => resource(input.view));
+  rpc.health.mockResolvedValue({
+    uptimeMs: 100,
+    rssBytes: 2048,
+    heapUsedBytes: 1024,
+    eventLoopDelay: null,
+    slowRouteThresholdMs: 1000,
+    slowStatementThresholdMs: 200,
+    slowRoutes: [],
+    slowStatementsCollected: true,
+    slowStatements: [
+      {
+        name: "select measured",
+        count: 1,
+        totalMs: 201,
+        maxMs: 201,
+        lastAt: new Date().toISOString(),
+      },
+    ],
+  });
   await mount();
   await expect.element(page.getByText(/Stale process data/)).toBeInTheDocument();
+  await expect.element(page.getByText("Database statements slower than 200ms")).toBeInTheDocument();
+  await expect.element(page.getByText("select measured")).toBeInTheDocument();
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect.poll(() => rpc.health.mock.calls.length).toBe(2);
   await expect
     .element(page.getByRole("heading", { name: "Resource controls" }))
     .not.toBeInTheDocument();

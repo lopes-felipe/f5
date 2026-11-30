@@ -12,13 +12,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useDocumentVisible, useResourceView } from "../../../lib/serverReactQuery";
+import { useNow } from "../../../lib/nowTicker";
 import { ensureNativeApi } from "../../../nativeApi";
 import { useServerCapability } from "../../../protocolState";
 import { useThreadSummaries } from "../../../threadSelectors";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
-import { ServerHealthSettings, SlowOperations } from "../ServerHealthSettings";
+import { ServerHealthSettings } from "../ServerHealthSettings";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 
 const cpu = (value: number | null | undefined) => (value == null ? "n/a" : value.toFixed(1) + "%");
@@ -355,7 +356,7 @@ function ActivityRows({ rows }: { rows: readonly ResourceActivityRow[] }) {
   );
 }
 
-function ResourceControls({ selfOnly }: { selfOnly: boolean }) {
+function ResourceControls({ canSetMemoryStop }: { canSetMemoryStop: boolean }) {
   const { settings, updateSettings } = useSettingsRouteContext();
   const choices = (values: readonly number[], value: number | null) =>
     value !== null && !values.includes(value) ? [...values, value].sort((a, b) => a - b) : values;
@@ -401,25 +402,26 @@ function ResourceControls({ selfOnly }: { selfOnly: boolean }) {
       <SettingsRow
         title="Also stop idle agent sessions when agents use more resident memory than"
         description={
-          selfOnly
-            ? "Agent process measurement is unavailable on this server."
-            : "F5 can stop an idle session when the agent process group exceeds this limit."
+          canSetMemoryStop
+            ? "F5 can stop an idle session when managed agent processes exceed this limit."
+            : "A complete process sample is required to set a limit. You can clear a saved limit."
         }
         control={
           <select
             className={inputClass}
             aria-label="Agent memory stop limit"
-            disabled={selfOnly}
+            disabled={!canSetMemoryStop && settings.agentMemoryStopGiB === null}
             value={settings.agentMemoryStopGiB ?? ""}
-            onChange={(event) =>
-              updateSettings({
-                agentMemoryStopGiB: event.target.value ? Number(event.target.value) : null,
-              })
-            }
+            onChange={(event) => {
+              const value = event.target.value;
+              if (!value || canSetMemoryStop) {
+                updateSettings({ agentMemoryStopGiB: value ? Number(value) : null });
+              }
+            }}
           >
             <option value="">Off</option>
             {choices([4, 8, 16], settings.agentMemoryStopGiB).map((value) => (
-              <option key={value} value={value}>
+              <option key={value} value={value} disabled={!canSetMemoryStop}>
                 {value} GiB
               </option>
             ))}
@@ -592,37 +594,45 @@ function ResourcePerformance() {
     live?.backendIncarnation === processes?.backendIncarnation ? processes : undefined;
   const [desktop, setDesktop] = useState<DesktopProcessMetrics>();
   useEffect(() => {
-    if (!enabled) return;
+    const bridge = window.desktopBridge;
+    if (!enabled || !bridge?.getProcessMetrics) return;
     let active = true;
-    void window.desktopBridge
-      ?.getProcessMetrics?.()
-      .then((data) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const data = await bridge.getProcessMetrics!();
         if (active) setDesktop(data);
-      })
-      .catch(() => {
+      } catch {
         if (active) setDesktop(undefined);
-      });
+      } finally {
+        if (active) timer = setTimeout(() => void poll(), 2_000);
+      }
+    };
+    void poll();
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [enabled, live?.sampleId]);
+  }, [enabled]);
 
   const points = (hour ? history?.history : live?.recent) ?? EMPTY_POINTS;
   const range = hour ? 3_600_000 : 300_000;
   const selfOnly = live?.coverage === "self-only";
-  const status = watched.failed
-    ? "Resource samples could not be loaded."
-    : live?.stale
-      ? "Stale process data · " + (live.unavailableReason ?? "Waiting for another sample.")
-      : selfOnly
-        ? "Server only · descendant process measurement is unavailable on Windows."
-        : !live?.sampledAt
-          ? "Warming up · waiting for the first sample."
-          : live.coverage === "partial"
-            ? "Partial coverage · " + (live.unavailableReason ?? "Some processes are missing.")
-            : live.totals.cpuPercent === null
-              ? "Warming up · CPU needs two samples."
-              : null;
+  const status = !watched.connected
+    ? "Disconnected from the server."
+    : watched.failed
+      ? "Resource samples could not be loaded."
+      : live?.stale
+        ? "Stale process data · " + (live.unavailableReason ?? "Waiting for another sample.")
+        : selfOnly
+          ? "Server only · descendant process measurement is unavailable on Windows."
+          : !live?.sampledAt
+            ? "Warming up · waiting for the first sample."
+            : live.coverage === "partial"
+              ? "Partial coverage · " + (live.unavailableReason ?? "Some processes are missing.")
+              : live.totals.cpuPercent === null
+                ? "Warming up · CPU needs two samples."
+                : null;
   return (
     <>
       <SettingsCard
@@ -677,7 +687,9 @@ function ResourcePerformance() {
             {live?.sampledAt ? (
               <p className="text-xs text-muted-foreground">
                 {paused ? "Paused · " : ""}Sampled {new Date(live.sampledAt).toLocaleTimeString()} ·{" "}
-                {Math.max(0, Math.round((Date.now() - Date.parse(live.sampledAt)) / 1000))} s ago.
+                {watched.receivedAt !== undefined ? (
+                  <SampleReceiptAge receivedAt={watched.receivedAt} ticking={visible} />
+                ) : null}
                 {live.observer.probeElapsedMs === null
                   ? ""
                   : " Probe " + delay(live.observer.probeElapsedMs) + "."}
@@ -766,7 +778,7 @@ function ResourcePerformance() {
       <SettingsCard title="Activity" searchTarget="performance.activity">
         <ActivityRows rows={live?.activity ?? []} />
       </SettingsCard>
-      <SettingsCard title="Server health" searchTarget="performance.server-health">
+      <ServerHealthSettings enabled={enabled && watched.connected}>
         {live?.server ? (
           <div className="space-y-3">
             <Stats
@@ -790,12 +802,6 @@ function ResourcePerformance() {
                 ["Running terminals", live.server.runningTerminals],
               ]}
             />
-            <SlowOperations
-              title="Slow RPC requests since startup"
-              nameHeading="Request"
-              empty="None since the server started."
-              operations={live.server.slowRouteTotals}
-            />
             {history?.stalls?.length ? (
               <details className="text-ui">
                 <summary>Recent event loop stalls ({history.stalls.length})</summary>
@@ -809,14 +815,21 @@ function ResourcePerformance() {
               </details>
             ) : null}
           </div>
-        ) : (
-          <p className="text-ui text-muted-foreground">Waiting for server health data.</p>
-        )}
-      </SettingsCard>
+        ) : null}
+      </ServerHealthSettings>
       <Diagnose enabled={enabled} />
-      {controls ? <ResourceControls selfOnly={selfOnly} /> : null}
+      {controls ? (
+        <ResourceControls
+          canSetMemoryStop={live?.coverage === "full" && live.available && !live.stale}
+        />
+      ) : null}
     </>
   );
+}
+
+function SampleReceiptAge({ receivedAt, ticking }: { receivedAt: number; ticking: boolean }) {
+  const age = Math.max(0, Math.floor((useNow(ticking) - receivedAt) / 1000));
+  return <>Received {age} s ago.</>;
 }
 
 export function PerformanceSettings() {

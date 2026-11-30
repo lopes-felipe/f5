@@ -6,6 +6,7 @@ import { lazy, Suspense } from "react";
 
 import { useAppSettingsSelector } from "../../appSettings";
 import { useDiskSpaceStatus } from "../../hooks/useDiskSpaceStatus";
+import { useSettings } from "../../hooks/useSettings";
 import { useUpstreamNav } from "../../hooks/useSurfaceCounts";
 import { useNowMinute } from "../../lib/nowTicker";
 import { scheduledTasksQueryOptions } from "../../lib/scheduledTasksQuery";
@@ -56,12 +57,17 @@ export function HomeStatusStrip(props: {
   const nextRunAt = nextScheduledRunAt(scheduled.data?.tasks, now);
   const lowVolume = diskSpace && diskSpace.level !== "ok" ? fullestLowDiskVolume(diskSpace) : null;
   const resourceCapability = useServerCapability("resource-usage");
+  const backgroundResources = useSettings(
+    (settings) => settings.resourceHistoryLogging || settings.agentMemoryStopGiB !== null,
+  );
   const visible = useDocumentVisible();
   const { data: resources } = useQuery(
-    serverResourceSummaryQueryOptions(resourceCapability && visible),
+    serverResourceSummaryQueryOptions(resourceCapability && backgroundResources && visible),
   );
   const highResources =
-    resourceCapability && resources?.pressure.level === "high" ? resources : null;
+    resourceCapability && backgroundResources && resources?.pressure.level === "high"
+      ? resources
+      : null;
   const resourceValue =
     (highResources?.available || highResources?.stale) &&
     highResources.pressure.reasons.includes("memory") &&

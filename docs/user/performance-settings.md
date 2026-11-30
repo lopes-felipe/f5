@@ -8,6 +8,7 @@ across all windows. These are separate measurements.
 - Select a thread to open it. Expand **Processes** to see individual processes.
   **Parent exited** identifies an observed job that outlived its original parent.
 - Use **Activity** to see Git commands, WebSocket frames, and other backend work.
+- Use **Server health** and **Refresh** to inspect slow requests and database statements.
 - Use **Pause** to stop live updates and **Download report** to save redacted
   samples. The report stays on your device.
 - On Node backends, **Record CPU profile** saves a 10-, 30-, or 60-second
@@ -26,4 +27,6 @@ after 30 minutes by default. A stopped session resumes when you send a message.
 Memory-based stopping is off by default and needs descendant measurement.
 **Keep resource history** is off by default. It enables background sampling
 and writes a local rolling history file. Memory-based stopping also enables
-background sampling.
+background sampling on supported servers. While background resource collection
+is enabled, Home highlights sustained memory pressure or event-loop delays.
+Sustained CPU pressure appears in Performance.

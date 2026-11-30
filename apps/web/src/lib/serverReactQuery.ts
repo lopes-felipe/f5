@@ -12,7 +12,7 @@ export const serverQueryKeys = {
 };
 
 /**
- * Read on demand when an older server's Performance panel opens and
+ * Read on demand when the Performance panel opens and
  * when Refresh is pressed. Never on a timer or on window focus.
  */
 export function serverHealthQueryOptions() {
@@ -52,7 +52,11 @@ export function serverResourceSummaryQueryOptions(enabled: boolean) {
 
 const resourceIntervals = { live: 2_000, processes: 5_000, history: 15_000 };
 type WatchedView = keyof typeof resourceIntervals;
-type ViewState = { readonly usage: ResourceUsage; readonly connection: string | null };
+type ViewState = {
+  readonly usage: ResourceUsage;
+  readonly connection: string | null;
+  readonly receivedAt: number;
+};
 
 export function useResourceView(view: WatchedView, enabled: boolean) {
   const [state, setState] = useState<ViewState>();
@@ -99,11 +103,15 @@ export function useResourceView(view: WatchedView, enabled: boolean) {
             return;
           }
           const merged = [...samples.values()].sort((a, b) => a.at.localeCompare(b.at)).slice(-300);
-          const entry = { usage: { ...next, recent: merged }, connection: connectedAt };
+          const entry = {
+            usage: { ...next, recent: merged },
+            connection: connectedAt,
+            receivedAt: cached?.usage.sampleId === next.sampleId ? cached.receivedAt : Date.now(),
+          };
           previous.current = entry;
           setState(entry);
         } else {
-          const entry = { usage: next, connection: connectedAt };
+          const entry = { usage: next, connection: connectedAt, receivedAt: Date.now() };
           previous.current = entry;
           setState(entry);
         }
@@ -121,7 +129,12 @@ export function useResourceView(view: WatchedView, enabled: boolean) {
       clearTimeout(timer);
     };
   }, [view, enabled, phase, connectedAt]);
-  return { data: state?.usage, failed };
+  return {
+    data: state?.usage,
+    failed,
+    receivedAt: state?.receivedAt,
+    connected: phase === "connected",
+  };
 }
 
 /**

@@ -1,1 +1,1 @@
-- Open Settings → Performance to inspect resource usage, download a redacted report, or record a CPU profile. Home highlights sustained memory pressure and event-loop delays.
+- Open Settings → Performance to inspect resource usage, download a redacted report, or record a CPU profile. With background resource collection enabled, Home highlights sustained memory pressure and event-loop delays.

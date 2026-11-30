@@ -170,15 +170,23 @@ export function SettingsLayout({
   const contentRef = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
   const composerRedesign = useServerCapability("composer-redesign");
+  const resourceUsage = useServerCapability("resource-usage");
+  const resourceControls = useServerCapability("resource-controls");
   const scope: SettingsScope = projectId ? "project" : "global";
   const categoryGroups = settingsCategoryGroupsForScope(scope);
   const scopeCategories = settingsCategoriesForScope(scope);
   const searchResults = useMemo(
     () =>
-      filterSettingsItems(searchQuery, { scope }).filter(
-        (item) => composerRedesign || item.id !== "conversation.composer-collapse",
-      ),
-    [searchQuery, composerRedesign, scope],
+      filterSettingsItems(searchQuery, {
+        scope,
+        visible: (item) => {
+          if (item.id === "conversation.composer-collapse") return composerRedesign;
+          if (item.category !== "performance" || item.id === "performance.server-health")
+            return true;
+          return resourceUsage && (item.id !== "performance.controls" || resourceControls);
+        },
+      }),
+    [searchQuery, composerRedesign, resourceUsage, resourceControls, scope],
   );
   const isSearching = searchQuery.trim().length > 0;
 
