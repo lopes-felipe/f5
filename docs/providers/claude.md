@@ -73,8 +73,8 @@ arguments**.
   that corporate endpoint-security software tends to terminate F5 for: listing every process
   (`ps -ax`, `pgrep`), scanning another vendor's executable (`strings`, `rg -a`), reading
   `~/.ssh`, `~/.aws`, `~/.claude` or `~/.codex`, and a recursive delete outside the thread's folder.
-  The agent is told the command did not run and why. The same setting covers Cursor, Antigravity
-  and Grok threads, and it is a guardrail against accidental commands, not a sandbox: a script can
+  The agent is told the command did not run and why. The same setting covers Cursor, Antigravity,
+  Grok and custom ACP agents, and it is a guardrail against accidental commands, not a sandbox: a script can
   still do these things.
 - Native compaction and file checkpointing are on by default. You can turn either off per
   provider; the change applies at the next session start.

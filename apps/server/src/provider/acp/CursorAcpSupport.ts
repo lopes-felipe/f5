@@ -29,6 +29,11 @@ export interface CursorAcpRuntimeInput extends Omit<
   readonly cursorSettings: CursorAcpRuntimeCursorSettings | null | undefined;
   readonly environment?: NodeJS.ProcessEnv;
   readonly runtimeMode?: RuntimeMode;
+  /**
+   * "Endpoint-safe commands" is on: Cursor must keep asking F5 about commands, which `--force`
+   * would skip, so F5 can refuse the ones the policy disallows.
+   */
+  readonly endpointSafeCommands?: boolean;
 }
 
 export interface CursorAcpModelSelectionErrorContext {
@@ -42,6 +47,7 @@ export function buildCursorAcpSpawnInput(
   cwd: string,
   environment?: NodeJS.ProcessEnv,
   runtimeMode?: RuntimeMode,
+  endpointSafeCommands?: boolean,
 ): AcpSpawnInput {
   return {
     command: cursorSettings?.binaryPath || "agent",
@@ -49,7 +55,7 @@ export function buildCursorAcpSpawnInput(
       ...(cursorSettings?.apiEndpoint ? (["-e", cursorSettings.apiEndpoint] as const) : []),
       ...(runtimeMode === "auto"
         ? ["--auto-review"]
-        : runtimeMode === "full-access"
+        : runtimeMode === "full-access" && !endpointSafeCommands
           ? ["--force"]
           : []),
       "acp",
@@ -71,6 +77,7 @@ export const makeCursorAcpRuntime = (
           input.cwd,
           input.environment,
           input.runtimeMode,
+          input.endpointSafeCommands,
         ),
         authMethodId: "cursor_login",
         clientCapabilities: CURSOR_PARAMETERIZED_MODEL_PICKER_CAPABILITIES,

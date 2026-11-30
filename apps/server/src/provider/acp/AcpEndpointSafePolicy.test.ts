@@ -23,12 +23,16 @@ describe("acpEndpointSafeRefusal", () => {
     ).toEqual(expect.any(String));
   });
 
-  it("uses the request's own working directory when it names one", () => {
-    const rawInput = { command: "rm -rf build", cwd: "/work/repo" };
-    expect(acpEndpointSafeRefusal({ kind: "execute", rawInput }, context)).toBeUndefined();
-    expect(
-      acpEndpointSafeRefusal({ kind: "execute", rawInput }, { ...context, cwd: "/elsewhere" }),
-    ).toBeUndefined();
+  it("resolves relative paths from the request's directory without widening the thread's folder", () => {
+    const run = (cwd: string) =>
+      acpEndpointSafeRefusal(
+        { kind: "execute", rawInput: { command: "rm -rf build", cwd } },
+        context,
+      );
+    expect(run("/work/repo")).toBeUndefined();
+    expect(run("/work/repo/sub")).toBeUndefined();
+    expect(run("/work/other")).toEqual(expect.any(String));
+    expect(run("/Users/dev")).toEqual(expect.any(String));
   });
 
   it("lets an ordinary command through", () => {

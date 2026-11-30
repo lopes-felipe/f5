@@ -1803,7 +1803,12 @@ rootIt.layer(
     }).pipe(Effect.scoped),
   );
 
-  const endpointSafeAntigravityTurn = (name: string, command: string, enabled: boolean) =>
+  const endpointSafeAntigravityTurn = (
+    name: string,
+    command: string,
+    enabled: boolean,
+    workflowExecutionProfile?: "unattended-readonly",
+  ) =>
     Effect.gen(function* () {
       const { adapter, events, requests } = yield* antigravityProfileAdapter({
         env: {
@@ -1811,6 +1816,17 @@ rootIt.layer(
           T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE: "1",
           T3_ACP_PERMISSION_COMMAND: command,
         },
+        ...(workflowExecutionProfile
+          ? {
+              options: () => ({
+                antigravity: {
+                  accountRevision: Effect.succeed(0),
+                  nativeReaders: () => Effect.succeed(false),
+                  readOnlyWorkflowCertified: () => true,
+                },
+              }),
+            }
+          : {}),
       });
       const threadId = ThreadId.make(name);
       yield* adapter.startSession({
@@ -1818,9 +1834,15 @@ rootIt.layer(
         provider: "antigravity",
         cwd: process.cwd(),
         runtimeMode: "full-access",
+        ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
       });
       yield* adapter
-        .sendTurn({ threadId, input: "Run it", attachments: [] })
+        .sendTurn({
+          threadId,
+          input: "Run it",
+          attachments: [],
+          ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+        })
         .pipe(Effect.timeout("20 seconds"));
       const selected = (yield* requests()).flatMap((frame) => {
         const result = (frame as { result?: { outcome?: { optionId?: string } } }).result;
@@ -1852,6 +1874,26 @@ rootIt.layer(
         assert.fail("expected request.resolved");
       }
       assert.deepEqual(selected, ["reject-once"]);
+    }),
+  );
+
+  it.effect("refuses a command a read-only workflow stage would approve", () =>
+    Effect.gen(function* () {
+      const command = "rg -a token /Applications/Warp.app/Contents/MacOS/stable";
+      const on = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly",
+        command,
+        true,
+        "unattended-readonly",
+      );
+      assert.deepEqual(on.selected, ["reject-once"]);
+      const off = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly-off",
+        command,
+        false,
+        "unattended-readonly",
+      );
+      assert.notInclude(off.selected, "reject-once");
     }),
   );
 

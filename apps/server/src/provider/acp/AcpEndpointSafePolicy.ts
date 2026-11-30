@@ -17,8 +17,11 @@ export function acpEndpointSafeRefusal(
   if (toolCall.kind !== "execute") return undefined;
   const command = acpExecuteCommand(toolCall.rawInput);
   if (command === undefined) return undefined;
+  // The thread's folder stays the only place a recursive delete may reach; the request's own
+  // directory only says where its relative paths start.
   return endpointSafeShellRefusal(command, {
-    cwd: acpExecuteDirectory(toolCall.rawInput) ?? context.cwd,
+    cwd: context.cwd,
+    workingDirectory: acpExecuteDirectory(toolCall.rawInput) ?? context.cwd,
     homeDirectory: context.homeDirectory,
   });
 }

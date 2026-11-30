@@ -232,7 +232,7 @@ function RuntimeSettings() {
       />
       <SettingsRow
         title="Endpoint-safe commands"
-        description="Claude, Cursor, Antigravity and Grok threads can't run commands that endpoint-security software tends to flag: listing every process, scanning another vendor's binary, reading ~/.ssh, ~/.claude or ~/.codex, or bulk-deleting outside the thread's folder. A refused command does not run. Claude is told why; Cursor, Antigravity and Grok only learn that the request was rejected."
+        description="F5 refuses commands that endpoint-security software tends to flag when a Claude, Cursor, Antigravity, Grok or custom ACP agent asks to run them: listing every process, scanning another vendor's binary, reading ~/.ssh, ~/.claude or ~/.codex, or bulk-deleting outside the thread's folder. A refused command does not run. Claude is told why; the other agents only learn that the request was rejected. This is a guardrail, not a sandbox: it does not see commands an agent runs without asking F5, and Codex, OpenCode, Pi and Muse are not covered."
         control={
           <Switch
             aria-label="Endpoint-safe commands"

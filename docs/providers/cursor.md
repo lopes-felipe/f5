@@ -55,8 +55,11 @@ enabled, and discovers user and workspace Cursor skills automatically.
 
 - **Settings → Threads → Endpoint-safe commands** (off by default) also applies here: F5 rejects
   the agent's request to run a command that endpoint-security software tends to flag, such as listing
-  every process or reading `~/.ssh`. The agent only sees that the request was rejected, and a command
-  the agent runs without asking F5 is not checked. See [Claude](claude.md) for the full list.
+  every process or reading `~/.ssh`, whatever the access mode and also in a read-only stage. The agent
+  only sees that the request was rejected. A new Full access session then starts without `--force`,
+  which would let Cursor skip asking. Commands that match a `permissions.allow` entry in Cursor's own
+  config and commands in Cursor's `auto` mode (its own reviewer) are not checked. See
+  [Claude](claude.md) for the full list.
 - Cursor is **Early Access** and runs in the default F5 profile (not in isolated profiles).
 - This build ships the ACP harness (`agent acp`); the SDK harness is unavailable and never silently
   falls back to ACP.

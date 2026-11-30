@@ -54,7 +54,7 @@ the network when an agent's commands look like an attack. Unless the task needs 
 - recursively delete outside your own worktree and the temporary directories.
 
 The server setting `endpointSafeCommands` (Settings → Threads → Endpoint-safe commands, off by
-default) enforces the same list for Claude, Cursor, Antigravity and Grok threads. A refused command is not a bug: use another approach.
+default) enforces the same list for Claude, Cursor, Antigravity, Grok and custom ACP threads. A refused command is not a bug: use another approach.
 
 ## Project Snapshot
 

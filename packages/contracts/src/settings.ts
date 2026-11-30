@@ -691,8 +691,8 @@ export const ServerSettings = Schema.Struct({
   /**
    * Refuse shell commands that corporate endpoint-security software tends to treat as hostile (all-process
    * listings, scanning another vendor's binary, reading other agents' or secret home folders, bulk deletes
-   * outside the thread's folder). Covers Claude, Cursor, Antigravity and Grok threads: F5 checks each command
-   * before it runs, or before it answers the agent's permission request for it.
+   * outside the thread's folder). Covers Claude, Cursor, Antigravity, Grok and custom ACP agents: F5 checks each command
+   * before it runs, or before it answers the agent's permission request for it. Not a sandbox.
    */
   endpointSafeCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoResumeUsageLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),

@@ -175,4 +175,127 @@ describe("endpointSafeShellRefusal", () => {
     expect(endpointSafeShellRefusal("rm -rf ../x")).toBeDefined();
     expect(endpointSafeShellRefusal("rm -rf build")).toBeUndefined();
   });
+
+  describe("the thread's folder is the only allowed root", () => {
+    const from = (command: string, workingDirectory: string) =>
+      endpointSafeShellRefusal(command, { ...context, workingDirectory });
+
+    it("does not let the directory a command runs in widen the allowed root", () => {
+      expect(from("rm -rf build", "/Users/dev/other")).toBeDefined();
+      expect(from("rm -rf Library/Caches", "/Users/dev")).toBeDefined();
+      expect(from("find . -delete", "/Users/dev/other")).toBeDefined();
+    });
+
+    it("resolves a relative delete from the directory it runs in, inside the thread's folder", () => {
+      expect(from("rm -rf build", `${worktree}/apps/web`)).toBeUndefined();
+      expect(from("rm -rf ../web/dist", `${worktree}/apps/web`)).toBeUndefined();
+      expect(from("rm -rf ../../..", `${worktree}/apps/web`)).toBeDefined();
+    });
+
+    it("follows cd to a directory outside the thread's folder", () => {
+      expect(refused("cd /Users/dev/projects/other && rm -rf build")).toBeDefined();
+      expect(refused("cd .. && rm -rf other-worktree")).toBeDefined();
+      expect(refused("cd ~/Library/Caches && rm -rf *")).toBeDefined();
+    });
+
+    it("allows cd within the thread's folder, and to a temporary directory", () => {
+      expect(refused("cd apps/web && rm -rf dist")).toBeUndefined();
+      expect(refused("cd /tmp/scratch && rm -rf out")).toBeUndefined();
+      expect(refused("cd apps/web && cd .. && rm -rf node_modules")).toBeUndefined();
+    });
+
+    it("refuses a relative delete after a cd it cannot resolve", () => {
+      expect(refused('cd "$TARGET" && rm -rf build')).toBeDefined();
+      expect(refused("cd - && rm -rf build")).toBeDefined();
+      expect(refused("popd && rm -rf build")).toBeDefined();
+    });
+
+    it("expands ~ before checking the allowed root", () => {
+      expect(refused(`rm -rf ~${worktree.replace("/Users/dev", "")}/node_modules`)).toBeUndefined();
+      expect(refused("rm -rf ~/Downloads")).toBeDefined();
+      expect(refused("rm -rf ~")).toBeDefined();
+    });
+  });
+
+  describe("wrappers, shells and quoting", () => {
+    it.each([
+      "sudo -u root pgrep node",
+      "env -u DEBUG ps aux",
+      "timeout 5 ps aux",
+      "nice -n 5 strings x",
+      "xargs -n 1 pgrep",
+      "cd x && zsh -lc 'ps aux'",
+      "zsh -lc 'ps aux' && echo done",
+      "bash -c 'strings x' | head",
+      "sh -c \"bash -c 'pgrep node'\"",
+      'PIDS="$(pgrep -f vite)"',
+      'echo "$(ps aux)"',
+      'echo "`pgrep node`"',
+    ])("refuses %s", (command) => {
+      expect(refused(command)).toBeDefined();
+    });
+
+    it.each([
+      "env -u DEBUG bun typecheck",
+      "sudo -u root ls",
+      "timeout 5 bun test",
+      "rg 'ps aux' src",
+      "bash -c 'bun typecheck'",
+      'echo "$(date)"',
+      "echo '$(pgrep node)'",
+    ])("allows %s", (command) => {
+      expect(refused(command)).toBeUndefined();
+    });
+
+    it("ignores a shell comment", () => {
+      expect(refused("echo ok # note; ps aux")).toBeUndefined();
+      expect(refused("echo ok\n# ps aux\nbun test")).toBeUndefined();
+      expect(refused("echo ok #; ps aux\nps aux")).toBeDefined();
+      expect(refused("echo a#b; ps aux")).toBeDefined();
+      expect(refused("echo 'a #b'; ps aux")).toBeDefined();
+    });
+  });
+
+  describe("search tools", () => {
+    it.each([
+      "grep -ra token ./bin",
+      "grep -ar token ./bin",
+      "grep -rna token ./bin",
+      "rg -uuu token ./bin",
+      "rg -uuuA 2 token ./bin",
+    ])("refuses %s", (command) => {
+      expect(refused(command)).toBeDefined();
+    });
+
+    it.each(["rg -rbar token src", "rg -uu token src", "grep -rn token src", "rg -A 2 token src"])(
+      "allows %s",
+      (command) => {
+        expect(refused(command)).toBeUndefined();
+      },
+    );
+
+    it("treats the pattern as text and the other words as paths", () => {
+      expect(refused("rg -n '~/.claude/' apps/server/src")).toBeUndefined();
+      expect(refused("rg -e '~/.codex' -e foo src")).toBeUndefined();
+      expect(refused("grep -rn '.ssh' src")).toBeUndefined();
+      expect(refused("rg token ~/.claude")).toBeDefined();
+      expect(refused("rg -e foo ~/.codex/auth.json")).toBeDefined();
+      expect(refused("grep -rn token -- ~/.ssh")).toBeDefined();
+    });
+  });
+
+  describe("a bundle built in the thread's folder", () => {
+    it("allows running it, and still refuses another vendor's", () => {
+      expect(refused(`${worktree}/release/mac/F5.app/Contents/MacOS/F5 --version`)).toBeUndefined();
+      expect(refused("release/mac/F5.app/Contents/MacOS/F5 --version")).toBeUndefined();
+      expect(refused("/Applications/Warp.app/Contents/MacOS/stable --version")).toBeDefined();
+      expect(refused("../other/F5.app/Contents/MacOS/F5 --version")).toBeDefined();
+    });
+
+    it("still refuses the Claude SDK binary inside the thread's folder", () => {
+      expect(
+        refused("node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude --version"),
+      ).toBeDefined();
+    });
+  });
 });

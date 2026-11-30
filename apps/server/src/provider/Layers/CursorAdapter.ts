@@ -1086,6 +1086,7 @@ export function makeCursorAdapter(
           const acp = yield* makeCursorAcpRuntime({
             cursorSettings: effectiveCursorSettings,
             runtimeMode: input.workflowExecutionProfile ? "approval-required" : input.runtimeMode,
+            endpointSafeCommands: endpointSafeCommands.isEnabled(),
             ...(readOnlyEnvironment
               ? { environment: readOnlyEnvironment }
               : options?.environment
@@ -1426,6 +1427,53 @@ export function makeCursorAdapter(
                   );
                   return cursorFallbackQuestionReply(params, resolution);
                 }
+                // Refused whatever the access mode, and before a read-only stage can approve it: with "Endpoint-safe commands" on, F5 does not
+                // run these commands. The agent is told only that the request was rejected.
+                const endpointSafeRefusal = endpointSafeCommands.isEnabled()
+                  ? acpEndpointSafeRefusal(params.toolCall, {
+                      cwd,
+                      homeDirectory: nodeOs.homedir(),
+                    })
+                  : undefined;
+                if (endpointSafeRefusal !== undefined) {
+                  const permissionRequest = parsePermissionRequest(params);
+                  const refusedRequestId = RuntimeRequestId.make(crypto.randomUUID());
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestOpenedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: refusedRequestId,
+                      permissionRequest,
+                      detail: acpReadOnlyRefusalDetail(
+                        permissionRequest.detail ??
+                          JSON.stringify(acpRequestWithoutToolCallId(params)).slice(0, 2000),
+                        `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
+                      ),
+                      args: params,
+                      source: "acp.jsonrpc",
+                      method: "session/request_permission",
+                      rawPayload: params,
+                      autoDeclined: true,
+                    }),
+                  );
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestResolvedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: refusedRequestId,
+                      permissionRequest,
+                      decision: "decline",
+                    }),
+                  );
+                  const rejectOnce = acpPermissionOutcome("decline", params.options);
+                  return rejectOnce === undefined
+                    ? { outcome: { outcome: "cancelled" as const } }
+                    : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
+                }
                 if (input.workflowExecutionProfile) {
                   // Cursor has no OS sandbox, so even its plan mode asks before every command
                   // and web fetch. Read-only operations run once; anything else is refused here
@@ -1492,53 +1540,6 @@ export function makeCursorAdapter(
                   );
                   // `cancelled` means "the prompt turn was cancelled" in ACP; a refusal of this
                   // one operation is `reject_once` whenever the agent offers it.
-                  const rejectOnce = acpPermissionOutcome("decline", params.options);
-                  return rejectOnce === undefined
-                    ? { outcome: { outcome: "cancelled" as const } }
-                    : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
-                }
-                // Refused whatever the access mode: with "Endpoint-safe commands" on, F5 does not
-                // run these commands. The agent is told only that the request was rejected.
-                const endpointSafeRefusal = endpointSafeCommands.isEnabled()
-                  ? acpEndpointSafeRefusal(params.toolCall, {
-                      cwd,
-                      homeDirectory: nodeOs.homedir(),
-                    })
-                  : undefined;
-                if (endpointSafeRefusal !== undefined) {
-                  const permissionRequest = parsePermissionRequest(params);
-                  const refusedRequestId = RuntimeRequestId.make(crypto.randomUUID());
-                  yield* offerRuntimeEvent(
-                    makeAcpRequestOpenedEvent({
-                      stamp: yield* makeEventStamp(ctx),
-                      provider: PROVIDER,
-                      threadId: input.threadId,
-                      turnId: ctx?.activeTurnId,
-                      requestId: refusedRequestId,
-                      permissionRequest,
-                      detail: acpReadOnlyRefusalDetail(
-                        permissionRequest.detail ??
-                          JSON.stringify(acpRequestWithoutToolCallId(params)).slice(0, 2000),
-                        `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
-                      ),
-                      args: params,
-                      source: "acp.jsonrpc",
-                      method: "session/request_permission",
-                      rawPayload: params,
-                      autoDeclined: true,
-                    }),
-                  );
-                  yield* offerRuntimeEvent(
-                    makeAcpRequestResolvedEvent({
-                      stamp: yield* makeEventStamp(ctx),
-                      provider: PROVIDER,
-                      threadId: input.threadId,
-                      turnId: ctx?.activeTurnId,
-                      requestId: refusedRequestId,
-                      permissionRequest,
-                      decision: "decline",
-                    }),
-                  );
                   const rejectOnce = acpPermissionOutcome("decline", params.options);
                   return rejectOnce === undefined
                     ? { outcome: { outcome: "cancelled" as const } }
