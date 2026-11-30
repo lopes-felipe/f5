@@ -6,6 +6,7 @@ import { prAttentionText } from "@t3tools/shared/prHub";
 
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
 import { prHubDetailQueryOptions } from "../../lib/prHubReactQuery";
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
 import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { ensureNativeApi } from "../../nativeApi";
@@ -85,7 +86,8 @@ function SideSection({ title, children }: { title: string; children: ReactNode }
 
 /** How the hub last read this pull request: for diagnosing a wrong status, not for daily use. */
 function SyncDetails({ pr }: { pr: TrackedPullRequest }) {
-  const waiting = waitingLabel(pr);
+  const now = useNowMinute();
+  const waiting = waitingLabel(pr, now);
   return (
     <dl className="flex flex-col gap-3">
       <Fact label="Verified">

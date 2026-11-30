@@ -67,7 +67,6 @@ describe("buildSidebarThreadSearchItems", () => {
         threads,
         icon: null,
         runThread: async () => undefined,
-        now: Date.parse("2026-03-25T12:00:00.000Z"),
       }).map((item) => item.value),
     ).toEqual(["thread:thread-b"]);
   });
@@ -80,7 +79,6 @@ describe("buildSidebarThreadSearchItems", () => {
         threads,
         icon: null,
         runThread: async () => undefined,
-        now: Date.parse("2026-03-25T12:00:00.000Z"),
       }).map((item) => item.value),
     ).toEqual(["thread:thread-a"]);
   });
@@ -93,7 +91,6 @@ describe("buildSidebarThreadSearchItems", () => {
         threads,
         icon: null,
         runThread: async () => undefined,
-        now: Date.parse("2026-03-25T12:00:00.000Z"),
       }),
     ).toEqual([]);
   });

@@ -133,40 +133,30 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("buildThreadActionItems", () => {
-  it("orders threads by most recent activity and formats timestamps", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-03-25T12:00:00.000Z"));
+  it("orders threads by most recent activity and keeps their raw activity times", () => {
+    const items = buildThreadActionItems({
+      threads: [
+        makeThread({
+          id: ThreadId.makeUnsafe("thread-older"),
+          title: "Older thread",
+          lastInteractionAt: "2026-03-24T12:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.makeUnsafe("thread-newer"),
+          title: "Newer thread",
+          createdAt: "2026-03-20T00:00:00.000Z",
+          lastInteractionAt: "2026-03-20T00:00:00.000Z",
+        }),
+      ],
+      projectTitleById: new Map([[PROJECT_ID, "Project"]]),
+      icon: null,
+      runThread: async (_thread) => undefined,
+    });
 
-    try {
-      const items = buildThreadActionItems({
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("thread-older"),
-            title: "Older thread",
-            lastInteractionAt: "2026-03-24T12:00:00.000Z",
-          }),
-          makeThread({
-            id: ThreadId.makeUnsafe("thread-newer"),
-            title: "Newer thread",
-            createdAt: "2026-03-20T00:00:00.000Z",
-            lastInteractionAt: "2026-03-20T00:00:00.000Z",
-          }),
-        ],
-        projectTitleById: new Map([[PROJECT_ID, "Project"]]),
-        icon: null,
-        runThread: async (_thread) => undefined,
-        now: Date.parse("2026-03-25T12:00:00.000Z"),
-      });
-
-      expect(items.map((item) => item.value)).toEqual([
-        "thread:thread-older",
-        "thread:thread-newer",
-      ]);
-      expect(items[0]?.timestamp).toBe("1d ago");
-      expect(items[1]?.timestamp).toBe("5d ago");
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(items.map((item) => item.value)).toEqual(["thread:thread-older", "thread:thread-newer"]);
+    // Raw ISO times: the row renders the live "1d ago" label.
+    expect(items[0]?.timestampAt).toBe("2026-03-24T12:00:00.000Z");
+    expect(items[1]?.timestampAt).toBe("2026-03-20T00:00:00.000Z");
   });
 
   it("ranks thread title matches ahead of contextual project-name matches", () => {
@@ -187,7 +177,6 @@ describe("buildThreadActionItems", () => {
       projectTitleById: new Map([[PROJECT_ID, "Project"]]),
       icon: null,
       runThread: async (_thread) => undefined,
-      now: Date.parse("2026-03-25T12:00:00.000Z"),
     });
 
     const groups = filterCommandPaletteGroups({
@@ -254,7 +243,6 @@ describe("buildThreadActionItems", () => {
       projectTitleById: new Map([[PROJECT_ID, "Project"]]),
       icon: null,
       runThread: async (_thread) => undefined,
-      now: Date.parse("2026-03-25T12:00:00.000Z"),
     });
 
     expect(items.map((item) => item.value)).toEqual(["thread:thread-active"]);

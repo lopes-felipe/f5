@@ -112,7 +112,7 @@ export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateAction
 
 export function getDesktopUpdateStatusSummary(
   state: DesktopUpdateState,
-  nowMs = Date.now(),
+  nowMs: number,
 ): string {
   switch (state.status) {
     case "disabled":

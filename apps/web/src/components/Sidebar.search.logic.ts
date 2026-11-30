@@ -17,7 +17,6 @@ export function buildSidebarThreadSearchItems(input: {
   icon: ReactNode;
   runThread: (thread: ThreadListItem) => Promise<void>;
   activityAtOf?: (thread: ThreadListItem) => string | null | undefined;
-  now: number;
   limit?: number;
 }): CommandPaletteActionItem[] {
   const parsed = parseGlobalSearchQuery(input.query);
@@ -43,7 +42,6 @@ export function buildSidebarThreadSearchItems(input: {
     icon: input.icon,
     runThread: input.runThread,
     ...(input.activityAtOf ? { activityAtOf: input.activityAtOf } : {}),
-    now: input.now,
   });
   const filteredItems =
     parsed.text.length === 0
