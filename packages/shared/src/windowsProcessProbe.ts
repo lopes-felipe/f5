@@ -9,14 +9,16 @@ export function createWindowsProcessProbe(query: string): {
   let helper: ChildProcessWithoutNullStreams | undefined;
   let nextStartAt = 0;
   let cancel: (() => void) | undefined;
+  let closed = false;
   const close = () => {
+    closed = true;
     cancel?.();
     helper?.kill();
     helper = undefined;
   };
   const run: ProcessProbeRunner = (_command, _args, options) =>
     new Promise((resolve, reject) => {
-      if (options.signal?.aborted || cancel || Date.now() < nextStartAt) {
+      if (closed || options.signal?.aborted || cancel || Date.now() < nextStartAt) {
         reject(new Error("Process helper unavailable"));
         return;
       }

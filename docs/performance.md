@@ -216,7 +216,8 @@ git worktree add --detach /tmp/f5-phase0-baseline 290d261c9c9daa0c469b312d7f62df
 Copy only the harness directories `scripts/lib/performance`,
 `apps/server/scripts/performance`, the files `scripts/performance.ts`,
 `apps/server/vitest.performance.config.ts`, and
-`apps/web/scripts/performance-browser.mjs` into that checkout. Run
+`apps/web/scripts/performance-browser.mjs` and
+`apps/web/scripts/browserPerformanceCollector.ts` into that checkout. Run
 `bun install --frozen-lockfile` and build its web app there. Verify that `git diff`
 contains no production-source changes (installation may regenerate the MSW public
 worker; preserve the checked-in baseline version). Invoke the copied runner using
