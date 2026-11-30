@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  CheckpointDiffQuery,
+  type CheckpointDiffQueryShape,
+} from "../../checkpointing/Services/CheckpointDiffQuery.ts";
+import { CheckpointInvariantError } from "../../checkpointing/Errors.ts";
+import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
@@ -606,6 +612,7 @@ async function createHarness(
     readonly getProjectedTurn?: ProjectionTurnRepositoryShape["getByTurnId"];
     readonly latestDelivery?: ProviderTurnDelivery;
     readonly getLatestDelivery?: ProviderTurnDeliveryRepositoryShape["getLatestByThread"];
+    readonly reviewPatch?: CheckpointDiffQueryShape["getImplementationReviewPatch"];
     readonly getCommandReceipt?: OrchestrationCommandReceiptRepositoryShape["getByCommandId"];
     readonly requestSummary?: CompactionServiceShape["requestSummary"];
     readonly readEvents?: OrchestrationEngineShape["readEvents"];
@@ -686,6 +693,15 @@ async function createHarness(
 
   const runtime = ManagedRuntime.make(
     WorkflowServiceLive.pipe(
+      Layer.provideMerge(
+        options?.reviewPatch
+          ? Layer.succeed(CheckpointDiffQuery, {
+              getImplementationReviewPatch: options.reviewPatch,
+              getTurnDiff: () => Effect.die("unexpected turn diff"),
+              getFullThreadDiff: () => Effect.die("unexpected buffered capture"),
+            })
+          : Layer.empty,
+      ),
       Layer.provideMerge(
         options?.getCommandReceipt
           ? Layer.succeed(OrchestrationCommandReceiptRepository, {
@@ -2714,6 +2730,116 @@ describe("WorkflowService", () => {
         snapshot.planningWorkflows[0]!.implementation!.reviewArtifact,
       );
       expect(harness.getSnapshot().planningWorkflows[0]!.implementation!.error).toBeNull();
+    },
+  );
+
+  it.each(["startup", "retry", "capture failure"])(
+    "captures a completed checkpoint on %s before dispatch",
+    async (mode) => {
+      const base = oversizedReviewSnapshot({ retry: mode === "retry", planSize: 42 });
+      const workflow = base.planningWorkflows[0]!;
+      const implementation = workflow.implementation!;
+      const id = implementation.threadId!;
+      const snapshot = {
+        ...base,
+        planningWorkflows: [
+          { ...workflow, implementation: { ...implementation, reviewArtifact: null } },
+        ],
+        threads: base.threads.map((thread) =>
+          thread.id !== id
+            ? thread
+            : {
+                ...thread,
+                checkpoints: [
+                  {
+                    turnId: TurnId.makeUnsafe(implementation.implementationTurnId!),
+                    checkpointTurnCount: 1,
+                    checkpointRef: CheckpointRef.makeUnsafe("refs/checkpoints/completed"),
+                    status: "ready" as const,
+                    files: [],
+                    assistantMessageId: null,
+                    completedAt: NOW,
+                  },
+                ],
+              },
+        ),
+      };
+      const patch =
+        "diff --git a/diagrams.generated.json b/diagrams.generated.json\n+" +
+        "g".repeat(921_000) +
+        "\n" +
+        ["menu", "theme", "router"]
+          .map(
+            (name) =>
+              "diff --git a/" +
+              name +
+              " b/" +
+              name +
+              "\n+" +
+              name +
+              "-marker" +
+              "x".repeat(31_500) +
+              "\n",
+          )
+          .join("");
+      const bounded = truncatePatchAtFileBoundary(patch, false);
+      const artifact = {
+        patchText: bounded.patch,
+        fullPatchHash: createHash("sha256").update(patch).digest("hex"),
+        truncated: bounded.truncated,
+        truncationReason: bounded.reason,
+      };
+      const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+        mode === "capture failure"
+          ? Effect.fail(
+              new CheckpointInvariantError({ operation: "test", detail: "capture failed" }),
+            )
+          : Effect.succeed(artifact),
+      );
+      harness = await createHarness(snapshot, { reviewPatch });
+      if (mode === "retry")
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      else await harness.start();
+      await waitFor(() =>
+        mode === "capture failure"
+          ? harness!.getSnapshot().planningWorkflows[0]!.implementation!.status === "error"
+          : turnStartsForThread(harness!.dispatched, ThreadId.makeUnsafe("code-review-b"))
+              .length === 1,
+      );
+      expect(reviewPatch.mock.calls).toEqual([[{ threadId: id, toTurnCount: 1 }]]);
+      expect(turnStartsForThread(harness.dispatched, id)).toHaveLength(0);
+      if (mode === "capture failure") {
+        expect(harness.getSnapshot().planningWorkflows[0]!.implementation).toMatchObject({
+          errorStage: "review-setup",
+          reviewArtifact: null,
+        });
+        expect(harness.dispatched.filter((c) => c.type === "thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      const persisted = harness.dispatched.findIndex(
+        (c) =>
+          c.type === "project.workflow.upsert" &&
+          c.workflow.implementation?.reviewArtifact?.fullPatchHash === artifact.fullPatchHash,
+      );
+      expect(persisted).toBeGreaterThanOrEqual(0);
+      expect(persisted).toBeLessThan(
+        harness.dispatched.findIndex((c) => c.type === "thread.turn.start"),
+      );
+      for (const branch of ["a", "b"]) {
+        const starts = turnStartsForThread(
+          harness.dispatched,
+          ThreadId.makeUnsafe("code-review-" + branch),
+        );
+        expect(starts).toHaveLength(1);
+        for (const value of [
+          "menu-marker",
+          "theme-marker",
+          "router-marker",
+          "diagrams.generated.json",
+          artifact.fullPatchHash,
+        ])
+          expect(starts[0]!.message.text).toContain(value);
+      }
     },
   );
 

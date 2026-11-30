@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,7 +51,6 @@ it.skipIf(process.platform === "win32").each([
       expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
         interrupted: signal,
         exitCode: code,
-        cleanupIncomplete: false,
       });
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -59,6 +58,30 @@ it.skipIf(process.platform === "win32").each([
     }
   },
   10_000,
+);
+
+it.skipIf(process.platform !== "darwin")(
+  "does not mistake a denied probe for zero usage",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "f5-audit-denied-"));
+    try {
+      const file = path.join(directory, "audit.json");
+      const bun = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim();
+      const child = spawn(bun, [script, "audit", "--output=" + file, "--", "/bin/sleep", "0.5"], {
+        env: { ...process.env, PATH: directory },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      expect((await once(child, "exit"))[0]).toBe(0);
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+        peakProcessCount: null,
+        peakResidentBytes: null,
+        observedCpuSecondsByClass: null,
+        coverage: { identitiesRemainingAtEnd: null },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
 );
 
 it.skipIf(process.platform !== "linux")(

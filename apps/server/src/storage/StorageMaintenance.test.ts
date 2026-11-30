@@ -96,6 +96,7 @@ function makeCheckpointStoreStub(): CheckpointStoreShape {
     hasCheckpointRef: notImplemented,
     readCheckpointRefs: () => Effect.succeed({}),
     restoreCheckpoint: notImplemented,
+    streamCheckpointDiff: () => Effect.die("unused"),
     diffCheckpoints: notImplemented,
     deleteCheckpointRefs: () => Effect.void,
   } as unknown as CheckpointStoreShape;

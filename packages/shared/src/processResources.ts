@@ -37,6 +37,7 @@ const MAX_ROWS = 8_192;
 const MAX_BYTES = 4 * 1024 * 1024;
 const lines = (output: string) => output.trim().split(/\r?\n/).filter(Boolean);
 const validInt = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const psMonths = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 const executableName = (value: string) =>
   path.posix
     .basename(value.trim().replaceAll("\\", "/"))
@@ -54,12 +55,11 @@ function processRow(
   startId: string,
   command: string,
 ): ProcessRow | null {
-  const name = executableName(command);
+  const name = executableName(command) || "(unknown)";
   return pid > 0 &&
     [pid, ppid, resident, startedAt].every(validInt) &&
     Number.isFinite(cpu) &&
-    cpu >= 0 &&
-    name
+    cpu >= 0
     ? { pid, ppid, name, rssBytes: resident, cpuTimeMs: cpu, startedAt, startId }
     : null;
 }
@@ -99,9 +99,25 @@ export function parseMacPs(output: string, selfPid = process.pid) {
     output,
     (line) => {
       const match =
-        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d{4})\s+(.+)$/.exec(line);
+        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d+)\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})(?:\s+(.*))?$/.exec(
+          line,
+        );
       if (!match) return null;
-      const startedAt = Date.parse(match[5] + " UTC");
+      const month = psMonths.indexOf(match[5]!);
+      const day = Number(match[6]);
+      const year = Number(match[10]);
+      const hour = Number(match[7]);
+      const minute = Number(match[8]);
+      const second = Number(match[9]);
+      const startedAt = Date.UTC(year, month, day, hour, minute, second);
+      if (
+        month < 0 ||
+        new Date(startedAt).getUTCMonth() !== month ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59
+      )
+        return null;
       return processRow(
         Number(match[1]),
         Number(match[2]),
@@ -109,7 +125,7 @@ export function parseMacPs(output: string, selfPid = process.pid) {
         parsePsCpu(match[4]!),
         startedAt,
         String(startedAt),
-        match[6]!,
+        match[11] ?? "",
       );
     },
     selfPid,
@@ -169,7 +185,8 @@ export const windowsProcessQuery = String.raw`Get-CimInstance Win32_Process -Pro
 
 /** One collector per consumer. Linux system constants are resolved once. */
 export function createProcessTableReader(runner: ProcessProbeRunner, platform = process.platform) {
-  let linuxConstants: Promise<readonly [number, number]> | undefined;
+  let verifiedPageSize: number | undefined;
+  let verifiedTicks: number | undefined;
   return async (signal?: AbortSignal): Promise<ProcessTable> => {
     const started = performance.now();
     let result: Pick<ProcessTable, "rows" | "complete" | "probePid"> = {
@@ -184,17 +201,23 @@ export function createProcessTableReader(runner: ProcessProbeRunner, platform = 
     };
     try {
       if (platform === "linux") {
-        const getconf = async (name: string, fallback: number) => {
+        const getconf = async (name: string) => {
           const probe = await runner("getconf", [name], options).catch(() => null);
           const value = Number(probe?.stdout.trim());
-          return probe?.code === 0 && validInt(value) && value > 0 ? value : fallback;
+          return !signal?.aborted && probe?.code === 0 && validInt(value) && value > 0
+            ? value
+            : undefined;
         };
-        linuxConstants ??= Promise.all([getconf("PAGESIZE", 4096), getconf("CLK_TCK", 100)]);
-        const [[pageSize, ticks], entries, stat] = await Promise.all([
-          linuxConstants,
+        const [pageSize, ticks, entries, stat] = await Promise.all([
+          verifiedPageSize ?? getconf("PAGESIZE"),
+          verifiedTicks ?? getconf("CLK_TCK"),
           readdir("/proc"),
           readFile("/proc/stat", { encoding: "utf8", signal }),
         ]);
+        verifiedPageSize ??= pageSize;
+        verifiedTicks ??= ticks;
+        if (pageSize === undefined || ticks === undefined)
+          throw new Error("Missing Linux process units");
         const bootSeconds = /^btime (\d+)$/m.exec(stat)?.[1];
         if (!bootSeconds) throw new Error("Missing Linux boot time");
         const pids = entries.filter((entry) => /^\d+$/.test(entry));

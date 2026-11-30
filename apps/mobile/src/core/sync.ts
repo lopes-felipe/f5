@@ -31,6 +31,7 @@ import {
   connectMobile,
   MobileConnectionError,
   MobileRpcError,
+  readMobileHtmlRender,
   readMobileShell,
   uploadReplyImage,
   type MobileSocket,
@@ -72,6 +73,22 @@ let identityGeneration = 0;
 let pairingWrite: number | undefined;
 let loaded: Promise<void> | undefined;
 let diagnostic: AbortController | undefined;
+/** Recently shown pages by server and attachment id, least recently used first. */
+const htmlRenderCache = new Map<string, string>();
+const HTML_RENDER_CACHE_UNITS = 12 * 1024 * 1024;
+
+function cacheHtmlRender(key: string, html: string) {
+  if (html.length > HTML_RENDER_CACHE_UNITS) return;
+  htmlRenderCache.delete(key);
+  htmlRenderCache.set(key, html);
+  let units = 0;
+  for (const value of htmlRenderCache.values()) units += value.length;
+  for (const [oldest, value] of htmlRenderCache) {
+    if (units <= HTML_RENDER_CACHE_UNITS) break;
+    htmlRenderCache.delete(oldest);
+    units -= value.length;
+  }
+}
 
 const owns = (link: Link, selection = link.selection) =>
   current === link && !link.controller.signal.aborted && link.selection === selection;
@@ -700,5 +717,24 @@ export const mobileSync = {
   },
   async probe() {
     return decodeBootstrap(await this.rpc("probe", {}));
+  },
+  /**
+   * Fetches a page an agent showed, over the connected host's origin. Pages never change, so
+   * recent ones stay cached and a card scrolled back into view doesn't download its page again.
+   */
+  async htmlRender(attachmentId: string, signal: AbortSignal) {
+    const server = get().server;
+    const origin = current?.socket?.origin;
+    if (!server || !origin) throw new MobileRpcError("offline");
+    const key = server.serverId + "/" + attachmentId;
+    const cached = htmlRenderCache.get(key);
+    if (cached !== undefined) {
+      htmlRenderCache.delete(key);
+      htmlRenderCache.set(key, cached);
+      return cached;
+    }
+    const html = await readMobileHtmlRender(origin, server, attachmentId, signal);
+    cacheHtmlRender(key, html);
+    return html;
   },
 };

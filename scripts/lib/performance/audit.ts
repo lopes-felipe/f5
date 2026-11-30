@@ -53,6 +53,8 @@ function parseArgs(args: readonly string[]) {
 }
 
 type ProcessClass = "bun" | "node" | "git" | "vitest" | "tsc" | "esbuild" | "other";
+const maxRetainedSamples = 3_600;
+const maxRetainedProcessRows = 50_000;
 
 function classify(name: string): ProcessClass {
   const executable = name.toLowerCase().replace(/\.exe$/, "");
@@ -70,8 +72,8 @@ function classify(name: string): ProcessClass {
 
 interface ObservedProcess {
   readonly pid: number;
-  readonly name: string;
-  readonly class: ProcessClass;
+  name: string;
+  class: ProcessClass;
   cpuSeconds: number;
   peakResidentBytes: number;
 }
@@ -90,10 +92,23 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
     process.platform === "win32" ? createWindowsProcessProbe(windowsProcessQuery) : null;
   const readTable = createProcessTableReader(windowsProbe?.run ?? runProcessProbe);
   const observed = new Map<string, ObservedProcess>();
-  const previous = new Map<string, number>();
+  const previous = new Map<string, { cpuTimeMs: number; class: ProcessClass }>();
   const known = new Set<string>();
+  const cpuSecondsByClass: Record<ProcessClass | "unattributed", number> = {
+    bun: 0,
+    node: 0,
+    git: 0,
+    vitest: 0,
+    tsc: 0,
+    esbuild: 0,
+    other: 0,
+    unattributed: 0,
+  };
   let rootIdentity: string | undefined;
   let samplesFailed = 0;
+  let samplesAttempted = 0;
+  let retainedProcessRows = 0;
+  let lastSampleComplete = false;
   let peakProcessCount = 0;
   let peakResidentBytes = 0;
   let interrupted: "SIGINT" | "SIGTERM" | null = null;
@@ -105,6 +120,8 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
   let spawnError: string | undefined;
   let stopActive: (() => Promise<void>) | undefined;
   let cleanup: Promise<void> | undefined;
+  let escalate: (() => void) | undefined;
+  let finalized = false;
   const samples: Array<{
     at: number;
     complete: boolean;
@@ -112,6 +129,11 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
     processes: Array<ProcessRow & { orphaned: boolean }>;
   }> = [];
   const onSignal = (signal: "SIGINT" | "SIGTERM") => {
+    if (finalized) return;
+    if (interrupted) {
+      escalate?.();
+      return;
+    }
     interrupted ??= signal;
     cleanup ??= stopActive?.();
   };
@@ -132,17 +154,69 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
     let launcherLive = true;
     let drainUntil = 0;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const ownsPosixGroup = async (pid: number) => {
+      if (launcherLive) return true;
+      if (known.size === 0) return false;
+      const groups = await runProcessProbe("ps", ["-axo", "pid=,pgid="], {
+        timeoutMs: 500,
+        maxBufferBytes: 512 * 1024,
+        env: process.env,
+      }).catch(() => null);
+      if (groups?.code !== 0) return false;
+      const members = new Set(
+        groups.stdout.split("\n").flatMap((line) => {
+          const [member, group] = line.trim().split(/\s+/).map(Number);
+          return member !== undefined && group === pid ? [member] : [];
+        }),
+      );
+      if (members.size === 0) return false;
+      const table = await readTable();
+      return (
+        table.complete &&
+        table.rows.some((row) => members.has(row.pid) && known.has(identityKey(row)))
+      );
+    };
     stopActive = async () => {
       abort.abort();
-      if (!launcherLive || child.pid === undefined) {
-        cleanupIncomplete = true;
-        return;
+      let terminationConfirmed = false;
+      if (child.pid !== undefined) {
+        if (process.platform === "win32") {
+          if (launcherLive) {
+            const result = await killProcessTreeAsync(child, {
+              isGroupLeader: true,
+              graceful: false,
+            });
+            terminationConfirmed = result.terminated && !result.usedFallback;
+          }
+        } else if (await ownsPosixGroup(child.pid)) {
+          const pid = child.pid;
+          const signalGroup = (signal: NodeJS.Signals) => {
+            try {
+              process.kill(-pid, signal);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          let forceRequested = false;
+          escalate = () => {
+            forceRequested = true;
+            if (launcherLive) signalGroup("SIGKILL");
+          };
+          terminationConfirmed = signalGroup("SIGTERM");
+          await delay(300);
+          escalate = undefined;
+          if (await ownsPosixGroup(pid)) {
+            if (!forceRequested || !launcherLive) signalGroup("SIGKILL");
+            await delay(50);
+          }
+        }
       }
-      const result = await killProcessTreeAsync(child, { isGroupLeader: true, graceful: false });
+      const verification = await readTable();
       cleanupIncomplete ||=
-        !result.terminated ||
-        result.usedFallback ||
-        (samples.at(-1)?.processes.some((row) => row.orphaned) ?? false);
+        !verification.complete ||
+        (!terminationConfirmed && known.size === 0) ||
+        verification.rows.some((row) => known.has(identityKey(row)));
     };
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -172,6 +246,8 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
         const before = performance.now();
         const table = await readTable(abort.signal);
         if (abort.signal.aborted) break;
+        samplesAttempted++;
+        lastSampleComplete = table.complete;
         const processes: (typeof samples)[number]["processes"] = [];
         if (table.complete) {
           const rootRow = launcherLive
@@ -192,22 +268,29 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
           const owners = attributeTree(table.rows, new Map([...orphanRoots, ...attached]));
           const managed = table.rows.filter((row) => owners.has(row.pid));
           known.clear();
-          const current = new Map<string, number>();
+          const current = new Map<string, { cpuTimeMs: number; class: ProcessClass }>();
           let resident = 0;
           for (const row of managed) {
             const key = identityKey(row);
             known.add(key);
-            current.set(key, row.cpuTimeMs);
+            const processClass = classify(row.name);
+            current.set(key, { cpuTimeMs: row.cpuTimeMs, class: processClass });
             const prior = previous.get(key);
             const stats = observed.get(key) ?? {
               pid: row.pid,
               name: row.name,
-              class: classify(row.name),
+              class: processClass,
               cpuSeconds: 0,
               peakResidentBytes: 0,
             };
-            if (prior !== undefined && prior <= row.cpuTimeMs)
-              stats.cpuSeconds += (row.cpuTimeMs - prior) / 1_000;
+            if (prior !== undefined && prior.cpuTimeMs <= row.cpuTimeMs) {
+              const seconds = (row.cpuTimeMs - prior.cpuTimeMs) / 1_000;
+              stats.cpuSeconds += seconds;
+              cpuSecondsByClass[prior.class === processClass ? processClass : "unattributed"] +=
+                seconds;
+            }
+            stats.name = row.name;
+            stats.class = processClass;
             stats.peakResidentBytes = Math.max(stats.peakResidentBytes, row.rssBytes);
             observed.set(key, stats);
             resident += row.rssBytes;
@@ -221,12 +304,19 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
           samplesFailed++;
           previous.clear();
         }
-        samples.push({
-          at: table.at,
-          complete: table.complete,
-          probeElapsedMs: table.probeElapsedMs,
-          processes,
-        });
+        if (
+          samples.length === samplesAttempted - 1 &&
+          samples.length < maxRetainedSamples &&
+          retainedProcessRows + processes.length <= maxRetainedProcessRows
+        ) {
+          retainedProcessRows += processes.length;
+          samples.push({
+            at: table.at,
+            complete: table.complete,
+            probeElapsedMs: table.probeElapsedMs,
+            processes,
+          });
+        }
         if (!launcherLive && table.complete && known.size === 0) break;
         await delay(Math.max(0, 1000 - (performance.now() - before)), undefined, {
           signal: abort.signal,
@@ -238,6 +328,7 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
     await sampling;
     clearTimeout(drainTimer);
     await cleanup;
+    if (sample && !interrupted && known.size > 0) cleanupIncomplete = true;
     // The time utility writes its accounting to stderr as it exits.
     if (child.stderr && !child.stderr.readableEnded) {
       await Promise.race([
@@ -299,18 +390,11 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
           .map((line) => JSON.parse(line) as unknown),
       () => [],
     );
+    // Signals received after this point belong to report I/O, not the workload.
+    finalized = true;
     if (interrupted) exitCode = interrupted === "SIGINT" ? 130 : 143;
     const entries = [...observed.values()];
-    const cpuSecondsByClass: Record<ProcessClass, number> = {
-      bun: 0,
-      node: 0,
-      git: 0,
-      vitest: 0,
-      tsc: 0,
-      esbuild: 0,
-      other: 0,
-    };
-    for (const entry of entries) cpuSecondsByClass[entry.class] += entry.cpuSeconds;
+    const hasCompleteSample = samplesAttempted > samplesFailed;
     await reportFile.writeFile(
       JSON.stringify(
         {
@@ -340,10 +424,10 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
           interrupted,
           cleanupIncomplete,
           spawnError,
-          peakResidentBytes: samples.some((sample) => sample.complete) ? peakResidentBytes : null,
+          peakResidentBytes: hasCompleteSample ? peakResidentBytes : null,
           residentIsEstimate: true,
-          peakProcessCount,
-          observedCpuSecondsByClass: cpuSecondsByClass,
+          peakProcessCount: hasCompleteSample ? peakProcessCount : null,
+          observedCpuSecondsByClass: hasCompleteSample ? cpuSecondsByClass : null,
           rankingStatus: "unverified for processes that finish between samples",
           topByCpu: entries.toSorted((a, b) => b.cpuSeconds - a.cpuSeconds).slice(0, 15),
           topByPeakResident: entries
@@ -351,9 +435,12 @@ export async function runAudit(args: readonly string[], root: string): Promise<n
             .slice(0, 15),
           coverage: {
             postLauncherDrainLimitMs: 3_000,
-            identitiesRemainingAtEnd: known.size,
-            samplesAttempted: samples.length,
+            identitiesRemainingAtEnd: !interrupted && lastSampleComplete ? known.size : null,
+            samplesAttempted,
             samplesFailed,
+            rawSamplesOmitted: samplesAttempted - samples.length,
+            maxRetainedSamples,
+            maxRetainedProcessRows,
             gaps: samples.filter((entry) => !entry.complete).map((entry) => entry.at),
           },
           accounting,

@@ -28,7 +28,7 @@ import {
   parseFingerprintStatus,
 } from "./CheckpointStore.ts";
 
-function makeLayer(calls: ExecuteGitInput[], refOutput = "") {
+function makeLayer(calls: ExecuteGitInput[], refOutput = "", chunks?: Uint8Array[]) {
   return CheckpointStoreLiveWithGitService.pipe(
     Layer.provideMerge(
       Layer.succeed(GitService, {
@@ -38,6 +38,14 @@ function makeLayer(calls: ExecuteGitInput[], refOutput = "") {
             if (input.args[0] === "for-each-ref") return { code: 0, stdout: refOutput, stderr: "" };
             if (input.args[0] === "rev-parse") {
               return { code: 0, stdout: `${input.args.at(-1)}-oid\n`, stderr: "" };
+            }
+            if (chunks && input.args.includes("--patch")) {
+              for (const chunk of chunks) input.onStdoutChunk?.(chunk);
+              return {
+                code: 0,
+                stdout: new TextDecoder().decode(Buffer.concat(chunks)),
+                stderr: "",
+              };
             }
             return { code: 0, stdout: "diff patch", stderr: "" };
           }),
@@ -55,6 +63,30 @@ describe("copiedIndexTimestampSeconds", () => {
 });
 
 describe("CheckpointStoreLive", () => {
+  it("decodes split UTF-8 and flushes malformed trailing bytes like buffered output", async () => {
+    const bytes = Buffer.concat([Buffer.from("menu 😀"), Buffer.from([0xe2, 0x82])]);
+    const chunks = Array.from(bytes, (b) => Uint8Array.of(b));
+    const calls: ExecuteGitInput[] = [];
+    const input = {
+      cwd: "/fixture",
+      fromCheckpointRef: CheckpointRef.makeUnsafe("from"),
+      toCheckpointRef: CheckpointRef.makeUnsafe("to"),
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* CheckpointStore;
+        let text = "";
+        yield* store.streamCheckpointDiff(input, (chunk) => {
+          text += chunk;
+        });
+        expect(text).toBe("menu 😀�");
+        expect(text).toBe(yield* store.diffCheckpoints(input));
+      }).pipe(Effect.provide(makeLayer(calls, "", chunks))),
+    );
+    const patches = calls.filter((call) => call.args.includes("--patch"));
+    expect(patches[0]).toMatchObject({ timeoutMs: 300_000, useProcessPool: true });
+    expect(patches[1]?.timeoutMs).toBeUndefined();
+  });
   it("resolves thousands of exact checkpoint refs with one bounded Git listing", async () => {
     const refs = Array.from({ length: 2000 }, (_, turn) =>
       CheckpointRef.makeUnsafe(`refs/t3/checkpoints/thread/${turn}`),
@@ -478,7 +510,21 @@ describe("CheckpointStoreLive", () => {
                 toCheckpointRef: to,
                 options: { excludeGitImports, ...(repositoryPath ? { repositoryPath } : {}) },
               });
-            return { filtered: yield* diff(true), full: yield* diff(false) };
+            const filtered = yield* diff(true);
+            let streamed = "";
+            yield* store.streamCheckpointDiff(
+              {
+                cwd,
+                fromCheckpointRef: from,
+                toCheckpointRef: to,
+                options: { excludeGitImports: true, ...(repositoryPath ? { repositoryPath } : {}) },
+              },
+              (text) => {
+                streamed += text;
+              },
+            );
+            expect(streamed).toBe(filtered);
+            return { filtered, full: yield* diff(false) };
           }).pipe(
             Effect.provide(
               CheckpointStoreLiveWithoutCredentials.pipe(Layer.provideMerge(NodeServices.layer)),
@@ -510,6 +556,14 @@ describe("CheckpointStoreLive", () => {
       expect(filtered).toContain("+two");
     });
 
+    it("streams authored paths across literal pathspec batches in canonical order", async () => {
+      const { filtered } = await scenario((cwd) => {
+        run(cwd, "merge", "-q", "--ff-only", "upstream");
+        for (let i = 0; i < 140; i++)
+          writeFileSync(path.join(cwd, "x".repeat(180) + i + ".txt"), String(i));
+      });
+      expect(changedFiles(filtered)).toHaveLength(140);
+    });
     it("shows the whole diff instead of replaying a long range HEAD left", async () => {
       const { filtered, full } = await scenario(
         (cwd) => {

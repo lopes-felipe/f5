@@ -17,8 +17,10 @@ export function ThreadActivity({
   activity: typeof MobileThreadTail.Type.activity;
   ready: boolean;
 }) {
-  if (!activity.length) return null;
-  const rows = [...new Map(activity.map((item) => [item.executionId ?? item.id, item])).values()];
+  // Pages have their own cards in the conversation, so they are not listed again here.
+  const tools = activity.filter((item) => !item.htmlRender);
+  if (!tools.length) return null;
+  const rows = [...new Map(tools.map((item) => [item.executionId ?? item.id, item])).values()];
   return (
     <Card title="Activity">
       {rows.map((item) => (
