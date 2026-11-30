@@ -2273,7 +2273,7 @@ const make = Effect.gen(function* () {
         current.thread.worktreePath !== null
       )
         return yield* providerSwitchRefused(
-          "The Local implementation folder changed. Restore it before applying reviews.",
+          "The Local implementation folder changed. Restore it before retrying this workflow step.",
         );
       yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
         Effect.mapError((error) => providerSwitchRefused(error.message)),

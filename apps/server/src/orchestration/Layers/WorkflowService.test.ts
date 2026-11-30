@@ -3552,6 +3552,7 @@ describe("WorkflowService", () => {
 
     expect(threadCreate).toBeDefined();
     expect(threadCreate?.branch).toBe("main");
+    expect(turnStart?.expectedLocalCheckout).toEqual({ cwd: "/tmp/project", branch: "main" });
     expect(workflowUpsert?.workflow.implementation?.branch).toBe("main");
     expect(turnStart?.message.text).toContain("checkout assigned to this thread");
     if (!threadCreate) {
@@ -11612,6 +11613,8 @@ describe("WorkflowService", () => {
     vi.useFakeTimers();
     const workflow = makeWorkflow({
       implementation: {
+        branch: "implementation",
+        worktreePath: null,
         implementationSlot: { provider: "codex", model: "gpt-5-codex" },
         threadId: ThreadId.makeUnsafe("implementation-thread"),
         implementationTurnId: null,
@@ -11688,6 +11691,10 @@ describe("WorkflowService", () => {
       turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
         ?.message.text,
     ).toBe("Apply the implementation plan");
+    expect(
+      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
+        ?.expectedLocalCheckout,
+    ).toEqual({ cwd: "/tmp/project", branch: "implementation" });
   });
 
   it("auto-retries code review turns on retryable session errors", async () => {

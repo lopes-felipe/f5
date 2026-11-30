@@ -36,7 +36,7 @@ export const verifyLocalWorkflowCheckout = (
     if (branch !== null && checkout?.branch !== branch)
       return yield* Effect.fail(
         new Error(
-          `The implementation checkout changed. Restore branch ${branch} before applying the saved reviews.`,
+          `The implementation checkout changed. Restore branch ${branch} before retrying this workflow step.`,
         ),
       );
   });

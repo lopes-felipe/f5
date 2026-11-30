@@ -274,6 +274,27 @@ function isCondensingSource(branch: WorkflowBranch, turnId: string | null | unde
   );
 }
 
+function implementationCheckoutFields(
+  workflow: PlanningWorkflow,
+  snapshot: OrchestrationReadModel,
+) {
+  const implementation = workflow.implementation;
+  if (
+    implementation?.worktreePath !== null ||
+    implementation.branch === undefined ||
+    (implementation.branch === null && !implementation.codeReviewEnabled)
+  ) {
+    return Effect.succeed({});
+  }
+  const project = snapshot.projects.find(
+    (entry) => entry.id === workflow.projectId && entry.deletedAt === null,
+  );
+  if (!project) return Effect.fail(new Error("The implementation project is unavailable."));
+  return Effect.succeed({
+    expectedLocalCheckout: { cwd: project.workspaceRoot, branch: implementation.branch },
+  });
+}
+
 export const makeWorkflowService = Effect.gen(function* () {
   const sources = yield* makeShutdownSourceScope("planning-workflows-sources");
   const baseOrchestrationEngine = yield* OrchestrationEngineService;
@@ -3822,14 +3843,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                     type: "thread.turn.start",
                     commandId: dispatchId,
                     threadId,
-                    ...(local && project && implementation.branch !== undefined
-                      ? {
-                          expectedLocalCheckout: {
-                            cwd: project.workspaceRoot,
-                            branch: implementation.branch,
-                          },
-                        }
-                      : {}),
+                    ...(yield* implementationCheckoutFields(workflow, snapshot)),
                     message: {
                       messageId: MessageId.makeUnsafe(
                         stableWorkflowUuid("apply-reviews-message", workflow.id, attempt),
@@ -4083,6 +4097,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (!implementationThread?.latestTurn && !existingDelivery) {
         yield* orchestrationEngine.dispatch({
           type: "thread.turn.start",
+          ...(yield* implementationCheckoutFields(workflow, snapshot)),
           commandId: CommandId.makeUnsafe(timeOrderedUuid()),
           threadId: implementation.threadId,
           message: {
@@ -4132,6 +4147,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
   const retryImplementationTurn = (input: {
     readonly workflow: PlanningWorkflow;
+    readonly snapshot: OrchestrationReadModel;
     readonly thread: OrchestrationReadModel["threads"][number];
     readonly createdAt: string;
   }) =>
@@ -4155,6 +4171,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         type: "thread.turn.start",
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),
         threadId: input.thread.id,
+        ...(yield* implementationCheckoutFields(input.workflow, input.snapshot)),
         message: {
           messageId: MessageId.makeUnsafe(crypto.randomUUID()),
           role: "user",
@@ -5390,6 +5407,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
                     return retryImplementationTurn({
                       workflow,
+                      snapshot,
                       thread: retryThread,
                       createdAt: new Date().toISOString(),
                     });
@@ -7254,6 +7272,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               } else {
                 yield* retryImplementationTurn({
                   workflow: retriedWorkflow,
+                  snapshot,
                   thread: implementationThread!,
                   createdAt: updatedAt,
                 });
