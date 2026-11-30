@@ -20,6 +20,8 @@ runs:
       with:
         # 1.3.9 has no native Windows ARM64 binary and crashes under emulation.
         bun-version-file: ${{ runner.os == 'Windows' && runner.arch == 'ARM64' && '.github/actions/setup/windows-arm64/.bun-version' || 'package.json' }}
+        # A restored executable cache can lack bun.exe on Windows ARM64 runners.
+        no-cache: ${{ runner.os == 'Windows' && runner.arch == 'ARM64' }}
     - name: Read Electron version
       if: env.F5_SKIP_ELECTRON_INSTALL != '1'
       id: electron
