@@ -4229,7 +4229,8 @@ export const makeWorkflowService = Effect.gen(function* () {
     readonly manual?: boolean;
   }) =>
     Effect.gen(function* () {
-      if (!input.workflow.implementation) {
+      const implementation = input.workflow.implementation;
+      if (!implementation) {
         return yield* Effect.die(new Error("Workflow implementation not found for retry."));
       }
       const budgetError = workflowBudgetError(input.workflow);
@@ -4249,13 +4250,11 @@ export const makeWorkflowService = Effect.gen(function* () {
         ...input.workflow,
         updatedAt: input.createdAt,
         implementation: {
-          ...input.workflow.implementation,
+          ...implementation,
           implementationDispatchCommandId: commandId,
           status:
-            input.workflow.implementation.codeReviews.length > 0 &&
-            input.workflow.implementation.codeReviews.every(
-              (review) => review.status === "completed",
-            )
+            implementation.codeReviews.length > 0 &&
+            implementation.codeReviews.every((review) => review.status === "completed")
               ? "applying_reviews"
               : "implementing",
           error: null,
@@ -4281,7 +4280,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             text: latestUserMessage.text,
             attachments: latestUserMessage.attachments ?? [],
           },
-          ...workflowTurnProviderFields(input.workflow.implementation.implementationSlot),
+          ...workflowTurnProviderFields(implementation.implementationSlot),
           titleSourceText: input.workflow.title,
           runtimeMode: input.thread.runtimeMode,
           interactionMode: input.thread.interactionMode,
