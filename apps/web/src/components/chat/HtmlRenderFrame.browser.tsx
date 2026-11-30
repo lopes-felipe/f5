@@ -727,7 +727,8 @@ const INTERACTIVE_PAGE = `<p>Hello</p><button id="go">Book</button><script>
   post('f5:'+typeof window.f5);
   if(window.f5){
     f5.sendMessage('Too early').catch((e)=>post('early:'+e.message));
-    f5.setState({day:2}).then(()=>post('state'));
+    f5.setState({day:1}).catch((e)=>post('state-early:'+e.message));
+    document.getElementById('go').addEventListener('click',()=>f5.setState({day:2}).then(()=>post('state'),(e)=>post('state-error:'+e.message)));
     document.getElementById('go').addEventListener('click',()=>post('click'));document.getElementById('go').addEventListener('click',()=>f5.sendMessage('Book it').then((r)=>post('sent:'+r),(e)=>post('error:'+e.message)));
   }
 </script>`;
@@ -746,14 +747,12 @@ it("lets an interactive page tell the agent its state and send a message the use
   using messages = pageMessages();
   const threadId = ThreadId.makeUnsafe("thread-1");
   await mount(vi.fn(), undefined, threadId);
-  await expect.poll(() => messages.received).toContain("state");
-  expect(api.updateModelContext).toHaveBeenCalledWith({
-    threadId,
-    attachmentId: "html-page",
-    structuredContent: { day: 2 },
-  });
-  // Without a click in the page, nothing reaches the user.
+  // Without a click in the page, nothing reaches the user or the agent.
+  await expect
+    .poll(() => messages.received)
+    .toContain("state-early:State can only be saved from a click or key press.");
   expect(messages.received).toContain("early:Messages can only be sent from a click or key press.");
+  expect(api.updateModelContext).not.toHaveBeenCalled();
   const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
   // A dialog that just closed still takes clicks for a moment; retry until the page sees one.
   const clicks = () => messages.received.filter((entry) => entry === "click").length;
@@ -767,6 +766,13 @@ it("lets an interactive page tell the agent its state and send a message the use
       .toBeGreaterThan(before);
   };
   await clickBook();
+  // A click lets the page tell the agent its state.
+  await expect.poll(() => messages.received).toContain("state");
+  expect(api.updateModelContext).toHaveBeenCalledWith({
+    threadId,
+    attachmentId: "html-page",
+    structuredContent: { day: 2 },
+  });
   const dialog = page.getByRole("dialog", { name: "Send this message from “HTML widget”?" });
   await expect.element(dialog).toBeVisible();
   await expect.element(dialog.getByText("Book it")).toBeVisible();

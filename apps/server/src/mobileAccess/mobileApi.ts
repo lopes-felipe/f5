@@ -44,7 +44,7 @@ import {
   isLatestTurnSettled,
 } from "@t3tools/shared/threadAttention";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Cause, Effect, Option, Schema, Stream } from "effect";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import type {
   OrchestrationCommandGuard,
@@ -596,7 +596,19 @@ export function makeMobileApi(options: {
                 };
               }),
             // Read from storage: the retained activity window drops pages in busy threads.
-            ...latestHtmlRenders(await Effect.runPromise(options.htmlRenders(threadId))),
+            // A failed page read drops the cards, not the whole thread.
+            ...latestHtmlRenders(
+              await Effect.runPromise(
+                options.htmlRenders(threadId).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("could not read the thread's pages for the phone", {
+                      threadId,
+                      cause: Cause.pretty(cause),
+                    }).pipe(Effect.as([])),
+                  ),
+                ),
+              ),
+            ),
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }

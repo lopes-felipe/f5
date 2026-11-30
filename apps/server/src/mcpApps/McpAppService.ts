@@ -1,6 +1,7 @@
 import {
   formatHtmlRenderContextEntry,
   formatMcpAppContextEntry,
+  livePageFilter,
   MAX_MCP_APP_CONTEXT_BYTES,
 } from "./McpAppContext.ts";
 import { createHash } from "node:crypto";
@@ -39,7 +40,6 @@ const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PENDING_APPROVALS_PER_THREAD = 16;
 const MAX_ALLOWANCES = 1000;
 /** Larger results are not kept: a replay says the call ran but returns no result. */
-const MAX_RECEIPT_RESULT_BYTES = 256 * 1024;
 /** A receipt still `running` after this long belongs to a call whose outcome is unknown. */
 const RECEIPT_RUNNING_STALE_MS = 10 * 60 * 1000;
 /** Interactive pages share the app state budget, but may use at most half of it. */
@@ -274,7 +274,6 @@ export const makeMcpAppService = Effect.gen(function* () {
     readonly tool: string;
     readonly argumentsHash: string;
     readonly status: string;
-    readonly result: string | null;
     readonly createdAt: string;
   }
   const receiptCutoff = () => new Date(Date.now() - RECEIPT_TTL_MS).toISOString();
@@ -282,15 +281,17 @@ export const makeMcpAppService = Effect.gen(function* () {
   const readReceipt = (operationId: string) =>
     sql<Receipt>`
       SELECT thread_id AS "threadId", attachment_id AS "attachmentId", tool,
-        arguments_hash AS "argumentsHash", status, result_json AS result, created_at AS "createdAt"
+        arguments_hash AS "argumentsHash", status, created_at AS "createdAt"
       FROM mcp_app_tool_call_receipts
       WHERE operation_id=${operationId} AND created_at >= ${receiptCutoff()}`.pipe(
       Effect.map((rows) => rows[0]),
     );
-  const pruneReceipts =
+  // Suspended, so each prune uses the current time, not the time the service started.
+  const pruneReceipts = Effect.suspend(() =>
     sql`DELETE FROM mcp_app_tool_call_receipts WHERE created_at < ${receiptCutoff()}`.pipe(
       Effect.ignore,
-    );
+    ),
+  );
   yield* pruneReceipts;
   const replay = (receipt: Receipt, input: McpAppCallToolInput, argumentsHash: string) =>
     Effect.gen(function* () {
@@ -315,13 +316,10 @@ export const makeMcpAppService = Effect.gen(function* () {
           message:
             "This tool call did not complete, and its outcome may be unknown. Check before calling it again.",
         });
-      if (receipt.result === null)
-        return yield* new McpAppError({
-          message: "This tool call already ran. Its result was too large to keep.",
-        });
-      const result = readMcpAppToolResult(JSON.parse(receipt.result));
-      if (!result) return yield* failure();
-      return result;
+      // Results are not kept: the receipt only stops the tool from running twice.
+      return yield* new McpAppError({
+        message: "This tool call already ran. Check the app before calling it again.",
+      });
     });
   const callTool = (input: McpAppCallToolInput) =>
     Effect.gen(function* () {
@@ -359,8 +357,8 @@ export const makeMcpAppService = Effect.gen(function* () {
       if (earlier) return yield* replay(earlier, input, argumentsHash);
       yield* pruneReceipts;
       const claimed = yield* sql<{ operationId: string }>`
-        INSERT INTO mcp_app_tool_call_receipts(operation_id,thread_id,attachment_id,tool,arguments_hash,status,result_json,created_at)
-        VALUES(${input.operationId},${input.threadId},${input.attachmentId},${input.name},${argumentsHash},'running',NULL,${new Date().toISOString()})
+        INSERT INTO mcp_app_tool_call_receipts(operation_id,thread_id,attachment_id,tool,arguments_hash,status,created_at)
+        VALUES(${input.operationId},${input.threadId},${input.attachmentId},${input.name},${argumentsHash},'running',${new Date().toISOString()})
         ON CONFLICT(operation_id) DO NOTHING RETURNING operation_id AS "operationId"`;
       if (claimed.length === 0) {
         const raced = yield* readReceipt(input.operationId);
@@ -375,13 +373,12 @@ export const makeMcpAppService = Effect.gen(function* () {
       // The mutation is sent once. A timeout or session change never triggers a replay. Any end
       // other than success, interruption included, marks the receipt failed.
       return yield* send(true).pipe(
-        Effect.tap((result) => {
-          const json = stringifyWithinBytes(result, MAX_RECEIPT_RESULT_BYTES) ?? null;
-          // The tool ran: a failed bookkeeping write must not turn its result into an error.
-          return sql`UPDATE mcp_app_tool_call_receipts SET status='done',result_json=${json} WHERE operation_id=${input.operationId}`.pipe(
+        // The tool ran: a failed bookkeeping write must not turn its result into an error.
+        Effect.tap(() =>
+          sql`UPDATE mcp_app_tool_call_receipts SET status='done' WHERE operation_id=${input.operationId}`.pipe(
             Effect.ignore,
-          );
-        }),
+          ),
+        ),
         Effect.onExit((exit) =>
           Exit.isSuccess(exit)
             ? Effect.void
@@ -441,12 +438,10 @@ export const makeMcpAppService = Effect.gen(function* () {
             count: number;
             bytes: number;
           }>`SELECT count(*) AS count,coalesce(sum(message_bytes),0) AS bytes FROM mcp_app_model_context WHERE thread_id=${input.threadId} AND NOT (server=${reference.server} AND resource_uri=${reference.resourceUri})`)[0];
-          // Interactive pages share the turn's block, so their state counts against it too.
-          if (
-            !usage ||
-            usage.bytes + (yield* pageBytes(input.threadId)) + messageBytes >
-              MAX_MCP_APP_CONTEXT_BYTES
-          )
+          // Interactive pages share the turn's block, so their state counts against it too, but
+          // only state that is delivered: while pages are off, saved page state stays behind.
+          const pages = (yield* pagesEnabled) ? (yield* livePages(input.threadId)).bytes : 0;
+          if (!usage || usage.bytes + pages + messageBytes > MAX_MCP_APP_CONTEXT_BYTES)
             return yield* new McpAppError({
               message: "This thread's MCP app context budget is full.",
             });
@@ -465,22 +460,26 @@ export const makeMcpAppService = Effect.gen(function* () {
    */
   const resumeTarget = (input: McpAppEnsureSessionInput) =>
     authorize(input).pipe(Effect.map(({ reference }) => mcpAppReferenceProvider(reference)));
-  const pageBytes = (threadId: string, exceptAttachmentId = "") =>
-    sql<{ bytes: number }>`
-      SELECT coalesce(sum(message_bytes),0) AS bytes FROM html_render_model_context
-      WHERE thread_id=${threadId} AND attachment_id<>${exceptAttachmentId}`.pipe(
-      Effect.map((rows) => rows[0]?.bytes ?? 0),
+  /** Page state that reaches the agent: live, current pages, while pages are on. */
+  const livePages = (threadId: string, exceptAttachmentId = "") =>
+    sql<{ count: number; bytes: number }>`
+      SELECT count(*) AS count,coalesce(sum(message_bytes),0) AS bytes FROM html_render_model_context h
+      WHERE h.thread_id=${threadId} AND h.attachment_id<>${exceptAttachmentId} AND ${livePageFilter(sql, threadId)}`.pipe(
+      Effect.map((rows) => ({ count: rows[0]?.count ?? 0, bytes: rows[0]?.bytes ?? 0 })),
     );
+  const pagesEnabled = settings
+    ? settings.getSettings.pipe(
+        Effect.map((value) => value.htmlRenderInteractivity === true),
+        Effect.orElseSucceed(() => false),
+      )
+    : Effect.succeed(false);
   /**
    * What an interactive HTML page tells the agent. Only pages an agent published in this
    * thread qualify, and only while the reader has interactive pages on.
    */
   const updateHtmlRenderContext = (input: HtmlRenderUpdateModelContextInput) =>
     Effect.gen(function* () {
-      const enabled = settings
-        ? (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined)))
-            ?.htmlRenderInteractivity === true
-        : false;
+      const enabled = yield* pagesEnabled;
       // Clearing always works, so state from before the reader turned pages off can go.
       if (!enabled && input.structuredContent !== undefined)
         return yield* new McpAppError({
@@ -529,11 +528,11 @@ export const makeMcpAppService = Effect.gen(function* () {
             (yield* sql<{ bytes: number }>`
             SELECT coalesce(sum(message_bytes),0) AS bytes FROM mcp_app_model_context WHERE thread_id=${input.threadId}`)[0]
               ?.bytes ?? 0;
-          const pages =
-            (yield* sql<{ count: number }>`
-            SELECT count(*) AS count FROM html_render_model_context WHERE thread_id=${input.threadId} AND attachment_id<>${input.attachmentId}`)[0]
-              ?.count ?? 0;
-          const otherPages = yield* pageBytes(input.threadId, input.attachmentId);
+          // Pages rewound away or replaced no longer reach the agent, so they use no budget.
+          const { count: pages, bytes: otherPages } = yield* livePages(
+            input.threadId,
+            input.attachmentId,
+          );
           if (apps + otherPages + messageBytes > MAX_MCP_APP_CONTEXT_BYTES)
             return yield* new McpAppError({ message: "This thread's app state budget is full." });
           // Pages may use at most half the budget, so they never starve MCP apps.

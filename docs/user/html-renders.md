@@ -45,6 +45,7 @@ is off by default. When it is on, the agent learns that a page can use two calls
   behind a running turn like a message you type.
 - `f5.setState(object)` tells the agent what you chose in the page, such as a selected option or a filled form, with your next message.
   - Each page keeps one state of up to 64 KiB. A new call replaces it, and `null` clears it.
+  - Saving state only works from a click or key press inside the page, so a script can't put text in front of the agent on its own. Clearing it works anytime.
   - Only the latest value is sent; one the page replaced before it was saved is skipped.
   - While a page is open in full screen, only the full-screen copy can change its state.
   - Pages share the thread's app state budget with MCP apps, using at most half of it. The agent receives each change once, like MCP app state.
@@ -123,7 +124,7 @@ An app's tool call that can change something asks you first, showing the exact a
 
 - **Allow** approves that one call. It gets a token from the server that binds the arguments you saw to one call within 60 seconds. Changed arguments, a new session or a reused token are refused.
 - **Allow for this session** stops asking for that tool in that app, with any arguments, until the agent's session restarts or changes.
-- **Retries:** F5 keeps a receipt for each such call for a day. A request retried with the same operation id never runs the tool again. It returns the first result, or says the call ran when the result was too large to keep.
+- **Retries:** F5 keeps a receipt for each such call for a day, with the call's status but never its result. A request retried with the same operation id never runs the tool again; it says the call already ran, is still running, or did not complete.
   - The receipt only helps when a request is retried with the same id. When an app retries on its own, that is a new call.
   - Read-only tools keep no receipt.
 
@@ -131,7 +132,9 @@ An app can tell the agent what it shows, such as a selection or a filter. Your n
 
 - after the state changes;
 - in a new agent conversation, or after a handoff to another provider;
-- after the thread is compacted (including Codex's own compaction) or rewound.
+- after the thread is compacted (including Codex's and Claude's own compaction) or rewound.
+
+When state the agent received goes away, the next message says so once: an app clears its state, a page clears its state or is replaced by a newer version, a rewind removes the page, or you turn interactive pages off. State from pages that were replaced or rewound away also stops counting toward the thread's limits.
 
 A Claude slash command does not carry the state, so the next ordinary message does. State an app set before you cleared the conversation's context stays behind with that context. It no longer counts toward the thread's app state limit.
 

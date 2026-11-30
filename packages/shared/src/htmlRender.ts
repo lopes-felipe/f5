@@ -223,7 +223,13 @@ export type HtmlRenderPageRequest =
       /** The page's own user activation, read with the getter captured before page scripts. */
       readonly userActive: boolean;
     }
-  | { readonly id: number; readonly type: "setState"; readonly value: unknown };
+  | {
+      readonly id: number;
+      readonly type: "setState";
+      readonly value: unknown;
+      /** As for `sendMessage`: saving state, but not clearing it, needs the reader's input. */
+      readonly userActive: boolean;
+    };
 
 export function readHtmlRenderPageRequest(value: unknown): HtmlRenderPageRequest | null {
   if (!value || typeof value !== "object") return null;
@@ -236,7 +242,8 @@ export function readHtmlRenderPageRequest(value: unknown): HtmlRenderPageRequest
       return null;
     return { id, type: "sendMessage", value: text, userActive: record.userActive === true };
   }
-  if (record.type === "setState") return { id, type: "setState", value: record.value };
+  if (record.type === "setState")
+    return { id, type: "setState", value: record.value, userActive: record.userActive === true };
   return null;
 }
 
@@ -250,7 +257,7 @@ const INTERACTIVE_API = String.raw`
     const ask=(type,value,extra)=>new Promise((ok,fail)=>{const id=++nextId;try{send({f5HtmlRender:__f5Bridge,type:'request',value:{id,type,value,...extra}})}catch(error){fail(new TypeError('This value cannot be sent to F5.'));return}waiting.set(id,{ok,fail})});
     Object.defineProperty(window,'f5',{value:Object.freeze({
       sendMessage(text){if(typeof text!=='string'||!text.trim()||text.length>${HTML_RENDER_MAX_MESSAGE_CHARS})return Promise.reject(new TypeError('A message is 1 to ${HTML_RENDER_MAX_MESSAGE_CHARS} characters.'));if(sending)return Promise.reject(new Error('Another message is awaiting the user.'));const userActive=isActive?.()===true;if(!userActive)return Promise.reject(new Error('Messages can only be sent from a click or key press.'));sending=true;return ask('sendMessage',text,{userActive}).finally(()=>{sending=false})},
-      setState(state){if(state!==null&&state!==undefined&&(typeof state!=='object'||Array.isArray(state)))return Promise.reject(new TypeError('State is a plain object, or null to clear it.'));return ask('setState',state??null)}
+      setState(state){if(state!==null&&state!==undefined&&(typeof state!=='object'||Array.isArray(state)))return Promise.reject(new TypeError('State is a plain object, or null to clear it.'));if(state==null)return ask('setState',null,{userActive:false});const userActive=isActive?.()===true;if(!userActive)return Promise.reject(new Error('State can only be saved from a click or key press.'));return ask('setState',state,{userActive})}
     }),enumerable:true});`;
 
 /** First-policy CSP and an opaque-origin iframe are both required by callers. */

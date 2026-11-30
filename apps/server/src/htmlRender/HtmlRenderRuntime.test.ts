@@ -217,6 +217,36 @@ it("replaces only a page shown in this thread, and drops the old page's state", 
   expect(state).toEqual([]);
 });
 
+it("chains two concurrent updates to the same page instead of branching", async () => {
+  const { threadId, run } = await runtimeFixture();
+  const [first, ...updates] = await run((runtime) =>
+    Effect.gen(function* () {
+      const first = yield* runtime.publish(threadId, {
+        html: "<p>v1</p>",
+        title: "Plan",
+        height: 300,
+      });
+      const update = (html: string) =>
+        runtime.publish(threadId, {
+          html,
+          title: "Plan",
+          height: 300,
+          replaces: first.htmlRender.attachmentId,
+        });
+      const updates = yield* Effect.all([update("<p>a</p>"), update("<p>b</p>")], {
+        concurrency: "unbounded",
+      });
+      return [first, ...updates] as const;
+    }),
+  );
+  const replaced = updates.map((update) => update!.htmlRender.replaces).toSorted();
+  const ids = [first!, ...updates].map((page) => page!.htmlRender.attachmentId);
+  // One update replaces v1 and the other replaces that update: a single chain.
+  expect(replaced).toContain(first!.htmlRender.attachmentId);
+  expect(new Set(replaced).size).toBe(2);
+  expect(replaced.every((id) => ids.includes(id!))).toBe(true);
+});
+
 it("passes preview diagnostics through and notes pages past the inline limit", async () => {
   const tall = await runtimeFixture(readyPreview(25_000));
   const result = await tall.run((runtime) =>

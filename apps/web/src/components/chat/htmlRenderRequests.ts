@@ -110,6 +110,10 @@ export function useHtmlRenderRequests(
         const value = page.value;
         if (value !== null && (typeof value !== "object" || Array.isArray(value)))
           throw new Error("State is a plain object, or null to clear it.");
+        // What reaches the agent comes from the reader's input, never from a script on its own,
+        // such as a remote one. Clearing state needs no input: it can only take state away.
+        if (value !== null && !(page.userActive && navigator.userActivation?.isActive === true))
+          throw new Error("State can only be saved from a click or key press in the page.");
         const json =
           value === null ? null : stringifyWithinBytes(value, HTML_RENDER_MAX_STATE_BYTES);
         if (json === undefined)

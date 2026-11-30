@@ -296,11 +296,8 @@ it.effect("returns a tool result over 256 KiB, such as one with images, up to 8 
       const call = yield* f.approve(input);
       const result = yield* f.service.callTool(call);
       assert.equal((result.content[0] as { text: string }).text.length, 2 * 1024 * 1024);
-      // A large result is not kept: a retry learns the call ran, and nothing runs again.
-      assert.include(
-        (yield* f.service.callTool(call).pipe(Effect.flip)).message,
-        "too large to keep",
-      );
+      // A retry learns the call ran, and nothing runs again.
+      assert.include((yield* f.service.callTool(call).pipe(Effect.flip)).message, "already ran");
       assert.equal(f.state.calls, 1);
       f.state.resultText = "x".repeat(9 * 1024 * 1024);
       assert.equal(
@@ -636,7 +633,7 @@ it.effect("Allow for this session skips review until the session identity change
     }),
   ),
 );
-it.effect("a retried operation returns the first outcome and never calls the tool twice", () =>
+it.effect("a retried operation never calls the tool twice, and keeps no result", () =>
   run((f) =>
     Effect.gen(function* () {
       const app = yield* f.capture();
@@ -646,9 +643,10 @@ it.effect("a retried operation returns the first outcome and never calls the too
         arguments: {},
         sessionIdentity: "session-1",
       });
-      const first = yield* f.service.callTool(call);
-      const retried = yield* f.service.callTool(call);
-      assert.deepStrictEqual(retried, first);
+      yield* f.service.callTool(call);
+      // Only the status is kept: a retry hears that the call ran, never its result.
+      const retried = yield* f.service.callTool(call).pipe(Effect.flip);
+      assert.include(retried.message, "already ran");
       assert.equal(f.state.calls, 1);
       // A repeated id for a different call is refused, not answered with this call's result.
       for (const mismatch of [
@@ -664,7 +662,7 @@ it.effect("a retried operation returns the first outcome and never calls the too
           .message,
         "different tool call",
       );
-      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='running',result_json=NULL`;
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='running'`;
       const running = yield* f.service.callTool(call).pipe(Effect.flip);
       assert.include(running.message, "already running");
       // A call that never finished, after a crash, reports an unknown outcome.
@@ -674,11 +672,16 @@ it.effect("a retried operation returns the first outcome and never calls the too
         "outcome is unknown",
       );
       assert.equal(f.state.calls, 1);
-      // A receipt older than a day is never replayed, even before a prune removes it.
-      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='done',result_json=${JSON.stringify(first)},created_at='2000-01-01T00:00:00.000Z'`;
+      // A receipt older than a day is pruned by the next call, long after the service started,
+      // so it neither lingers nor blocks a new call that reuses its id.
+      yield* f.sql`UPDATE mcp_app_tool_call_receipts SET status='done',created_at='2000-01-01T00:00:00.000Z'`;
       const expired = yield* f.service.callTool(call).pipe(Effect.flip);
       assert.include(expired.message, "approval is required");
-      assert.equal(f.state.calls, 1);
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
+      const reused = yield* f.approve({ ...call, operationId: call.operationId });
+      yield* f.service.callTool({ ...reused, operationId: call.operationId });
+      assert.equal(f.state.calls, 2);
+      yield* f.sql`DELETE FROM mcp_app_tool_call_receipts`;
       // Read-only calls keep no receipt. Receipts go with their thread.
       f.state.readonly = true;
       yield* f.service.callTool({ ...call, operationId: f.op() });
@@ -824,6 +827,70 @@ it.effect("interactive pages use at most half the thread's app state budget", ()
       }
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
       assert.lengthOf(yield* f.sql`SELECT 1 FROM html_render_model_context`, 0);
+    }),
+  ),
+);
+it.effect(
+  "tells the session once that state it received was cleared, replaced or rewound away",
+  () =>
+    run((f) =>
+      Effect.gen(function* () {
+        const app = yield* f.capture();
+        const replaced = yield* f.page("Trip planner");
+        const rewound = yield* f.page("Budget");
+        const sessionA = appContextSessionKey("codex", { threadId: "native-a" });
+        const sessionB = appContextSessionKey("codex", { threadId: "native-b" });
+        const pending = (sessionKey: string, includePages = true) =>
+          readPendingAppContext({ threadId, provider: "codex", sessionKey, includePages });
+        const deliver = (sessionKey: string, includePages = true) =>
+          Effect.gen(function* () {
+            const next = yield* pending(sessionKey, includePages);
+            yield* recordAppContextDelivered({ threadId, sessionKey, entries: next.entries });
+            return next.text;
+          });
+        yield* f.service.updateModelContext({ ...app, structuredContent: { city: "Berlin" } });
+        yield* f.service.updateHtmlRenderContext({ ...replaced, structuredContent: { day: 1 } });
+        yield* f.service.updateHtmlRenderContext({ ...rewound, structuredContent: { total: 9 } });
+        const first = yield* deliver(sessionA);
+        assert.include(first, "State not listed here is unchanged");
+        assert.include(first, "Berlin");
+        // The app clears its state, a newer version replaces one page, and a rewind removes the
+        // other: each is announced once, under the name it was sent with.
+        yield* f.service.updateModelContext(app);
+        yield* f.page("Trip planner", replaced.attachmentId);
+        yield* f.sql`DELETE FROM projection_thread_activities WHERE activity_id=${`activity-${rewound.attachmentId}`}`;
+        // Another session never received it, so it is told nothing.
+        assert.equal((yield* pending(sessionB)).text, "");
+        const removed = yield* deliver(sessionA);
+        assert.include(removed, '{"server":"weather","tool":"forecast","removed":true}');
+        assert.include(removed, '{"page":"Trip planner","removed":true}');
+        assert.include(removed, '{"page":"Budget","removed":true}');
+        assert.notInclude(removed, "Berlin");
+        assert.deepStrictEqual(yield* pending(sessionA), { text: "", entries: [] });
+        // Turning pages off withdraws page state the session received; turning them on resends it.
+        const shown = yield* f.page("Shown");
+        yield* f.service.updateHtmlRenderContext({ ...shown, structuredContent: { day: 3 } });
+        assert.include(yield* deliver(sessionA), '"day":3');
+        assert.include(yield* deliver(sessionA, false), '{"page":"Shown","removed":true}');
+        assert.include(yield* deliver(sessionA), '"day":3');
+      }),
+    ),
+);
+it.effect("pages rewound away or replaced use none of the page budget", () =>
+  run((f) =>
+    Effect.gen(function* () {
+      const state = { text: "x".repeat(60_000) };
+      const first = yield* f.page("First");
+      const second = yield* f.page("Second");
+      yield* f.service.updateHtmlRenderContext({ ...first, structuredContent: state });
+      yield* f.service.updateHtmlRenderContext({ ...second, structuredContent: state });
+      const third = yield* f.page("Third");
+      const full = yield* f.service
+        .updateHtmlRenderContext({ ...third, structuredContent: state })
+        .pipe(Effect.flip);
+      assert.include(full.message, "interactive page state is full");
+      yield* f.page("First", first.attachmentId);
+      yield* f.service.updateHtmlRenderContext({ ...third, structuredContent: state });
     }),
   ),
 );

@@ -13,6 +13,7 @@ import { HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_MAX_FIT_HEIGHT } from "@t3tools/s
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { threadWorkspaceCwd, type WorkspaceThread } from "@t3tools/shared/threadWorkspace";
 import { Cause, Effect, FileSystem, Path } from "effect";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ingestActivityAttachment } from "../activityAttachments.ts";
 import { ThreadToolError } from "../mcp/threadMcpTools.ts";
@@ -68,6 +69,9 @@ export const makeHtmlRenderRuntime = (input: {
     const sql = yield* SqlClient.SqlClient;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    // Finding the newest version and appending its successor happen as one step, so two updates
+    // to the same page can't both replace the same version.
+    const publishLock = yield* Semaphore.make(1);
     const prepare = (threadId: ThreadId, source: HtmlPreviewInput) =>
       Effect.gen(function* () {
         const model = yield* input.engine.getReadModel();
@@ -95,16 +99,37 @@ export const makeHtmlRenderRuntime = (input: {
     const publish = (threadId: ThreadId, value: HtmlRenderInput) =>
       Effect.gen(function* () {
         // Checked first, so a wrong id costs the agent no preparation.
-        let replaces = value.replaces;
-        if (replaces !== undefined) {
+        if (value.replaces !== undefined) {
           const shown = yield* sql<{ found: number }>`
             SELECT 1 AS found FROM projection_thread_activities
             WHERE thread_id=${threadId} AND kind='htmlRender'
-            AND json_extract(payload_json,'$.htmlRender.attachmentId')=${replaces} LIMIT 1`;
+            AND json_extract(payload_json,'$.htmlRender.attachmentId')=${value.replaces} LIMIT 1`;
           if (shown.length === 0)
             return yield* new ThreadToolError({
-              message: `replaces must be the attachmentId of a page html_render showed in this thread; ${JSON.stringify(replaces.slice(0, 256))} is not one. Omit replaces to add a new page.`,
+              message: `replaces must be the attachmentId of a page html_render showed in this thread; ${JSON.stringify(value.replaces.slice(0, 256))} is not one. Omit replaces to add a new page.`,
             });
+        }
+        const { html, missing } = yield* prepare(threadId, value);
+        if (missing.paths.length)
+          return yield* new ThreadToolError({
+            message: `These local images could not be read: ${missing.paths.join(", ")}${missing.omitted ? `, and ${missing.omitted} more` : ""}. Use absolute paths to existing image files inside the project, worktree or attachments, or remove them.`,
+          });
+        return yield* publishLock.withPermits(1)(append(threadId, value, html));
+      }).pipe(
+        Effect.mapError((error) =>
+          error instanceof ThreadToolError
+            ? error
+            : new ThreadToolError({
+                message:
+                  "The HTML render could not be saved. Check image paths and the generated attachment budget.",
+              }),
+        ),
+      );
+    /** Stores the prepared page and shows it, as the newest version of the page it replaces. */
+    const append = (threadId: ThreadId, value: HtmlRenderInput, html: string) =>
+      Effect.gen(function* () {
+        let replaces = value.replaces;
+        if (replaces !== undefined) {
           // An id from an earlier version means the newest one: one page has one current version.
           const seen = new Set([replaces]);
           for (;;) {
@@ -122,11 +147,6 @@ export const makeHtmlRenderRuntime = (input: {
             replaces = next;
           }
         }
-        const { html, missing } = yield* prepare(threadId, value);
-        if (missing.paths.length)
-          return yield* new ThreadToolError({
-            message: `These local images could not be read: ${missing.paths.join(", ")}${missing.omitted ? `, and ${missing.omitted} more` : ""}. Use absolute paths to existing image files inside the project, worktree or attachments, or remove them.`,
-          });
         const id = randomUUID();
         const createdAt = new Date().toISOString();
         const model = yield* input.engine.getReadModel();
@@ -195,16 +215,7 @@ export const makeHtmlRenderRuntime = (input: {
           htmlRender: reference,
           message: `Shown to the reader above your reply${replaces !== undefined ? ", replacing the earlier version" : ""}. Don't mention or describe the page; reply with only what it doesn't already say. To update this page later, call html_render with replaces: "${reference.attachmentId}".`,
         };
-      }).pipe(
-        Effect.mapError((error) =>
-          error instanceof ThreadToolError
-            ? error
-            : new ThreadToolError({
-                message:
-                  "The HTML render could not be saved. Check image paths and the generated attachment budget.",
-              }),
-        ),
-      );
+      });
     const preview = (threadId: ThreadId, value: HtmlPreviewInput) =>
       prepare(threadId, value).pipe(
         Effect.flatMap(({ html, missing }) =>

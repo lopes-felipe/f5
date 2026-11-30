@@ -78,7 +78,11 @@ describe("readHtmlRenderPageRequest", () => {
       id: 3,
       type: "setState",
       value: { a: 1 },
+      userActive: false,
     });
+    expect(
+      readHtmlRenderPageRequest({ id: 4, type: "setState", value: { a: 1 }, userActive: true }),
+    ).toMatchObject({ userActive: true });
     for (const value of [
       null,
       { id: 0, type: "setState", value: {} },

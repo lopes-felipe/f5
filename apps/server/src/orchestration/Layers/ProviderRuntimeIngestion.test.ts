@@ -3977,6 +3977,44 @@ describe("ProviderRuntimeIngestion", () => {
     expect(thread?.session?.activeTurnId).toBeNull();
   });
 
+  it("forgets delivered app state after Codex's and Claude's own compactions", async () => {
+    const harness = await createHarness();
+    const delivered = () =>
+      Effect.runPromise(
+        harness.sql`INSERT INTO app_context_deliveries(thread_id,source_id,session_key,content_hash,label_json,delivered_at)
+          VALUES('thread-1','app-1','codex:native','hash','{"page":"Plan"}','2026-11-30T10:00:00Z')`,
+      );
+    const count = async () =>
+      (
+        await Effect.runPromise(
+          harness.sql<{ count: number }>`SELECT count(*) AS count FROM app_context_deliveries`,
+        )
+      )[0]?.count;
+    await delivered();
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-codex-compaction"),
+      provider: "codex",
+      threadId: asThreadId("thread-1"),
+      createdAt: new Date().toISOString(),
+      itemId: asItemId("compaction-item"),
+      payload: { itemType: "context_compaction", status: "completed" },
+    });
+    await harness.drain();
+    expect(await count()).toBe(0);
+    await delivered();
+    harness.emit({
+      type: "thread.state.changed",
+      eventId: asEventId("evt-claude-compaction"),
+      provider: "claudeAgent",
+      threadId: asThreadId("thread-1"),
+      createdAt: new Date().toISOString(),
+      payload: { state: "compacted" },
+    });
+    await harness.drain();
+    expect(await count()).toBe(0);
+  });
+
   it("replaces an old window with the Sol estimate when configuration has no limit", async () => {
     const harness = await createHarness();
     harness.emit({

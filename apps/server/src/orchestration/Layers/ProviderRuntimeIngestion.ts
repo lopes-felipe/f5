@@ -2691,11 +2691,12 @@ const make = Effect.gen(function* () {
           yield* providerTerminalEventRepository.markApplied(incomingEvent.eventId);
         return;
       }
-      // A provider's own compaction (Codex auto-compaction) can summarize away app state the
-      // session received under the same native thread: the next turn sends it again.
+      // A provider's own compaction (Codex's compaction item, Claude's compact boundary) can
+      // summarize away app state the session received under the same native session: the next
+      // turn sends it again.
       if (
-        event.type === "item.completed" &&
-        event.payload.itemType === "context_compaction" &&
+        ((event.type === "item.completed" && event.payload.itemType === "context_compaction") ||
+          (event.type === "thread.state.changed" && event.payload.state === "compacted")) &&
         Option.isSome(sqlOption)
       )
         yield* clearAppContextDeliveries(event.threadId).pipe(
