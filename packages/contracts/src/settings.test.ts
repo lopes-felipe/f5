@@ -38,6 +38,14 @@ it("rejects text generators that shadow native or configured provider ids on set
   ).toHaveProperty("textgen_unique");
 });
 
+describe("endpointSafeCommands", () => {
+  it("is off unless a user turns it on, including for settings saved before it existed", () => {
+    expect(DEFAULT_SERVER_SETTINGS.endpointSafeCommands).toBe(false);
+    expect(decodeServerSettings({}).endpointSafeCommands).toBe(false);
+    expect(decodeServerSettings({ endpointSafeCommands: true }).endpointSafeCommands).toBe(true);
+  });
+});
+
 describe("usageMonthlyBudget", () => {
   it("defaults to no budget and accepts a cost, token, or cleared budget", () => {
     expect(decodeServerSettings({}).usageMonthlyBudget).toBeNull();

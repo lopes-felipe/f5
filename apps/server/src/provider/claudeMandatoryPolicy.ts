@@ -6,6 +6,11 @@ import {
   type PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 
+import {
+  endpointSafeRefusalMessage,
+  endpointSafeShellRefusal,
+  type EndpointSafeShellContext,
+} from "./endpointSafeShell.ts";
 import { classifyReadOnlyShellCommand } from "./readOnlyWorkflowShell.ts";
 
 /** Native delegation names in the certified Claude runtime. Task* CRUD is not delegation. */
@@ -125,6 +130,28 @@ export function claudeReadOnlyShellRefusal(
     return "the command to run was not reported";
   const verdict = classifyReadOnlyShellCommand(command);
   return verdict.readOnly ? undefined : verdict.reason;
+}
+
+/**
+ * What Claude is told when "Endpoint-safe commands" refuses this call to a shell tool, or
+ * undefined when the command may run or the tool runs no command F5 can check. Unlike a read-only
+ * stage this does not require the command to be known-safe: it only refuses the few forms that
+ * endpoint-security software tends to treat as hostile.
+ */
+export function claudeEndpointSafeShellRefusal(
+  toolName: string,
+  toolInput: unknown,
+  context: EndpointSafeShellContext,
+): string | undefined {
+  const name = toolName.trim().toLowerCase();
+  if (!SHELL_COMMAND_TOOLS.has(name) || name === "powershell") return undefined;
+  const command =
+    toolInput && typeof toolInput === "object"
+      ? (toolInput as { readonly command?: unknown }).command
+      : undefined;
+  if (typeof command !== "string" || command.trim().length === 0) return undefined;
+  const reason = endpointSafeShellRefusal(command, context);
+  return reason === undefined ? undefined : endpointSafeRefusalMessage(reason);
 }
 
 /** What Claude is told when a read-only stage refuses a shell command. */

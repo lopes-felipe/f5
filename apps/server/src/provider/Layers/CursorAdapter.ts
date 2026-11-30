@@ -86,6 +86,8 @@ import {
   acpReadOnlyWorkflowVerdict,
   acpRequestWithoutToolCallId,
 } from "../acp/AcpReadOnlyWorkflowPolicy.ts";
+import { acpEndpointSafeRefusal } from "../acp/AcpEndpointSafePolicy.ts";
+import { makeEndpointSafeCommandsFlag } from "../endpointSafeCommandsFlag.ts";
 import { appendGitConfigPairs } from "../../git/gitConfigEnvironment.ts";
 import { acpReadOnlyShellGuide } from "../readOnlyShellGuide.ts";
 import { type AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
@@ -539,6 +541,7 @@ export function makeCursorAdapter(
 ) {
   return Effect.gen(function* () {
     const adapterScope = yield* Scope.Scope;
+    const endpointSafeCommands = yield* makeEndpointSafeCommandsFlag(adapterScope);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("cursor");
     const fileSystem = yield* FileSystem.FileSystem;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1489,6 +1492,53 @@ export function makeCursorAdapter(
                   );
                   // `cancelled` means "the prompt turn was cancelled" in ACP; a refusal of this
                   // one operation is `reject_once` whenever the agent offers it.
+                  const rejectOnce = acpPermissionOutcome("decline", params.options);
+                  return rejectOnce === undefined
+                    ? { outcome: { outcome: "cancelled" as const } }
+                    : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
+                }
+                // Refused whatever the access mode: with "Endpoint-safe commands" on, F5 does not
+                // run these commands. The agent is told only that the request was rejected.
+                const endpointSafeRefusal = endpointSafeCommands.isEnabled()
+                  ? acpEndpointSafeRefusal(params.toolCall, {
+                      cwd,
+                      homeDirectory: nodeOs.homedir(),
+                    })
+                  : undefined;
+                if (endpointSafeRefusal !== undefined) {
+                  const permissionRequest = parsePermissionRequest(params);
+                  const refusedRequestId = RuntimeRequestId.make(crypto.randomUUID());
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestOpenedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: refusedRequestId,
+                      permissionRequest,
+                      detail: acpReadOnlyRefusalDetail(
+                        permissionRequest.detail ??
+                          JSON.stringify(acpRequestWithoutToolCallId(params)).slice(0, 2000),
+                        `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
+                      ),
+                      args: params,
+                      source: "acp.jsonrpc",
+                      method: "session/request_permission",
+                      rawPayload: params,
+                      autoDeclined: true,
+                    }),
+                  );
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestResolvedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: refusedRequestId,
+                      permissionRequest,
+                      decision: "decline",
+                    }),
+                  );
                   const rejectOnce = acpPermissionOutcome("decline", params.options);
                   return rejectOnce === undefined
                     ? { outcome: { outcome: "cancelled" as const } }

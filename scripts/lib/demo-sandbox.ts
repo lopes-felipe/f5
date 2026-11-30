@@ -86,6 +86,7 @@ export function isolatedEnv(
 // reach out to provider CLIs or accounts; the demo never needs them.
 export const DEMO_SERVER_SETTINGS = {
   usageBackgroundSampling: false,
+  endpointSafeCommands: false,
   enableProviderUpdateChecks: false,
   resumeActiveTurnsAfterRestart: false,
 } as const;

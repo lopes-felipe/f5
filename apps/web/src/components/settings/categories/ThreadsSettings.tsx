@@ -170,6 +170,7 @@ function RuntimeSettings() {
     (settings) => settings.autoResumeUsageLimitedThreads,
   );
   const usageBackgroundSampling = useSettings((settings) => settings.usageBackgroundSampling);
+  const endpointSafeCommands = useSettings((settings) => settings.endpointSafeCommands);
   const { updateSettings: updateServerSettings } = useUpdateSettings();
 
   return (
@@ -226,6 +227,17 @@ function RuntimeSettings() {
             onCheckedChange={(value) =>
               void updateServerSettings({ usageBackgroundSampling: value })
             }
+          />
+        }
+      />
+      <SettingsRow
+        title="Endpoint-safe commands"
+        description="Claude, Cursor, Antigravity and Grok threads can't run commands that endpoint-security software tends to flag: listing every process, scanning another vendor's binary, reading ~/.ssh, ~/.claude or ~/.codex, or bulk-deleting outside the thread's folder. A refused command does not run. Claude is told why; Cursor, Antigravity and Grok only learn that the request was rejected."
+        control={
+          <Switch
+            aria-label="Endpoint-safe commands"
+            checked={endpointSafeCommands}
+            onCheckedChange={(value) => void updateServerSettings({ endpointSafeCommands: value })}
           />
         }
       />

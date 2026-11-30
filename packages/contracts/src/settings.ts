@@ -688,6 +688,13 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Background account-limit sampling for quota history and forecasts. */
   usageBackgroundSampling: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Refuse shell commands that corporate endpoint-security software tends to treat as hostile (all-process
+   * listings, scanning another vendor's binary, reading other agents' or secret home folders, bulk deletes
+   * outside the thread's folder). Covers Claude, Cursor, Antigravity and Grok threads: F5 checks each command
+   * before it runs, or before it answers the agent's permission request for it.
+   */
+  endpointSafeCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoResumeUsageLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   resumeActiveTurnsAfterRestart: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultRuntimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(() => "full-access" as const)),
@@ -950,6 +957,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetention),
   usageMonthlyBudget: Schema.optionalKey(Schema.NullOr(UsageMonthlyBudget)),
   usageBackgroundSampling: Schema.optionalKey(Schema.Boolean),
+  endpointSafeCommands: Schema.optionalKey(Schema.Boolean),
   autoResumeUsageLimitedThreads: Schema.optionalKey(Schema.Boolean),
   resumeActiveTurnsAfterRestart: Schema.optionalKey(Schema.Boolean),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),

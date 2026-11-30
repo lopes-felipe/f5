@@ -955,6 +955,86 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
       }),
   );
 
+  it.effect(
+    "refuses a command that Endpoint-safe commands disallows even in full-access mode",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CursorAdapter;
+        const serverSettings = yield* ServerSettingsService;
+        const threadId = ThreadId.make("cursor-endpoint-safe-refusal");
+        const runtimeEvents: Array<ProviderRuntimeEvent> = [];
+        const turnCompleted = yield* Deferred.make<void>();
+        const tempDir = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-acp-")));
+        const requestLogPath = path.join(tempDir, "requests.ndjson");
+        const argvLogPath = path.join(tempDir, "argv.txt");
+        yield* Effect.promise(() => writeFile(requestLogPath, "", "utf8"));
+        const wrapperPath = yield* Effect.promise(() =>
+          makeProbeWrapper(requestLogPath, argvLogPath, {
+            T3_ACP_EMIT_TOOL_CALLS: "1",
+            T3_ACP_PERMISSION_COMMAND: "ps aux",
+          }),
+        );
+        yield* serverSettings.updateSettings({
+          endpointSafeCommands: true,
+          providers: { cursor: { binaryPath: wrapperPath } },
+        });
+
+        const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          Effect.gen(function* () {
+            runtimeEvents.push(event);
+            if (String(event.threadId) === String(threadId) && event.type === "turn.completed") {
+              yield* Deferred.succeed(turnCompleted, undefined).pipe(Effect.orDie);
+            }
+          }),
+        ).pipe(Effect.forkChild);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+        });
+        yield* adapter.sendTurn({ threadId, input: "run a tool call", attachments: [] });
+
+        yield* Deferred.await(turnCompleted);
+        yield* Fiber.interrupt(runtimeEventsFiber);
+
+        const threadEvents = runtimeEvents.filter(
+          (event) => String(event.threadId) === String(threadId),
+        );
+        const opened = threadEvents.find((event) => event.type === "request.opened");
+        assert.isDefined(opened);
+        if (opened?.type === "request.opened") {
+          assert.equal(opened.payload.autoDeclined, true);
+          assert.include(opened.payload.detail ?? "", "Endpoint-safe commands refused it");
+        }
+        const resolved = threadEvents.find((event) => event.type === "request.resolved");
+        assert.isDefined(resolved);
+        if (resolved?.type === "request.resolved") {
+          assert.equal(resolved.payload.decision, "decline");
+        }
+
+        const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
+        const selected = requests.flatMap((entry) => {
+          const result = "result" in entry ? entry.result : undefined;
+          const outcome =
+            typeof result === "object" && result !== null && "outcome" in result
+              ? result.outcome
+              : undefined;
+          return typeof outcome === "object" &&
+            outcome !== null &&
+            "optionId" in outcome &&
+            typeof outcome.optionId === "string"
+            ? [outcome.optionId]
+            : [];
+        });
+        assert.deepEqual(selected, ["reject-once"]);
+
+        yield* adapter.stopSession(threadId);
+      }),
+  );
+
   it.effect("segments assistant messages around ACP tool activity in full-access mode", () =>
     Effect.gen(function* () {
       const adapter = yield* CursorAdapter;
