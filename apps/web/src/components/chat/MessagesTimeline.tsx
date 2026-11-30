@@ -924,6 +924,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
     // A running glide already reads the newest end each frame.
     if (followFrameRef.current !== 0) return;
+    // Already there: a frame scheduled for nothing would only widen the window
+    // in which an upward scroll is read as a layout correction.
+    if (node.scrollHeight - node.clientHeight - node.scrollTop <= 0.5) return;
     const generation = manualScrollGenerationRef.current;
     let last: number | null = null;
     const step = (now: number) => {
@@ -940,6 +943,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       if (expandingWorkGroupRef.current !== null) {
         last = now;
         followFrameRef.current = window.requestAnimationFrame(step);
+        return;
+      }
+      // Reduced motion or the "instant" setting turned on mid-glide finishes it now.
+      if (reducedMotionRef.current || followMotionRef.current === "instant") {
+        node.scrollTop = node.scrollHeight;
         return;
       }
       const delta = node.scrollHeight - node.clientHeight - node.scrollTop;
@@ -1078,12 +1086,17 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           !isAtEnd &&
           hasNode &&
           previousScrollTop !== null &&
-          node.scrollTop < previousScrollTop - 1
+          node.scrollTop < previousScrollTop - 1 &&
+          (followFrameRef.current === 0 ||
+            previousScrollTop - node.scrollTop > node.clientHeight * 0.5)
         ) {
           // Only a scroll that moves up and away from the end stops following
-          // (find in page, a selection drag, the scrollbar). The follow glide
-          // only moves down, and streamed growth leaves the position alone, so
-          // neither pauses it while short of the end.
+          // (find in page, a selection drag, the scrollbar). Streamed growth
+          // leaves the position alone, so it never pauses following. While a
+          // glide runs, a small upward move can also be a layout correction (a
+          // row above re-measured, a clamp), so only a move of more than half a
+          // viewport counts there; reader input always stops it (wheel, keys,
+          // touch and pointer go through `leaveEnd`).
           liveFollowEnabledRef.current = false;
           cancelGlide();
         }
@@ -1150,22 +1163,34 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
   }, [cancelGlide, onLeaveEnd]);
 
-  // Keep the tail in view as rows change height. A disclosure the reader opened
-  // at the end stays pinned exactly; otherwise following glides. Off the end
-  // (an expanded work group moved the viewport), only a streaming resize
-  // catches up, so late layout inside that group never pulls the reader away.
+  // Keep the tail in view as rows change height. Content growth glides while
+  // following. Layout that only moves the end (the composer growing, the
+  // viewport shrinking) shifts the position by exactly that much at once, so
+  // the newest content never slides under the composer, while content growth
+  // landing in the same frame still glides. A disclosure the reader opened at
+  // the end pins it at once. Off the end (an expanded work group moved the
+  // viewport), only a streaming resize catches up, so late layout inside that
+  // group never pulls the reader away.
   const pinTimelineToEnd = useCallback(
-    (streamingResize = false) => {
+    (options: { streamingResize?: boolean; layoutGrowth?: number } = {}) => {
       if (expandingWorkGroupRef.current !== null) return;
+      const node = listRef.current?.getScrollableNode?.();
       if (disclosurePinsEndRef.current) {
-        const node = listRef.current?.getScrollableNode?.();
         if (node instanceof HTMLElement) node.scrollTop = node.scrollHeight;
         return;
       }
       if (!liveFollowEnabledRef.current) return;
-      if (physicallyAtEndRef.current || streamingResize || followFrameRef.current !== 0) {
-        glideToEnd();
+      const following =
+        physicallyAtEndRef.current || options.streamingResize || followFrameRef.current !== 0;
+      if (!following) return;
+      const layoutGrowth = options.layoutGrowth ?? 0;
+      if (layoutGrowth > 0 && node instanceof HTMLElement) {
+        node.scrollTop = Math.min(
+          node.scrollTop + layoutGrowth,
+          node.scrollHeight - node.clientHeight,
+        );
       }
+      glideToEnd();
     },
     [glideToEnd, listRef],
   );
@@ -1188,13 +1213,27 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       syncFrame = 0;
     };
 
+    // Several changes can land in one frame. Each sync measures how far the
+    // footer (composer spacer) and the viewport moved the end since the last
+    // one, so only that layout share is applied at once.
+    let layoutBaseline: { footer: number; viewport: number } | null = null;
+    const measureLayoutGrowth = () => {
+      const node = listRef.current?.getScrollableNode?.();
+      if (!(node instanceof HTMLElement)) return 0;
+      const spacer = node.querySelector<HTMLElement>('[data-slot="timeline-dock-spacer"]');
+      const next = { footer: spacer?.offsetHeight ?? 0, viewport: node.clientHeight };
+      const previous = layoutBaseline;
+      layoutBaseline = next;
+      if (!previous) return 0;
+      return next.footer - previous.footer + (previous.viewport - next.viewport);
+    };
     const scheduleSyncIsAtEnd = () => {
       if (syncFrame !== 0) {
         return;
       }
       syncFrame = window.requestAnimationFrame(() => {
         syncFrame = 0;
-        pinTimelineToEnd();
+        pinTimelineToEnd({ layoutGrowth: measureLayoutGrowth() });
         syncIsAtEndFromListState();
         measureTurnRailGutter();
       });
@@ -1269,9 +1308,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         });
       }
       if (typeof ResizeObserver !== "undefined" && scrollableNode instanceof HTMLElement) {
-        resizeObserver = new ResizeObserver(() => {
-          scheduleSyncIsAtEnd();
-        });
+        resizeObserver = new ResizeObserver(scheduleSyncIsAtEnd);
         resizeObserver.observe(scrollableNode);
       }
 
@@ -1307,7 +1344,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     let frame = 0;
     const remember = () => {
       frame = 0;
-      timelineScrollAnchors.set(threadId, readTimelineScrollAnchor(node));
+      const anchor = readTimelineScrollAnchor(node);
+      // A glide still short of the end is following, not reading history: a
+      // thread left mid-glide reopens at the end and keeps following.
+      timelineScrollAnchors.set(
+        threadId,
+        liveFollowEnabledRef.current ? { ...anchor, atEnd: true } : anchor,
+      );
     };
     const onScroll = (event: Event) => {
       // Code blocks and nested diff panes must not replace the conversation anchor.
@@ -1371,7 +1414,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       // A streamed message may grow in place after a disclosure moved the
       // viewport away from the physical tail while following stayed enabled.
       const streamingResize = itemData.kind === "message" && itemData.message.streaming;
-      queueMicrotask(() => pinTimelineToEnd(streamingResize));
+      queueMicrotask(() => pinTimelineToEnd({ streamingResize }));
       scheduleEndSettle();
     },
     [pinTimelineToEnd, scheduleEndSettle],
@@ -2007,10 +2050,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               </div>
             }
             // The follow control overlays the timeline; only the composer needs a spacer.
-            // One height while working and idle, so a finished turn does not nudge
-            // the pinned tail.
+            // The working row leaves when a turn ends; the idle gap growing at the
+            // same time offsets part of the shift that removal causes.
             ListFooterComponent={
-              <ComposerDockSpacer className="h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]" />
+              <ComposerDockSpacer
+                className={
+                  isWorking
+                    ? "h-(--composer-dock-height)"
+                    : "h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]"
+                }
+              />
             }
           />
           <ThreadFindHighlighter key={threadId} listRef={listRef} refreshRef={refreshFindRef} />

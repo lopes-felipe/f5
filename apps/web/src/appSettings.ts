@@ -963,6 +963,13 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
       )
         ? runtimeMetadataMigrated.toastPosition
         : "top-right",
+      // An unknown value (say, from a newer build) falls back on its own
+      // instead of failing the whole decode and resetting every setting.
+      timelineFollowMotion: TIMELINE_FOLLOW_MOTION_OPTIONS.includes(
+        runtimeMetadataMigrated.timelineFollowMotion as TimelineFollowMotion,
+      )
+        ? runtimeMetadataMigrated.timelineFollowMotion
+        : "smooth",
       composerRichTextEnabled: runtimeMetadataMigrated.composerRichTextEnabled ?? false,
       // The first palette release used `f5-default` for the blue palette.
       // Move that implicit default to the restored black palette exactly once;

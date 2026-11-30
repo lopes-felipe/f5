@@ -320,7 +320,19 @@ export function TimelineHarness(
         setFind(null);
         const list = listRef.current;
         if (smoothFollow && list) {
-          void jumpNearTimelineEnd(list).then(() => setFollowNextTailNonce((nonce) => nonce + 1));
+          // Mirrors ChatView's cancellation: reader input during the jump wins.
+          const controller = new AbortController();
+          const node = list.getScrollableNode?.();
+          for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+            node?.addEventListener(type, () => controller.abort(), {
+              passive: true,
+              signal: controller.signal,
+            });
+          }
+          void jumpNearTimelineEnd(list, () => controller.signal.aborted).then(() => {
+            if (!controller.signal.aborted) setFollowNextTailNonce((nonce) => nonce + 1);
+            controller.abort();
+          });
           return;
         }
         void list?.scrollToEnd?.({ animated: false });

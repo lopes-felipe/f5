@@ -223,7 +223,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
-          title="Follow new messages"
+          title="Scroll to new messages"
           description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
           control={
             <Select
@@ -233,7 +233,7 @@ export function ConversationSettings() {
                   updateSettings({ timelineFollowMotion: value });
               }}
             >
-              <SelectTrigger className="w-36" aria-label="Follow new messages">
+              <SelectTrigger className="w-36" aria-label="Scroll to new messages">
                 <SelectValue>
                   {TIMELINE_FOLLOW_MOTION_LABELS[settings.timelineFollowMotion]}
                 </SelectValue>

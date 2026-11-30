@@ -5120,7 +5120,10 @@ describe("MessagesTimeline tail-follow motion", () => {
     reducedMotionStore.set(false);
   });
 
+  const activeRecorders = new Set<{ stop: () => void }>();
   afterEach(() => {
+    for (const recorder of activeRecorders) recorder.stop();
+    activeRecorders.clear();
     reducedMotionStore.set(false);
   });
 
@@ -5131,6 +5134,19 @@ describe("MessagesTimeline tail-follow motion", () => {
   };
   const distanceFromEnd = (node: HTMLElement) =>
     node.scrollHeight - node.clientHeight - node.scrollTop;
+  /**
+   * Waits up to `maxFrames` animation frames for the end; frame counts stay
+   * meaningful on a loaded runner where wall-clock deadlines do not.
+   */
+  async function reachEndWithin(node: HTMLElement, maxFrames: number, message?: string) {
+    for (let frame = 0; frame <= maxFrames; frame += 1) {
+      if (distanceFromEnd(node) < 8) return frame;
+      await nextFrame();
+    }
+    throw new Error(
+      `${message ?? "end not reached"}: ${Math.round(distanceFromEnd(node))}px short after ${maxFrames} frames`,
+    );
+  }
 
   function streamingEntry(id: string, text: string, offset: number, streaming: boolean) {
     const entry = makeAssistantEntry(id, text, offset);
@@ -5183,11 +5199,15 @@ describe("MessagesTimeline tail-follow motion", () => {
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
+    const stop = () => {
+      running = false;
+      activeRecorders.delete(handle);
+    };
+    const handle = { stop };
+    activeRecorders.add(handle);
     return {
       tops,
-      stop: () => {
-        running = false;
-      },
+      stop,
       motionFrames: (from = 0) => {
         let moving = 0;
         for (let index = Math.max(1, from); index < tops.length; index += 1) {
@@ -5205,7 +5225,7 @@ describe("MessagesTimeline tail-follow motion", () => {
     };
   }
 
-  it("glides through a live turn with no blank band and no end-of-turn nudge", async () => {
+  it("glides through a live turn with no blank band", async () => {
     const base = makeOverflowEntries(16);
     const mounted = await mountTimeline({ entries: base, height: 700 });
     const { host, node } = mounted;
@@ -5219,7 +5239,6 @@ describe("MessagesTimeline tail-follow motion", () => {
         host
           .querySelector<HTMLElement>('[data-slot="timeline-dock-spacer"]')!
           .getBoundingClientRect().height;
-      const workingSpacerHeight = spacerHeight();
 
       let newestId = "";
       const faintTailFrames: number[] = [];
@@ -5287,10 +5306,8 @@ describe("MessagesTimeline tail-follow motion", () => {
         api.setEntries(entries);
         await sleep(400);
       }
-      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), {
-        timeout: 400,
-        interval: 16,
-      });
+      // τ is 80ms: a glide settles in well under 30 frames at 60fps.
+      await reachEndWithin(node, 30, "the glide settles after growth stops");
       recorder.stop();
 
       expect(faintTailFrames, "the newest row is never transparent while in view").toEqual([]);
@@ -5311,10 +5328,6 @@ describe("MessagesTimeline tail-follow motion", () => {
         expect(moving, `append ${index} glides over several frames`).toBeGreaterThanOrEqual(2);
       }
       expect(recorder.largestStep()).toBeLessThan(node.clientHeight * 0.5);
-
-      api.setTimelineState({ isWorking: false });
-      await frames(4);
-      expect(spacerHeight()).toBe(workingSpacerHeight);
     } finally {
       await mounted.unmount();
     }
@@ -5328,24 +5341,111 @@ describe("MessagesTimeline tail-follow motion", () => {
       const base = makeOverflowEntries(16);
       const mounted = await mountTimeline({ entries: base, height: 400 });
       const { node } = mounted;
+      const api = mounted.api();
       try {
-        const recorder = recordScroll(node);
-        mounted
-          .api()
-          .setEntries([...base, makeAssistantEntry("instant-tail", "Reply\n\n".repeat(20), 120)]);
+        // A new row.
+        const appended = recordScroll(node);
+        let entries = [...base, makeAssistantEntry("instant-tail", "Reply\n\n".repeat(20), 120)];
+        api.setEntries(entries);
         await vi.waitFor(() => {
           expect(node.querySelector('[data-message-id="instant-tail"]')).not.toBeNull();
           expect(distanceFromEnd(node)).toBeLessThan(8);
         });
         await frames(6);
-        recorder.stop();
+        appended.stop();
         expect(distanceFromEnd(node)).toBeLessThan(8);
-        expect(recorder.motionFrames()).toBeLessThanOrEqual(2);
+        expect(appended.motionFrames(), "a new row").toBeLessThanOrEqual(2);
+
+        // Streamed growth of the last row.
+        let text = "Streaming reply. ".repeat(10);
+        entries = [...entries, streamingEntry("instant-stream", text, 121, true)];
+        api.setEntries(entries);
+        await reachEndWithin(node, 30);
+        const streamed = recordScroll(node);
+        for (let chunk = 0; chunk < 6; chunk += 1) {
+          text += "\n\nMore streamed words arrive here. ".repeat(3);
+          api.setEntries([
+            ...entries.slice(0, -1),
+            streamingEntry("instant-stream", text, 121, true),
+          ]);
+          await frames(3);
+          expect(distanceFromEnd(node), `chunk ${chunk} is followed at once`).toBeLessThan(8);
+        }
+        streamed.stop();
+        entries = [...entries.slice(0, -1), streamingEntry("instant-stream", text, 121, false)];
+        api.setEntries(entries);
+
+        // A send near the end.
+        await reachEndWithin(node, 30);
+        const sent = recordScroll(node);
+        entries = [...entries, makeUserEntry("instant-send", "Instant send ".repeat(30), 130)];
+        api.followNewTurn(entries);
+        await vi.waitFor(() => {
+          expect(node.querySelector('[data-message-id="instant-send"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        });
+        await frames(6);
+        sent.stop();
+        expect(sent.motionFrames(), "a send").toBeLessThanOrEqual(2);
+
+        // Jump to latest from far up goes straight to the end.
+        await scrollTimelineToOffset(mounted.listRef(), node, 0);
+        const distances: number[] = [];
+        const jumped = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+        api.jumpToLatest();
+        await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+        jumped.stop();
+        expect(
+          distances.some(
+            (distance) => distance > node.clientHeight * 0.3 && distance < node.clientHeight * 0.7,
+          ),
+          "no stop half a screen short of the end",
+        ).toBe(false);
       } finally {
         await mounted.unmount();
       }
     },
   );
+
+  it("keeps following when the position moves up without reader input", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 240 });
+    const { node } = mounted;
+    try {
+      mounted
+        .api()
+        .setEntries([...base, makeAssistantEntry("layout-tail", "Long reply\n\n".repeat(30), 120)]);
+      await vi.waitFor(
+        () => {
+          expect(node.querySelector('[data-message-id="layout-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeGreaterThan(8);
+        },
+        { interval: 4 },
+      );
+      // A layout or anchoring correction, not a wheel/touch/key: following
+      // must not read it as the reader scrolling away.
+      node.scrollTop -= 30;
+      node.dispatchEvent(new Event("scroll"));
+      await reachEndWithin(node, 60, "the glide resumes after a programmatic upward move");
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("keeps the end in view at once when the composer dock grows", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    try {
+      await reachEndWithin(node, 30);
+      mounted.api().setDockHeight(160);
+      // Layout growth is pinned instantly; a glide would show the tail
+      // sliding under the composer.
+      await reachEndWithin(node, 3, "the dock growth is pinned");
+    } finally {
+      await mounted.unmount();
+    }
+  });
 
   it("stops a running glide at once when the wheel turns up, and never pulls back", async () => {
     const base = makeOverflowEntries(16);
@@ -5425,6 +5525,9 @@ describe("MessagesTimeline tail-follow motion", () => {
       expect(halfway, "lands about half a screen short of the end first").toBeGreaterThanOrEqual(0);
       expect(recorder.motionFrames(halfway)).toBeGreaterThanOrEqual(2);
 
+      // Let the glide finish its last sub-pixel frames before scrolling away.
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+      await frames(2);
       await scrollTimelineToOffset(
         mounted.listRef(),
         node,

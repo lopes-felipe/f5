@@ -47,10 +47,10 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
     ],
     [
       "follow-motion",
-      "Follow new messages",
+      "Scroll to new messages",
       "Glide smoothly to new content, or jump instantly.",
-      "Follow new messages",
-      ["scroll", "smooth", "instant", "animation", "motion", "auto-scroll"],
+      "Scroll to new messages",
+      ["follow", "smooth", "instant", "animation", "motion", "auto-scroll"],
     ],
     [
       "remote-images",

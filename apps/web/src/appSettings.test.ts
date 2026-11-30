@@ -103,6 +103,12 @@ describe("parsePersistedAppSettings", () => {
       parsePersistedAppSettings(JSON.stringify({ timelineFollowMotion: "instant" }))
         .timelineFollowMotion,
     ).toBe("instant");
+    // An unknown value falls back on its own and keeps every other setting.
+    const unknown = parsePersistedAppSettings(
+      JSON.stringify({ timelineFollowMotion: "future", toastPosition: "bottom-right" }),
+    );
+    expect(unknown.timelineFollowMotion).toBe("smooth");
+    expect(unknown.toastPosition).toBe("bottom-right");
   });
 
   it("defaults and preserves local palette selections and opaque invalid theme sources", () => {

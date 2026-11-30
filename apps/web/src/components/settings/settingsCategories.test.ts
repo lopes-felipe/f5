@@ -99,6 +99,7 @@ describe("settings item descriptors", () => {
       "storage.backup-credentials",
     );
     expect(filterSettingsItems("merge method")[0]?.id).toBe("git.merge-method");
+    expect(filterSettingsItems("scroll to new messages")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("follow new messages")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("smooth scroll")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("manage worktrees")[0]?.id).toBe("git.manage-worktrees");

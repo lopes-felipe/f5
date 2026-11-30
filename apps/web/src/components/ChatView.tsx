@@ -705,6 +705,8 @@ export default memo(function ChatView({
   const reducedMotion = useReducedMotion();
   // Jump to latest glides like tail-following unless motion is reduced or off.
   const smoothFollow = !reducedMotion && settings.timelineFollowMotion !== "instant";
+  const smoothFollowRef = useRef(smoothFollow);
+  smoothFollowRef.current = smoothFollow;
   const unifiedSettings = useSettings(selectModelCatalogSettings);
   const favoritePresets = useSettings(selectFavoritePresets);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
@@ -993,6 +995,10 @@ export default memo(function ChatView({
     isAtEndRef.current = true;
     showScrollDebouncer.current?.cancel();
     setShowScrollToBottom(false);
+    // With smooth following the timeline's follow request decides: it glides
+    // when the end is near and jumps exactly when it is far. An instant jump
+    // here would land first and leave nothing to glide.
+    if (smoothFollowRef.current) return;
     list.scrollToEnd?.({ animated: false });
   }, []);
   const [followNextTailNonce, setFollowNextTailNonce] = useState(0);
@@ -1096,7 +1102,13 @@ export default memo(function ChatView({
         if (smoothFollow && list) {
           // Land half a viewport short of a far end; the timeline's follow glide,
           // resumed by the nonce below, covers the rest (and a near end entirely).
-          await jumpNearTimelineEnd(list);
+          await jumpNearTimelineEnd(
+            list,
+            () =>
+              controller.signal.aborted ||
+              !isMountedRef.current ||
+              generation !== endScrollGenerationRef.current,
+          );
           if (
             controller.signal.aborted ||
             !isMountedRef.current ||
