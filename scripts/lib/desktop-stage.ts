@@ -1,4 +1,6 @@
 import { resolveCatalogDependencies } from "./resolve-catalog.ts";
+import { selectCliRuntimeExternalDependencies } from "./cli-external-packages.ts";
+import { desktopRuntimeExternalNames } from "./desktop-external-packages.ts";
 
 export type DesktopStagePlatform = "mac" | "linux" | "win";
 export type DesktopStageArch = "arm64" | "x64" | "universal";
@@ -8,18 +10,9 @@ function resolveDesktopRuntimeDependencies(
   dependencies: Record<string, unknown> | undefined,
   catalog: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!dependencies || Object.keys(dependencies).length === 0) {
-    return {};
-  }
-
+  const externals = new Set(desktopRuntimeExternalNames(platform));
   const runtimeDependencies = Object.fromEntries(
-    Object.entries(dependencies).filter(
-      ([dependencyName]) =>
-        dependencyName !== "electron" &&
-        // The settings portal transport includes a Unix-only native addon.
-        (dependencyName !== "dbus-next" || platform === "linux") &&
-        (dependencyName !== "electron-webauthn" || platform === "mac"),
-    ),
+    Object.entries(dependencies ?? {}).filter(([name]) => externals.has(name)),
   );
 
   return resolveCatalogDependencies(runtimeDependencies, catalog, "apps/desktop");
@@ -57,7 +50,7 @@ function resolveFffBinaryDependencies(
   );
 }
 
-/** Production dependencies of the staged desktop app: server, platform fff binaries, desktop runtime. */
+/** Runtime dependencies left external by the bundles, plus the target's fff binaries. */
 export function stagedDesktopDependencies(input: {
   readonly platform: DesktopStagePlatform;
   readonly arch: DesktopStageArch;
@@ -68,7 +61,11 @@ export function stagedDesktopDependencies(input: {
   if (Object.keys(input.serverDependencies).length === 0)
     throw new Error("apps/server/package.json has no production dependencies.");
   return {
-    ...resolveCatalogDependencies(input.serverDependencies, input.catalog, "apps/server"),
+    ...resolveCatalogDependencies(
+      selectCliRuntimeExternalDependencies(input.serverDependencies),
+      input.catalog,
+      "apps/server",
+    ),
     ...resolveFffBinaryDependencies(
       input.platform,
       input.arch,

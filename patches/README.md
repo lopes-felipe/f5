@@ -1,9 +1,10 @@
 # Dependency patches
 
 Root `package.json` `patchedDependencies` applies these with Bun. The desktop
-build copies this directory and the entries into its staged install, then checks
-that every added line is present (`verifyAppliedPatches`). A test checks that each
-key matches a `bun.lock` package and that the patch file exists.
+build checks the workspace copies used by the bundles and the staged copies of
+any external patched packages. `verifyAppliedPatches` checks that every added
+line is present. A test checks that each key matches a `bun.lock` package and
+that the patch file exists.
 
 ## `@effect%2Fplatform-node-shared@8881a9b.patch`
 
