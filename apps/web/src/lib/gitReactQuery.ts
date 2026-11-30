@@ -7,7 +7,8 @@ import { hasServerCapability } from "../protocolState";
 import { randomUUID } from "./utils";
 import { useSyncExternalStore } from "react";
 
-const mountedChatCwds = new Map<ThreadId, { cwd: string }>();
+type GitStatusQueryKey = ReturnType<typeof gitStatusQueryOptions>["queryKey"];
+const mountedChatCwds = new Map<ThreadId, { cwd: string; queryKey: GitStatusQueryKey }>();
 const chatCwdListeners = new Set<() => void>();
 const subscribeChatCwds = (listener: () => void) => {
   chatCwdListeners.add(listener);
@@ -16,8 +17,8 @@ const subscribeChatCwds = (listener: () => void) => {
   };
 };
 
-export function observeChatGitCwd(threadId: ThreadId, cwd: string) {
-  const observer = { cwd };
+export function observeChatGitCwd(threadId: ThreadId, cwd: string, queryKey: GitStatusQueryKey) {
+  const observer = { cwd, queryKey };
   mountedChatCwds.set(threadId, observer);
   for (const listener of chatCwdListeners) listener();
   return () => {
@@ -27,10 +28,10 @@ export function observeChatGitCwd(threadId: ThreadId, cwd: string) {
   };
 }
 
-export function useObservedChatGitCwd(threadId: ThreadId | null) {
+export function useObservedChatGitStatus(threadId: ThreadId | null) {
   return useSyncExternalStore(
     subscribeChatCwds,
-    () => (threadId ? (mountedChatCwds.get(threadId)?.cwd ?? null) : null),
+    () => (threadId ? (mountedChatCwds.get(threadId) ?? null) : null),
     () => null,
   );
 }
@@ -177,11 +178,14 @@ export function gitStatusQueryOptions({
       if (includeRemote) {
         const applyInterim = (local: GitStatusResult) => {
           if (context.signal.aborted) return;
-          context.client.setQueryData(context.queryKey, (previous: GitStatusResult | undefined) =>
-            previous?.branch === local.branch
-              ? { ...local, pr: previous.pr, changeRequest: previous.changeRequest }
-              : local,
-          );
+          context.client.setQueryData(context.queryKey, (previous: GitStatusResult | undefined) => {
+            const cached =
+              previous ??
+              context.client.getQueryData<GitStatusResult>([...gitQueryKeys.status(cwd), "local"]);
+            return !local.worktreeMissing && cached?.branch === local.branch
+              ? { ...local, pr: cached.pr, changeRequest: cached.changeRequest }
+              : local;
+          });
         };
         if (hasServerCapability("git-status-progress") && api.git.onStatusProgress) {
           const progressId = randomUUID();
@@ -189,12 +193,10 @@ export function gitStatusQueryOptions({
           const unsubscribe = api.git.onStatusProgress((event) => {
             if (active && event.progressId === progressId) applyInterim(event.status);
           });
-          context.signal.addEventListener("abort", unsubscribe, { once: true });
           try {
             return await api.git.status({ cwd, progressId }, rpcQueryContext(context));
           } finally {
             active = false;
-            context.signal.removeEventListener("abort", unsubscribe);
             unsubscribe();
           }
         }
