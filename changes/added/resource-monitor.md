@@ -1,0 +1,1 @@
+- Sample server and child-process CPU and resident memory, track observed detached jobs, and summarize resource history with \`f5 perf report\`.

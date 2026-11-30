@@ -67,6 +67,58 @@ Qualification requires full paired runs.
 | Replay                     |           11.9 ms |           178 |                65.9 ms |        586.7 ms |
 | Create/delete              |            5.3 ms |           116 |                59.1 ms |        564.7 ms |
 
+Run `bun run perf:server resources` for the 1,000-process attribution benchmark
+and its 20 ms p95 bound. The Mac16,7 fixture run measured 2.19 ms wall p95 over
+30 repetitions. The review follow-up measured 2.74 ms p95. Both runs measured
+attribution in isolation from process acquisition.
+
+## Resource monitor
+
+Settings → Performance shows the authenticated profile's server process tree
+and a separate Electron figure for all app windows. CPU is percent of one
+logical core. Resident memory includes shared pages in each process and is an
+estimate. Processes shorter than the interval can be missed. Compare Git
+launches and RPC traffic in the separate Activity table.
+
+Resource collection starts on demand while the Performance page is visible.
+It renews a ten-second lease for two-second fine samples and 15-second coarse
+samples. Pause or navigating away stops renewing that lease. Turning on history
+or memory-based stopping enables background coarse collection. Home can warn
+about sustained pressure while coarse collection is active. A terminal can
+reuse a recent complete table from the monitor and otherwise uses its existing
+activity read. Idle terminal cleanup retains its own conservative read.
+An incomplete observation breaks CPU deltas and can briefly show the last known
+descendant totals with a stale label. The server still measures itself.
+
+PID and process start identity match consecutive samples. An explicitly
+registered agent or terminal owns its descendants. F5 remembers observed
+descendants that later leave the server tree and labels them “Parent exited”.
+F5 can miss a detached job if the parent exits between observations.
+With history enabled, a bounded ledger of long-lived identities is saved to
+`<stateDir>/resources/owned-processes.json`.
+
+Pressure becomes high after two consecutive minutes above a limit and clears
+after two minutes below 80% of that limit. The limits are the larger of 8 GiB
+and half of host memory, CPU at the larger of two cores and half of the
+logical cores, and 500 ms interval event-loop p99. Home highlights sustained
+memory pressure or event-loop delay. Windows currently uses the self-only
+backend view at 60 seconds coarse and five seconds fine. Windows background
+process enumeration still needs overhead qualification, and Windows Claude
+starts through its SDK, outside F5's priority and ownership hooks.
+
+Keep resource history is off by default pending live-overhead qualification.
+Enabling it writes owner-only per-minute summaries under
+`<logsDir>/observability/resources.ndjson` with two rotated files, up to 5 MiB
+each. The report separates server and tree CPU coverage, and tree memory
+averages use complete observations only. Run `f5 perf report --since 24h` for the active profile or pass
+`--file /path/to/resources.ndjson`. The report lists covered intervals, CPU
+time by group, peak resident bytes, activity and recorded stalls. The history
+setting is independent of trace and metric export.
+
+Record a 10-, 30-, or 60-second CPU profile from Performance on a Node backend.
+F5 keeps the ten newest captures under `<logsDir>/observability/profiles`.
+For heap snapshots, see the local diagnostics instructions below.
+
 ## Run server measurements
 
 From the repository root, with dependencies installed and the same Node version in both checkouts:

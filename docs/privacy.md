@@ -76,6 +76,21 @@ Terminals and git commands keep your environment unchanged.
 **Known vendor telemetry.** The Cursor SDK includes Statsig-based telemetry with no switch F5
 can set.
 
+## Resource measurements
+
+Performance samples process IDs, parent IDs, start identities, executable
+basenames, CPU time, and resident memory. It does not collect process
+arguments, environments, or working directories. The process view is available
+to the authenticated F5 client. Thread titles are populated from the client's
+existing thread state.
+
+Resource history is local and contains minute-level totals, operation counts,
+and thread IDs. The downloadable Performance report uses ordinal thread labels
+and excludes process IDs, executable names, owner labels, titles and paths.
+CPU profiles are separate, user-initiated diagnostics. Profiles can contain
+source filenames and function names. The resource-history toggle controls
+future history writes.
+
 ## Observability export
 
 F5 records traces and metrics locally for **Settings → Diagnostics**. It exports them only to an

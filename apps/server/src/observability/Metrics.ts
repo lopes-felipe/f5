@@ -210,6 +210,13 @@ export const recordEventLoopStall = (durationMs: number) =>
     span.end(end, Exit.void);
   });
 export const workerQueueEntries = Metric.gauge("f5_worker_queue_entries");
+export const sampleResourceWorkerQueueEntries = Effect.suspend(() =>
+  Metric.update(
+    Metric.withAttributes(workerQueueEntries, { worker: "resource-overview" }),
+    getDrainableWorkerSnapshots().reduce((sum, worker) => sum + worker.entries, 0) +
+      [...notificationQueues].reduce((sum, read) => sum + read().entries, 0),
+  ),
+);
 export const workerQueueBytes = Metric.gauge("f5_worker_queue_bytes");
 export const workerQueueOldestAgeMs = Metric.gauge("f5_worker_queue_oldest_age_ms");
 export const workerFailures = Metric.gauge("f5_worker_failures");

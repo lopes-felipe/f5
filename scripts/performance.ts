@@ -59,7 +59,8 @@ if (args[0] === "audit") {
 } else {
   const interactive = args[0] === "interactive";
   const checkpoint = args[0] === "sqlite-checkpoint";
-  if (interactive || checkpoint) args.shift();
+  const resourceAttribution = args[0] === "resources";
+  if (interactive || checkpoint || resourceAttribution) args.shift();
   const sidebarBatch = args.find((arg) => arg.startsWith("--sidebar-batch="))?.slice(16);
   if (
     args.some(
@@ -70,13 +71,13 @@ if (args[0] === "audit") {
     )
   )
     throw new Error(
-      "Usage: bun scripts/performance.ts [interactive|sqlite-checkpoint] [--smoke] [--output=<new-report.json>] [--sidebar-batch=replay|churn]",
+      "Usage: bun scripts/performance.ts [interactive|sqlite-checkpoint|resources] [--smoke] [--output=<new-report.json>] [--sidebar-batch=replay|churn]",
     );
   const smoke = args.includes("--smoke");
   const output = path.resolve(
     root,
     args.find((a) => a.startsWith("--output="))?.slice(9) ??
-      `.performance/${interactive ? "interactive" : "server"}-${Date.now()}.json`,
+      `.performance/${interactive ? "interactive" : resourceAttribution ? "resources" : "server"}-${Date.now()}.json`,
   );
   for (const file of [
     output,
@@ -102,8 +103,9 @@ if (args[0] === "audit") {
         F5_PERF_REPORT: output,
         F5_PERF_SMOKE: smoke ? "1" : "0",
         F5_PERF_INTERACTIVE: interactive ? "1" : "0",
-        F5_PERF_SQLITE_CHECKPOINT: checkpoint ? "1" : "0",
         F5_PERF_SIDEBAR_BATCH: sidebarBatch ?? "",
+        F5_PERF_SQLITE_CHECKPOINT: checkpoint ? "1" : "0",
+        F5_PERF_RESOURCE_ATTRIBUTION: resourceAttribution ? "1" : "0",
         F5_PERF_MEMORY_MINUTES: interactive && !smoke ? "10" : "0",
       },
     },

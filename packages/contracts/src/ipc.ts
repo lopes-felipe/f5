@@ -1,3 +1,9 @@
+import type {
+  CaptureCpuProfileInput,
+  CpuProfileArtifact,
+  ResourceUsage,
+  ResourceUsageInput,
+} from "./resources";
 import type { ThreadSearchInput, ThreadSearchResult } from "./threadSearch";
 import type {
   AgentSessionImportInput,
@@ -1305,6 +1311,12 @@ export interface NativeApi {
     getConfig: () => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
+    getResourceUsage?: (
+      input: ResourceUsageInput,
+      context?: NativeRequestContext,
+    ) => Promise<ResourceUsage>;
+    captureCpuProfile?: (input: CaptureCpuProfileInput) => Promise<CpuProfileArtifact>;
+    listProfileArtifacts?: () => Promise<ReadonlyArray<CpuProfileArtifact>>;
     /** Point-in-time redacted diagnostic report across environment, database, providers, and storage. */
     getDoctorReport: () => Promise<ServerDoctorReport>;
     updateSettings: (input: ServerSettingsPatch) => Promise<ServerSettings>;

@@ -1,6 +1,11 @@
-import { ProjectId, ThreadId, type OrchestrationReadModel } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  type OrchestrationReadModel,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import { it, assert } from "@effect/vitest";
-import { Effect, Fiber, Layer, Option, Scope, Stream } from "effect";
+import { Clock, Effect, Fiber, Layer, Option, Scope, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vitest";
 
@@ -16,6 +21,12 @@ import {
 import { ProviderService, type ProviderServiceShape } from "../Services/ProviderService.ts";
 import { ProviderSessionReaper } from "../Services/ProviderSessionReaper.ts";
 import { makeProviderSessionReaperLive } from "./ProviderSessionReaper.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import {
+  COARSE_RESOURCE_INTERVAL_MS,
+  ResourceMonitor,
+  type CoarseResourceUsage,
+} from "../../resources/ResourceMonitor.ts";
 import {
   ThreadBackgroundWork,
   type ThreadBackgroundWorkShape,
@@ -89,14 +100,18 @@ function makeLayer(input: {
   readonly inactivityThresholdMs?: number;
   readonly protectedThreadIds?: ReadonlySet<ThreadId>;
   readonly hasFreshProtectingWork?: boolean;
+  readonly performanceSettings?: Partial<ServerSettings>;
+  readonly sample?: () => CoarseResourceUsage | null;
 }) {
   const listedBindings = input.listedBindings ?? [idleBinding];
-  const currentBinding = input.currentBinding ?? Option.some(idleBinding);
+  const findBinding = (id: ThreadId) =>
+    input.currentBinding ??
+    Option.fromNullishOr(listedBindings.find((binding) => binding.threadId === id));
   const directory: ProviderSessionDirectoryShape = {
     removePendingImport: () => Effect.succeed(false),
     upsert: () => Effect.void,
     getProvider: () => Effect.succeed("codex"),
-    getBinding: () => Effect.succeed(currentBinding),
+    getBinding: (id) => Effect.succeed(findBinding(id)),
     listThreadIds: () => Effect.succeed([ThreadId.makeUnsafe("thread-idle")]),
     listBindings: () => Effect.succeed(listedBindings),
     updateMcpStateIfCurrent: () => Effect.succeed(true),
@@ -112,7 +127,20 @@ function makeLayer(input: {
     streamDomainEvents: Stream.empty,
   };
   const provider = {
-    stopSession: input.stopSession,
+    stopSessionIf: ((threadId, check) => {
+      const currentBinding = findBinding(threadId);
+      return Option.isNone(currentBinding)
+        ? Effect.succeed(false)
+        : check(currentBinding.value).pipe(
+            Effect.flatMap((passed) =>
+              passed
+                ? input
+                    .stopSession({ threadId: currentBinding.value.threadId })
+                    .pipe(Effect.as(true))
+                : Effect.succeed(false),
+            ),
+          );
+    }) satisfies ProviderServiceShape["stopSessionIf"],
   } as unknown as ProviderServiceShape;
   const backgroundWork: ThreadBackgroundWorkShape = {
     getOwnedEntries: () => Effect.succeed([]),
@@ -128,7 +156,9 @@ function makeLayer(input: {
   };
 
   return makeProviderSessionReaperLive({
-    inactivityThresholdMs: input.inactivityThresholdMs ?? 1,
+    ...(!input.performanceSettings || input.inactivityThresholdMs !== undefined
+      ? { inactivityThresholdMs: input.inactivityThresholdMs ?? 1 }
+      : {}),
     sweepIntervalMs: 1,
     stopTimeoutMs: input.stopTimeoutMs ?? 10_000,
   }).pipe(
@@ -136,6 +166,19 @@ function makeLayer(input: {
     Layer.provide(Layer.succeed(OrchestrationEngineService, engine)),
     Layer.provide(Layer.succeed(ProviderService, provider)),
     Layer.provide(Layer.succeed(ThreadBackgroundWork, backgroundWork)),
+    Layer.provide(
+      input.performanceSettings
+        ? ServerSettingsService.layerTest(input.performanceSettings)
+        : Layer.empty,
+    ),
+    Layer.provide(
+      input.sample
+        ? Layer.succeed(ResourceMonitor, {
+            latestCoarse: input.sample,
+            usage: () => Effect.die("Unexpected RPC"),
+          })
+        : Layer.empty,
+    ),
   );
 }
 
@@ -184,6 +227,64 @@ it.effect("ProviderSessionReaperLive does not terminate sessions with an active 
     ),
   );
 });
+
+it.effect(
+  "uses a fresh agent-only memory sample and backs off when a stop releases little memory",
+  () => {
+    const stopSession = vi.fn<ProviderServiceShape["stopSession"]>(() => Effect.void);
+    const largest = { ...idleBinding, threadId: ThreadId.makeUnsafe("largest-agent") };
+    const terminal = { ...idleBinding, threadId: ThreadId.makeUnsafe("terminal-only") };
+    const gib = 1024 ** 3;
+    let sample: CoarseResourceUsage | null = null;
+    let admissionSample: CoarseResourceUsage | undefined;
+    let readsUntilRecovery = 0;
+    const measured = (at: number, complete: boolean): CoarseResourceUsage => ({
+      at,
+      complete,
+      groups: [
+        { group: "agent", residentBytes: 2 * gib, cpuPercent: null, processCount: 2 },
+        { group: "terminal", residentBytes: 8 * gib, cpuPercent: null, processCount: 1 },
+      ],
+      agentSubtreeRss: (threadId) =>
+        threadId === largest.threadId ? gib : threadId === terminal.threadId ? undefined : gib / 4,
+    });
+    return Effect.gen(function* () {
+      const reaper = yield* ProviderSessionReaper;
+      yield* TestClock.adjust("40 minutes");
+      const now = yield* Clock.currentTimeMillis;
+      sample = measured(now - 2 * COARSE_RESOURCE_INTERVAL_MS - 1, true);
+      yield* reaper.sweep();
+      sample = measured(now, false);
+      yield* reaper.sweep();
+      assert.strictEqual(stopSession.mock.calls.length, 0);
+      sample = measured(now, true);
+      admissionSample = { ...measured(now, true), groups: [] };
+      readsUntilRecovery = 2;
+      yield* reaper.sweep();
+      assert.strictEqual(stopSession.mock.calls.length, 0);
+      yield* reaper.sweep();
+      assert.deepStrictEqual(stopSession.mock.calls, [[{ threadId: largest.threadId }]]);
+      yield* reaper.sweep();
+      yield* TestClock.adjust("1 minute");
+      sample = measured(yield* Clock.currentTimeMillis, true);
+      yield* reaper.sweep();
+      yield* TestClock.adjust("1 minute");
+      sample = measured(yield* Clock.currentTimeMillis, true);
+      yield* reaper.sweep();
+      assert.strictEqual(stopSession.mock.calls.length, 1);
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          readModel: makeReadModel(),
+          stopSession,
+          listedBindings: [idleBinding, largest, terminal],
+          performanceSettings: { agentIdleStopMinutes: null, agentMemoryStopGiB: 1 },
+          sample: () => (--readsUntilRecovery === 0 ? (admissionSample ?? sample) : sample),
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("ProviderSessionReaperLive protects persisted live background work", () => {
   const stopSession = vi.fn<ProviderServiceShape["stopSession"]>(() => Effect.void);

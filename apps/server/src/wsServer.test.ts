@@ -12,6 +12,7 @@ import {
   ORCHESTRATION_WS_METHODS,
   ProfileId,
   ProjectId,
+  ResourceUsage,
   ServerDoctorReport,
   ServerHealth,
   ThreadId,
@@ -1657,6 +1658,22 @@ describe("WebSocket Server", () => {
     } finally {
       resetServerHealthForTest();
     }
+  });
+
+  it("answers authenticated resource summary reads with a bounded payload", async () => {
+    h.server = await createTestServer();
+    const address = h.server.address();
+    if (!address || typeof address === "string") throw new Error("No server address");
+    const [ws] = await connectAndAwaitWelcome(address.port);
+    connections.push(ws);
+    const response = await sendRequest(ws, WS_METHODS.serverGetResourceUsage, { view: "summary" });
+    expect(response.error).toBeUndefined();
+    const summary = Schema.decodeUnknownSync(ResourceUsage)(response.result);
+    expect(summary.version).toBe(1);
+    expect(summary.backendIncarnation).toBeTruthy();
+    expect(summary).not.toHaveProperty("threads");
+    expect(summary).not.toHaveProperty("processes");
+    expect(summary).not.toHaveProperty("history");
   });
 
   it("answers server.getDoctorReport with a schema-valid redacted diagnostic report", async () => {

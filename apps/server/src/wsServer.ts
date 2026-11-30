@@ -402,6 +402,7 @@ import { profileRoutes } from "./wsServer/routes/profileRoutes.ts";
 import { providerAccountRoutes } from "./wsServer/routes/providerAccountRoutes.ts";
 import { scheduledTaskRoutes } from "./wsServer/routes/scheduledTaskRoutes.ts";
 import { serverMetaRoutes } from "./wsServer/routes/serverMetaRoutes.ts";
+import { ResourceMonitor } from "./resources/ResourceMonitor.ts";
 import { storageRoutes } from "./wsServer/routes/storageRoutes.ts";
 import { gitRoutes } from "./wsServer/routes/gitRoutes.ts";
 import { terminalRoutes } from "./wsServer/routes/terminalRoutes.ts";
@@ -949,6 +950,7 @@ export type ServerRuntimeServices =
   | GitManager
   | GitCore
   | TerminalManager
+  | ResourceMonitor
   | Keybindings
   | Open
   | NextTurnQueueStore;
@@ -1142,6 +1144,7 @@ export const createServer = Effect.fn(function* (
   const providerAdvisoryProjection = yield* ProviderAdvisoryProjection;
   const harnessValidation = yield* HarnessValidation;
   const serverSettings = yield* ServerSettingsService;
+  const resourceMonitor = yield* ResourceMonitor;
   const codexMcpEventBus = yield* CodexMcpEventBus;
   const mcpRuntimeService = yield* McpRuntimeService;
   const mcpHub = Option.getOrUndefined(yield* Effect.serviceOption(McpHub));
@@ -4338,6 +4341,7 @@ export const createServer = Effect.fn(function* (
     .and(
       serverMetaRoutes({
         serverConfig,
+        resourceMonitor,
         cwd,
         keybindingsConfigPath,
         availableEditors,

@@ -174,6 +174,7 @@ function createProviderServiceHarness() {
         elicitationResponses.push(input);
         return "submitted" as const;
       }),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: (input) => Effect.sync(() => void stoppedSessions.push(input)),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([...runtimeSessions]),

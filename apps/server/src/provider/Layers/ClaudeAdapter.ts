@@ -110,6 +110,7 @@ import { isProviderResumeFailureText } from "../resumeFailure.ts";
 import { claudeApiErrorText } from "../claudeApiErrorText.ts";
 import { appendClaudeStderrTail, parseClaudeProcessExit } from "../claudeProcessExit.ts";
 import { makeClaudeProcessGroupSpawner } from "../claudeProcessGroup.ts";
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { resolveClaudeToolSearchOverride } from "../claudeToolSearch.ts";
 import { resolveClaudeAutoCompactWindow } from "../claudeAutoCompactWindow.ts";
 import {
@@ -446,6 +447,7 @@ export {
 
 export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Effect.scope;
     const fileSystem = yield* FileSystem.FileSystem;
     const resolveBypass = async (
@@ -6913,7 +6915,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             data,
           );
         };
-        const spawnClaudeCodeProcess = makeClaudeProcessGroupSpawner(recordStderr);
+        const spawnClaudeCodeProcess = makeClaudeProcessGroupSpawner(
+          recordStderr,
+          process.platform,
+          { kind: "agent", threadId, label: "Claude" },
+          processPriority(),
+        );
         const queryOptions: ClaudeQueryOptions = {
           ...(pendingForks.has(threadId) ? { forkSession: true } : {}),
           enableFileCheckpointing: providerOptions?.enableFileCheckpointing !== false,

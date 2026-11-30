@@ -5,6 +5,13 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Session } from "node:inspector/promises";
+import { listProfileArtifacts } from "../../resources/profiling.ts";
+import * as diskSpace from "../../storage/diskSpace.ts";
 
 import { RouteRequestError } from "../../turnSubmissionErrors.ts";
 import { OpenError, resolveAvailableEditorsForConfig } from "../../open.ts";
@@ -13,6 +20,7 @@ import { serverMetaRoutes } from "./serverMetaRoutes.ts";
 const fakeWs = {} as WebSocket;
 
 function makeRoutes(overrides?: {
+  readonly logsDir?: string;
   readonly availableEditors?: Effect.Effect<ReadonlyArray<EditorId>>;
   readonly getProjectSkillSyncServiceIfReady?: Effect.Effect<Option.Option<never>>;
   readonly getInstance?: (id: string) => Effect.Effect<unknown>;
@@ -24,7 +32,8 @@ function makeRoutes(overrides?: {
 }) {
   const projectId = ProjectId.make("project-1");
   return serverMetaRoutes({
-    serverConfig: {} as never,
+    serverConfig: { logsDir: overrides?.logsDir } as never,
+    resourceMonitor: {} as never,
     cwd: "/tmp",
     keybindingsConfigPath: "/tmp/keybindings.json",
     availableEditors: overrides?.availableEditors ?? Effect.succeed([]),
@@ -77,6 +86,44 @@ function makeRoutes(overrides?: {
 }
 
 describe("serverMetaRoutes", () => {
+  it.skipIf(Boolean(process.versions.bun))(
+    "discards a CPU capture when the requesting socket closes",
+    async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), "f5-profile-close-"));
+      const socket = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1 });
+      const free = vi.spyOn(diskSpace, "readVolumeStat").mockResolvedValue({
+        device: 1,
+        freeBytes: 4 * 1024 ** 3,
+        totalBytes: 8 * 1024 ** 3,
+      });
+      const post = vi.spyOn(Session.prototype, "post");
+      try {
+        const routes = makeRoutes({ logsDir: directory });
+        const capture = Effect.runPromiseExit(
+          routes[WS_METHODS.serverCaptureCpuProfile](
+            {
+              _tag: WS_METHODS.serverCaptureCpuProfile,
+              durationSeconds: 10,
+            },
+            socket as unknown as WebSocket,
+          ),
+        );
+        await vi.waitFor(() =>
+          expect(post.mock.calls.some(([command]) => String(command) === "Profiler.start")).toBe(
+            true,
+          ),
+        );
+        socket.emit("close");
+        expect(Exit.isFailure(await capture)).toBe(true);
+        expect(await listProfileArtifacts(directory)).toEqual([]);
+      } finally {
+        socket.emit("close");
+        post.mockRestore();
+        free.mockRestore();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
   effectIt.effect("retries editor discovery on config calls after a timeout or error", () =>
     Effect.gen(function* () {
       let attempts = 0;

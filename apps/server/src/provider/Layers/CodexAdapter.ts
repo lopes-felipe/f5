@@ -1,4 +1,5 @@
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { resolveCodexCommand } from "../codexExecutable.ts";
 import { CodexGeneratedImages } from "../codexGeneratedImages.ts";
 import { CodexTurnUsage } from "../codexTurnUsage.ts";
@@ -164,6 +165,7 @@ export {
 
 export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
   Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const serverConfig = yield* Effect.service(ServerConfig);
     const shutdown = yield* Effect.serviceOption(ServerShutdown);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
@@ -183,7 +185,9 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           return options.manager;
         }
         const services = yield* Effect.services<never>();
-        return options?.makeManager?.(services) ?? new CodexAppServerManager(services);
+        return (
+          options?.makeManager?.(services) ?? new CodexAppServerManager(services, processPriority)
+        );
       }),
       (manager) =>
         Effect.sync(() => {

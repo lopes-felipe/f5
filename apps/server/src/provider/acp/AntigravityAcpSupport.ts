@@ -347,6 +347,8 @@ export function antigravityDriverRuntimeInput<Input extends object, Instance ext
 }
 
 export const makeAntigravityAcpRuntime = (input: {
+  readonly owner?: import("../../resources/processOwners.ts").ProcessOwner;
+  readonly processPriority?: () => import("../AgentProcessPolicy.ts").AgentLaunchPolicy;
   onAuthTransition?: () => void;
   stateDir: string;
   instanceId: string;
@@ -465,6 +467,8 @@ export const makeAntigravityAcpRuntime = (input: {
         : undefined;
     const context = yield* Layer.build(
       AcpSessionRuntime.layer({
+        ...(input.owner ? { owner: input.owner } : {}),
+        ...(input.processPriority ? { processPriority: input.processPriority } : {}),
         cwd: input.cwd,
         ...(input.hasSensitiveConfiguration
           ? { hasSensitiveConfiguration: input.hasSensitiveConfiguration }
