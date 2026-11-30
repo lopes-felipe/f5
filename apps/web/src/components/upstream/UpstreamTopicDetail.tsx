@@ -12,7 +12,7 @@ import { CheckIcon, CopyIcon, HelpCircleIcon, SplitIcon, TriangleAlertIcon } fro
 import { useEffect, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { upstreamTopicQueryOptions, invalidateUpstreamPorts } from "../../lib/upstreamPortsReactQuery";
 import { ensureNativeApi } from "../../nativeApi";
 import { toastManager } from "../ui/toast";
@@ -139,7 +139,7 @@ export function UpstreamTopicDetail(props: {
             </a>
           ))}
           <span title={new Date(topic.createdAt).toLocaleString()}>
-            Triaged {formatRelativeTimeLabel(topic.createdAt)}
+            Triaged <RelativeTimeLabel iso={topic.createdAt} />
           </span>
         </div>
         {topic.summary && <p>{topic.summary}</p>}

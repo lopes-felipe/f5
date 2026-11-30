@@ -30,7 +30,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSettings } from "../../hooks/useSettings";
 import { useServerKeybindings } from "../../keybindings";
 import { downloadTextFile } from "../../lib/downloadTextFile";
-import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import {
   accountJobsPending,
   forceRefreshUsageAccounts,
@@ -231,7 +232,7 @@ function Freshness(props: { readonly at: string | null; readonly prefix?: string
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="cursor-default text-xs text-muted-foreground" />}>
-        {props.prefix ?? "Updated"} {formatRelativeTimeLabel(props.at)}
+        {props.prefix ?? "Updated"} <RelativeTimeLabel iso={props.at} />
       </TooltipTrigger>
       <TooltipPopup side="bottom">{formatAbsoluteTimeLabel(props.at)}</TooltipPopup>
     </Tooltip>

@@ -96,7 +96,8 @@
         "$TURBO_ROOT$/tsconfig.base.json",
         "$TURBO_ROOT$/apps/server/src/provider/codexExecutable.ts",
         "$TURBO_ROOT$/apps/server/src/spawn/asarExecutable.ts",
-        "$TURBO_ROOT$/apps/server/src/spawn/resolveCommand.ts"
+        "$TURBO_ROOT$/apps/server/src/spawn/resolveCommand.ts",
+        "$TURBO_ROOT$/packages/shared/src/appIdentity.ts"
       ],
       "outputs": ["*.tsbuildinfo"]
     },

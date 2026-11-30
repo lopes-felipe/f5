@@ -289,6 +289,7 @@ const fakeCheckpointStore: CheckpointStoreShape = {
       restoreWorkspace(cwd, snapshot);
       return true;
     }),
+  streamCheckpointDiff: () => Effect.die("unused"),
   diffCheckpoints: ({ cwd, fromCheckpointRef, toCheckpointRef }) =>
     Effect.gen(function* () {
       const snapshots = fakeCheckpointSnapshots.get(cwd);

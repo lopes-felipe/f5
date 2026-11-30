@@ -129,6 +129,7 @@ export const RPC_METHOD_POLICY = {
 
   "htmlRender.host": MUTATION,
   "htmlRender.respond": MUTATION,
+  "htmlRender.updateModelContext": MUTATION_RT,
 
   "mcp.applyToLiveSessions": MUTATION_RT,
   "mcp.getCommonConfig": READ,
@@ -169,6 +170,8 @@ export const RPC_METHOD_POLICY = {
   "mcpApps.readResource": MUTATION_RT,
   "mcpApps.toolInfo": MUTATION_RT,
   "mcpApps.updateModelContext": MUTATION_RT,
+  "mcpApps.ensureSession": MUTATION_RT,
+  "mcpApps.approveToolCall": MUTATION_RT,
 
   "nativeOperation.execute": MUTATION_RT,
   "nativeOperation.fork": MUTATION_RT,

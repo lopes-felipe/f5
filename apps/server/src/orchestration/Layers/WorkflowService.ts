@@ -36,7 +36,7 @@ import {
   workflowParticipantLabel,
   workflowUsesMesh,
 } from "@t3tools/shared/workflowParticipants";
-import { createHash } from "node:crypto";
+
 import {
   Cause,
   Clock,
@@ -73,7 +73,6 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { CheckpointDiffQuery } from "../../checkpointing/Services/CheckpointDiffQuery.ts";
-import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
 import { buildFallbackTitle, resolveBestEffortGeneratedTitle } from "../../threadTitle.ts";
 import {
@@ -2852,7 +2851,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return;
           }
           const diffResult = yield* checkpointDiffQuery.value
-            .getFullThreadDiff({
+            .getImplementationReviewPatch({
               threadId: implementationThreadId,
               toTurnCount: checkpoint.checkpointTurnCount,
             })
@@ -2871,14 +2870,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             );
             return;
           }
-          const bounded = truncatePatchAtFileBoundary(diffResult.value.diff, false);
+
           reviewArtifact = {
             sourceThreadId: implementationThreadId,
             sourceTurnCount: checkpoint.checkpointTurnCount,
-            patchText: bounded.patch,
-            fullPatchHash: createHash("sha256").update(diffResult.value.diff).digest("hex"),
-            truncated: bounded.truncated,
-            truncationReason: bounded.reason,
+            ...diffResult.value,
             createdAt: updatedAt,
           };
           reviewWorkflow = {

@@ -20,7 +20,11 @@ import { copiedIndexTimestampSeconds } from "../../git/copiedIndex.ts";
 import { GitCommandError } from "../../git/Errors.ts";
 import { GitServiceLive } from "../../git/Layers/GitService.ts";
 import { GitService, type ExecuteGitInput } from "../../git/Services/GitService.ts";
-import { CheckpointStore, type CheckpointStoreShape } from "../Services/CheckpointStore.ts";
+import {
+  CheckpointStore,
+  type CheckpointStoreShape,
+  type DiffCheckpointsInput,
+} from "../Services/CheckpointStore.ts";
 import { CheckpointRef } from "@t3tools/contracts";
 import { batchLiteralPathspecs, isGitImport, parseNumstatPaths } from "../Diffs.ts";
 
@@ -846,7 +850,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       return true;
     });
 
-  const diffCheckpoints: CheckpointStoreShape["diffCheckpoints"] = (input) =>
+  const diffCheckpoints = (input: DiffCheckpointsInput, onText?: (text: string) => void) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.diffCheckpoints";
 
@@ -871,8 +875,9 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
 
       const whitespace = input.options?.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
       const prefix = input.options?.repositoryPath ? input.options.repositoryPath + "/" : "";
-      const patch = (pathspecs: ReadonlyArray<string>) =>
-        git
+      const patch = (pathspecs: ReadonlyArray<string>) => {
+        const decoder = new TextDecoder();
+        return git
           .execute({
             operation,
             cwd: input.cwd,
@@ -893,8 +898,23 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
               "--",
               ...pathspecs,
             ],
+            ...(onText
+              ? {
+                  timeoutMs: 5 * 60_000,
+                  useProcessPool: true,
+                  onStdoutChunk: (chunk: Uint8Array) =>
+                    onText(decoder.decode(chunk, { stream: true })),
+                }
+              : {}),
           })
-          .pipe(Effect.map((result) => result.stdout));
+          .pipe(
+            Effect.map((result) => {
+              if (!onText) return result.stdout;
+              onText(decoder.decode());
+              return "";
+            }),
+          );
+      };
 
       if (input.options?.excludeGitImports !== true) return yield* patch([]);
       // Filtering is best effort: when it cannot run, the complete diff still loads. Commits
@@ -917,7 +937,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       const patches = yield* Effect.forEach(
         batchLiteralPathspecs(retained),
         (pathspecs) => patch(pathspecs),
-        { concurrency: 4 },
+        { concurrency: onText ? 1 : 4 },
       );
       return patches.join("");
     });
@@ -1070,6 +1090,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
     readCheckpointRefs,
     restoreCheckpoint,
     diffCheckpoints,
+    streamCheckpointDiff: (input, onText) => diffCheckpoints(input, onText).pipe(Effect.asVoid),
     deleteCheckpointRefs,
   } satisfies CheckpointStoreShape;
 });

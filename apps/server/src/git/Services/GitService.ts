@@ -23,6 +23,8 @@ export interface ExecuteGitInput {
   readonly allowNonZeroExit?: boolean;
   /** null disables the deadline for noninteractive long-running operations. */
   readonly timeoutMs?: number | null;
+  /** Keep finite, long-running local reads within the shared Git process limit. */
+  readonly useProcessPool?: boolean;
   readonly maxOutputBytes?: number;
 }
 

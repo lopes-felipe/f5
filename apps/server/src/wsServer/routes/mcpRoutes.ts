@@ -1,4 +1,5 @@
 import {
+  HTML_RENDER_WS_METHODS,
   MCP_APPS_WS_METHODS,
   McpServerWriteDefinition,
   type ProjectId,
@@ -79,7 +80,10 @@ type McpMethod =
   | typeof MCP_APPS_WS_METHODS.toolInfo
   | typeof MCP_APPS_WS_METHODS.callTool
   | typeof MCP_APPS_WS_METHODS.readResource
-  | typeof MCP_APPS_WS_METHODS.updateModelContext;
+  | typeof MCP_APPS_WS_METHODS.updateModelContext
+  | typeof MCP_APPS_WS_METHODS.ensureSession
+  | typeof MCP_APPS_WS_METHODS.approveToolCall
+  | typeof HTML_RENDER_WS_METHODS.updateModelContext;
 
 export interface McpRouteDependencies {
   readonly projectMcpConfigService: typeof ProjectMcpConfigService.Service;
@@ -590,4 +594,18 @@ export const mcpRoutes = ({
     Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.readResource(withoutTag(request))),
   [MCP_APPS_WS_METHODS.updateModelContext]: (request) =>
     Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.updateModelContext(withoutTag(request))),
+  [MCP_APPS_WS_METHODS.approveToolCall]: (request) =>
+    Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.approveToolCall(withoutTag(request))),
+  [HTML_RENDER_WS_METHODS.updateModelContext]: (request) =>
+    Effect.flatMap(runtime, ({ mcpApps }) => mcpApps.updateHtmlRenderContext(withoutTag(request))),
+  [MCP_APPS_WS_METHODS.ensureSession]: (request) =>
+    Effect.flatMap(runtime, ({ mcpApps, providerCommandReactor }) => {
+      const input = withoutTag(request);
+      return mcpApps.resumeTarget(input).pipe(
+        Effect.flatMap((provider) =>
+          providerCommandReactor.resumeSessionForApps({ threadId: input.threadId, provider }),
+        ),
+        Effect.mapError((error) => new RouteRequestError({ message: error.message })),
+      );
+    }),
 });

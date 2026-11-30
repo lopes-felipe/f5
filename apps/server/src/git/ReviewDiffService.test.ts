@@ -519,6 +519,26 @@ describe("getReviewPreviewDiff", () => {
     expect(result.patch).toContain("untracked.txt");
   });
 
+  it.each(["working-tree", "branch-range"] as const)(
+    "retains a smaller later file and names the omitted file in %s previews",
+    async (mode) => {
+      const cwd = makeRepository();
+      write(cwd, "a-source.txt", "s".repeat(100 * 1024) + "\n");
+      write(cwd, "z-generated.txt", "g".repeat(30 * 1024) + "\n");
+      if (mode === "branch-range") {
+        git(cwd, ["switch", "-c", "feature"]);
+        git(cwd, ["add", "."]);
+        git(cwd, ["commit", "-m", "changes"]);
+      }
+      const result = await preview(cwd, mode, mode === "branch-range" ? "main" : undefined);
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") return;
+      expect(result.patch).toContain("z-generated.txt");
+      expect(result.patch).not.toContain("a-source.txt");
+      expect(result.truncationReason).toContain("a-source.txt");
+    },
+  );
+
   it("truncates at a complete file boundary and hashes the returned patch", async () => {
     const cwd = makeRepository();
     write(cwd, "a-small.txt", "small\n");
