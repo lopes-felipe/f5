@@ -3,7 +3,7 @@ import { installBrowserPerformanceCounters } from "../src/lib/browserPerformance
 import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [url, output, mode, minutesText] = process.argv.slice(2);
+const [url, output, mode, minutesText, sidebarBatch] = process.argv.slice(2);
 const smoke = mode === "smoke";
 const minutes = Number(minutesText);
 const method = smoke ? { warmups: 1, repetitions: 2 } : { warmups: 5, repetitions: 30 };
@@ -18,12 +18,25 @@ const config = {
   viewport: { width: 1440, height: 1000 },
   reducedMotion: "no-preference",
   headless: true,
+  ...(sidebarBatch ? { sidebarBatch, sidebarThreads: 1000 } : {}),
 };
 const context = await browser.newContext({
   viewport: config.viewport,
   reducedMotion: config.reducedMotion,
 });
-await context.addInitScript(installBrowserPerformanceCounters);
+await context.addInitScript(installBrowserPerformanceCounters, Boolean(sidebarBatch));
+if (sidebarBatch) {
+  await context.addInitScript(() => {
+    window.__perfReactCommits = 0;
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber: true,
+      inject: () => 1,
+      onCommitFiberRoot: () => {
+        window.__perfReactCommits++;
+      },
+    };
+  });
+}
 await context.addInitScript(() => {
   window.__perfStartup = new Promise((resolve) => {
     const ready = () => {
@@ -63,7 +76,7 @@ const threadLink = (id) =>
   page
     .locator("[data-thread-item]")
     .filter({ hasText: title(id) })
-    .locator('[role="button"]')
+    .locator('[data-slot="sidebar-menu-sub-button"], [role="button"]')
     .first();
 const row = (id) => page.locator(`[data-message-id="${id}"]`);
 const painted = () =>
@@ -109,9 +122,19 @@ async function measure(name, operation, prepare = async () => {}) {
   }
   report.measurements[name] = samples;
 }
-async function navigate(id) {
+async function revealThread(id) {
+  const older = page.getByTestId("sidebar-older-toggle").first();
+  if (
+    (await threadLink(id).count()) === 0 &&
+    (await older.isVisible()) &&
+    (await older.getAttribute("aria-expanded")) !== "true"
+  )
+    await older.click();
   if ((await threadLink(id).count()) === 0)
-    await page.getByRole("button", { name: "Show more", exact: true }).click();
+    await page.getByTestId("sidebar-show-more").first().click();
+}
+async function navigate(id) {
+  await revealThread(id);
   await threadLink(id).click();
   await editor.waitFor();
   await painted();
@@ -179,8 +202,7 @@ try {
   await navigate("perf-large");
   await row("perf-message-9999").waitFor();
   await navigate("perf-small");
-  if ((await threadLink("perf-large").count()) === 0)
-    await page.getByRole("button", { name: "Show more", exact: true }).click();
+  await revealThread("perf-large");
   await measure(
     "browser.warm-switch-large",
     async () => {
@@ -227,7 +249,29 @@ try {
     .first()
     .waitFor();
   const beforeStreaming = await page.evaluate(() => window.__f5PerformanceCounters.sample());
+  if (sidebarBatch) {
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.start");
+    await page.evaluate(() => {
+      window.__f5PerformanceCounters.takeApplySamples();
+      window.__perfReactCommits = 0;
+    });
+  }
   await measure("browser.composer-input-streaming", typeMeasurement, clearEditor);
+  if (sidebarBatch) {
+    const { profile } = await cdp.send("Profiler.stop");
+    writeFileSync(output + ".cpuprofile", JSON.stringify(profile), { flag: "wx" });
+    const result = await page.evaluate(() => ({
+      applies: window.__f5PerformanceCounters.takeApplySamples(),
+      commits: window.__perfReactCommits,
+    }));
+    result.applies.sort((a, b) => a - b);
+    report.diagnostics.sidebarBatch = {
+      reducerApplyP95Ms: result.applies[Math.ceil(result.applies.length * 0.95) - 1] ?? null,
+      reducerApplies: result.applies.length,
+      reactCommits: result.commits,
+    };
+  }
   const afterStreaming = await page.evaluate(() => window.__f5PerformanceCounters.sample());
   report.diagnostics.streaming = { before: beforeStreaming, after: afterStreaming };
   await clearEditor();

@@ -348,6 +348,8 @@
       "types": "./src/processTree.ts",
       "import": "./src/processTree.ts"
     },
+    "./processResources": "./src/processResources.ts",
+    "./windowsProcessProbe": "./src/windowsProcessProbe.ts",
     "./windowsPath": {
       "types": "./src/windowsPath.ts",
       "import": "./src/windowsPath.ts"

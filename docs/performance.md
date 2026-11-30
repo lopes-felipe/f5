@@ -11,6 +11,62 @@ baseline is `290d261c9c9daa0c469b312d7f62dfd4ea9b9698`; use its runtime code and
 when reproducing it (see [Reproducing the pinned baseline](#reproducing-the-pinned-baseline)).
 Existing baseline failures remain failures until their approved Phase 2 fixes meet the gates.
 
+## Workload resource audit
+
+Run `bun run perf:audit --workload=test-full`, `--workload=git-extended`, or
+`--workload=web-build`. For another workload, pass the command after `--`.
+Use `--label` to name a run and `--output` to select a new report file. By default
+reports go under `.performance`. The test-full preset records the built-in stage
+boundaries and exit codes. Audit files contain the supplied command, so avoid
+putting credentials in its arguments.
+
+The sampler observes the workload tree once per second and matches CPU deltas by
+process identity across consecutive successful samples. Peak resident memory is
+an estimate that includes shared pages in each process. Processes that start and
+exit between samples can be missed. On POSIX, `--accounting` runs the workload a
+second time under `/usr/bin/time -p` to measure the workload plus waited-for
+descendants. That figure cannot validate the individual process rankings.
+After the launcher exits, the audit tracks identities it already observed
+for up to three seconds and reports any still present at the end.
+
+The first audit started on a Mac16,7 (14 logical CPUs, 48 GiB, Bun 1.3.11,
+Node 26.13.1) at commit `2789c94b353a5f39de5d4286795a92ebea7302b2`. Test-full
+passed in 276.0 s. The workspace stage took 253.9 s and extended Git took
+22.0 s (218 tests). The execution environment denied `ps`, so all 276
+resource probes failed. A two-second accounting fixture preserved exit 7
+in both runs. The timings cover stage duration only.
+
+| Finding                                             | Measurement status                                                                                                                                     |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Agent trees and idle sessions                       | Candidate. Per-agent CPU and resident attribution need a host with process-table access.                                                               |
+| Detached Claude background jobs                     | Confirmed in the process-group lifecycle. Residual usage remains unmeasured.                                                                           |
+| Duplicate Git scans and sidebar polling             | Confirmed by the call sites and the concurrent status regression tests. The 30-worktree paired run remains open.                                       |
+| Terminal process-table probes                       | Confirmed by the activity poller and cleanup paths. The paired overhead run remains open.                                                              |
+| Test-worker contention                              | Candidate. Both workspace stages passed at their existing settings. Concurrent composer and process-tree measurements are required to change defaults. |
+| Workspace reconciliation and native-runtime polling | Confirmed mechanisms. Resource impact remains a candidate for follow-up.                                                                               |
+| Thread lookup cost                                  | Unverified. Reducer CPU profiles in the scaled browser fixture are required before indexing.                                                           |
+| Observability heap accounting                       | Candidate. Needs observability-on paired measurements.                                                                                                 |
+| APFS stalls and Bun SQL timing                      | Confirmed. See the existing storage notes and runtime-specific health data.                                                                            |
+
+The test-worker defaults and reducer path have no qualifying gate results from
+this host. Use `VITEST_MAX_WORKERS=2 bun run test` to explicitly reduce file
+worker contention in an agent's worktree. Run the three-repetition toolchain,
+provider, Git and browser comparisons on a host that allows process enumeration.
+
+After building the web app, run `bun run perf:interactive --sidebar-batch=replay`
+or `--sidebar-batch=churn` for the 1,000-thread variants. Each keeps ten active
+streams and records reducer apply p95, React commits, and a Chromium CPU profile
+while measuring composer input. Benchmark reports continue to validate their
+fixture and harness digests when compared.
+Both smoke runs captured profiles and exceeded the 500 ms warm-switch bound.
+The smoke runs had two repetitions under concurrent workspace testing.
+Qualification requires full paired runs.
+
+| 1,000-thread smoke variant | Reducer apply p95 | React commits | Streaming composer p95 | Warm switch p95 |
+| -------------------------- | ----------------: | ------------: | ---------------------: | --------------: |
+| Replay                     |           11.9 ms |           178 |                65.9 ms |        586.7 ms |
+| Create/delete              |            5.3 ms |           116 |                59.1 ms |        564.7 ms |
+
 ## Run server measurements
 
 From the repository root, with dependencies installed and the same Node version in both checkouts:

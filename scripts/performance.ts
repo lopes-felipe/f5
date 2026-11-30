@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 import { compareReports, percentile95, type PerformanceReport } from "./lib/performance/report.ts";
 
 import { validateCoverage } from "./lib/performance/coverage.ts";
+import { runAudit } from "./lib/performance/audit.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
-if (args[0] === "computer-tasks") {
+if (args[0] === "audit") {
+  process.exitCode = await runAudit(args.slice(1), root);
+} else if (args[0] === "computer-tasks") {
   const run = spawnSync("bun", ["scripts/performance-computer.mjs", ...args.slice(1)], {
     cwd: root,
     stdio: "inherit",
@@ -57,9 +60,17 @@ if (args[0] === "computer-tasks") {
   const interactive = args[0] === "interactive";
   const checkpoint = args[0] === "sqlite-checkpoint";
   if (interactive || checkpoint) args.shift();
-  if (args.some((arg) => arg !== "--smoke" && !arg.startsWith("--output=")))
+  const sidebarBatch = args.find((arg) => arg.startsWith("--sidebar-batch="))?.slice(16);
+  if (
+    args.some(
+      (arg) =>
+        arg !== "--smoke" &&
+        !arg.startsWith("--output=") &&
+        !(interactive && /^--sidebar-batch=(replay|churn)$/.test(arg)),
+    )
+  )
     throw new Error(
-      "Usage: bun scripts/performance.ts [interactive|sqlite-checkpoint] [--smoke] [--output=<new-report.json>]",
+      "Usage: bun scripts/performance.ts [interactive|sqlite-checkpoint] [--smoke] [--output=<new-report.json>] [--sidebar-batch=replay|churn]",
     );
   const smoke = args.includes("--smoke");
   const output = path.resolve(
@@ -67,7 +78,12 @@ if (args[0] === "computer-tasks") {
     args.find((a) => a.startsWith("--output="))?.slice(9) ??
       `.performance/${interactive ? "interactive" : "server"}-${Date.now()}.json`,
   );
-  for (const file of [output, `${output}.browser.json`, `${output}.browser.json.progress`])
+  for (const file of [
+    output,
+    `${output}.browser.json`,
+    `${output}.browser.json.progress`,
+    `${output}.browser.json.cpuprofile`,
+  ])
     if (existsSync(file)) throw new Error(`Refusing to overwrite report: ${file}`);
   mkdirSync(path.dirname(output), { recursive: true });
   const result = spawnSync(
@@ -87,6 +103,7 @@ if (args[0] === "computer-tasks") {
         F5_PERF_SMOKE: smoke ? "1" : "0",
         F5_PERF_INTERACTIVE: interactive ? "1" : "0",
         F5_PERF_SQLITE_CHECKPOINT: checkpoint ? "1" : "0",
+        F5_PERF_SIDEBAR_BATCH: sidebarBatch ?? "",
         F5_PERF_MEMORY_MINUTES: interactive && !smoke ? "10" : "0",
       },
     },

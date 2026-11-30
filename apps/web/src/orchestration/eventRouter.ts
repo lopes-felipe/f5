@@ -1,4 +1,5 @@
 import type { ClientDiagnosticsCounters, OrchestrationEvent, ThreadId } from "@t3tools/contracts";
+import { recordBrowserApplyMs } from "../lib/performanceCounters";
 
 export interface EventRouterScheduler {
   readonly raf: (callback: () => void) => number;
@@ -67,6 +68,7 @@ export function createOrchestrationEventRouter(deps: OrchestrationEventRouterDep
       apply();
     } finally {
       const elapsed = Math.max(0, deps.now() - started);
+      recordBrowserApplyMs?.(elapsed);
       applyBatchBuckets[applyBatchBounds.findIndex((upper) => elapsed <= upper)]!++;
     }
   };
