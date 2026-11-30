@@ -225,6 +225,7 @@ export interface CoarseResourceUsage {
   complete: boolean;
   groups: readonly ResourceGroupTotals[];
   agentSubtreeRss: (threadId: ThreadId) => number | undefined;
+  managedAgentResidentBytes: number;
 }
 
 export class ResourceMonitor extends ServiceMap.Service<
@@ -539,7 +540,11 @@ const makeResourceMonitor = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const policy = yield* settings.getSettings.pipe(Effect.option);
     const config = policy._tag === "Some" ? policy.value : undefined;
-    if (config?.resourceHistoryLogging || config?.agentMemoryStopGiB || watchUntil > now)
+    if (
+      config?.resourceHistoryLogging ||
+      (supportsResourceProcessTable && config?.agentMemoryStopGiB) ||
+      watchUntil > now
+    )
       yield* sample(coarse, true, config?.resourceHistoryLogging ?? false);
     else {
       delete coarse.baseline;
@@ -568,6 +573,7 @@ const makeResourceMonitor = Effect.gen(function* () {
         at: latest.at,
         complete: latest.complete,
         groups: latest.groups,
+        managedAgentResidentBytes: [...latest.agentRss.values()].reduce((sum, rss) => sum + rss, 0),
         agentSubtreeRss: (threadId) => latest.agentRss.get(threadId),
       };
     },
@@ -582,7 +588,11 @@ const makeResourceMonitor = Effect.gen(function* () {
           now - fine.latest.at > 15_000
             ? coarse
             : fine;
-        const latest = source.latest;
+        const lastSample = source.latest;
+        const sampleExpired =
+          lastSample &&
+          now - lastSample.at > (source === fine ? 15_000 : COARSE_RESOURCE_INTERVAL_MS * 2);
+        const latest = sampleExpired ? undefined : lastSample;
         const expired = !coarse.latest || now - coarse.latest.at > COARSE_RESOURCE_INTERVAL_MS * 2;
         const good = source.lastGood;
         const stale = Boolean(
@@ -608,11 +618,13 @@ const makeResourceMonitor = Effect.gen(function* () {
           available: latest?.available ?? false,
           unavailableReason: !supportsResourceProcessTable
             ? "Process enumeration is disabled on Windows."
-            : !latest
-              ? "Waiting for the first sample."
-              : latest.complete
-                ? null
-                : "Process enumeration failed.",
+            : sampleExpired
+              ? "Resource collection has stopped or is delayed."
+              : !latest
+                ? "Waiting for the first sample."
+                : latest.complete
+                  ? null
+                  : "Process enumeration failed.",
           coverage: !supportsResourceProcessTable
             ? "self-only"
             : shown?.complete

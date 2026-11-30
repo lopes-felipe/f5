@@ -26,8 +26,11 @@ an estimate that includes shared pages in each process. Processes that start and
 exit between samples can be missed. On POSIX, `--accounting` runs the workload a
 second time under `/usr/bin/time -p` to measure the workload plus waited-for
 descendants. That figure cannot validate the individual process rankings.
-After the launcher exits, the audit tracks identities it already observed
-for up to three seconds and reports any still present at the end.
+After the launcher exits, the audit tracks observed identities for up to three
+seconds. A failed final measurement leaves the survivor count unknown.
+The report caps raw retention at 3,600 samples or 50,000 process rows and lists
+how many raw samples were omitted. Aggregate measurements continue after the cap.
+CPU observed across an executable-class change is listed as unattributed.
 
 The first audit started on a Mac16,7 (14 logical CPUs, 48 GiB, Bun 1.3.11,
 Node 26.13.1) at commit `2789c94b353a5f39de5d4286795a92ebea7302b2`. Test-full
@@ -55,10 +58,13 @@ provider, Git and browser comparisons on a host that allows process enumeration.
 
 After building the web app, run `bun run perf:interactive --sidebar-batch=replay`
 or `--sidebar-batch=churn` for the 1,000-thread variants. Each keeps ten active
-streams and records reducer apply p95, React commits, and a Chromium CPU profile
-while measuring composer input. Benchmark reports continue to validate their
+streams and records event batch apply p95, React commits, and a separate Chromium
+CPU profile after measuring composer input. Batch timings include cache and
+cleanup work and are available only on builds with the instrumentation.
+Benchmark reports continue to validate their
 fixture and harness digests when compared.
-Both smoke runs captured profiles and exceeded the 500 ms warm-switch bound.
+Both historical smoke runs recorded composer input with profiling enabled and
+exceeded the 500 ms warm-switch bound.
 The smoke runs had two repetitions under concurrent workspace testing.
 Qualification requires full paired runs.
 
@@ -74,17 +80,15 @@ attribution in isolation from process acquisition.
 
 ## Resource monitor
 
-Settings → Performance shows the authenticated profile's server process tree
-and a separate Electron figure for all app windows. CPU is percent of one
+The resource API reports the authenticated profile's server process tree.
+CPU is percent of one
 logical core. Resident memory includes shared pages in each process and is an
 estimate. Processes shorter than the interval can be missed. Compare Git
-launches and RPC traffic in the separate Activity table.
+launches and RPC traffic through activity counters.
 
-Resource collection starts on demand while the Performance page is visible.
-It renews a ten-second lease for two-second fine samples and 15-second coarse
-samples. Pause or navigating away stops renewing that lease. Turning on history
-or memory-based stopping enables background coarse collection. Home can warn
-about sustained pressure while coarse collection is active. A terminal can
+Resource collection starts on demand with a ten-second watch lease for
+two-second fine samples and 15-second coarse samples. Turning on history
+or memory-based stopping enables background coarse collection. A terminal can
 reuse a recent complete table from the monitor and otherwise uses its existing
 activity read. Idle terminal cleanup retains its own conservative read.
 An incomplete observation breaks CPU deltas and can briefly show the last known
@@ -100,13 +104,12 @@ With history enabled, a bounded ledger of long-lived identities is saved to
 Pressure becomes high after two consecutive minutes above a limit and clears
 after two minutes below 80% of that limit. The limits are the larger of 8 GiB
 and half of host memory, CPU at the larger of two cores and half of the
-logical cores, and 500 ms interval event-loop p99. Home highlights sustained
-memory pressure or event-loop delay. Windows currently uses the self-only
+logical cores, and 500 ms interval event-loop p99. Windows currently uses the self-only
 backend view at 60 seconds coarse and five seconds fine. Windows background
 process enumeration still needs overhead qualification, and Windows Claude
 starts through its SDK, outside F5's priority and ownership hooks.
 
-Keep resource history is off by default pending live-overhead qualification.
+Resource history logging is off by default pending live-overhead qualification.
 Enabling it writes owner-only per-minute summaries under
 `<logsDir>/observability/resources.ndjson` with two rotated files, up to 5 MiB
 each. The report separates server and tree CPU coverage, and tree memory
@@ -115,7 +118,7 @@ averages use complete observations only. Run `f5 perf report --since 24h` for th
 time by group, peak resident bytes, activity and recorded stalls. The history
 setting is independent of trace and metric export.
 
-Record a 10-, 30-, or 60-second CPU profile from Performance on a Node backend.
+The Node backend supports 10-, 30-, and 60-second CPU profiles.
 F5 keeps the ten newest captures under `<logsDir>/observability/profiles`.
 For heap snapshots, see the local diagnostics instructions below.
 

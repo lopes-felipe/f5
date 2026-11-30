@@ -16,7 +16,8 @@ export function useLiveThreadActivityAt(threadId: ThreadId, fallback: string): s
 
 export function ThreadRelativeActivityTime(props: { threadId: ThreadId; fallback: string }) {
   const activityAt = useLiveThreadActivityAt(props.threadId, props.fallback);
-  // Re-render as the minute turns so "5m ago" keeps counting while idle.
-  useNowMinute();
-  return <>{formatRelativeTimeLabel(activityAt)}</>;
+  // Pass the minute clock in: React Compiler memoizes the label on its inputs,
+  // so "5m ago" keeps counting only while `now` is one of them.
+  const now = useNowMinute();
+  return <>{formatRelativeTimeLabel(activityAt, now)}</>;
 }

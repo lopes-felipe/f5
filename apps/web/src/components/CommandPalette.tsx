@@ -99,7 +99,6 @@ import {
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
 import { selectThreadTerminalState, useTerminalStateStore } from "../terminalStateStore";
@@ -783,7 +782,7 @@ function OpenCommandPaletteDialog(props: {
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
-        timestamp: formatRelativeTimeLabel(result.createdAt),
+        timestampAt: result.createdAt,
         icon:
           result.kind === "fileChange" ? (
             <FileIcon className={ITEM_ICON_CLASS} />

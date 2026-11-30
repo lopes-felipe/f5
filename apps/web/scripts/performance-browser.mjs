@@ -1,9 +1,11 @@
 import { chromium } from "playwright";
 import { installBrowserPerformanceCounters } from "../src/lib/browserPerformanceCollector.ts";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const [url, output, mode, minutesText, sidebarBatch] = process.argv.slice(2);
+if (sidebarBatch && existsSync(output + ".cpuprofile"))
+  throw new Error("CPU profile already exists: " + output + ".cpuprofile");
 const smoke = mode === "smoke";
 const minutes = Number(minutesText);
 const method = smoke ? { warmups: 1, repetitions: 2 } : { warmups: 5, repetitions: 30 };
@@ -131,7 +133,11 @@ async function revealThread(id) {
   )
     await older.click();
   if ((await threadLink(id).count()) === 0)
-    await page.getByTestId("sidebar-show-more").first().click();
+    await page
+      .getByTestId("sidebar-show-more")
+      .or(page.getByRole("button", { name: "Show more", exact: true }))
+      .first()
+      .click();
 }
 async function navigate(id) {
   await revealThread(id);
@@ -250,8 +256,6 @@ try {
     .waitFor();
   const beforeStreaming = await page.evaluate(() => window.__f5PerformanceCounters.sample());
   if (sidebarBatch) {
-    await cdp.send("Profiler.enable");
-    await cdp.send("Profiler.start");
     await page.evaluate(() => {
       window.__f5PerformanceCounters.takeApplySamples();
       window.__perfReactCommits = 0;
@@ -259,18 +263,21 @@ try {
   }
   await measure("browser.composer-input-streaming", typeMeasurement, clearEditor);
   if (sidebarBatch) {
-    const { profile } = await cdp.send("Profiler.stop");
-    writeFileSync(output + ".cpuprofile", JSON.stringify(profile), { flag: "wx" });
     const result = await page.evaluate(() => ({
       applies: window.__f5PerformanceCounters.takeApplySamples(),
       commits: window.__perfReactCommits,
     }));
     result.applies.sort((a, b) => a - b);
     report.diagnostics.sidebarBatch = {
-      reducerApplyP95Ms: result.applies[Math.ceil(result.applies.length * 0.95) - 1] ?? null,
-      reducerApplies: result.applies.length,
+      eventBatchApplyP95Ms: result.applies[Math.ceil(result.applies.length * 0.95) - 1] ?? null,
+      eventBatchApplies: result.applies.length,
       reactCommits: result.commits,
     };
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.start");
+    await delay(2_000);
+    const { profile } = await cdp.send("Profiler.stop");
+    writeFileSync(output + ".cpuprofile", JSON.stringify(profile), { flag: "wx" });
   }
   const afterStreaming = await page.evaluate(() => window.__f5PerformanceCounters.sample());
   report.diagnostics.streaming = { before: beforeStreaming, after: afterStreaming };

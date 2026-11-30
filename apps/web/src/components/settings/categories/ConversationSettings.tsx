@@ -226,6 +226,19 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          title="Interactive HTML pages"
+          description="Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display."
+          control={
+            <Switch
+              aria-label="Interactive HTML pages"
+              checked={settings.htmlRenderInteractivity === true}
+              onCheckedChange={(checked) =>
+                updateSettings({ htmlRenderInteractivity: Boolean(checked) })
+              }
+            />
+          }
+        />
+        <SettingsRow
           title="Wrap long code and table lines"
           description="Wrap chat code blocks, tables, diffs, and file previews instead of scrolling sideways."
           control={

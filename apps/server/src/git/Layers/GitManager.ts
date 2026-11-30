@@ -21,12 +21,14 @@ import {
 } from "@t3tools/shared/sourceControl";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { resolve, relative, isAbsolute, sep } from "node:path";
+import { realpath } from "node:fs/promises";
+import { relative, isAbsolute, sep } from "node:path";
 
 import {
   Deferred,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Metric,
@@ -417,6 +419,7 @@ export const makeGitManager = Effect.gen(function* () {
     Effect.suspend(() => {
       // An unseen PR counts as open, so only a terminal first read announces.
       const previous = statusPullRequestStates.get(pr.url) ?? "open";
+      if (previous === "merged" && pr.state === "open") return Effect.void;
       setBoundedRecent(statusPullRequestStates, pr.url, pr.state);
       return previous === pr.state
         ? Effect.void
@@ -1504,7 +1507,7 @@ export const makeGitManager = Effect.gen(function* () {
       }
     }
     if (!latestPr) return local;
-    if (current()) yield* noteStatusPullRequestState(latestPr);
+    if (current() || latestPr.state === "merged") yield* noteStatusPullRequestState(latestPr);
     return {
       ...local,
       pr: toStatusPr(latestPr),
@@ -1516,7 +1519,10 @@ export const makeGitManager = Effect.gen(function* () {
   interface StatusFlight {
     done: Deferred.Deferred<Exit.Exit<GitStatusResult, StatusError>>;
     interim?: GitStatusResult;
+    interimAt?: number;
     subscribers: Set<Interim>;
+    waiters: number;
+    scan?: Fiber.Fiber<GitStatusResult, StatusError>;
   }
   const statusFlights = new Map<string, Map<number, StatusFlight>>();
   const sharedRuns = Metric.counter("f5_git_status_shared_runs_total");
@@ -1528,16 +1534,23 @@ export const makeGitManager = Effect.gen(function* () {
       Effect.forkIn(statusScope, { startImmediately: true }),
       Effect.asVoid,
     );
-  const flightPath = (cwd: string) => canonicalizeExistingPath(resolve(cwd));
+  // Keep literal parent segments separate. Lexical resolution can traverse a
+  // different checkout from the OS when a segment is missing or is a symlink.
+  const hasParentSegment = (cwd: string) => cwd.split(/[\\/]/).includes("..");
+  const flightPath = (cwd: string) =>
+    Effect.promise(() =>
+      hasParentSegment(cwd) ? Promise.resolve(cwd) : realpath(cwd).catch(() => cwd),
+    );
   const containsPath = (parent: string, child: string) => {
+    if (hasParentSegment(parent) || hasParentSegment(child)) return parent === child;
     const suffix = relative(parent, child);
     return suffix !== ".." && !suffix.startsWith(".." + sep) && !isAbsolute(suffix);
   };
   const invalidateStatus: GitManagerShape["invalidateStatus"] = (cwd) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       if (cwd == null) statusFlights.clear();
       else {
-        const path = flightPath(cwd);
+        const path = yield* flightPath(cwd);
         for (const active of statusFlights.keys()) {
           if (containsPath(path, active) || containsPath(active, path))
             statusFlights.delete(active);
@@ -1549,13 +1562,15 @@ export const makeGitManager = Effect.gen(function* () {
       Effect.gen(function* () {
         const key =
           (input.includeRemote === false ? 0 : 1) + (input.includePullRequest === false ? 0 : 2);
-        const cwd = flightPath(input.cwd);
+        const cwd = yield* restore(flightPath(input.cwd));
         let generation = statusFlights.get(cwd);
         if (!generation) {
           generation = new Map();
           statusFlights.set(cwd, generation);
         }
         let flight = generation.get(key);
+        if (flight?.interimAt !== undefined && performance.now() - flight.interimAt > 2_000)
+          flight = undefined;
         const replay = flight?.interim;
         if (flight) {
           if (subscriber) flight.subscribers.add(subscriber);
@@ -1564,13 +1579,15 @@ export const makeGitManager = Effect.gen(function* () {
           const running: StatusFlight = {
             done: Deferred.makeUnsafe(),
             subscribers: new Set(subscriber ? [subscriber] : []),
+            waiters: 0,
           };
           flight = running;
           generation.set(key, running);
-          const current = () => statusFlights.get(cwd) === generation;
+          const current = () => statusFlights.get(cwd)?.get(key) === running;
           const publish: Interim = (result) =>
             Effect.suspend(() => {
               running.interim = result;
+              running.interimAt = performance.now();
               return Effect.forEach(
                 [...running.subscribers],
                 (listener) =>
@@ -1581,11 +1598,13 @@ export const makeGitManager = Effect.gen(function* () {
               );
             });
           const scan = scanStatus(input, publish, current);
-          yield* Effect.interruptible(scan).pipe(
+          running.scan = yield* Effect.interruptible(scan).pipe(
             Effect.onExit((exit) =>
               Effect.gen(function* () {
-                generation.delete(key);
-                if (current() && generation.size === 0) statusFlights.delete(cwd);
+                if (current()) {
+                  generation.delete(key);
+                  if (generation.size === 0) statusFlights.delete(cwd);
+                }
                 yield* Deferred.succeed(running.done, exit);
               }),
             ),
@@ -1593,6 +1612,7 @@ export const makeGitManager = Effect.gen(function* () {
           );
         }
         const joined = flight;
+        joined.waiters++;
         return yield* restore(
           Effect.gen(function* () {
             if (subscriber && replay) yield* deliverInterim(subscriber, replay);
@@ -1600,8 +1620,12 @@ export const makeGitManager = Effect.gen(function* () {
           }),
         ).pipe(
           Effect.ensuring(
-            Effect.sync(() => {
+            Effect.suspend(() => {
               if (subscriber) joined.subscribers.delete(subscriber);
+              joined.waiters--;
+              return joined.waiters === 0 && joined.scan
+                ? Fiber.interrupt(joined.scan)
+                : Effect.void;
             }),
           ),
         );

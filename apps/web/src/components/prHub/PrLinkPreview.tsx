@@ -13,7 +13,7 @@ import { OpenLinkThread, useOpenLink } from "../../hooks/useOpenLink";
 import { cachedPrHubRows, prHubPeekQueryOptions } from "../../lib/prHubReactQuery";
 import { usePrHubAccountSnapshot } from "../../lib/prHubAccount";
 import { parsePullRequestReference } from "../../lib/pullRequestReference";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { OpenLinkAnchor } from "../OpenLinkAnchor";
 import { Badge } from "../ui/badge";
@@ -90,7 +90,7 @@ function PreviewFacts({ value }: { value: PrHubPeek }) {
         )}
         {time && (
           <span title={time.date}>
-            {time.label} {formatRelativeTimeLabel(time.date)}
+            {time.label} <RelativeTimeLabel iso={time.date} />
           </span>
         )}
         {value.additions !== null && value.deletions !== null && (

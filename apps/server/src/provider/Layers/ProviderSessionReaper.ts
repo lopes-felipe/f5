@@ -247,8 +247,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             now - sample.at > COARSE_RESOURCE_INTERVAL_MS * 2
           )
             return;
-          const resident = sample.groups.find((group) => group.group === "agent")?.residentBytes;
-          if (resident == null) return;
+          const resident = sample.managedAgentResidentBytes;
           if (pendingMemoryStop) {
             if (sample.at <= pendingMemoryStop.after) return;
             const recovered =
@@ -291,7 +290,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
               now - latest.at > COARSE_RESOURCE_INTERVAL_MS * 2
             )
               return false;
-            const resident = latest.groups.find((row) => row.group === "agent")?.residentBytes ?? 0;
+            const resident = latest.managedAgentResidentBytes;
             const rss = latest.agentSubtreeRss(candidate.binding.threadId) ?? 0;
             if (resident < limit * 1024 ** 3 || rss < MEMORY_MIN_RSS) return false;
             admitted = { resident, rss };

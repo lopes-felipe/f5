@@ -241,6 +241,7 @@ it.effect(
     const measured = (at: number, complete: boolean): CoarseResourceUsage => ({
       at,
       complete,
+      managedAgentResidentBytes: 1.25 * gib,
       groups: [
         { group: "agent", residentBytes: 2 * gib, cpuPercent: null, processCount: 2 },
         { group: "terminal", residentBytes: 8 * gib, cpuPercent: null, processCount: 1 },
@@ -257,8 +258,11 @@ it.effect(
       sample = measured(now, false);
       yield* reaper.sweep();
       assert.strictEqual(stopSession.mock.calls.length, 0);
+      sample = { ...measured(now, true), managedAgentResidentBytes: gib / 2 };
+      yield* reaper.sweep();
+      assert.strictEqual(stopSession.mock.calls.length, 0);
       sample = measured(now, true);
-      admissionSample = { ...measured(now, true), groups: [] };
+      admissionSample = { ...measured(now, true), managedAgentResidentBytes: 0 };
       readsUntilRecovery = 2;
       yield* reaper.sweep();
       assert.strictEqual(stopSession.mock.calls.length, 0);

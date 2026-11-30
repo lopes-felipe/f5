@@ -37,7 +37,7 @@ import { getMostRecentProject, getMostRecentThreadForProject } from "../lib/thre
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { useStore } from "../store";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { gitStatusQueryOptions, useObservedChatGitCwd } from "../lib/gitReactQuery";
+import { gitStatusQueryOptions, useObservedChatGitStatus } from "../lib/gitReactQuery";
 import { resolveThreadPullRequests, threadBranchPullRequest } from "../lib/threadPullRequests";
 import {
   linkedPullRequestLookupCwd,
@@ -328,7 +328,8 @@ export default function Sidebar() {
     ],
     [threadGitTargets],
   );
-  const activeChatCwd = useObservedChatGitCwd(routeThreadId);
+  const activeChatGit = useObservedChatGitStatus(routeThreadId);
+  const activeChatCwd = activeChatGit?.cwd ?? null;
   const polledGitStatusCwds = useMemo(
     () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId, activeChatCwd),
     [activeChatCwd, routeThreadId, threadGitTargets],
@@ -340,13 +341,14 @@ export default function Sidebar() {
         autoRefresh: appSettings.gitStatusAutoRefreshIntervalSeconds > 0,
         staleTimeMs: 30_000,
         refetchIntervalMs: appSettings.gitStatusAutoRefreshIntervalSeconds * 1000,
-        // Rows only show the branch's PR, so they never fetch from the remote.
-        includeRemote: cwd === activeChatCwd && appSettings.gitStatusAutoRefreshIntervalSeconds > 0,
+        includeRemote: false,
         // Focus and reconnect respect the 30 s stale time instead of refetching every row.
         refetchOnFocus: true,
         refetchOnReconnect: true,
         priority: "background",
       }),
+      // The active chat owns this query. Its exact key can differ from the local poll.
+      ...(activeChatGit?.cwd === cwd ? { queryKey: activeChatGit.queryKey } : {}),
       enabled: polledGitStatusCwds.has(cwd),
     })),
   });

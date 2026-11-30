@@ -4914,6 +4914,23 @@ function createWindow(
     webPreferences.preload = Path.join(__dirname, "preview", "guestPreload.js");
   });
 
+  // A page in the thread can take the window full screen (a video, say). Escape always leaves,
+  // read here before any page script can swallow the key.
+  let htmlFullScreen = false;
+  window.webContents.on("enter-html-full-screen", () => {
+    htmlFullScreen = true;
+  });
+  window.webContents.on("leave-html-full-screen", () => {
+    htmlFullScreen = false;
+  });
+  window.webContents.on("before-input-event", (event, input) => {
+    if (!htmlFullScreen || input.type !== "keyDown" || input.key !== "Escape") return;
+    event.preventDefault();
+    void window.webContents
+      .executeJavaScript("document.fullscreenElement && document.exitFullscreen()", true)
+      .catch(() => undefined);
+  });
+
   window.webContents.on("context-menu", (event, params) => {
     event.preventDefault();
 

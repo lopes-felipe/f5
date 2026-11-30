@@ -337,6 +337,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "conversation.remote-images": {
     category: "conversation",
   },
+  "conversation.interactive-html-pages": {
+    category: "conversation",
+  },
   "conversation.word-wrap": {
     category: "conversation",
   },

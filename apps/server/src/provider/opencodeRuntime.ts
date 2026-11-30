@@ -12,6 +12,7 @@ import type {
   ProviderApprovalDecision,
   RuntimeMode,
   ServerProviderSkill,
+  ThreadId,
   WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
 import {
@@ -142,7 +143,7 @@ export interface OpenCodeRuntimeShape {
    * (see {@link Scope.make}) and close it when done.
    */
   readonly startOpenCodeServerProcess: (input: {
-    readonly agentSession?: boolean;
+    readonly agentThreadId?: ThreadId;
     readonly binaryPath: string;
     readonly serverPassword?: string;
     readonly environment?: NodeJS.ProcessEnv;
@@ -156,7 +157,7 @@ export interface OpenCodeRuntimeShape {
    * freshly spawned local server whose lifetime is bound to the caller's scope.
    */
   readonly connectToOpenCodeServer: (input: {
-    readonly agentSession?: boolean;
+    readonly agentThreadId?: ThreadId;
     readonly binaryPath: string;
     readonly serverUrl?: string | null;
     readonly serverPassword?: string;
@@ -567,7 +568,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       );
 
       const policy = processPriority();
-      const invocation = input.agentSession ? agentInvocation(resolved, policy) : resolved;
+      const invocation = input.agentThreadId ? agentInvocation(resolved, policy) : resolved;
       const spawnedAt = Date.now();
       const child = yield* spawner
         .spawn(
@@ -578,10 +579,10 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         )
         .pipe(
           Effect.tap((handle) =>
-            input.agentSession
+            input.agentThreadId
               ? trackAgentProcess(
                   handle,
-                  { kind: "agent", threadId: null, label: "OpenCode" },
+                  { kind: "agent", threadId: input.agentThreadId, label: "OpenCode" },
                   policy,
                   spawnedAt,
                 )
@@ -778,7 +779,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
     return startOpenCodeServerProcess({
       binaryPath: input.binaryPath,
-      ...(input.agentSession ? { agentSession: true } : {}),
+      ...(input.agentThreadId ? { agentThreadId: input.agentThreadId } : {}),
       ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),

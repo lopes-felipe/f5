@@ -5,11 +5,11 @@ import { fileURLToPath } from "node:url";
 import { compareReports, percentile95, type PerformanceReport } from "./lib/performance/report.ts";
 
 import { validateCoverage } from "./lib/performance/coverage.ts";
-import { runAudit } from "./lib/performance/audit.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
 if (args[0] === "audit") {
+  const { runAudit } = await import("./lib/performance/audit.ts");
   process.exitCode = await runAudit(args.slice(1), root);
 } else if (args[0] === "computer-tasks") {
   const run = spawnSync("bun", ["scripts/performance-computer.mjs", ...args.slice(1)], {
