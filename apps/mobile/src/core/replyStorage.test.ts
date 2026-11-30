@@ -2,6 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import {
   clearReplyDrafts,
   readReplyDraft,
+  readThreadVisits,
+  recordThreadVisit,
   ReplyDraftChanged,
   writeReplyDraft,
 } from "./replyStorage";
@@ -24,6 +26,24 @@ vi.mock("expo-file-system/legacy", () => ({
 const root = "file:///documents/f5-replies/";
 const path = root + "device/thread.json";
 const empty = { text: "" };
+
+it("can write a new draft after removing the only image", async () => {
+  const image = { uploadId: "12345678-abcd-abcd-abcd-123456789abc", sizeBytes: 42 };
+  const attached = { text: "", images: [image] };
+  const removed = { text: "", images: [] };
+  await writeReplyDraft("device", "thread", attached, empty);
+  await writeReplyDraft("device", "thread", removed, attached);
+  await writeReplyDraft("device", "thread", attached, removed);
+  expect(await readReplyDraft("device", "thread")).toEqual(attached);
+});
+
+it("replaces corrupt visit storage and preserves the baseline", async () => {
+  disk.set(root + "device/visits.json", "{");
+  expect(await readThreadVisits("device")).toEqual({});
+  await recordThreadVisit("device", "", "baseline");
+  await recordThreadVisit("device", "thread", "completion");
+  expect(await readThreadVisits("device")).toEqual({ "": "baseline", thread: "completion" });
+});
 
 beforeEach(() => {
   disk.clear();

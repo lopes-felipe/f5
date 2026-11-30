@@ -87,6 +87,7 @@ const showError = (title: string, description: string) =>
 /** The Claude adapter waits up to 30s for a stop to settle. */
 const STOP_SETTLEMENT_TIMEOUT_MS = 35_000;
 const STOP_SETTLEMENT_POLL_MS = 250;
+const STOP_RETRY_AFTER_MS = 10_000;
 
 interface TaskInspection {
   readonly nativeId: string;
@@ -128,6 +129,8 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
   const [reviewingHistory, setReviewingHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const stopInFlight = useRef(false);
+  const [pendingStops, setPendingStops] = useState<ReadonlyMap<string, number>>(() => new Map());
   const mounted = useRef(true);
   const [usedSuggestionId, setUsedSuggestionId] = useState<string | null>(null);
   const [acknowledging, setAcknowledging] = useState<NativeOperationRecord | null>(null);
@@ -147,6 +150,27 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
     capabilities?.actions.some((entry) => entry.action === action && entry.supported) === true;
   const canInspectTasks = supported("childTaskInspection");
   const canStopTasks = supported("childTaskStop");
+  useEffect(() => {
+    if (pendingStops.size === 0) return;
+    const running = new Set(tasks.filter((task) => task.active).map((task) => task.workItemId));
+    const now = Date.now();
+    const pending = new Map(
+      [...pendingStops].filter(([id, deadline]) => running.has(id) && deadline > now),
+    );
+    if (pending.size !== pendingStops.size) {
+      setPendingStops(pending);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => {
+        setPendingStops(
+          (current) => new Map([...current].filter(([, deadline]) => deadline > Date.now())),
+        );
+      },
+      Math.min(...pending.values()) - now,
+    );
+    return () => window.clearTimeout(timer);
+  }, [pendingStops, tasks]);
   // Hidden once the Agents surface is on screen; the link would point at nothing.
   const agentsOpen = useRightPanelStore(
     (store) =>
@@ -244,8 +268,31 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
             setRecords(next);
             setHistoryRecovery(recovery);
           }
-          setTasks(snapshot.entries.filter((entry) => entry.threadId === threadId));
-          setNowMs(Date.now());
+          const threadTasks = snapshot.entries.filter((entry) => entry.threadId === threadId);
+          const now = Date.now();
+          setTasks(threadTasks);
+          setNowMs(now);
+          if (capabilities && version === mutationVersion.current) {
+            // The persisted receipt keeps Stop pending if the user briefly left this thread.
+            const restored = new Map<string, number>();
+            for (const task of threadTasks) {
+              if (!task.active) continue;
+              const identity = readNativeTaskIdentity(task.workItemId);
+              const record = next.find(
+                ({ command, generation, staleGeneration }) =>
+                  generation === capabilities.generation &&
+                  !staleGeneration &&
+                  command.kind === "stopTask" &&
+                  command.taskId === identity.taskId &&
+                  command.runId === identity.runId,
+              );
+              if (record?.state !== "completed" || record.error) continue;
+              const completedAt = Date.parse(record.updatedAt);
+              const deadline = completedAt + STOP_RETRY_AFTER_MS;
+              if (completedAt <= now && deadline > now) restored.set(task.workItemId, deadline);
+            }
+            if (restored.size) setPendingStops((current) => new Map([...restored, ...current]));
+          }
         }
       } catch {
         /* Connection and capability surfaces already report transport failures. */
@@ -376,7 +423,13 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
     }
   };
   const stopTasks = async (entries: readonly ThreadBackgroundWorkEntry[]) => {
-    if (stopBlocked) return;
+    if (
+      stopBlocked ||
+      stopInFlight.current ||
+      entries.some((entry) => pendingStops.has(entry.workItemId))
+    )
+      return;
+    stopInFlight.current = true;
     setStopping(true);
     try {
       for (const entry of entries) {
@@ -391,8 +444,13 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
         // An unsettled or uncertain stop keeps the reservation; the recovery
         // row takes over and later stops would only be refused.
         if (!settled || settled.state === "indeterminate") return;
+        if (settled.state === "completed" && !settled.error && mounted.current) {
+          const retryAt = Date.now() + STOP_RETRY_AFTER_MS;
+          setPendingStops((current) => new Map(current).set(entry.workItemId, retryAt));
+        }
       }
     } finally {
+      stopInFlight.current = false;
       if (mounted.current) setStopping(false);
     }
   };
@@ -408,6 +466,7 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
   const renderTaskRow = (task: ThreadBackgroundWorkEntry, indented: boolean) => {
     const description = describeBackgroundTask(task, nowMs);
     const KindIcon = TASK_KIND_ICONS[description.kind];
+    const stopPending = pendingStops.has(task.workItemId);
     return (
       <div key={`task:${task.workItemId}`} className={cn(ROW_CLASS_NAME, indented && "pl-8")}>
         <KindIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -442,15 +501,17 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={`Stop ${description.title}`}
-                  disabled={stopBlocked}
+                  aria-label={
+                    stopPending ? `Stopping ${description.title}` : `Stop ${description.title}`
+                  }
+                  disabled={stopBlocked || stopPending}
                   onClick={() => void stopTasks([task])}
                 />
               }
             >
-              <SquareIcon className="fill-current" />
+              {stopPending ? <Spinner /> : <SquareIcon className="fill-current" />}
             </TooltipTrigger>
-            <TooltipPopup>Stop</TooltipPopup>
+            <TooltipPopup>{stopPending ? "Stopping…" : "Stop"}</TooltipPopup>
           </Tooltip>
         )}
       </div>
@@ -655,6 +716,7 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
             );
           case "tasks": {
             const { tasks: shownTasks } = row;
+            const stopPending = shownTasks.some((task) => pendingStops.has(task.workItemId));
             if (tasksAsChip) {
               const descriptions = shownTasks.map((task) => describeBackgroundTask(task, nowMs));
               const chip = describeBackgroundWorkChip(descriptions);
@@ -678,10 +740,10 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
                       <Button
                         size="xs"
                         variant="ghost"
-                        disabled={stopBlocked}
+                        disabled={stopBlocked || stopPending}
                         onClick={() => void stopTasks(shownTasks)}
                       >
-                        Stop all
+                        {stopping || stopPending ? "Stopping…" : "Stop all"}
                       </Button>
                     ) : null}
                   </div>
@@ -730,10 +792,10 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
                     <Button
                       size="xs"
                       variant="ghost"
-                      disabled={stopBlocked}
+                      disabled={stopBlocked || stopPending}
                       onClick={() => void stopTasks(shownTasks)}
                     >
-                      Stop all
+                      {stopping || stopPending ? "Stopping…" : "Stop all"}
                     </Button>
                   )}
                 </div>

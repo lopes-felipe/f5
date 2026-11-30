@@ -5,6 +5,7 @@ import { useMemo, type ReactNode } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatUsd } from "../../lib/formatUsd";
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
 import { cn } from "../../lib/utils";
 import {
@@ -57,21 +58,38 @@ function WorkflowStatusChip(props: { state: WorkflowOverallState; label: string 
   );
 }
 
+function isSettledRun(state: WorkflowOverallState): boolean {
+  return state === "completed" || state === "error";
+}
+
+/** "Started 5m ago", counting with the minute clock while it is mounted. */
+function WorkflowStartedLabel(props: { readonly createdAt: string }) {
+  const now = useNowMinute();
+  const started = formatRelativeTimeLabel(props.createdAt, now);
+  return started ? <>{`Started ${started}`}</> : null;
+}
+
 /**
  * "Ran 12m" once the run stopped (finished or failed); "Started 5m ago"
- * while it is still going or has not started.
+ * while it is still going or has not started. Only the live label subscribes
+ * to the clock, so a settled run leaves the ticker stopped.
  */
-export function workflowElapsedLabel(input: {
+function WorkflowHeaderElapsed(props: {
   readonly state: WorkflowOverallState;
   readonly createdAt: string;
   readonly updatedAt: string;
-}): string | null {
-  if (input.state === "completed" || input.state === "error") {
-    const elapsed = formatElapsed(input.createdAt, input.updatedAt);
-    return elapsed ? `Ran ${elapsed}` : null;
-  }
-  const started = formatRelativeTimeLabel(input.createdAt);
-  return started ? `Started ${started}` : null;
+}) {
+  const settled = isSettledRun(props.state);
+  const elapsed = settled ? formatElapsed(props.createdAt, props.updatedAt) : null;
+  if (settled && !elapsed) return null;
+  return (
+    <>
+      <span aria-hidden="true">·</span>
+      <span title={formatAbsoluteTimeLabel(props.createdAt) || undefined}>
+        {settled ? `Ran ${elapsed}` : <WorkflowStartedLabel createdAt={props.createdAt} />}
+      </span>
+    </>
+  );
 }
 
 function useWorkflowProject(projectId: ProjectId) {
@@ -139,14 +157,7 @@ export function WorkflowPageLayout(props: {
     [props.createdAt, props.phases, props.threadById, props.updatedAt],
   );
   // Show elapsed in the header only when the telemetry bar is absent, avoiding duplicate figures.
-  const headerElapsed =
-    telemetry.totalSteps === 0
-      ? workflowElapsedLabel({
-          state: props.overallState,
-          createdAt: props.createdAt,
-          updatedAt: props.updatedAt,
-        })
-      : null;
+  const showHeaderElapsed = telemetry.totalSteps === 0;
   const cost =
     props.totalCostUsd !== null && props.totalCostUsd !== undefined && props.totalCostUsd > 0
       ? formatUsd(props.totalCostUsd)
@@ -218,13 +229,12 @@ export function WorkflowPageLayout(props: {
                     <span className="tabular-nums">{cost}</span>
                   </>
                 ) : null}
-                {headerElapsed ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span title={formatAbsoluteTimeLabel(props.createdAt) || undefined}>
-                      {headerElapsed}
-                    </span>
-                  </>
+                {showHeaderElapsed ? (
+                  <WorkflowHeaderElapsed
+                    state={props.overallState}
+                    createdAt={props.createdAt}
+                    updatedAt={props.updatedAt}
+                  />
                 ) : null}
                 {project ? (
                   <>

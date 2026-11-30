@@ -21,12 +21,19 @@ import {
 } from "./model";
 import type { PairedServer } from "./pairing";
 import { readPairedServer, writePairedServer } from "./storage";
-import { clearReplyDrafts, pruneReplyDrafts } from "./replyStorage";
+import {
+  clearReplyDrafts,
+  pruneReplyDrafts,
+  readThreadVisits,
+  recordThreadVisit,
+} from "./replyStorage";
 import {
   connectMobile,
   MobileConnectionError,
   MobileRpcError,
+  readMobileHtmlRender,
   readMobileShell,
+  uploadReplyImage,
   type MobileSocket,
 } from "./wsClient";
 
@@ -66,6 +73,22 @@ let identityGeneration = 0;
 let pairingWrite: number | undefined;
 let loaded: Promise<void> | undefined;
 let diagnostic: AbortController | undefined;
+/** Recently shown pages by server and attachment id, least recently used first. */
+const htmlRenderCache = new Map<string, string>();
+const HTML_RENDER_CACHE_UNITS = 12 * 1024 * 1024;
+
+function cacheHtmlRender(key: string, html: string) {
+  if (html.length > HTML_RENDER_CACHE_UNITS) return;
+  htmlRenderCache.delete(key);
+  htmlRenderCache.set(key, html);
+  let units = 0;
+  for (const value of htmlRenderCache.values()) units += value.length;
+  for (const [oldest, value] of htmlRenderCache) {
+    if (units <= HTML_RENDER_CACHE_UNITS) break;
+    htmlRenderCache.delete(oldest);
+    units -= value.length;
+  }
+}
 
 const owns = (link: Link, selection = link.selection) =>
   current === link && !link.controller.signal.aborted && link.selection === selection;
@@ -283,6 +306,7 @@ async function refreshShell(
     if (!fresh) return false;
     const existing = get().shell;
     set({ shell: subset && existing ? replaceShellEntries(existing, fresh, subset) : fresh });
+    initializeVisits();
   }
   return true;
 }
@@ -455,6 +479,17 @@ async function processBatches(link: Link) {
   }
 }
 
+function initializeVisits() {
+  const { visits, shell, server } = get();
+  if (!visits || visits[""] !== undefined || !shell || !server) return;
+  const baseline = shell.threads.reduce((latest, thread) => {
+    const completed = thread.latestTurn?.completedAt ?? "";
+    return completed > latest ? completed : latest;
+  }, "");
+  set({ visits: { ...visits, "": baseline } });
+  void recordThreadVisit(server.deviceId, "", baseline).catch(() => {});
+}
+
 export const mobileSync = {
   load() {
     loaded ??= (async () => {
@@ -463,6 +498,15 @@ export const mobileSync = {
       if (identity !== identityGeneration) return;
       void pruneReplyDrafts(server?.deviceId).catch(() => {});
       set({ server, loaded: true });
+      if (server)
+        void readThreadVisits(server.deviceId)
+          .then((visits) => {
+            if (identity === identityGeneration) {
+              set(({ visits: current }) => ({ visits: { ...visits, ...current } }));
+              initializeVisits();
+            }
+          })
+          .catch(() => {});
       void start();
     })();
     return loaded;
@@ -479,7 +523,13 @@ export const mobileSync = {
     try {
       await writePairedServer(server);
       if (identityGeneration === generation) {
-        set({ ...initialModel, loaded: true, active: get().active, server });
+        set({
+          ...initialModel,
+          loaded: true,
+          active: get().active,
+          server,
+          visits: server ? {} : null,
+        });
         if (priorDevice && priorDevice !== server?.deviceId)
           void clearReplyDrafts(priorDevice).catch(() => {});
       }
@@ -535,6 +585,14 @@ export const mobileSync = {
     if (get().selected === threadId) return;
     set({ selected: threadId, stale: true });
     if (current) void hydrate(current, true);
+  },
+  visit(threadId: string) {
+    const { server, selected, stale, status } = get();
+    if (!server || selected !== threadId || stale || status !== "ready") return;
+    const at = get().shell?.threads.find(({ id }) => id === threadId)?.latestTurn?.completedAt;
+    if (!at) return;
+    set(({ visits }) => ({ visits: { ...visits, [threadId]: at } }));
+    void recordThreadVisit(server.deviceId, threadId, at).catch(() => {});
   },
   networkChanged() {
     if (!get().active || !get().server || get().status === "revoked") return;
@@ -608,6 +666,35 @@ export const mobileSync = {
       throw error;
     }
   },
+  async uploadReplyImage(threadId: string, bytes: ArrayBuffer) {
+    const link = current;
+    const { server, selected, stale, status } = get();
+    if (
+      !link?.socket ||
+      !server ||
+      link.paused ||
+      selected !== threadId ||
+      stale ||
+      status !== "ready"
+    )
+      throw new MobileRpcError("starting");
+    const selection = link.selection;
+    try {
+      const upload = await uploadReplyImage(
+        link.socket.origin,
+        server,
+        threadId,
+        bytes,
+        link.controller.signal,
+      );
+      if (!owns(link, selection)) throw new MobileRpcError("stale-action");
+      return upload;
+    } catch (error) {
+      if (owns(link, selection) && error instanceof MobileConnectionError)
+        disconnected(link, error);
+      throw error;
+    }
+  },
   async presence() {
     const link = current;
     if (!link?.socket || !get().active || link.paused) return;
@@ -630,5 +717,24 @@ export const mobileSync = {
   },
   async probe() {
     return decodeBootstrap(await this.rpc("probe", {}));
+  },
+  /**
+   * Fetches a page an agent showed, over the connected host's origin. Pages never change, so
+   * recent ones stay cached and a card scrolled back into view doesn't download its page again.
+   */
+  async htmlRender(attachmentId: string, signal: AbortSignal) {
+    const server = get().server;
+    const origin = current?.socket?.origin;
+    if (!server || !origin) throw new MobileRpcError("offline");
+    const key = server.serverId + "/" + attachmentId;
+    const cached = htmlRenderCache.get(key);
+    if (cached !== undefined) {
+      htmlRenderCache.delete(key);
+      htmlRenderCache.set(key, cached);
+      return cached;
+    }
+    const html = await readMobileHtmlRender(origin, server, attachmentId, signal);
+    cacheHtmlRender(key, html);
+    return html;
   },
 };

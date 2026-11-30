@@ -11,6 +11,36 @@ import {
 import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
 
 describe("AcpAdapterSupport", () => {
+  it("explains model-write invalid params without echoing provider diagnostics", () => {
+    const mapped = mapAcpToAdapterError(
+      "acp",
+      "thread" as never,
+      "session/set_config_option",
+      EffectAcpErrors.AcpRequestError.invalidParams("private provider diagnostic"),
+      undefined,
+      false,
+      "reasoning-xl",
+    );
+    expect(mapped).toMatchObject({
+      detail:
+        'The agent did not accept the model "reasoning-xl". Choose another model for this provider, then retry.',
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: false,
+    });
+    expect(JSON.stringify(mapped)).not.toContain("private provider diagnostic");
+    expect(
+      mapAcpToAdapterError(
+        "acp",
+        "thread" as never,
+        "session/set_config_option",
+        EffectAcpErrors.AcpRequestError.authRequired("Please sign in"),
+        undefined,
+        false,
+        "reasoning-xl",
+      ).message,
+    ).toContain("Please sign in");
+  });
+
   it.each([
     [new AntigravityAccountChangedError(), true],
     [new AntigravityCredentialReadError(), false],

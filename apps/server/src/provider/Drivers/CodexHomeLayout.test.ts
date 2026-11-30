@@ -215,13 +215,24 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         yield* fileSystem.makeDirectory(path.join(sharedHome, "sessions"));
         yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
         yield* writeTextFile(path.join(sharedHome, "models_cache.json"), '{"models":["shared"]}\n');
+        const localCache = "models_cache.codex_work_desktop.json";
+        const linkedCache = "models_cache.codex_work_cca.json";
+        const sharedOnlyCache = "models_cache.orbit_cca_desktop.json";
+        yield* writeTextFile(path.join(sharedHome, localCache), "shared");
+        yield* writeTextFile(path.join(sharedHome, linkedCache), "shared");
+        yield* writeTextFile(path.join(sharedHome, sharedOnlyCache), "shared");
         yield* writeTextFile(path.join(sharedHome, "auth.json"), '{"shared":true}\n');
         yield* fileSystem.makeDirectory(shadowHome, { recursive: true });
         yield* writeTextFile(path.join(shadowHome, "auth.json"), '{"shadow":true}\n');
+        yield* writeTextFile(path.join(shadowHome, localCache), "shadow");
         if (process.platform !== "win32") {
           yield* fileSystem.symlink(
             path.join(sharedHome, "models_cache.json"),
             path.join(shadowHome, "models_cache.json"),
+          );
+          yield* fileSystem.symlink(
+            path.join(sharedHome, linkedCache),
+            path.join(shadowHome, linkedCache),
           );
         }
 
@@ -234,6 +245,12 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
 
         yield* materializeCodexShadowHome(layout);
         yield* materializeCodexShadowHome(layout);
+
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, localCache))).toBe("shadow");
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, localCache))).toBe("shared");
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, linkedCache))).toBe("shared");
+        expect(yield* fileSystem.exists(path.join(shadowHome, linkedCache))).toBe(false);
+        expect(yield* fileSystem.exists(path.join(shadowHome, sharedOnlyCache))).toBe(false);
 
         const sessionsTarget = yield* fileSystem.readLink(path.join(shadowHome, "sessions"));
         const configPath = path.join(shadowHome, "config.toml");
@@ -399,53 +416,66 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         }),
     );
 
-    it.effect("detaches and untracks an F5-managed Windows copy of auth.lock", () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-        const shadowHome = path.join(shadowRoot, "shadow");
-        const shadowLock = path.join(shadowHome, "auth.lock");
-        const manifestPath = path.join(shadowHome, CODEX_SHADOW_MANAGED_FILES_MANIFEST);
-        yield* writeTextFile(path.join(sharedHome, "auth.lock"), "");
-        yield* writeTextFile(shadowLock, "");
-        const info = yield* fileSystem.stat(shadowLock);
-        // An earlier setup copied auth.lock as a shared file and recorded it.
-        yield* fileSystem.writeFileString(
-          manifestPath,
-          JSON.stringify({
-            version: 1,
-            files: {
-              "auth.lock": {
-                target: normalizeWindowsLinkPath(path.join(sharedHome, "auth.lock")),
-                kind: "copy",
-                fingerprint: {
-                  dev: String(info.dev),
-                  ino: info.ino === undefined ? null : String(info.ino),
-                  size: String(info.size),
-                  mtimeMs: info.mtime?.getTime() ?? null,
+    for (const [kind, entryName] of [
+      ["copy", "auth.lock"],
+      ["hardLink", "models_cache.codex_work_desktop.json"],
+    ] as const) {
+      it.effect("detaches and untracks an F5-managed Windows " + kind + " for " + entryName, () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+          const shadowHome = path.join(shadowRoot, "shadow");
+          const sharedFile = path.join(sharedHome, entryName);
+          const shadowFile = path.join(shadowHome, entryName);
+          const manifestPath = path.join(shadowHome, CODEX_SHADOW_MANAGED_FILES_MANIFEST);
+          yield* writeTextFile(sharedFile, "");
+          yield* fileSystem.makeDirectory(shadowHome);
+          if (kind === "hardLink") {
+            yield* fileSystem.link(sharedFile, shadowFile);
+          } else {
+            yield* fileSystem.copyFile(sharedFile, shadowFile);
+          }
+          const info = yield* fileSystem.stat(shadowFile);
+          yield* fileSystem.writeFileString(
+            manifestPath,
+            JSON.stringify({
+              version: 1,
+              files: {
+                [entryName]: {
+                  target: normalizeWindowsLinkPath(sharedFile),
+                  kind,
+                  fingerprint: {
+                    dev: String(info.dev),
+                    ino: info.ino === undefined ? null : String(info.ino),
+                    size: String(info.size),
+                    mtimeMs: info.mtime?.getTime() ?? null,
+                  },
                 },
               },
-            },
-          }),
-        );
+            }),
+          );
+          const contents = kind === "hardLink" ? "Cache updated after linking" : "";
+          if (kind === "hardLink") yield* fileSystem.writeFileString(sharedFile, contents);
 
-        const layout = yield* resolveCodexHomeLayout(
-          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
-        );
-        yield* materializeCodexShadowHome(layout, {
-          platform: "win32",
-          forceWindowsFileCopy: true,
-        });
+          const layout = yield* resolveCodexHomeLayout(
+            decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+          );
+          yield* materializeCodexShadowHome(layout, {
+            platform: "win32",
+            forceWindowsFileCopy: true,
+          });
 
-        expect(yield* fileSystem.exists(shadowLock)).toBe(false);
-        const manifest = JSON.parse(yield* fileSystem.readFileString(manifestPath)) as {
-          files: Record<string, unknown>;
-        };
-        expect(manifest.files["auth.lock"]).toBeUndefined();
-      }),
-    );
+          expect(yield* fileSystem.exists(shadowFile)).toBe(false);
+          expect(yield* fileSystem.readFileString(sharedFile)).toBe(contents);
+          const manifest = JSON.parse(yield* fileSystem.readFileString(manifestPath)) as {
+            files: Record<string, unknown>;
+          };
+          expect(manifest.files[entryName]).toBeUndefined();
+        }),
+      );
+    }
 
     it.effect.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       "keeps local thread writer locks when a live writer blocks their replacement",

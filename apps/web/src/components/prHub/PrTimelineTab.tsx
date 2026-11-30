@@ -28,7 +28,7 @@ import {
   prHubReviewThreadsQueryOptions,
   prHubTimelineQueryOptions,
 } from "../../lib/prHubReactQuery";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
@@ -103,7 +103,7 @@ function TimelineComment({
                 : comment.kind === "review"
                   ? "review"
                   : "comment"}{" "}
-              · {formatRelativeTimeLabel(comment.createdAt)}
+              · <RelativeTimeLabel iso={comment.createdAt} />
             </span>
           </div>
         </div>
@@ -474,7 +474,8 @@ export function PrTimelineTab({
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       <span className="font-mono">{entry.oid.slice(0, 8)}</span>
                       {entry.authors[0] ? ` · ${entry.authors[0].login}` : ""}
-                      {` · ${formatRelativeTimeLabel(entry.committedAt)}`}
+                      {" · "}
+                      <RelativeTimeLabel iso={entry.committedAt} />
                     </p>
                   </div>
                 </article>

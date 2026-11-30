@@ -13,9 +13,7 @@ export const CLI_RUNTIME_EXTERNAL_PREFIXES = [
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix));
 }
-export function selectCliRuntimeExternalDependencies(
-  dependencies: Readonly<Record<string, string>>,
-) {
+export function selectCliRuntimeExternalDependencies<T>(dependencies: Readonly<Record<string, T>>) {
   return Object.fromEntries(
     Object.entries(dependencies).filter(([name]) => isRuntimeExternalCliDependency(name)),
   );

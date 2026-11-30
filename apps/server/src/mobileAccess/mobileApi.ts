@@ -1,12 +1,14 @@
 import {
   ApprovalRequestId,
   CommandId,
+  HtmlRenderReference,
   MessageId,
   OrchestrationCommandExecutionId,
   ProviderApprovalOption,
   ProviderApprovalPresentation,
   ThreadId,
   TurnId,
+  ToolLifecycleItemType,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationMessage,
@@ -42,7 +44,7 @@ import {
   isLatestTurnSettled,
 } from "@t3tools/shared/threadAttention";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
-import { Effect, Schema, Stream } from "effect";
+import { Cause, Effect, Option, Schema, Stream } from "effect";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import type {
   OrchestrationCommandGuard,
@@ -50,8 +52,20 @@ import type {
 } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
+import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
+import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
+import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
+import { resolveCommandExecutionSummaryText } from "@t3tools/shared/commandSummary";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
+import type { makeMobileNewConversations } from "./newConversations.ts";
+import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
-import { mobileReplyAvailable, mobileReplyRevision, type makeMobileReplies } from "./replies.ts";
+import {
+  mobileImplementation,
+  mobileReplyAvailable,
+  mobileReplyRevision,
+  type makeMobileReplies,
+} from "./replies.ts";
 
 function readPlan(thread: OrchestrationThread) {
   return findLatestProposedPlan(thread.proposedPlans, thread.latestTurn?.turnId);
@@ -111,6 +125,60 @@ function readApprovals(thread: OrchestrationThread): (typeof MobileApproval.Type
       };
     },
   );
+}
+
+export type MobileHtmlRenderRow = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly payload: unknown;
+};
+export const MOBILE_HTML_RENDER_CARDS = 8;
+
+/**
+ * The thread's latest pages, oldest first, each page at its newest version: every page in a
+ * chain or branch of versions collapses to the latest one. Rows come oldest first, and rows
+ * with the same time keep that order. The phone fetches them by id.
+ */
+export function latestHtmlRenders(rows: readonly MobileHtmlRenderRow[]) {
+  const pages = rows
+    .flatMap((activity) => {
+      const reference = Schema.decodeUnknownOption(HtmlRenderReference)(
+        (activity.payload as { htmlRender?: unknown } | null)?.htmlRender,
+      );
+      return Option.isSome(reference) ? [{ activity, reference: reference.value }] : [];
+    })
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt));
+  const predecessor = new Map(
+    pages.flatMap(({ reference }) =>
+      reference.replaces ? [[reference.attachmentId, reference.replaces] as const] : [],
+    ),
+  );
+  const root = (attachmentId: string) => {
+    const path = [attachmentId];
+    for (let next = predecessor.get(attachmentId); next; next = predecessor.get(next)) {
+      const loop = path.indexOf(next);
+      // A cycle has no first version; its smallest id stands in, the same from every member.
+      if (loop !== -1) return path.slice(loop).toSorted()[0]!;
+      path.push(next);
+    }
+    return path.at(-1)!;
+  };
+  // Later pages win, so each page keeps only its newest version.
+  const newest = new Map(pages.map((page) => [root(page.reference.attachmentId), page]));
+  return [...newest.values()]
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt))
+    .slice(-MOBILE_HTML_RENDER_CARDS)
+    .map(({ activity, reference }) => ({
+      id: activity.id,
+      createdAt: activity.createdAt,
+      kind: "htmlRender",
+      summary: boundedText(reference.title, 300),
+      htmlRender: {
+        attachmentId: reference.attachmentId,
+        title: boundedText(reference.title, 300),
+        height: reference.height,
+      },
+    }));
 }
 
 function readInputs(thread: OrchestrationThread): (typeof MobilePendingInput.Type)[] {
@@ -190,6 +258,40 @@ function encodedBytes(value: unknown) {
   return Buffer.byteLength(JSON.stringify(value));
 }
 
+type ThreadActivity = OrchestrationThread["activities"][number];
+type MobileTailActivity = ThreadActivity & {
+  kind: "tool.started" | "tool.updated" | "tool.completed" | "runtime.error";
+};
+
+function mobileTailActivities(activities: readonly ThreadActivity[]): MobileTailActivity[] {
+  // ACP may publish only updates until a call completes. Show one running row
+  // per command still open, while preserving the existing start/completion rows.
+  const seen = new Set<string>();
+  for (const item of activities) {
+    if (item.kind !== "tool.started" && item.kind !== "tool.completed") continue;
+    const id = readToolActivityPayload(item.payload)?.providerItemId;
+    if (id) seen.add(JSON.stringify([item.turnId, id]));
+  }
+  return activities
+    .toReversed()
+    .filter((item): item is MobileTailActivity => {
+      if (
+        item.kind === "tool.started" ||
+        item.kind === "tool.completed" ||
+        item.kind === "runtime.error"
+      )
+        return true;
+      if (item.kind !== "tool.updated") return false;
+      const tool = readToolActivityPayload(item.payload);
+      if (tool?.itemType !== "command_execution" || !tool.providerItemId) return false;
+      const key = JSON.stringify([item.turnId, tool.providerItemId]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return tool.status === "inProgress" || tool.status === undefined;
+    })
+    .reverse();
+}
+
 function boundedText(value: string, maxBytes: number): string {
   if (encodedBytes(value) <= maxBytes) return value;
   // A UTF-16 unit requires at most six bytes in JSON, including escaped controls.
@@ -207,10 +309,12 @@ function boundedRows<T>(rows: readonly T[], budget: number): T[] {
 }
 
 function message(message: OrchestrationMessage): typeof MobileMessage.Type {
+  const imageCount = message.attachments?.filter(({ type }) => type === "image").length ?? 0;
   return {
     messageId: message.id,
     ...boundMobileMessageText(message.text),
     role: message.role,
+    ...(imageCount > 0 && { imageCount }),
     streaming: message.streaming,
     createdAt: message.createdAt,
   };
@@ -250,6 +354,8 @@ type ApiCall = Exclude<
       | "registerPush"
       | "setPresence"
       | "setNotificationPrefs"
+      | "getDevicePreferences"
+      | "renameDevice"
       | "unregisterPush";
   }
 >;
@@ -260,9 +366,12 @@ export function makeMobileApi(options: {
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
   replies: ReturnType<typeof makeMobileReplies>;
+  conversations: ReturnType<typeof makeMobileNewConversations>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
+  /** The thread's most recent `htmlRender` activities from storage, oldest first. */
+  htmlRenders: (threadId: string) => Effect.Effect<readonly MobileHtmlRenderRow[], SqlError>;
   dispatch: (
     engine: OrchestrationEngineShape,
     command: OrchestrationCommand,
@@ -295,7 +404,7 @@ export function makeMobileApi(options: {
         ? []
         : model.projects
             .filter((p) => p.deletedAt === null)
-            .map((p) => ({ id: p.id, name: p.title })),
+            .map((p) => ({ id: p.id, name: p.title, canStartConversation: !isScratchProject(p) })),
       threads: model.threads
         .filter((thread) => thread.deletedAt === null && (!selected || selected.has(thread.id)))
         .map((thread) =>
@@ -328,9 +437,17 @@ export function makeMobileApi(options: {
       if (events.length !== throughSequence - afterSequence) return null;
       return events;
     },
-    async call(call: ApiCall, authorized: () => boolean): Promise<unknown> {
+    async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
+      if (call.method === "releaseReplyImage") {
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        return options.replies.releaseImage(deviceId, call.body.threadId, call.body.uploadId);
+      }
+      if (call.method === "getNewConversationDefaults")
+        return options.conversations.defaults(call.body.projectId, await readModel());
+      if (call.method === "startConversation")
+        return options.conversations.start(call.body, await readModel(), authorized);
       if (call.method === "submitReply") {
         if (/^\s*[/$][a-z]/i.test(call.body.text)) {
           const engine = await options.engine();
@@ -347,6 +464,8 @@ export function makeMobileApi(options: {
           call.body,
           thread && mobileReplyAvailable(thread, model) ? thread : undefined,
           authorized,
+          deviceId,
+          model,
         );
       }
       const engine = await options.engine();
@@ -407,11 +526,17 @@ export function makeMobileApi(options: {
           512 * 1024,
         ).reverse();
         const plan = readPlan(thread);
+        const canReply = mobileReplyAvailable(thread, current);
+        const replyImageLimits = canReply ? await options.replies.imageLimits?.(thread) : undefined;
+        const implementation = canReply ? mobileImplementation(thread, current) : null;
         return {
           snapshotSequence: current.snapshotSequence,
-          ...(mobileReplyAvailable(thread, current) && {
+          ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
+            replyModel: boundedText(thread.model, 256),
           }),
+          ...(replyImageLimits && { replyImageLimits }),
+          ...(implementation && { implementationRevision: implementation.revision }),
           messages,
           hasOlderMessages:
             thread.messages.length >= call.body.messageLimit ||
@@ -423,21 +548,68 @@ export function makeMobileApi(options: {
             ),
             128 * 1024,
           ),
-          plan: plan ? boundedText(plan.planMarkdown, 48 * 1024) : null,
-          activity: thread.activities
-            .filter(
-              (item) =>
-                item.kind === "tool.started" ||
-                item.kind === "tool.completed" ||
-                item.kind === "runtime.error",
-            )
-            .slice(-24)
-            .map(({ id, createdAt, kind, summary }) => ({
-              id,
-              createdAt,
-              kind,
-              summary: summary.slice(0, 300),
-            })),
+          plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
+          activity: [
+            ...mobileTailActivities(thread.activities)
+              .slice(-24)
+              .map(({ id, createdAt, kind, summary, payload }) => {
+                const data = payload as Record<string, unknown> | undefined;
+                const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
+                  ? data?.itemType
+                  : undefined;
+                const providerItemId =
+                  typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
+                const executionId =
+                  itemType === "command_execution" && providerItemId
+                    ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
+                    : null;
+                const command =
+                  itemType === "command_execution" ? readToolActivityPayload(payload) : null;
+                const display =
+                  command && !command.command
+                    ? resolveCommandExecutionSummaryText({
+                        command: "",
+                        title: command.title ?? null,
+                        status:
+                          command.status === "failed"
+                            ? "failed"
+                            : command.status === "declined"
+                              ? "declined"
+                              : kind === "tool.completed"
+                                ? "completed"
+                                : "running",
+                      })
+                    : itemType
+                      ? deriveToolActivityPresentation({
+                          itemType,
+                          title: typeof data?.title === "string" ? data.title : undefined,
+                          data: data?.data,
+                          fallbackSummary: summary,
+                        }).summary
+                      : summary;
+                return {
+                  id,
+                  createdAt,
+                  kind: kind === "tool.updated" ? "tool.started" : kind,
+                  summary: boundedText(display, 300),
+                  ...(executionId && executionId.length <= 128 && { executionId }),
+                };
+              }),
+            // Read from storage: the retained activity window drops pages in busy threads.
+            // A failed page read drops the cards, not the whole thread.
+            ...latestHtmlRenders(
+              await Effect.runPromise(
+                options.htmlRenders(threadId).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("could not read the thread's pages for the phone", {
+                      threadId,
+                      cause: Cause.pretty(cause),
+                    }).pipe(Effect.as([])),
+                  ),
+                ),
+              ),
+            ),
+          ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
       const base = {

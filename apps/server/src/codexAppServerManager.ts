@@ -1,4 +1,5 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { compareCodexCliVersions } from "@t3tools/shared/codexCliVersion";
 import { CODEX_ONE_OFF_PROMPT_TIMEOUT_MS } from "./provider/oneOffPromptTimeouts.ts";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import { findMcpAppToolPolicy } from "@t3tools/shared/mcpApp";
@@ -3081,7 +3082,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
    * Compaction rebuilds history from user messages and Codex's own context,
    * which drops F5's `additionalContext` messages. Codex resends an entry only
    * when its value changes, so without this the F5 contract would stay lost
-   * for the rest of the session. The one-time resumed context is not restored.
+   * for the rest of the session. Wait for turn completion because injecting
+   * into an active turn triggers another sampling round.
    */
   private restoreAdditionalContext(context: CodexSessionContext, providerThreadId: string): void {
     const entries = Object.entries(context.lastAdditionalContext ?? {}).filter(
@@ -3334,14 +3336,22 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const title = asObject(notification.params)?.threadName;
       if (typeof title === "string") context.lastProviderTitle = title;
     }
-    const item = asObject(asObject(notification.params)?.item);
-    if (
-      notification.method === "item/completed" &&
-      item?.type === "contextCompaction" &&
-      notificationProviderThreadId !== undefined &&
-      notificationProviderThreadId === primaryProviderThreadId
-    ) {
-      this.restoreAdditionalContext(context, notificationProviderThreadId);
+    const notificationParams = asObject(notification.params);
+    const item = asObject(notificationParams?.item);
+    if (notificationProviderThreadId && notificationProviderThreadId === primaryProviderThreadId) {
+      if (notification.method === "item/completed" && item?.type === "contextCompaction") {
+        const turnId = asString(notificationParams?.turnId);
+        if (turnId) (context.compactedTurnsAwaitingContext ??= new Set()).add(turnId);
+      } else if (notification.method === "turn/completed") {
+        const turnId = asString(asObject(notificationParams?.turn)?.id);
+        // Codex 0.171 keeps additionalContext through compaction itself.
+        if (
+          turnId &&
+          context.compactedTurnsAwaitingContext?.delete(turnId) &&
+          compareCodexCliVersions(context.cliVersion ?? "0.0.0", "0.171.0-0") < 0
+        )
+          this.restoreAdditionalContext(context, notificationProviderThreadId);
+      }
     }
     if (context.reviewOperationActive && item?.type === "enteredReviewMode") {
       const reviewTurnId = asObject(notification.params)?.turnId;

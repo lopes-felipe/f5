@@ -543,6 +543,8 @@ export const ThreadTurnStartCommand = Schema.Struct({
    * modes differ from the command's. Thread-bound scheduled turns use it.
    */
   requireCurrentSettings: Schema.optional(Schema.Literal(true)),
+  /** Server-only: bind a phone implementation turn to the proposed plan it displayed. */
+  implementationRevision: Schema.optional(TrimmedNonEmptyString),
   createdAt: IsoDateTime,
 });
 export type ThreadTurnStartCommand = typeof ThreadTurnStartCommand.Type;

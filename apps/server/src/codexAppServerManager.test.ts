@@ -2796,48 +2796,82 @@ describe("sendTurn", () => {
     expect(text).toContain("- Active model: gpt-5.3-codex");
   });
 
-  it("restores the persistent additional context after compaction on the root thread", async () => {
-    const { manager, context, sendRequest } = createSendTurnHarness({
-      instructionContext: { priorWorkSummary: "Summary:\nPrevious work" },
-    });
-    sendRequest.mockImplementation(async (_context, method) =>
-      method === "turn/start" ? { turn: { id: "turn_1" } } : {},
-    );
-    await manager.sendTurn({ threadId: asThreadId("thread_1"), input: "Continue" });
-    const sent = (sendRequest.mock.calls[0]![2] as TurnStartContextParams).additionalContext!;
-    sendRequest.mockClear();
-    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set("thread_1", context);
-
-    const notify = (threadId: string, type: string) =>
-      (
-        manager as unknown as {
-          handleServerNotification: (context: unknown, notification: unknown) => void;
-        }
-      ).handleServerNotification(context, {
-        method: "item/completed",
-        params: { threadId, turnId: "turn_1", item: { type, id: "item_1" } },
+  it.each([
+    ["0.170.0", true],
+    ["0.171.0", false],
+  ] as const)(
+    "restores compacted primary-turn context only when Codex %s needs it",
+    async (cliVersion, restores) => {
+      const { manager, context, sendRequest } = createSendTurnHarness({
+        instructionContext: { priorWorkSummary: "Summary:\nPrevious work" },
       });
-    notify("thread_1", "agentMessage");
-    notify("child_thread", "contextCompaction");
-    expect(sendRequest).not.toHaveBeenCalledWith(context, "thread/inject_items", expect.anything());
+      Object.assign(context, { cliVersion });
+      sendRequest.mockImplementation(async (_context, method) =>
+        method === "turn/start" ? { turn: { id: "turn_1" } } : {},
+      );
+      await manager.sendTurn({ threadId: asThreadId("thread_1"), input: "Continue" });
+      const sent = (sendRequest.mock.calls[0]![2] as TurnStartContextParams).additionalContext!;
+      sendRequest.mockClear();
+      (manager as unknown as { sessions: Map<string, unknown> }).sessions.set("thread_1", context);
 
-    notify("thread_1", "contextCompaction");
-    const injectCall = sendRequest.mock.calls.find((call) => call[1] === "thread/inject_items");
-    const injected = injectCall?.[2] as {
-      threadId: string;
-      items: Array<{ type: string; role: string; content: Array<{ text: string }> }>;
-    };
-    expect(injected.threadId).toBe("thread_1");
-    const expectedKeys = Object.keys(sent).filter((key) => !key.startsWith("f5_resumed_context"));
-    expect(injected.items).toEqual(
-      expectedKeys.map((key) => ({
-        type: "message",
-        role: "developer",
-        content: [{ type: "input_text", text: `<${key}>${sent[key]!.value}</${key}>` }],
-      })),
-    );
-    expect(JSON.stringify(injected)).not.toContain("Previous work");
-  });
+      const notify = (threadId: string, type: string) =>
+        (
+          manager as unknown as {
+            handleServerNotification: (context: unknown, notification: unknown) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "item/completed",
+          params: { threadId, turnId: "turn_1", item: { type, id: "item_1" } },
+        });
+      notify("thread_1", "agentMessage");
+      notify("child_thread", "contextCompaction");
+      expect(sendRequest).not.toHaveBeenCalledWith(
+        context,
+        "thread/inject_items",
+        expect.anything(),
+      );
+
+      notify("thread_1", "contextCompaction");
+      notify("thread_1", "contextCompaction");
+      const complete = (threadId: string, turnId: string) =>
+        (
+          manager as unknown as {
+            handleServerNotification: (context: unknown, notification: unknown) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "completed" } },
+        });
+      complete("child_thread", "turn_1");
+      complete("thread_1", "old_turn");
+      expect(sendRequest).not.toHaveBeenCalledWith(
+        context,
+        "thread/inject_items",
+        expect.anything(),
+      );
+      complete("thread_1", "turn_1");
+      complete("thread_1", "turn_1");
+      expect(
+        sendRequest.mock.calls.filter((call) => call[1] === "thread/inject_items"),
+      ).toHaveLength(restores ? 1 : 0);
+      if (!restores) return;
+      const injectCall = sendRequest.mock.calls.find((call) => call[1] === "thread/inject_items");
+      const injected = injectCall?.[2] as {
+        threadId: string;
+        items: Array<{ type: string; role: string; content: Array<{ text: string }> }>;
+      };
+      expect(injected.threadId).toBe("thread_1");
+      const expectedKeys = Object.keys(sent).filter((key) => !key.startsWith("f5_resumed_context"));
+      expect(injected.items).toEqual(
+        expectedKeys.map((key) => ({
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: `<${key}>${sent[key]!.value}</${key}>` }],
+        })),
+      );
+      expect(JSON.stringify(injected)).not.toContain("Previous work");
+    },
+  );
 
   it("rejects empty turn input", async () => {
     const { manager } = createSendTurnHarness();

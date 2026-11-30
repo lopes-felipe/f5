@@ -63,14 +63,13 @@ export function makeMobileBatches(
           event.type === "thread.interaction-mode-set" ||
           (event.type === "thread.meta-updated" &&
             (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
-          (event.type === "thread.turn-start-requested" &&
-            (event.payload.model !== undefined || event.payload.modelSelection !== undefined)) ||
+          event.type === "thread.turn-start-requested" ||
           event.type === "thread.proposed-plan-upserted" ||
           event.type === "thread.user-input-resolved" ||
           event.type === "thread.turn-processing-quiesced" ||
           (event.type === "thread.activity-appended" &&
             (affectsShell ||
-              ["tool.started", "tool.completed", "runtime.error"].includes(
+              ["tool.started", "tool.completed", "runtime.error", "htmlRender"].includes(
                 event.payload.activity.kind,
               ))) ||
           (event.type === "thread.session-set" && event.payload.session.activeTurnId === null)));
@@ -79,10 +78,12 @@ export function makeMobileBatches(
       const payload = event.payload;
       invalidated = false;
       if (payload.text || !payload.streaming || payload.replace) {
+        const imageCount = payload.attachments?.filter(({ type }) => type === "image").length ?? 0;
         patch = {
           sequence: event.sequence,
           messageId: payload.messageId,
           role: payload.role,
+          ...(imageCount > 0 && { imageCount }),
           text: payload.text,
           createdAt: payload.createdAt,
           streaming: payload.streaming,

@@ -674,7 +674,10 @@ export const applyAntigravityModelSelection = <E>(input: {
   readonly requestedThinking: string | null | undefined;
   readonly customModels?: ReadonlyArray<string>;
   readonly state: AntigravitySelectionState;
-  readonly mapError: (cause: AcpErrors.AcpError | AntigravityModelUnavailableError) => E;
+  readonly mapError: (
+    cause: AcpErrors.AcpError | AntigravityModelUnavailableError,
+    selectedModel?: string,
+  ) => E;
 }): Effect.Effect<AntigravitySelectionResult, E> =>
   Effect.gen(function* () {
     const read = input.runtime.getConfigOptions;
@@ -688,6 +691,10 @@ export const applyAntigravityModelSelection = <E>(input: {
       input.requestedModel && input.requestedModel !== ANTIGRAVITY_DEFAULT_MODEL
         ? input.requestedModel
         : undefined;
+    const setModel = (model: string) =>
+      input.runtime
+        .setModel(model)
+        .pipe(Effect.mapError((cause) => input.mapError(cause, requested)));
     let explicitLevel = input.requestedThinking?.trim() || undefined;
     let target = requested;
     let switched = false;
@@ -704,7 +711,7 @@ export const applyAntigravityModelSelection = <E>(input: {
       let translated = false;
       if (base && suffix) {
         const priorLevel = antigravityThinkingOption(options)?.currentValue || undefined;
-        if (base !== current) yield* lift(input.runtime.setModel(base));
+        if (base !== current) yield* setModel(base);
         const levels = antigravityThinkingLevels(yield* read);
         if (levels?.levels.some((level) => level.value === suffix)) {
           translated = true;
@@ -734,7 +741,7 @@ export const applyAntigravityModelSelection = <E>(input: {
         );
     }
     if (target && target !== current && !switched) {
-      yield* lift(input.runtime.setModel(target));
+      yield* setModel(target);
       switched = true;
     }
     const model = target ?? current;

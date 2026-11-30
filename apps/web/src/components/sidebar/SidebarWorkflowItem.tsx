@@ -14,7 +14,7 @@ import { useId, type HTMLAttributes, type ReactNode } from "react";
 
 import { deleteWorkflow } from "../../archiveActions";
 import { readNativeApi } from "../../nativeApi";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import {
   WORKFLOW_TYPE_ICON,
@@ -342,7 +342,7 @@ function WorkflowStatusLine(props: {
             {props.threadId !== null ? (
               <ThreadRelativeActivityTime threadId={props.threadId} fallback={props.at} />
             ) : (
-              formatRelativeTimeLabel(props.at)
+              <RelativeTimeLabel iso={props.at} />
             )}
           </span>
         ) : null}
@@ -874,7 +874,7 @@ export function SidebarWorkflowItem(props: {
                   fallback={newestWorkflowThread.lastInteractionAt}
                 />
               ) : (
-                formatRelativeTimeLabel(workflow.updatedAt)
+                <RelativeTimeLabel iso={workflow.updatedAt} />
               )}
             </span>
           ) : null}
@@ -1043,7 +1043,7 @@ export function SidebarArchivedWorkflowRow(props: {
         </span>
         <span className="relative flex shrink-0 items-center justify-end">
           <span className="text-2xs tabular-nums text-muted-foreground group-hover/thread-row:invisible group-focus-within/thread-row:invisible pointer-coarse:invisible">
-            {formatRelativeTimeLabel(workflow.updatedAt)}
+            <RelativeTimeLabel iso={workflow.updatedAt} />
           </span>
           <span className="absolute inset-y-0 right-0 flex items-center">
             <Tooltip>

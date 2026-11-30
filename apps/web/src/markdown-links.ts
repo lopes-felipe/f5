@@ -1,6 +1,6 @@
 import { defaultUrlTransform } from "react-markdown";
 import { parseLocalEditorFileUrl } from "@t3tools/shared/editorLinks";
-import { isNetworkPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { isHomeRelativePath, isNetworkPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { threadIdOfThreadReferenceUrl } from "@t3tools/shared/threadReferences";
 
 import { formatWorkspaceRelativePath } from "./filePathDisplay";
@@ -105,9 +105,9 @@ export function resolveMarkdownFileLinkTarget(
     return null;
   }
 
-  if (!fileUrlTarget && !isLikelyPathCandidate(decodedPath)) return null;
-
   const pathWithPosition = appendLocalFileUrlPosition(decodedPath, decodedHash);
+  if (isHomeRelativePath(decodedPath)) return pathWithPosition;
+  if (!fileUrlTarget && !isLikelyPathCandidate(decodedPath)) return null;
   if (!isRelativePath(pathWithPosition)) {
     return pathWithPosition;
   }

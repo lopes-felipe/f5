@@ -1,7 +1,9 @@
 import {
   MOBILE_API_VERSION,
   MOBILE_CLOSE,
+  MOBILE_HTML_RENDER_MAX_BYTES,
   MOBILE_ROOT,
+  MobileImageUpload,
   type MobileBootstrap,
   MobilePairResponse,
   MobileStatus,
@@ -49,8 +51,10 @@ async function http<T = unknown>(
   path: string,
   options: {
     token?: string;
-    payload?: { body: string; headers: Record<string, string> };
+    payload?: { body: string | ArrayBuffer; headers: Record<string, string> };
+    timeoutMs?: number;
     signal?: AbortSignal;
+    head?: boolean;
   } = {},
   read: (response: Response) => Promise<T> = (response) => response.json() as Promise<T>,
 ) {
@@ -62,12 +66,12 @@ async function http<T = unknown>(
   const timeout = setTimeout(() => {
     timedOut = true;
     abort();
-  }, DEADLINE);
+  }, options.timeoutMs ?? DEADLINE);
   try {
     const response = await fetch(origin + MOBILE_ROOT + path, {
       redirect: "error",
       signal: controller.signal,
-      method: options.payload === undefined ? "GET" : "POST",
+      method: options.head ? "HEAD" : options.payload === undefined ? "GET" : "POST",
       headers: {
         ...(options.token ? { Authorization: "Bearer " + options.token } : {}),
         ...options.payload?.headers,
@@ -188,6 +192,63 @@ export async function checkMobileAttachment(
     response.text(),
   );
   if (downloaded !== text) throw new MobileRpcError("attachment-mismatch");
+}
+
+export async function uploadReplyImage(
+  origin: string,
+  server: PairedServer,
+  threadId: string,
+  bytes: ArrayBuffer,
+  signal: AbortSignal,
+) {
+  const response = await http(
+    origin,
+    "/attachments/uploads?threadId=" + encodeURIComponent(threadId),
+    {
+      token: server.deviceToken,
+      signal,
+      timeoutMs: 120_000,
+      payload: {
+        body: bytes,
+        headers: { "Content-Type": "image/jpeg", "X-F5-File-Name": "photo.jpg" },
+      },
+    },
+  );
+  const upload = Schema.decodeUnknownSync(MobileImageUpload)(response);
+  if (upload.draftThreadId !== threadId) throw new MobileRpcError("invalid-upload-receipt");
+  return upload;
+}
+
+/** A page an agent showed, read by attachment id; a page too large for a phone fails `too-large`. */
+export async function readMobileHtmlRender(
+  origin: string,
+  server: PairedServer,
+  attachmentId: string,
+  signal: AbortSignal,
+) {
+  // The server looks attachments up by bare id only.
+  if (!/^[^/.]{1,128}$/.test(attachmentId)) throw new MobileRpcError("invalid-request");
+  const path = "/attachments/" + encodeURIComponent(attachmentId);
+  // React Native buffers the whole body before `fetch` resolves, so the size is checked first.
+  const length = await http(
+    origin,
+    path,
+    { token: server.deviceToken, signal, head: true },
+    async (response) => Number(response.headers.get("Content-Length") ?? Number.NaN),
+  );
+  if (!Number.isFinite(length) || length > MOBILE_HTML_RENDER_MAX_BYTES)
+    throw new MobileRpcError("too-large");
+  return http(
+    origin,
+    path,
+    // A slow link gets time in proportion to the page, from 64 KiB/s.
+    { token: server.deviceToken, signal, timeoutMs: DEADLINE + (length / (64 * 1024)) * 1000 },
+    async (response) => {
+      const text = await response.text();
+      if (text.length > MOBILE_HTML_RENDER_MAX_BYTES) throw new MobileRpcError("too-large");
+      return text;
+    },
+  );
 }
 
 type Pending = {

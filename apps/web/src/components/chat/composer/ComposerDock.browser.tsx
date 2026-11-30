@@ -1,10 +1,11 @@
 import "../../../index.css";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { ComposerDock, ComposerDockColumn } from "./ComposerDock";
+import { ThreadNoticeStack } from "../ThreadNoticeStack";
+import { ComposerDock, ComposerDockColumn, COMPOSER_DOCK_HEIGHT_VAR } from "./ComposerDock";
 import { ComposerTray } from "./ComposerTray";
 
 const HOST_HEIGHT = 320;
@@ -90,4 +91,54 @@ describe("ComposerDock", () => {
       await screen.unmount();
     }
   });
+});
+
+it("expands notices over a pinned working timeline without scrolling it", async () => {
+  const view = await render(
+    <div data-composer-dock-host className="relative h-96 w-full">
+      <div data-slot="messages-scroll-container" className="h-full overflow-y-auto">
+        <div className="h-[1000px]" role="status">
+          Working
+        </div>
+        <div style={{ height: "var(--composer-dock-height)" }} />
+      </div>
+      <ComposerDock>
+        <ComposerDockColumn>
+          <ComposerTray>
+            <ThreadNoticeStack
+              notices={["First", "Second", "Third"].map((id) => ({
+                id,
+                content: <div className="h-12">{id} notice</div>,
+              }))}
+            />
+          </ComposerTray>
+          <div className="h-12" />
+        </ComposerDockColumn>
+      </ComposerDock>
+    </div>,
+  );
+  try {
+    const host = document.querySelector<HTMLElement>("[data-composer-dock-host]")!;
+    const scroller = host.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]')!;
+    const dock = host.querySelector<HTMLElement>('[data-slot="composer-dock"]')!;
+    await vi.waitFor(() =>
+      expect(host.style.getPropertyValue(COMPOSER_DOCK_HEIGHT_VAR)).not.toBe(""),
+    );
+    scroller.scrollTop = scroller.scrollHeight;
+    const before = {
+      top: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      dock: dock.offsetHeight,
+    };
+    expect(before.top).toBeGreaterThan(0);
+    await view.getByRole("button", { name: "1 more notice" }).click();
+    await vi.waitFor(() => expect(dock.offsetHeight).toBeGreaterThan(before.dock));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    expect(scroller.scrollHeight).toBe(before.scrollHeight);
+    expect(scroller.scrollTop).toBe(before.top);
+  } finally {
+    await view.unmount();
+  }
 });

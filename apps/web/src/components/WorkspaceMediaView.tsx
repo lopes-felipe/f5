@@ -1,4 +1,5 @@
 import { AssetDocumentContext } from "./AssetDocumentContext";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { AssetTextView } from "./AssetTextView";
 import { isElectron } from "../env";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -79,7 +80,11 @@ export function WorkspaceMediaView({
     pdf && cwd
       ? [...providerQueryKeys.fileContent({ cwd, relativePath }), "pdf-preview", assetIdentity]
       : ["workspace-media", assetIdentity, relativePath, kind];
-  useWatchedWorkspacePaths(pdf ? cwd : undefined, [relativePath], []);
+  useWatchedWorkspacePaths(
+    pdf && !isHomeRelativePath(relativePath) ? cwd : undefined,
+    [relativePath],
+    [],
+  );
   const grant = useQuery({
     queryKey,
     queryFn: async () => {

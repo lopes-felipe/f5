@@ -1,0 +1,1 @@
+- Factory Droid accepts choices and custom text submitted through its AskUser cards.

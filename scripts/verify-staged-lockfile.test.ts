@@ -8,8 +8,12 @@ import {
   seedStagedLockfile,
   verifyAppliedPatches,
   verifyStagedLockfile,
+  verifyWorkspaceBundlePatches,
 } from "./verify-staged-lockfile.ts";
 const lock = (packages: Record<string, unknown>) => JSON.stringify({ packages });
+it("verifies the installed patches on the workspace bundle dependency paths", () => {
+  expect(() => verifyWorkspaceBundlePatches(join(import.meta.dirname, ".."))).not.toThrow();
+});
 it("checks version and integrity including duplicate and optional versions", () => {
   const root = lock({
     a: ["a@1.0.0", "", {}, "sha512-first"],

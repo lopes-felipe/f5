@@ -34,7 +34,7 @@ const titleByKind: Record<Kind, string> = {
   completed: "Turn completed",
 };
 
-function prefs(device: MobileDevice): MobileNotificationPrefs {
+export function deviceNotificationPrefs(device: MobileDevice): MobileNotificationPrefs {
   if (!device.notify_json) return defaultNotificationPrefs;
   try {
     return Schema.decodeUnknownSync(MobileNotificationPrefs)(JSON.parse(device.notify_json));
@@ -136,7 +136,7 @@ export function makeMobilePushReactor(options: {
     }
     const config = options.client();
     const environment = device.push_environment;
-    const preference = prefs(device);
+    const preference = deviceNotificationPrefs(device);
     if (
       !config ||
       !enabled ||

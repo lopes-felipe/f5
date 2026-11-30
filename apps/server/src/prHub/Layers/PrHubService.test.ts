@@ -2226,6 +2226,55 @@ it.effect("guards mutating actions and defaults re-request reviewers from tracke
   );
 });
 
+it.effect("refreshes the checks rollup and merge availability for just one tracked PR", () => {
+  const calls = makeCalls();
+  const pr = {
+    id: "PR_check_refresh",
+    number: 88,
+    author: "me",
+    reviewDecision: "APPROVED",
+    mergeable: "MERGEABLE",
+    headRefOid: "same-head",
+  };
+  const pending = makePrNode({ ...pr, checkState: "PENDING", mergeStateStatus: "BLOCKED" });
+  const passing = makePrNode({ ...pr, checkState: "SUCCESS", mergeStateStatus: "CLEAN" });
+  let checksPassed = false;
+
+  return Effect.gen(function* () {
+    const service = yield* PrHubService;
+    const first = yield* service.refreshNow({ mode: "force" });
+    const tracked = first.pullRequests[0]!;
+    assert.equal(tracked.checkRollup, "pending");
+    assert.notEqual(tracked.attentionState, "ready_to_merge");
+    const callsBeforeRefresh = calls.graphql.length;
+
+    checksPassed = true;
+    yield* service.refreshTrackedSummary({ key: tracked.key });
+    const updated = (yield* service.getSnapshot).pullRequests[0]!;
+    assert.equal(updated.key, tracked.key);
+    assert.equal(updated.checkRollup, "success");
+    assert.equal(updated.attentionState, "ready_to_merge");
+    assert.equal(updated.manuallyTracked, tracked.manuallyTracked);
+    assert.equal(
+      calls.graphql
+        .slice(callsBeforeRefresh)
+        .some(({ query }) => query.includes("query PrHubSearch")),
+      false,
+    );
+  }).pipe(
+    Effect.provide(
+      makeLayer({
+        calls,
+        searchResponses: [searchResponse("author", [pending])],
+        graphqlRequest: (request) =>
+          checksPassed && request.query.includes("PrHubTrackedByNumber")
+            ? Effect.succeed(reconcileByNumberResponse([passing]))
+            : undefined,
+      }),
+    ),
+  );
+});
+
 it.effect("uses the tracked head oid for merge instead of trusting client input", () => {
   const calls = makeCalls();
   const readyPr = makePrNode({
@@ -2583,8 +2632,8 @@ it.effect("does not retry GitHub detail for other GraphQL errors", () => {
     const tracked = snapshot.pullRequests[0];
     assert.ok(tracked);
 
-    const exit = yield* Effect.exit(service.getDetail({ key: tracked.key }));
-    assert.equal(Exit.isFailure(exit), true);
+    const error = yield* Effect.flip(service.getDetail({ key: tracked.key }));
+    assert.equal(error.kind, "forbidden");
     assert.equal(
       calls.graphql.filter((request) => request.query.includes("F5PrDetail(")).length,
       1,

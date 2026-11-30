@@ -9,6 +9,7 @@ import {
 } from "../../attachmentPaths.ts";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
 import { AttachmentUploadError, type makeAttachmentUploads } from "../../attachmentUploads.ts";
+import { mobileAttachmentScope } from "../../mobileAccess/attachmentScope.ts";
 
 /** Call only after the listener's own authorization and protocol checks. */
 export function makeAttachmentHttpRoutes(deps: {
@@ -86,10 +87,14 @@ export function makeAttachmentHttpRoutes(deps: {
           );
           return true;
         }
+        const draftThreadId = ThreadId.makeUnsafe(threadId);
+        const uploadScope = clientId
+          ? mobileAttachmentScope(clientId, draftThreadId)
+          : draftThreadId;
         const result = yield* Effect.exit(
           attachmentUploads.upload({
             req,
-            threadId: ThreadId.makeUnsafe(threadId),
+            threadId: uploadScope,
             ...(url.searchParams.get("source") === "pasted-text" ||
             url.searchParams.get("source") === "snapshot"
               ? { source: url.searchParams.get("source") as "pasted-text" | "snapshot" }
@@ -104,7 +109,7 @@ export function makeAttachmentHttpRoutes(deps: {
         if (unavailable) {
           if (Exit.isSuccess(result))
             yield* attachmentUploads
-              .releaseUploads(ThreadId.makeUnsafe(threadId), [result.value.uploadId])
+              .releaseUploads(uploadScope, [result.value.uploadId])
               .pipe(Effect.ignore);
           respondUnavailable(unavailable);
           return true;
@@ -143,7 +148,7 @@ export function makeAttachmentHttpRoutes(deps: {
           respond(
             201,
             { "Content-Type": "application/json", "Cache-Control": "no-store" },
-            JSON.stringify(result.value),
+            JSON.stringify(clientId ? { ...result.value, draftThreadId } : result.value),
           );
         }
         return true;

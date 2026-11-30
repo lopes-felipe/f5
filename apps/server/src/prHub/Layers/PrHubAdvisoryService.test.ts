@@ -105,6 +105,7 @@ function makePrHubStub(snapshot: PrHubSnapshot): PrHubServiceShape {
   return {
     getSnapshot: Effect.succeed(snapshot),
     refreshNow: () => Effect.succeed(snapshot),
+    refreshTrackedSummary: () => Effect.die("unused"),
     streamChanges: Stream.empty,
     claimNotifications: () => Effect.die("unused"),
     startMonitoring: Effect.void,

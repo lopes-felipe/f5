@@ -3,6 +3,7 @@ import {
   MessageId,
   ProviderKind,
   ThreadId,
+  type AttachmentUpload,
   type NextTurnQueueSubmitInput,
   type OrchestrationThread,
   type OrchestrationReadModel,
@@ -10,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type {
   MobileReplyReceipt,
+  MobileThreadTail,
   MobileSubmitReply,
   mobileMethods,
 } from "@t3tools/contracts/mobile/v1";
@@ -19,12 +21,16 @@ import {
 } from "@t3tools/shared/slashCommands";
 import { readRuntimeConfiguredPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
+import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
+import { buildPlanImplementationPrompt } from "@t3tools/shared/threadReferences";
 import { Schema } from "effect";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { RouteRequestError } from "../turnSubmissionErrors.ts";
 import { workflowEntries } from "../orchestration/workflowArchiveLifecycle.ts";
+import { mobilePlanAction } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError } from "./listener.ts";
+import { mobileAttachmentScope } from "./attachmentScope.ts";
 
 type Reply = typeof MobileSubmitReply.Type;
 type Receipt = typeof MobileReplyReceipt.Type;
@@ -55,10 +61,21 @@ export function mobileReplyAvailable(thread: OrchestrationThread, model: Orchest
   );
 }
 
+export function mobileImplementation(thread: OrchestrationThread, model: OrchestrationReadModel) {
+  if (
+    workflowEntries(model).some(
+      ({ workflow, threadIds }) => workflow.deletedAt === null && threadIds.includes(thread.id),
+    )
+  )
+    return null;
+  return mobilePlanAction(thread);
+}
+
 const replyRejectionReasons = new Map([
   ["MobileReplyDefaultsChanged", "stale-defaults"],
   ["MobileReplyThreadUnavailable", "thread-unavailable"],
   ["SteerTargetChanged", "stale-turn"],
+  ["AttachmentIngressError", "image-unavailable"],
   ["WorkspaceUnavailable", "workspace-unavailable"],
   ["NextTurnQueueLimitExceededError", "queue-full"],
   ["NextTurnQueueConflictError", "queue-conflict"],
@@ -71,14 +88,14 @@ export function mobileReplyRejectionReason(code?: string) {
   return code === undefined ? undefined : replyRejectionReasons.get(code);
 }
 
-function isDesktopInvocation(thread: OrchestrationThread, text: string) {
+export function isDesktopInvocation(thread: OrchestrationThread | undefined, text: string) {
   const prompt = text.trimStart();
   const command = /^\/([\w-]+)(?=\s|$)/.exec(prompt)?.[1];
   if (command && isReservedHostLocalSlashCommandName(command)) return true;
   if (!/^[/$][a-z]/i.test(prompt)) return false;
-  const providerName = thread.session?.providerName;
+  const providerName = thread?.session?.providerName;
   const provider = Schema.is(ProviderKind)(providerName) ? providerName : undefined;
-  const runtime = thread.activities.findLast((activity) => activity.kind === "runtime.configured");
+  const runtime = thread?.activities.findLast((activity) => activity.kind === "runtime.configured");
   return (
     rewriteComposerRuntimeSkillInvocationForSend({
       text: prompt,
@@ -97,6 +114,14 @@ export function makeMobileReplies(options: {
   ledger: (submissionId: CommandId) => Promise<NextTurnQueueSubmissionRecord | null>;
   projectedUserMessage: (threadId: ThreadId, messageId: MessageId) => Promise<string | undefined>;
   paused: (threadId: ThreadId) => Promise<boolean>;
+  imageLimits?: (
+    thread: OrchestrationThread,
+  ) => Promise<NonNullable<typeof MobileThreadTail.Type.replyImageLimits>>;
+  uploadedImages?: (
+    scope: ThreadId,
+    ids: readonly string[],
+  ) => Promise<readonly (AttachmentUpload | null)[]>;
+  releaseImages?: (scope: ThreadId, ids: readonly string[]) => Promise<unknown>;
   submit: (
     input: NextTurnQueueSubmitInput,
     requestHash: string,
@@ -104,6 +129,8 @@ export function makeMobileReplies(options: {
       thread: OrchestrationThread | undefined,
       model: OrchestrationReadModel,
     ) => RouteRequestError | undefined,
+    uploadScope?: ThreadId,
+    implementationRevision?: string,
   ) => Promise<TurnSubmissionResult>;
 }) {
   function readRecord(input: Submission) {
@@ -136,6 +163,14 @@ export function makeMobileReplies(options: {
   }
 
   return {
+    imageLimits: options.imageLimits,
+    async releaseImage(deviceId: string, threadId: string, uploadId: string) {
+      await options.releaseImages?.(
+        mobileAttachmentScope(deviceId, ThreadId.makeUnsafe(threadId)),
+        [uploadId],
+      );
+      return { released: true };
+    },
     async status(input: Submission): Promise<Receipt> {
       const record = await readRecord(input);
       if (record) return matches(record, input) ? receipt(record) : unknown;
@@ -145,21 +180,32 @@ export function makeMobileReplies(options: {
       body: Reply,
       thread: OrchestrationThread | undefined,
       authorized: () => boolean,
+      deviceId?: string,
+      model?: OrchestrationReadModel,
     ): Promise<Receipt> {
       if (!authorized()) throw new MobileRouteError("forbidden");
       // Hash the immutable mobile request, including the intent and the observed defaults.
       const requestHash = canonicalJsonHash({ mobileReply: body });
-      const known = await readRecord(body);
-      if (known) {
+      async function replay() {
+        const known = await readRecord(body);
+        if (!known) return null;
         if (!matches(known, body) || known.requestHash !== requestHash)
-          return { disposition: "rejected", reason: "id-conflict" };
+          return { disposition: "rejected" as const, reason: "id-conflict" };
         return receipt(known);
       }
+      const known = await replay();
+      if (known) return known;
+      const attachments = body.attachments ?? [];
+      const text =
+        attachments.length && !body.text.trim() ? IMAGE_ONLY_BOOTSTRAP_PROMPT : body.text;
       const existing = await projected(body);
       if (existing !== undefined)
-        return existing === body.text
-          ? { disposition: "started" }
-          : { disposition: "rejected", reason: "id-conflict" };
+        return (
+          (await replay()) ??
+          (existing === text && attachments.length === 0
+            ? { disposition: "started" }
+            : { disposition: "rejected", reason: "id-conflict" })
+        );
 
       if (!thread || thread.archivedAt !== null)
         return { disposition: "rejected", reason: "thread-unavailable" };
@@ -169,7 +215,7 @@ export function makeMobileReplies(options: {
         return { disposition: "rejected", reason: "desktop-composer" };
       const { intent } = body;
       if (
-        !body.text.trim() ||
+        !text.trim() ||
         !Number.isFinite(Date.parse(body.createdAt)) ||
         (intent !== "auto" && intent !== "queue-tail" && intent !== "steer") ||
         (intent === "steer") !== (body.observedTurnId !== undefined)
@@ -180,6 +226,38 @@ export function makeMobileReplies(options: {
         return { disposition: "rejected", reason: "stale-turn" };
       if (intent === "steer" && (await options.paused(thread.id)))
         return { disposition: "rejected", reason: "queue-paused" };
+      const implementation =
+        body.implementationRevision && model ? mobileImplementation(thread, model) : null;
+      if (
+        body.implementationRevision &&
+        (intent !== "auto" ||
+          attachments.length ||
+          implementation?.revision !== body.implementationRevision)
+      )
+        return { disposition: "rejected", reason: "stale-defaults" };
+      const uploadScope =
+        deviceId && attachments.length ? mobileAttachmentScope(deviceId, thread.id) : undefined;
+      if (attachments.length) {
+        const ids = attachments.map(({ uploadId }) => uploadId);
+        const limits = await options.imageLimits?.(thread);
+        if (
+          !limits ||
+          !uploadScope ||
+          !options.uploadedImages ||
+          ids.length > limits.maxCount ||
+          new Set(ids).size !== ids.length
+        )
+          return { disposition: "rejected", reason: "image-limit" };
+        const uploads = await options.uploadedImages(uploadScope, ids);
+        let total = 0;
+        for (const upload of uploads) {
+          if (!upload || upload.kind !== "image")
+            return (await replay()) ?? { disposition: "rejected", reason: "image-unavailable" };
+          total += upload.sizeBytes;
+          if (upload.sizeBytes > limits.maxImageBytes || total > limits.maxImagesBytes)
+            return { disposition: "rejected", reason: "image-limit" };
+        }
+      }
       if (!authorized()) throw new MobileRouteError("forbidden");
 
       const submissionId = CommandId.makeUnsafe(body.submissionId);
@@ -195,10 +273,16 @@ export function makeMobileReplies(options: {
             message: {
               messageId: MessageId.makeUnsafe(body.messageId),
               role: "user",
-              text: body.text,
-              attachments: [],
+              text: implementation
+                ? buildPlanImplementationPrompt(implementation.plan.planMarkdown)
+                : text,
+              attachments,
             },
             ...replyDefaults(thread),
+            ...(implementation && {
+              interactionMode: "default" as const,
+              sourceProposedPlan: { threadId: thread.id, planId: implementation.plan.id },
+            }),
             ...(expectedTurnId && { expectedTurnId }),
           },
         },
@@ -221,8 +305,18 @@ export function makeMobileReplies(options: {
               message: "The active turn or its steering capability changed.",
               code: "SteerTargetChanged",
             });
+          if (
+            implementation &&
+            mobileImplementation(current, model)?.revision !== implementation.revision
+          )
+            return new RouteRequestError({
+              message: "The proposed plan changed.",
+              code: "MobileReplyDefaultsChanged",
+            });
           return undefined;
         },
+        uploadScope,
+        implementation?.revision,
       );
       if (result.disposition === "queued")
         return { disposition: result.snapshot.paused ? "paused" : "queued" };

@@ -59,7 +59,7 @@ describe("staticAssets", () => {
     const jsHeaders = buildStaticAssetResponseHeaders({
       relativePath: `assets${path.sep}main-AbCd1234.js`,
       contentType: "text/javascript",
-      pathSep: path.sep,
+      immutableBuildAssets: new Set(["assets/main-AbCd1234.js"]),
     });
     expect(jsHeaders["Cache-Control"]).toBe("public, max-age=31536000, immutable");
     expect(jsHeaders["Content-Type"]).toBe("text/javascript; charset=utf-8");
@@ -68,7 +68,7 @@ describe("staticAssets", () => {
     const htmlHeaders = buildStaticAssetResponseHeaders({
       relativePath: "index.html",
       contentType: "text/html",
-      pathSep: path.sep,
+      immutableBuildAssets: new Set(["index.html"]),
     });
     expect(htmlHeaders["Cache-Control"]).toBe("no-cache");
     expect(htmlHeaders["X-Content-Type-Options"]).toBe("nosniff");

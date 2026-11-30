@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Scope } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   PullRequestKey,
@@ -77,6 +77,7 @@ const transportFailure = (mode: Exclude<Mode, "success">) =>
     requestDispatched: mode === "ambiguous",
   });
 const fixture = Effect.gen(function* () {
+  const scope = yield* Effect.scope;
   yield* Migration102;
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig;
@@ -235,6 +236,7 @@ const fixture = Effect.gen(function* () {
       }),
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.provideService(ServerConfig, config),
+      Effect.provideService(Scope.Scope, scope),
     );
   const engine = yield* create();
   return { state, engine, create, sql, hub };

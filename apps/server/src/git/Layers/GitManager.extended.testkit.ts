@@ -1602,6 +1602,40 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
     }),
   );
 
+  it.effect("creates a PR against the tracking branch even when a local ref shadows it", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("f5-git-manager-shadowed-base-");
+      yield* initRepo(cwd);
+      const remote = yield* createBareRemote();
+      yield* runGit(cwd, ["remote", "add", "origin", remote]);
+      yield* runGit(cwd, ["push", "origin", "HEAD:refs/heads/release"]);
+      yield* runGit(cwd, ["checkout", "-b", "topic", "--track", "origin/release"]);
+      yield* runGit(cwd, ["branch", "origin/release"]);
+
+      const { manager, ghCalls } = yield* makeManager({
+        ghScenario: {
+          prListSequence: [
+            "[]",
+            JSON.stringify([
+              {
+                number: 77,
+                title: "Topic",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/77",
+                baseRefName: "release",
+                headRefName: "topic",
+              },
+            ]),
+          ],
+        },
+      });
+      const result = yield* runStackedAction(manager, { cwd, action: "commit_push_pr" });
+      expect(result.pr.status).toBe("created");
+      expect(ghCalls.some((call) => call.includes("pr create --base release --head topic"))).toBe(
+        true,
+      );
+    }),
+  );
+
   it.effect("returns existing PR metadata for commit/push/pr action", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

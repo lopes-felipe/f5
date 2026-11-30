@@ -1,5 +1,6 @@
 import { useRouter } from "expo-router";
-import { RefreshControl, Text, View } from "react-native";
+import { useState } from "react";
+import { Alert, RefreshControl, Text, View } from "react-native";
 import { ThreadList } from "../src/ThreadList";
 import { useMobileModel } from "../src/core/model";
 import { mobileSync } from "../src/core/sync";
@@ -19,7 +20,8 @@ const connectionLabels = {
 
 export default function Home() {
   const router = useRouter();
-  const { loaded, server, shell, status, syncTimedOut } = useMobileModel();
+  const { loaded, server, shell, status, stale, syncTimedOut, info, visits } = useMobileModel();
+  const [notice, setNotice] = useState("");
 
   if (!loaded) return <Waiting />;
   if (!server)
@@ -37,10 +39,25 @@ export default function Home() {
       </View>
     );
   const banner = syncTimedOut ? "Still syncing" : connectionLabels[status];
+  function action(method: "settle" | "snooze" | "archive", threadId: string) {
+    setNotice("");
+    const request =
+      method === "snooze"
+        ? mobileSync.rpc(
+            method,
+            { threadId, until: new Date(Date.now() + 3600_000).toISOString() },
+            true,
+          )
+        : mobileSync.rpc(method, { threadId }, true);
+    void request.catch(() =>
+      setNotice("Could not confirm the conversation action. Refresh and try again."),
+    );
+  }
   return (
     <ThreadList
       shell={shell}
-      ready={status === "ready"}
+      visits={visits}
+      ready={status === "ready" && !stale}
       refresh={
         <RefreshControl
           refreshing={status === "syncing" && !syncTimedOut}
@@ -54,6 +71,14 @@ export default function Home() {
             <Text style={[styles.title, { flexShrink: 1 }]}>{server.profileName}</Text>
             <Action label="Settings" quiet onPress={() => router.push("/settings")} />
           </View>
+          {info?.newConversations &&
+          shell?.projects.some((project) => project.canStartConversation) ? (
+            <Action
+              label="New conversation"
+              disabled={status !== "ready"}
+              onPress={() => router.push("/new-conversation")}
+            />
+          ) : null}
           {banner && (
             <View style={styles.card}>
               <Text accessibilityLiveRegion="polite" style={styles.muted}>
@@ -64,6 +89,11 @@ export default function Home() {
               )}
             </View>
           )}
+          {notice && (
+            <Text style={styles.alert} accessibilityLiveRegion="polite">
+              {notice}
+            </Text>
+          )}
         </View>
       }
       onOpen={(threadId) =>
@@ -71,6 +101,26 @@ export default function Home() {
           pathname: "/thread/[serverId]/[threadId]",
           params: { serverId: server.serverId, threadId },
         })
+      }
+      onActions={(thread) =>
+        Alert.alert(thread.title, undefined, [
+          { text: "Settle", onPress: () => action("settle", thread.id) },
+          { text: "Snooze 1 hour", onPress: () => action("snooze", thread.id) },
+          {
+            text: "Archive",
+            style: "destructive",
+            onPress: () =>
+              Alert.alert("Archive conversation?", undefined, [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Archive",
+                  style: "destructive",
+                  onPress: () => action("archive", thread.id),
+                },
+              ]),
+          },
+          { text: "Cancel", style: "cancel" },
+        ])
       }
     />
   );

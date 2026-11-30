@@ -1512,16 +1512,17 @@ export function deriveLiveWorkTurnId(
     : undefined;
 }
 
-/** A running command reads as its command, not the provider's "Ran command". */
+/** A running command can use its shell input, a tool title, or a generic status. */
 function liveToolTitle(
   activity: OrchestrationThreadActivity,
   payload: ReturnType<typeof readToolActivityPayload>,
 ): string {
-  if (payload?.itemType === "command_execution" && payload.command) {
+  if (payload?.itemType === "command_execution") {
     return resolveCommandExecutionSummaryText({
-      command: payload.command,
+      command: payload.command ?? "",
       detail: payload.detail ?? null,
       title: payload.title ?? null,
+      status: "running",
     });
   }
   return payload?.title ?? activity.summary.replace(/ started$/, "");

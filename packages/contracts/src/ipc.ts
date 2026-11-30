@@ -8,6 +8,9 @@ import type {
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
+  McpAppApproveToolCallInput,
+  McpAppToolCallApproval,
   McpAppToolInfo,
   McpAppToolResult,
   McpAppUpdateModelContextInput,
@@ -22,6 +25,7 @@ import type {
   HtmlPreviewHostRequest,
   HtmlPreviewResult,
   HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
 } from "./threadTools";
 import type { ReportClientDiagnosticsInput } from "./server";
 import type {
@@ -848,6 +852,8 @@ export interface DesktopNotificationShowInput {
   /** A later notification with the same tag replaces the earlier one. */
   readonly tag?: string;
   readonly silent?: boolean;
+  /** Keep Windows notifications actionable until the user handles them. */
+  readonly requireInteraction?: boolean;
   /** A PNG data URL. Shown on Windows and Linux; macOS always shows the app icon. */
   readonly icon?: string;
   readonly target: DesktopNotificationTarget;
@@ -1072,6 +1078,8 @@ export interface NativeApi {
     callTool: (input: McpAppCallToolInput) => Promise<McpAppToolResult>;
     readResource: (input: McpAppReadResourceInput) => Promise<unknown>;
     updateModelContext: (input: McpAppUpdateModelContextInput) => Promise<void>;
+    ensureSession: (input: McpAppEnsureSessionInput) => Promise<void>;
+    approveToolCall: (input: McpAppApproveToolCallInput) => Promise<McpAppToolCallApproval>;
   };
   threadSettlement: {
     settleProjectIdle: (input: { projectId: ProjectId }) => Promise<{ settled: number }>;
@@ -1085,6 +1093,8 @@ export interface NativeApi {
   htmlRender: {
     setHost: (input: { available: boolean }) => Promise<void>;
     respond: (input: HtmlPreviewResponse) => Promise<void>;
+    /** What an interactive page tells the agent; absent content clears it. */
+    updateModelContext: (input: HtmlRenderUpdateModelContextInput) => Promise<void>;
     onRequest: (callback: (input: HtmlPreviewHostRequest) => void) => () => void;
   };
   chrome?: {

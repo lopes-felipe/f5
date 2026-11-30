@@ -501,7 +501,10 @@ const program = Effect.gen(function* () {
           process.exit(7);
         });
       }
-      if (failSetConfigOption) {
+      if (
+        failSetConfigOption ||
+        (request.configId === "model" && request.value === process.env.T3_ACP_REJECT_MODEL)
+      ) {
         return yield* AcpError.AcpRequestError.invalidParams(
           "Mock invalid params for session/set_config_option",
           {
@@ -563,6 +566,77 @@ const program = Effect.gen(function* () {
   yield* agent.handlePrompt((request) =>
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
+      if (
+        request.prompt.some(
+          (block) => block.type === "text" && block.text === "droid-ask-user-test",
+        )
+      ) {
+        const field = {
+          type: "string",
+          title: "Format",
+          description: "Which format?",
+          oneOf: [
+            { const: "option_1", title: "JSON" },
+            { const: "other", title: "Other" },
+          ],
+        } as const;
+        const reply = yield* agent.client.elicit({
+          mode: "form",
+          message: "Choose",
+          sessionId: requestedSessionId,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              question_1: field,
+              question_1_other: { type: "string" },
+              question_2: field,
+              question_2_other: { type: "string" },
+            },
+            required: ["question_1", "question_2"],
+          },
+        });
+        const answer = reply.action;
+        if (
+          answer.action !== "accept" ||
+          answer.content?.question_1 !== "option_1" ||
+          answer.content?.question_2 !== "other" ||
+          answer.content?.question_2_other !== "YAML"
+        )
+          return yield* AcpError.AcpRequestError.invalidParams(
+            "Droid AskUser answer did not match",
+          );
+        return { stopReason: "end_turn" };
+      }
+      if (
+        request.prompt.some(
+          (block) => block.type === "text" && block.text === "finish-background-command-test",
+        )
+      ) {
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "background-call",
+            title: "Run command",
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: "exit 2" },
+            rawOutput: { type: "BackgroundTaskStarted", task_id: "background-command" },
+          },
+        });
+        yield* agent.raw.notify("x.ai/task_completed", {
+          sessionId: requestedSessionId,
+          update: {
+            task_id: "background-command",
+            task_snapshot: { exit_code: 2, output: "command failed" },
+          },
+        });
+        yield* agent.raw.notify("_x.ai/task_completed", {
+          sessionId: requestedSessionId,
+          update: { task_id: "background-command" },
+        });
+        return { stopReason: "end_turn" };
+      }
       if (
         request.prompt.some(
           (block) => block.type === "text" && block.text === "silent-inactivity-test",
@@ -1326,13 +1400,24 @@ const program = Effect.gen(function* () {
       // The response text, optionally streamed as two chunks split at a character offset.
       const responseText = promptResponseText ?? "hello from mock";
       const splitAt = Number.parseInt(process.env.F5_ACP_RESPONSE_SPLIT_AT ?? "", 10);
-      for (const text of Number.isInteger(splitAt) && splitAt > 0 && splitAt < responseText.length
-        ? [responseText.slice(0, splitAt), responseText.slice(splitAt)]
-        : [responseText])
+      const streamBurst = process.env.F5_ACP_STREAM_BURST === "1";
+      for (const text of streamBurst
+        ? Array.from(responseText)
+        : Number.isInteger(splitAt) && splitAt > 0 && splitAt < responseText.length
+          ? [responseText.slice(0, splitAt), responseText.slice(splitAt)]
+          : [responseText])
         yield* agent.client.sessionUpdate({
           sessionId: requestedSessionId,
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
         });
+      if (streamBurst) {
+        yield* Effect.sleep("150 millis");
+        for (const text of [" tail", " end"])
+          yield* agent.client.sessionUpdate({
+            sessionId: requestedSessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          });
+      }
       // Agent output after the response text, so it no longer ends the turn.
       const trailingUpdate = process.env.F5_ACP_TRAILING_UPDATE;
       if (trailingUpdate === "tool")

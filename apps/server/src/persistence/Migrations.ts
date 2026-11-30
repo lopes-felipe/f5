@@ -12,6 +12,10 @@ import Migration0177 from "./Migrations/177_McpRepositoryTrust.ts";
 import Migration0178 from "./Migrations/178_MobileDevices.ts";
 import Migration0179 from "./Migrations/179_PendingApprovalActivityLookup.ts";
 import Migration0180 from "./Migrations/180_ThreadPullRequestLookupCollation.ts";
+import Migration0181 from "./Migrations/181_PullRequestWatchPermanentFailures.ts";
+import Migration0182 from "./Migrations/182_McpAppToolCallReceipts.ts";
+import Migration0183 from "./Migrations/183_AppContextDeliveries.ts";
+import Migration0184 from "./Migrations/184_HtmlRenderModelContext.ts";
 import Migration0161 from "./Migrations/161_UsageNativeIdentity.ts";
 import Migration0154 from "./Migrations/154_DesktopActivityPendingIndex.ts";
 import Migration0155 from "./Migrations/155_BackgroundWorkNativeParentSession.ts";
@@ -233,6 +237,10 @@ export const MIGRATIONS = {
   "178_MobileDevices": Migration0178,
   "179_PendingApprovalActivityLookup": Migration0179,
   "180_ThreadPullRequestLookupCollation": Migration0180,
+  "181_PullRequestWatchPermanentFailures": Migration0181,
+  "182_McpAppToolCallReceipts": Migration0182,
+  "183_AppContextDeliveries": Migration0183,
+  "184_HtmlRenderModelContext": Migration0184,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,

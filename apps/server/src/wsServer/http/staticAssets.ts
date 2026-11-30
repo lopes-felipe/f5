@@ -1,6 +1,38 @@
 import type http from "node:http";
 import { F5_PROTOCOL_HEADER } from "@t3tools/contracts";
 import type { Path } from "effect";
+import { Schema } from "effect";
+
+import { openContainedFile } from "../../assetHttp.ts";
+
+const decodeBuildManifest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        file: Schema.String,
+        css: Schema.optionalKey(Schema.Array(Schema.String)),
+        assets: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
+);
+
+export async function readImmutableBuildAssets(staticDir: string): Promise<ReadonlySet<string>> {
+  try {
+    const manifest = await openContainedFile(staticDir, ".vite/manifest.json");
+    try {
+      const entries = Object.values(decodeBuildManifest(await manifest.readFile("utf8")));
+      return new Set(
+        entries.flatMap(({ file, css, assets }) => [file, ...(css ?? []), ...(assets ?? [])]),
+      );
+    } finally {
+      await manifest.close();
+    }
+  } catch {
+    return new Set();
+  }
+}
 
 export const STATIC_HTML_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   // Keep `srcdoc` HTML renders and MCP app bridges working in browser/remote
@@ -109,11 +141,12 @@ export function shouldFallbackToSpaIndex(
 export function buildStaticAssetResponseHeaders(params: {
   readonly relativePath: string;
   readonly contentType: string;
-  readonly pathSep: string;
+  readonly immutableBuildAssets: ReadonlySet<string>;
 }): Record<string, string> {
+  const relativePath = params.relativePath.replaceAll("\\", "/");
   const fingerprinted =
-    params.relativePath.startsWith(`assets${params.pathSep}`) &&
-    /-[a-zA-Z0-9_]{8,}\.[^.]+$/.test(params.relativePath);
+    /^assets\/.+-[\w-]{8}\.[^/]+$/u.test(relativePath) &&
+    params.immutableBuildAssets.has(relativePath);
   return {
     "Content-Type": params.contentType.startsWith("text/")
       ? `${params.contentType}; charset=utf-8`

@@ -3,15 +3,20 @@ import type {
   MobileMessage,
   MobilePendingInput,
 } from "@t3tools/contracts/mobile/v1";
+import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { mobileTimeline, type TimelineItem } from "../../../src/core/htmlRender";
 import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
+import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
 import { ReplyComposer } from "../../../src/ReplyComposer";
+import { MessageMarkdown } from "../../../src/MessageMarkdown";
+import { ThreadActivity } from "../../../src/ThreadActivity";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -298,6 +303,27 @@ function QuestionCard({
   );
 }
 
+function MessageCard({ message }: { message: Message }) {
+  return (
+    <Card
+      title={
+        message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Conversation"
+      }
+    >
+      {(!isImageOnlyBootstrapPrompt(message.text) || !message.imageCount) && (
+        <MessageMarkdown text={message.text} streaming={message.streaming} />
+      )}
+      {message.imageCount ? (
+        <Text style={styles.muted}>
+          {message.imageCount === 1
+            ? "Photo attachment"
+            : message.imageCount + " photo attachments"}
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
 export default function ThreadScreen() {
   const { serverId, threadId } = useLocalSearchParams<{ serverId: string; threadId: string }>();
   const router = useRouter();
@@ -320,7 +346,12 @@ export default function ThreadScreen() {
   const stale = useMobileModel((state) => state.stale);
   const status = useMobileModel((state) => state.status);
   const syncTimedOut = useMobileModel((state) => state.syncTimedOut);
-  const list = useRef<FlatList<Message>>(null);
+  // Pages an agent showed sit between the messages around them.
+  const items = useMemo(
+    () => mobileTimeline(detail?.messages ?? [], detail?.activity ?? [], !!detail?.cursor),
+    [detail?.messages, detail?.activity, detail?.cursor],
+  );
+  const list = useRef<FlatList<TimelineItem>>(null);
   const follows = useRef(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(false);
@@ -331,6 +362,10 @@ export default function ThreadScreen() {
       return () => mobileSync.select(null);
     }, [server?.serverId, serverId, threadId]),
   );
+  const completedAt = shell?.latestTurn?.completedAt;
+  useEffect(() => {
+    if (threadId && status === "ready" && !stale && detail) mobileSync.visit(threadId);
+  }, [threadId, status, stale, completedAt, detail !== undefined]);
   if (!server || server.serverId !== serverId || !threadId)
     return (
       <View style={[styles.screen, styles.content]}>
@@ -359,7 +394,7 @@ export default function ThreadScreen() {
       threadId={threadId}
       turnId={activeTurn}
       disabled={disabled}
-      compact={runningTurn !== null}
+      compact
     />
   );
 
@@ -373,8 +408,8 @@ export default function ThreadScreen() {
       <View style={{ flex: 1 }}>
         <FlatList
           ref={list}
-          data={detail?.messages ?? []}
-          keyExtractor={(message) => message.messageId}
+          data={items}
+          keyExtractor={(item) => item.key}
           contentContainerStyle={[styles.content, { paddingBottom: 16 }]}
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
@@ -392,6 +427,12 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
+              {detail?.replyModel && shell && (
+                <Text style={styles.muted}>
+                  {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}
+                  {shell.runtimeMode}
+                </Text>
+              )}
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>
@@ -425,24 +466,18 @@ export default function ThreadScreen() {
               {historyError && <Text style={styles.alert}>Could not load earlier messages.</Text>}
             </View>
           }
-          renderItem={({ item }) => (
-            <Card
-              title={
-                item.role === "user" ? "You" : item.role === "assistant" ? "Agent" : "Conversation"
-              }
-            >
-              <Text selectable style={styles.text}>
-                {item.text || (item.streaming ? "…" : "")}
-              </Text>
-            </Card>
-          )}
+          renderItem={({ item }) =>
+            item.kind === "page" ? (
+              <HtmlRenderCard page={item.page} />
+            ) : (
+              <MessageCard message={item.message} />
+            )
+          }
           ListFooterComponent={
             <View style={{ gap: 12 }}>
               {detail?.plan && (
                 <Card title="Proposed plan">
-                  <Text selectable style={styles.text}>
-                    {detail.plan}
-                  </Text>
+                  <MessageMarkdown text={detail.plan} />
                 </Card>
               )}
               {detail?.approvals.map((approval) => (
@@ -461,7 +496,14 @@ export default function ThreadScreen() {
                   disabled={disabled}
                 />
               ))}
-              {runningTurn === null && stopTurn}
+              {detail && (
+                <ThreadActivity
+                  key={threadId}
+                  threadId={threadId}
+                  activity={detail.activity}
+                  ready={!disabled}
+                />
+              )}
             </View>
           }
         />
@@ -483,12 +525,18 @@ export default function ThreadScreen() {
         deviceId={server.deviceId}
         threadId={threadId}
         replyRevision={detail?.replyRevision}
+        imageLimits={detail?.replyImageLimits}
+        implementationRevision={detail?.implementationRevision}
         runningTurn={runningTurn}
         steerTurnId={shell?.steerTurnId === activeTurn ? (activeTurn ?? null) : null}
-        stop={runningTurn !== null && stopTurn}
         ready={Boolean(shell && detail && !disabled)}
-        bottom={keyboardVisible ? 8 : insets.bottom}
+        bottom={keyboardVisible || stopTurn ? 8 : insets.bottom}
       />
+      {stopTurn && (
+        <View style={{ paddingHorizontal: 16, paddingBottom: keyboardVisible ? 8 : insets.bottom }}>
+          {stopTurn}
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }

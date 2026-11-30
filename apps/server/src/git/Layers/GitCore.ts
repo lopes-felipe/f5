@@ -20,6 +20,7 @@ import {
   type IgnoredFilesRemovalPolicy,
 } from "../worktreeIgnoredFiles.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { parseCleanupSafetyStatus } from "../cleanupSafety.ts";
 import { basename, dirname, relative } from "node:path";
 import {
@@ -32,6 +33,7 @@ import {
 import {
   lstat as inspectPath,
   readFile,
+  readlink,
   writeFile,
   rm,
   rmdir,
@@ -775,6 +777,14 @@ const makeGitCore = Effect.gen(function* () {
       ),
     );
 
+  const readFullUpstreamRef = (cwd: string) =>
+    runGitStdout(
+      "GitCore.resolveCurrentUpstream",
+      cwd,
+      ["rev-parse", "--symbolic-full-name", "@{upstream}"],
+      true,
+    ).pipe(Effect.map((stdout) => stdout.trim()));
+
   const resolveCurrentUpstream = (
     cwd: string,
   ): Effect.Effect<
@@ -782,17 +792,13 @@ const makeGitCore = Effect.gen(function* () {
     GitCommandError
   > =>
     Effect.gen(function* () {
-      const upstreamRef = yield* runGitStdout(
-        "GitCore.resolveCurrentUpstream",
-        cwd,
-        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-        true,
-      ).pipe(Effect.map((stdout) => stdout.trim()));
+      const fullRef = yield* readFullUpstreamRef(cwd);
 
-      if (upstreamRef.length === 0 || upstreamRef === "@{upstream}") {
+      if (!fullRef.startsWith("refs/remotes/")) {
         return null;
       }
 
+      const upstreamRef = fullRef.slice("refs/remotes/".length);
       const { remoteNames } = yield* readStatusStaticMetadata(cwd);
       const parsedRemoteRef = parseRemoteRefWithRemoteNames(upstreamRef, remoteNames);
       if (!parsedRemoteRef) {
@@ -1418,6 +1424,12 @@ const makeGitCore = Effect.gen(function* () {
         }
       }
 
+      // Porcelain normally gives the short name. When Git adds a namespace to
+      // disambiguate it, resolve the full ref before stripping the namespace.
+      if (upstreamRef && /^(?:remotes|heads|refs)\//.test(upstreamRef)) {
+        const fullRef = yield* readFullUpstreamRef(cwd).pipe(Effect.orElseSucceed(() => ""));
+        upstreamRef = fullRef.replace(/^refs\/(?:remotes|heads)\//, "") || upstreamRef;
+      }
       if (!upstreamRef && branch) {
         aheadCount = yield* computeAheadCountAgainstBase(cwd, branch).pipe(
           Effect.catch(() => Effect.succeed(0)),
@@ -2986,7 +2998,7 @@ const makeGitCore = Effect.gen(function* () {
         (yield* remoteBranchExists(cwd, primaryRemoteName, baseBranch).pipe(
           Effect.catch(() => Effect.succeed(false)),
         ))
-          ? `${primaryRemoteName}/${baseBranch}`
+          ? `refs/remotes/${primaryRemoteName}/${baseBranch}`
           : baseBranch;
       const commitRange = `${remoteRangeBase}..HEAD`;
       // PR content is the change introduced since the merge base. A two-dot tree diff also
@@ -3763,22 +3775,77 @@ const makeGitCore = Effect.gen(function* () {
             "Cannot inspect symbolic HEAD.",
           );
         // Stream the index: ordinary repositories can exceed the buffered output cap.
-        // Retain only gitlinks and the current (possibly split) NUL-delimited record.
+        // Retain gitlinks, flagged entries for removal checks, and the current partial record.
         const gitlinks: string[] = [];
+        const hiddenEntries: Array<{
+          mode: string;
+          id: string;
+          file: string;
+        }> = [];
+        const verifyHidden = options?.verifyHiddenTrackedChanges === true;
+        let hiddenOverflow = false;
+        const hiddenOperation = "GitCore.inspectCheckout.hiddenTrackedChanges";
+        const sparse =
+          verifyHidden &&
+          (yield* runGitStdout(hiddenOperation, cwd, [
+            "config",
+            "--type=bool",
+            "--default=false",
+            "core.sparseCheckout",
+          ])).trim() === "true";
         const indexFingerprint =
           options?.recoveryFingerprint || options?.changesFingerprint ? createHash("sha256") : null;
         const decoder = new TextDecoder();
         let pending = "";
+        let absentSparseDirectory: string | undefined;
         yield* git.execute({
           operation: "GitCore.inspectCheckout.submodules",
           cwd,
-          args: ["ls-files", "--stage", "-z"],
+          args: ["ls-files", "--stage", ...(verifyHidden ? ["-v"] : []), "-z"],
           onStdoutChunk: (chunk) => {
             indexFingerprint?.update(chunk);
             const records = (pending + decoder.decode(chunk, { stream: true })).split("\0");
             pending = records.pop()!;
-            for (const entry of records)
+            for (const taggedEntry of records) {
+              if (!taggedEntry) continue;
+              const entry = verifyHidden ? taggedEntry.slice(2) : taggedEntry;
               if (entry.startsWith("160000 ")) gitlinks.push(entry.slice(entry.indexOf("\t") + 1));
+              else if (verifyHidden && /^[Sa-z] /.test(taggedEntry)) {
+                const match = /^(\d+) ([0-9a-f]+) 0\t(.+)$/s.exec(entry);
+                if (!match) {
+                  hiddenOverflow = true;
+                  continue;
+                }
+                const file = match[3]!;
+                // Exclude absent sparse paths before they use the bounded inspection budget.
+                // Present S entries still need hashing on Git versions that keep their flags.
+                if (sparse && taggedEntry[0]?.toLowerCase() === "s" && !file.includes("\uFFFD")) {
+                  if (absentSparseDirectory && file.startsWith(absentSparseDirectory)) continue;
+                  try {
+                    if (!lstatSync(joinPath(cwd, file), { throwIfNoEntry: false })) {
+                      // Index paths are sorted, so a missing directory usually accounts for
+                      // a whole run of consecutive files.
+                      const parent = file.slice(0, file.lastIndexOf("/") + 1);
+                      if (
+                        parent &&
+                        !lstatSync(joinPath(cwd, parent.slice(0, -1)), { throwIfNoEntry: false })
+                      )
+                        absentSparseDirectory = parent;
+                      continue;
+                    }
+                  } catch {
+                    // Keep paths with inspection errors so the verification fails closed.
+                  }
+                }
+                if (hiddenEntries.length >= 10_000) hiddenOverflow = true;
+                else
+                  hiddenEntries.push({
+                    mode: match[1]!,
+                    id: match[2]!,
+                    file,
+                  });
+              }
+            }
           },
         });
         if (pending.length || decoder.decode().length)
@@ -3802,6 +3869,94 @@ const makeGitCore = Effect.gen(function* () {
         );
         const hasInitializedSubmodules = populated.some(Boolean);
         const safety = yield* cleanupSafetyProbe(cwd, options?.statusTimeoutMs);
+        if (hiddenOverflow)
+          return yield* createGitCommandError(
+            hiddenOperation,
+            cwd,
+            [],
+            "tracked files hidden from Git status exceed the inspection limit",
+          );
+        if (hiddenEntries.length > 0) {
+          const operation = hiddenOperation;
+          const fileMode =
+            (yield* runGitStdout(operation, cwd, [
+              "config",
+              "--type=bool",
+              "--default=true",
+              "core.fileMode",
+            ])).trim() === "true";
+          const symlinks =
+            !hiddenEntries.some(({ mode }) => mode === "120000") ||
+            (yield* runGitStdout(operation, cwd, [
+              "config",
+              "--type=bool",
+              "--default=true",
+              "core.symlinks",
+            ])).trim() === "true";
+          const changed = (cause?: unknown) =>
+            createGitCommandError(
+              operation,
+              cwd,
+              [],
+              "has changes hidden from Git status or an unverifiable hidden tracked path",
+              cause,
+            );
+          const regularFiles = yield* Effect.forEach(
+            hiddenEntries,
+            (entry) =>
+              Effect.gen(function* () {
+                // Git uses UTF-8 paths in this interface. An undecodable path cannot be inspected safely.
+                if (entry.file.includes("\uFFFD")) return yield* changed();
+                const path = joinPath(cwd, entry.file);
+                const info = yield* Effect.tryPromise({
+                  try: () => inspectPath(path),
+                  catch: changed,
+                });
+                if (info.isSymbolicLink() && entry.mode === "120000") {
+                  const target = yield* Effect.tryPromise({
+                    try: () => readlink(path, { encoding: "buffer" }),
+                    catch: changed,
+                  });
+                  const id = createHash(entry.id.length === 64 ? "sha256" : "sha1")
+                    .update("blob " + target.length + "\0")
+                    .update(target)
+                    .digest("hex");
+                  if (id !== entry.id) return yield* changed();
+                  return null;
+                } else if (info.isFile()) {
+                  if (entry.mode === "120000" && symlinks) return yield* changed();
+                  if (
+                    entry.mode !== "120000" &&
+                    fileMode &&
+                    ((info.mode & 0o100) !== 0) !== (entry.mode === "100755")
+                  )
+                    return yield* changed();
+                  if (/[\r\n]/.test(entry.file)) return yield* changed();
+                  return entry;
+                } else return yield* changed();
+              }),
+            { concurrency: 8 },
+          );
+          for (const noFilters of [false, true]) {
+            const batch = regularFiles
+              .filter((entry) => entry !== null)
+              .filter((entry) => (entry.mode === "120000") === noFilters);
+            if (batch.length === 0) continue;
+            const result = yield* git.execute({
+              operation,
+              cwd,
+              args: ["hash-object", ...(noFilters ? ["--no-filters"] : []), "--stdin-paths"],
+              // A leading quote makes Git interpret the input as a C-quoted filename.
+              stdin:
+                batch.map(({ file }) => (file.startsWith('"') ? "./" + file : file)).join("\n") +
+                "\n",
+              maxOutputBytes: 1024 * 1024,
+            });
+            const ids = result.stdout.trimEnd().split("\n");
+            if (ids.length !== batch.length || batch.some(({ id }, index) => id !== ids[index]))
+              return yield* changed();
+          }
+        }
         const { hasTrackedChanges, hasUntrackedChanges } = safety;
         const status = indexFingerprint
           ? (yield* executeGit(
@@ -4262,7 +4417,7 @@ const makeGitCore = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => groupError(path, error.message, error))))
       )
         return;
-      const checkout = yield* inspectCheckout(path);
+      const checkout = yield* inspectCheckout(path, { verifyHiddenTrackedChanges: true });
       if (
         checkout.canonicalRoot !== path ||
         checkout.commonDir !== identity ||
@@ -4433,10 +4588,10 @@ const makeGitCore = Effect.gen(function* () {
           ["worktree", "remove", "--", input.path],
           `The target ${input.path} is not an unlocked linked worktree.`,
         );
-      const inspection = yield* inspectCheckout(
-        target,
-        input.discardChanges || children.length > 0 ? { changesFingerprint: true } : undefined,
-      );
+      const inspection = yield* inspectCheckout(target, {
+        ...(input.discardChanges || children.length > 0 ? { changesFingerprint: true } : {}),
+        verifyHiddenTrackedChanges: true,
+      });
       if (inspection.hasInitializedSubmodules)
         return yield* createGitCommandError(
           "GitCore.removeWorktree",
@@ -4520,6 +4675,9 @@ const makeGitCore = Effect.gen(function* () {
             { timeoutMs: 60_000 },
           );
       }
+      // Layout hooks and reviewed discards can run between inspection and removal.
+      if (runLayoutRemoval || discardsReviewedChanges || children.length > 0)
+        yield* inspectCheckout(target, { verifyHiddenTrackedChanges: true });
       const changedDetail = discardsReviewedChanges
         ? "The reviewed changes were discarded, but new local changes appeared, so the worktree was kept."
         : undefined;

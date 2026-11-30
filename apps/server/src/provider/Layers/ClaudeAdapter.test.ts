@@ -2621,6 +2621,111 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
+  it.effect(
+    "keeps a Claude MCP App for a failed call with structured content, but not for a denial",
+    () => {
+      const stateDir = mkdtempSync(path.join(os.tmpdir(), "f5-claude-mcp-app-failed-"));
+      const harness = makeHarness({ stateDir });
+      const reads: string[] = [];
+      Object.assign(harness.query, {
+        readMcpResource: async (_server: string, uri: string) => {
+          reads.push(uri);
+          return { contents: [{ uri, mimeType: MCP_APP_MIME_TYPE, text: "<form></form>" }] };
+        },
+      });
+      harness.query.mcpServerStatusValue = [
+        {
+          name: "forms",
+          status: "connected",
+          tools: [
+            { name: "write", _meta: { ui: { resourceUri: "ui://forms/write" } } },
+            { name: "denied", _meta: { ui: { resourceUri: "ui://forms/denied" } } },
+          ],
+        },
+      ] as unknown as typeof harness.query.mcpServerStatusValue;
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const sql = yield* SqlClient.SqlClient;
+        const at = "2026-11-03T10:00:00.000Z";
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,default_model,scripts_json,created_at,updated_at,deleted_at) VALUES('mcp-app-project','P','/tmp',NULL,'[]',${at},${at},NULL)`;
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,branch,worktree_path,latest_turn_id,archived_at,created_at,last_interaction_at,updated_at,deleted_at) VALUES(${THREAD_ID},'mcp-app-project','T','claude-opus-5-5',NULL,NULL,NULL,NULL,${at},${at},${at},NULL)`;
+        const completedFiber = yield* Stream.filter(
+          adapter.streamEvents,
+          (event) => event.type === "item.completed",
+        ).pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({ threadId: session.threadId, input: "write", attachments: [] });
+        harness.query.emit({
+          type: "system",
+          subtype: "init",
+          session_id: "sdk-session-mcp-app",
+          uuid: "mcp-app-init",
+          model: "claude-opus-5-5",
+          capabilities: ["mcp_read_resource_v1", "mcp_tool_ui_meta_v1"],
+        } as unknown as SDKMessage);
+        const deferred = {
+          content: [{ type: "text", text: "Complete the form to continue." }],
+          structuredContent: { pending: true },
+          isError: true,
+        };
+        (["write", "denied"] as const).forEach((tool, index) => {
+          const id = `tool-mcp-app-${tool}`;
+          harness.query.emit({
+            type: "stream_event",
+            session_id: "sdk-session-mcp-app",
+            uuid: `stream-${id}`,
+            parent_tool_use_id: null,
+            event: {
+              type: "content_block_start",
+              index,
+              content_block: { type: "mcp_tool_use", id, name: `mcp__forms__${tool}`, input: {} },
+            },
+          } as unknown as SDKMessage);
+          harness.query.emit({
+            type: "user",
+            session_id: "sdk-session-mcp-app",
+            uuid: `user-${id}`,
+            parent_tool_use_id: null,
+            ...(tool === "write" ? { tool_use_result: deferred } : {}),
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: id,
+                  is_error: true,
+                  content: tool === "write" ? "Complete the form to continue." : "User denied",
+                },
+              ],
+            },
+          } as unknown as SDKMessage);
+        });
+        const [kept, denied] = Array.from(yield* Fiber.join(completedFiber));
+        const data = (kept?.payload as { data?: Record<string, unknown> } | undefined)?.data;
+        assert.equal(
+          (data?.mcpApp as { resourceUri?: string } | undefined)?.resourceUri,
+          "ui://forms/write",
+        );
+        assert.deepEqual(data?.mcpAppBootstrap, { arguments: {}, result: deferred });
+        const plain = (denied?.payload as { data?: Record<string, unknown> } | undefined)?.data;
+        assert.equal(plain?.mcpApp, undefined);
+        assert.deepEqual(reads, ["ui://forms/write"]);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => rmSync(stateDir, { recursive: true, force: true }))),
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(
+          harness.layer.pipe(
+            Layer.provideMerge(SqlitePersistenceMemory.pipe(Layer.provide(NodeServices.layer))),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("delivers MCP App model context after the user's text", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

@@ -20,6 +20,7 @@ import {
   ProviderService,
   type ProviderServiceShape,
 } from "../provider/Services/ProviderService.ts";
+import { ProviderTurnDeliveryError } from "../provider/Errors.ts";
 import { signApnsToken } from "./apnsClient.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 
@@ -158,6 +159,26 @@ describe("Phone access", () => {
           },
         },
       },
+      ...["page-v1", "page-v2"].map((id, index) => ({
+        type: "thread.activity.append",
+        threadId,
+        activity: {
+          id: "mobile-" + id,
+          turnId: null,
+          createdAt,
+          tone: "tool",
+          kind: "htmlRender",
+          summary: "Trip plan",
+          payload: {
+            htmlRender: {
+              attachmentId: id,
+              title: "Trip plan",
+              height: 300,
+              ...(index ? { replaces: "page-v1" } : {}),
+            },
+          },
+        },
+      })),
     ]) {
       await expect.poll(() => !!engine).toBe(true);
       const parsed = Schema.decodeUnknownSync(OrchestrationCommand)({
@@ -327,11 +348,52 @@ describe("Phone access", () => {
         ),
       );
     await setRuntime("full-access");
+    for (const [id, kind, title] of [
+      ["commandless", "tool.started", "Ran command"],
+      ["monitor", "tool.updated", "Monitor build"],
+    ] as const) {
+      await Effect.runPromise(
+        engine.dispatch(
+          Schema.decodeUnknownSync(OrchestrationCommand)({
+            type: "thread.activity.append",
+            threadId,
+            commandId: "mobile-command-" + id,
+            createdAt: new Date().toISOString(),
+            activity: {
+              id,
+              turnId: null,
+              createdAt: new Date().toISOString(),
+              tone: "tool",
+              kind,
+              summary: title,
+              payload: {
+                itemType: "command_execution",
+                providerItemId: id,
+                status: "inProgress",
+                title,
+              },
+            },
+          }),
+        ),
+      );
+    }
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50, additiveField: true });
     expect(tail).toMatchObject({
       ok: true,
       body: {
         replyRevision: expect.any(String),
+        activity: expect.arrayContaining([
+          expect.objectContaining({
+            id: "commandless",
+            kind: "tool.started",
+            summary: "Running command",
+          }),
+          expect.objectContaining({
+            id: "monitor",
+            kind: "tool.started",
+            summary: "Monitor build",
+          }),
+        ]),
         approvals: [
           {
             requestId,
@@ -346,6 +408,15 @@ describe("Phone access", () => {
         ],
       },
     });
+    // Only the newest version of a page reaches the phone, which fetches it by id.
+    const pages = (
+      tail as { body: { activity: Array<{ kind: string; htmlRender?: unknown }> } }
+    ).body.activity.filter((entry) => entry.kind === "htmlRender");
+    expect(pages).toEqual([
+      expect.objectContaining({
+        htmlRender: { attachmentId: "page-v2", title: "Trip plan", height: 300 },
+      }),
+    ]);
     expect(Buffer.byteLength(JSON.stringify(tail))).toBeLessThan(1024 * 1024);
     const reply = {
       threadId,
@@ -578,11 +649,111 @@ describe("Phone access", () => {
     expect((await request(shellUrl, { headers })).status).toBe(401);
   }, 30_000);
 
-  it("steers only the observed active turn and delivers it once across retries", async () => {
+  it("starts a local project conversation once and rejects stale defaults", async () => {
     const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
-    const { desktop, pairing, origin, engine } = await fixture(
+    const { pairing, origin, engine } = await fixture(
       false,
       Layer.succeed(ProviderService, h.makeTurnCapturingProviderService(sends)),
+    );
+    const pair = await fetch(origin + "/mobile/v1/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: pairing.code,
+        deviceName: "New conversation fixture",
+        platform: "ios",
+        appVersion: "0.1.0",
+        bundleId: "io.github.lopesfelipe.f5.mobile",
+      }),
+    });
+    expect(pair.ok).toBe(true);
+    const { deviceToken } = (await pair.json()) as { deviceToken: string };
+    const socket = new WebSocket(origin.replace("http", "ws") + "/mobile/v1/socket?mobileApi=1", {
+      headers: { Authorization: "Bearer " + deviceToken },
+    });
+    h.connections.push(socket);
+    await readFrame(socket, (frame) => frame.channel === "mobile.welcome");
+    let id = 0;
+    function rpc(method: string, body: object) {
+      const key = String(++id);
+      const reply = readFrame(socket, (frame) => frame.id === key);
+      socket.send(JSON.stringify({ id: key, method, body }));
+      return reply;
+    }
+    const projectId = "mobile-fixture-project";
+    const reply = await rpc("getNewConversationDefaults", { projectId });
+    expect(reply).toMatchObject({ ok: true, body: { revision: expect.any(String) } });
+    const preferences = await rpc("getDevicePreferences", {});
+    expect(preferences).toMatchObject({
+      ok: true,
+      body: {
+        name: "New conversation fixture",
+        notifications: { completed: false, previews: false },
+      },
+    });
+    const previous = (preferences.body as { notifications: Record<string, boolean> }).notifications;
+    expect(await rpc("setNotificationPrefs", { ...previous, completed: true })).toMatchObject({
+      ok: true,
+    });
+    expect(await rpc("renameDevice", { name: "My phone" })).toMatchObject({ ok: true });
+    expect(await rpc("getDevicePreferences", {})).toMatchObject({
+      ok: true,
+      body: {
+        name: "My phone",
+        notifications: { completed: true, previews: false },
+      },
+    });
+    const attempt = {
+      threadId: "new-mobile-thread",
+      messageId: "new-mobile-message",
+      submissionId: "new-mobile-submission",
+      text: "Write a short example.",
+      projectId,
+      createdAt: new Date().toISOString(),
+      defaultsRevision: (reply.body as { revision: string }).revision,
+    };
+    expect(await rpc("startConversation", { ...attempt, defaultsRevision: "old" })).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-defaults" },
+    });
+    for (const response of await Promise.all([
+      rpc("startConversation", attempt),
+      rpc("startConversation", attempt),
+    ])) {
+      expect(response).toMatchObject({ ok: true, body: { disposition: "started" } });
+    }
+    expect(
+      await rpc("submissionStatus", {
+        threadId: attempt.threadId,
+        messageId: attempt.messageId,
+        submissionId: attempt.submissionId,
+      }),
+    ).toMatchObject({ ok: true, body: { disposition: "started" } });
+    const model = await Effect.runPromise(engine.getReadModel());
+    const thread = model.threads.find(({ id }) => id === attempt.threadId);
+    expect(thread).toMatchObject({ projectId, worktreePath: null });
+    expect(thread?.messages.filter(({ id }) => id === attempt.messageId)).toHaveLength(1);
+    await expect.poll(() => sends.length).toBe(1);
+  }, 15_000);
+
+  it("steers only the observed active turn and delivers it once across retries", async () => {
+    const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
+    const capture = h.makeTurnCapturingProviderService(sends);
+    const { desktop, pairing, origin, engine } = await fixture(
+      false,
+      Layer.succeed(ProviderService, {
+        ...capture,
+        sendTurn: (input) =>
+          input.expectedTurnId === "mobile-replacement-turn"
+            ? Effect.fail(
+                new ProviderTurnDeliveryError({
+                  certainty: "not_sent",
+                  retryable: false,
+                  detail: "Turn ended.",
+                }),
+              )
+            : capture.sendTurn(input),
+      }),
     );
     const response = await fetch(origin + "/mobile/v1/pair", {
       method: "POST",
@@ -644,6 +815,24 @@ describe("Phone access", () => {
       body: { threads: [{ steerTurnId: "mobile-running-turn" }] },
     });
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50 });
+    expect(tail.body).toHaveProperty("replyImageLimits.maxCount", 20);
+    const uploadPhoto = async (draftThreadId: string) => {
+      const uploaded = await fetch(
+        origin + "/mobile/v1/attachments/uploads?threadId=" + draftThreadId,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + deviceToken,
+            "Content-Type": "image/jpeg",
+            "X-F5-File-Name": "photo.jpg",
+          },
+          body: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+        },
+      );
+      expect(uploaded.status).toBe(201);
+      const { uploadId } = (await uploaded.json()) as { uploadId: string };
+      return { type: "upload", uploadId };
+    };
     const reply = {
       threadId,
       submissionId: "mobile-steer-submission",
@@ -654,12 +843,19 @@ describe("Phone access", () => {
       replyRevision: (tail.body as { replyRevision: string }).replyRevision,
       createdAt,
     };
-    expect(await rpc("submitReply", reply)).toMatchObject({
+    expect(
+      await rpc("submitReply", { ...reply, attachments: [await uploadPhoto("other-thread")] }),
+    ).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "image-unavailable" },
+    });
+    const withPhoto = { ...reply, attachments: [await uploadPhoto(threadId)] };
+    expect(await rpc("submitReply", withPhoto)).toMatchObject({
       ok: true,
       body: { disposition: "steered" },
     });
     await setActiveTurn("mobile-new-turn");
-    expect(await rpc("submitReply", reply)).toMatchObject({
+    expect(await rpc("submitReply", withPhoto)).toMatchObject({
       ok: true,
       body: { disposition: "steered" },
     });
@@ -695,7 +891,24 @@ describe("Phone access", () => {
       ok: true,
       body: { disposition: "unknown" },
     });
-    expect(sends).toEqual([expect.objectContaining({ expectedTurnId: "mobile-running-turn" })]);
+    expect(
+      await rpc("submitReply", { ...reply, ...held, observedTurnId: "mobile-replacement-turn" }),
+    ).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-turn" },
+    });
+    expect(await rpc("submissionStatus", held)).toMatchObject({
+      ok: true,
+      body: { disposition: "rejected", reason: "stale-turn" },
+    });
+    const queue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    expect(queue.result).toMatchObject({ items: [] });
+    expect(sends).toEqual([
+      expect.objectContaining({
+        expectedTurnId: "mobile-running-turn",
+        attachments: [expect.objectContaining({ type: "image", mimeType: "image/jpeg" })],
+      }),
+    ]);
   }, 15_000);
 
   it.skipIf(!identityFile)(
