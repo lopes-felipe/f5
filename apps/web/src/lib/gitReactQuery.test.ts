@@ -195,6 +195,13 @@ describe("gitStatusQueryOptions", () => {
     );
     const client = new QueryClient();
     const options = gitStatusQueryOptions({ cwd: "/progress" });
+    client.setQueryData(
+      gitStatusQueryOptions({ cwd: "/progress", includeRemote: false }).queryKey,
+      {
+        branch: "feature",
+        pr: { number: 5 },
+      },
+    );
     try {
       const result = client.fetchQuery(options);
       await vi.waitFor(() => expect(status).toHaveBeenCalledOnce());
@@ -203,7 +210,10 @@ describe("gitStatusQueryOptions", () => {
       listener({ progressId: "wrong-request", status: local });
       expect(client.getQueryData(options.queryKey)).toBeUndefined();
       listener({ progressId, status: local });
-      expect(client.getQueryData(options.queryKey)).toEqual(local);
+      expect(client.getQueryData(options.queryKey)).toMatchObject({
+        branch: "feature",
+        pr: { number: 5 },
+      });
       resolveResponse({ ...local, pr: { number: 7 } });
       await result;
       listener({ progressId, status: { ...local, branch: "stale" } });
