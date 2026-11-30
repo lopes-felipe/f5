@@ -531,27 +531,27 @@ function wordPartTypes() {
   return {
     roles,
     relationships,
-    binary(path: string) {
+    classify(path: string) {
       const extension = path.split(".").at(-1)?.toLowerCase() ?? "";
       const type = overrides.get(path) ?? defaults.get(extension) ?? "";
+      const partRoles = roles.get(path);
+      if (path === "[Content_Types].xml" || extension === "rels") return "xml";
+      // SVG pictures need both XML validation and image expansion accounting.
+      if (partRoles?.size === 1 && partRoles.has("image") && /^image\/svg\+xml$/i.test(type))
+        return "svg";
       // An XML relationship always wins over a misleading media content type.
+      if (extension === "xml" || xmlParts.has(path) || /(?:\+xml|\/xml)$/i.test(type)) return "xml";
       if (
-        path === "[Content_Types].xml" ||
-        extension === "rels" ||
-        extension === "xml" ||
-        xmlParts.has(path) ||
-        /(?:\+xml|\/xml)$/i.test(type)
-      )
-        return false;
-      return (
-        [...(roles.get(path) ?? [])].some((role) => WORD_BINARY_PARTS.has(role)) ||
+        [...(partRoles ?? [])].some((role) => WORD_BINARY_PARTS.has(role)) ||
         /^(?:image|audio|video|font)\//i.test(type) ||
         /^(?:png|jpe?g|gif|webp|bmp|tiff?|ico|bin|sigs|cer|ttf|otf|odttf|woff2?)$/.test(
           extension,
         ) ||
         type === "application/octet-stream" ||
         type === "application/vnd.openxmlformats-package.digital-signature-origin"
-      );
+      )
+        return "binary";
+      return "xml";
     },
     metadata(path: string, xml: string) {
       const parser = xmlParser();
@@ -979,7 +979,9 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
   let word: ReturnType<typeof wordDocuments> | null = null;
   for (const entry of entries) {
     const document = input.kind === "docx" && entry.name === "word/document.xml";
-    const media = input.kind === "docx" && partTypes.binary(entry.name);
+    const partType = input.kind === "docx" ? partTypes.classify(entry.name) : undefined;
+    const media = partType === "binary";
+    const isXmlEntry = entry.name.toLowerCase().endsWith(".xml");
     const chunks: Uint8Array[] = [];
     const sections = document ? wordSections() : null;
     let decoder: TextDecoder | undefined;
@@ -1032,7 +1034,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
             total > (spreadsheet ? 128 * 1024 * 1024 : OFFICE_PREVIEW_MAX_BYTES) ||
             (spreadsheet && total > Math.max(bytes.byteLength * 200, 8 * 1024 * 1024)) ||
             (!document &&
-              (spreadsheet || media || entry.name.endsWith(".xml")) &&
+              (spreadsheet || media || isXmlEntry) &&
               length > (spreadsheet ? 64 * 1024 * 1024 : 8 * 1024 * 1024))
           ) {
             stream.pause();
@@ -1071,6 +1073,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
         continue;
       }
       costs.set(entry.name, cost);
+      if (partType === "svg") mediaSizes.set(entry.name, Math.ceil((content.length * 4) / 3));
       archive.file(entry.name, xml);
     } else {
       if (input.kind === "docx" && partTypes.roles.get(entry.name)?.has("font")) {

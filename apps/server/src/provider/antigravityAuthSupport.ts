@@ -303,15 +303,23 @@ export const antigravityOAuthTokenPaths = (profileDirectory: string) =>
 
 /** F5 launches the native CLI. Its store is distinct from the retired ACP server's. */
 export async function observeAntigravityCredential(profileDirectory: string) {
-  const file = path.join(profileDirectory, "antigravity-acp", ANTIGRAVITY_OAUTH_TOKEN_FILES[0]);
+  const store = path.join(profileDirectory, "antigravity-acp");
+  const file = path.join(store, ANTIGRAVITY_OAUTH_TOKEN_FILES[0]);
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || !stat.size || stat.size > 1024 * 1024) return undefined;
     return parseAntigravityOAuthToken(await fs.readFile(file, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new AntigravityCredentialReadError();
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new AntigravityCredentialReadError();
   }
+  // Windows can report ENOENT for a child of a regular file.
+  const stat = await fs.stat(store).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw new AntigravityCredentialReadError();
+  });
+  if (stat && !stat.isDirectory()) throw new AntigravityCredentialReadError();
+  return undefined;
 }
 
 function decodeCatalog(value: unknown): Pick<AntigravityAuthState, "catalog"> {

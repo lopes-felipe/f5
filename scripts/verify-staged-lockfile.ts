@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import rootPackageJson from "../package.json" with { type: "json" };
 import ts from "typescript";
 type BunLock = { packages: Record<string, unknown[]> } & Record<string, unknown>;
 function parseBunLock(text: string): BunLock {
@@ -70,6 +72,16 @@ export function verifyStagedLockfile(rootText: string, stagedText: string): void
 const patchedPackageName = (specifier: string) =>
   specifier.slice(0, specifier.indexOf("@", specifier.startsWith("@") ? 1 : 0));
 
+export function selectStagedPatches(
+  lockText: string,
+  patchedDependencies: Record<string, string>,
+): Record<string, string> {
+  const resolutions = new Set(Object.values(parseBunLock(lockText).packages).map(([spec]) => spec));
+  return Object.fromEntries(
+    Object.entries(patchedDependencies).filter(([spec]) => resolutions.has(spec)),
+  );
+}
+
 /**
  * Fails unless every line a patch adds is present in the installed package. Bun
  * applies `patchedDependencies` silently, and a missing key or patch file leaves
@@ -79,9 +91,10 @@ export function verifyAppliedPatches(
   installRoot: string,
   patchedDependencies: Record<string, string>,
   readText: (path: string) => string = (path) => readFileSync(path, "utf8"),
+  packageDirectory = (name: string) => join(installRoot, "node_modules", name),
 ): void {
   for (const [specifier, patchFile] of Object.entries(patchedDependencies)) {
-    const packageDir = join(installRoot, "node_modules", patchedPackageName(specifier));
+    const packageDir = packageDirectory(patchedPackageName(specifier));
     let target: string | undefined;
     const added = new Map<string, string[]>();
     for (const line of readText(join(installRoot, patchFile)).split("\n")) {
@@ -104,8 +117,43 @@ export function verifyAppliedPatches(
   }
 }
 
+export function verifyWorkspaceBundlePatches(repoRoot: string): void {
+  // Bun's isolated linker exposes packages through the dependency edges used by each bundle.
+  const webRequire = createRequire(join(repoRoot, "apps/web/package.json"));
+  const serverRequire = createRequire(join(repoRoot, "apps/server/package.json"));
+  const platformRequire = createRequire(
+    serverRequire.resolve("@effect/platform-node/NodeServices"),
+  );
+  const audit = (name: string, from: NodeJS.Require) => {
+    const patches = Object.fromEntries(
+      Object.entries(rootPackageJson.patchedDependencies).filter(
+        ([specifier]) => patchedPackageName(specifier) === name,
+      ),
+    );
+    if (Object.keys(patches).length === 0) return;
+    const manifest = from.resolve
+      .paths(name)
+      ?.map((directory) => join(directory, name, "package.json"))
+      .find(existsSync);
+    if (!manifest) throw new Error("Missing workspace bundle dependency: " + name);
+    verifyAppliedPatches(
+      repoRoot,
+      patches,
+      (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n"),
+      () => dirname(manifest),
+    );
+  };
+  audit("@pierre/diffs", webRequire);
+  audit("@pierre/diffs", serverRequire);
+  audit("@effect/platform-node-shared", platformRequire);
+}
+
 if (process.argv[1]?.endsWith("verify-staged-lockfile.ts")) {
   const [root, staged] = process.argv.slice(2);
-  if (!root || !staged) throw new Error("Usage: verify-staged-lockfile.ts ROOT STAGED");
-  verifyStagedLockfile(readFileSync(root, "utf8"), readFileSync(staged, "utf8"));
+  if (root === "--workspace-patches") {
+    verifyWorkspaceBundlePatches(join(import.meta.dirname, ".."));
+  } else {
+    if (!root || !staged) throw new Error("Usage: verify-staged-lockfile.ts ROOT STAGED");
+    verifyStagedLockfile(readFileSync(root, "utf8"), readFileSync(staged, "utf8"));
+  }
 }
