@@ -993,6 +993,7 @@ describe("ProviderCommandReactor", () => {
       renameBranch,
       ensureWorktree,
       placeholderReceipt,
+      setLocalBranch: (branch: string) => renamedBranches.set(workspaceRoot, branch),
       generateBranchName,
       generateThreadTitle,
       runtimeSessions,
@@ -6309,6 +6310,46 @@ describe("ProviderCommandReactor", () => {
       if (live) expect(harness.runtimeSessions[0]?.model).toBe("default");
     },
   );
+
+  it("rejects a persisted Apply Reviews delivery when the local branch has changed", async () => {
+    const harness = await createHarness({ bridgeTurnDelivery: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const expectedLocalCheckout = { cwd: harness.workspaceRoot, branch: "implementation" };
+    harness.setLocalBranch("implementation");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe("apply-reviews"),
+        threadId,
+        expectedLocalCheckout,
+        message: {
+          messageId: asMessageId("reviews"),
+          role: "user",
+          text: "Apply reviews",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const events = await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0)));
+    const intent = events.find((event) => event.type === "thread.turn-start-requested");
+    if (!intent || intent.type !== "thread.turn-start-requested") throw new Error("Missing intent");
+    expect(intent.payload.expectedLocalCheckout).toEqual(expectedLocalCheckout);
+    harness.setLocalBranch("other");
+    const error = await Effect.runPromise(
+      harness.reactor.deliverTurnStart(intent).pipe(Effect.flip, Effect.scoped),
+    );
+    expect(error).toMatchObject({
+      certainty: "not_sent",
+      detail: expect.stringContaining("Restore branch implementation"),
+    });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    harness.setLocalBranch("implementation");
+    await Effect.runPromise(harness.reactor.deliverTurnStart(intent).pipe(Effect.scoped));
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
 
   it("does not deliver a pending turn after its thread was archived", async () => {
     const harness = await createHarness();

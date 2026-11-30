@@ -2049,6 +2049,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           assistantDeliveryMode: command.assistantDeliveryMode ?? DEFAULT_ASSISTANT_DELIVERY_MODE,
           runtimeMode: effectiveRuntimeMode,
           interactionMode: effectiveInteractionMode,
+          ...(command.expectedLocalCheckout !== undefined
+            ? { expectedLocalCheckout: command.expectedLocalCheckout }
+            : {}),
           ...(effectiveWorkflowExecutionProfile !== undefined
             ? { workflowExecutionProfile: effectiveWorkflowExecutionProfile }
             : documentWorkflow

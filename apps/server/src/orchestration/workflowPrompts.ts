@@ -273,7 +273,7 @@ ${input.mergedPlanMarkdown}`,
     providerGuidanceSection(input.implementationSlot.provider),
     `## Implementation Requirements
 - Read the relevant existing code before modifying it, and follow the established local conventions.
-- Keep implementation changes and commits in the checkout assigned to this thread. Reviews and checkpoints use that checkout. If another worktree is needed to preserve a local draft, have F5 select or create it before implementation; do not silently implement in a separate untracked worktree.
+- Keep implementation changes and commits in the checkout assigned to this thread. Do not create, switch, or detach branches during implementation. Apply Reviews uses the recorded branch and reviews and checkpoints use this folder.
 - Prefer simple, direct changes over clever abstractions or speculative refactors.
 - Keep the implementation scoped to the approved plan and the requested behavior. Do not add extra features or unrelated cleanup.
 - Verify before you claim the work is done: run the most relevant tests or checks, inspect the output, and report the real result.`,

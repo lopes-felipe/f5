@@ -171,6 +171,12 @@ export const WorkflowTurnExecutionProfile = Schema.Literals([
   "unattended-readonly",
 ]);
 export type WorkflowTurnExecutionProfile = typeof WorkflowTurnExecutionProfile.Type;
+
+export const ExpectedLocalCheckout = Schema.Struct({
+  cwd: FilesystemPath,
+  branch: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type ExpectedLocalCheckout = typeof ExpectedLocalCheckout.Type;
 /**
  * How a read-only workflow stage is kept read-only. `sandbox`: the provider runs commands in an
  * OS sandbox that cannot write the workspace or reach the network. `policy`: F5 or the provider

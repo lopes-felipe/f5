@@ -68,10 +68,18 @@ import {
 import { isArchivedWorkflow, isDeletedWorkflow } from "@t3tools/shared/workflowArchive";
 import { buildPlaceholderBranchName, isPlaceholderBranch } from "@t3tools/shared/branchNaming";
 import { resolvePlaceholderBranch } from "../../git/placeholderBranch.ts";
-import { readBranchNamePrefix } from "../../project/branchNamePrefix.ts";
+import {
+  makeBranchNamePrefixReader,
+  readBranchNamePrefix,
+} from "../../project/branchNamePrefix.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
+import {
+  inspectLocalWorkflowCheckout,
+  verifyLocalWorkflowCheckout,
+} from "../localWorkflowCheckout.ts";
+import { syncObservedBranch } from "../../project/observedBranch.ts";
 import { CheckpointDiffQuery } from "../../checkpointing/Services/CheckpointDiffQuery.ts";
 import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
@@ -3573,23 +3581,35 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
           const branchChanged =
             implementation.branch !== undefined && implementation.branch !== thread.branch;
-          let localCheckoutChanged = false;
-          if (
-            !branchChanged &&
-            implementation.branch !== undefined &&
-            implementation.worktreePath === null &&
-            thread.worktreePath === null
-          ) {
-            const project = snapshot.projects.find((entry) => entry.id === thread.projectId);
-            const identity =
-              project &&
-              (yield* gitCore.inspectCheckoutIdentity(project.workspaceRoot).pipe(Effect.option));
-            // An attached branch must match the recorded implementation branch.
-            // A missing Git checkout is expected for non-Git Local projects only.
-            localCheckoutChanged =
-              !identity || Option.isNone(identity)
-                ? implementation.branch !== null
-                : identity.value.branch !== implementation.branch;
+          const local = implementation.worktreePath === null && thread.worktreePath === null;
+          const project = snapshot.projects.find(
+            (entry) => entry.id === thread.projectId && entry.deletedAt === null,
+          );
+          if (local && implementation.branch !== undefined) {
+            if (!project) return yield* fail("The implementation project is unavailable.");
+            const error = yield* verifyLocalWorkflowCheckout(
+              gitCore,
+              project.workspaceRoot,
+              implementation.branch,
+            ).pipe(
+              Effect.match({ onFailure: (failure) => failure.message, onSuccess: () => null }),
+            );
+            if (error) return yield* fail(error);
+            if (branchChanged && implementation.branch !== null)
+              yield* syncObservedBranch(
+                {
+                  git: gitCore,
+                  engine: orchestrationEngine,
+                  ...(Option.isSome(serverSettings)
+                    ? {
+                        readBranchNamePrefix: makeBranchNamePrefixReader(
+                          serverSettings.value.getSettings,
+                        ),
+                      }
+                    : {}),
+                },
+                threadId,
+              );
           }
           const sameWorktreeRename =
             branchChanged &&
@@ -3599,12 +3619,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             isPlaceholderBranch(
               implementation.branch,
               Option.isSome(serverSettings)
-                ? yield* readBranchNamePrefix(
-                    serverSettings.value.getSettings,
-                    (yield* orchestrationEngine.getReadModel()).projects.find(
-                      (project) => project.id === thread.projectId && project.deletedAt === null,
-                    ) ?? null,
-                  )
+                ? yield* readBranchNamePrefix(serverSettings.value.getSettings, project ?? null)
                 : "",
             ) &&
             thread.branch != null &&
@@ -3630,8 +3645,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||
-            (branchChanged && !verifiedRename) ||
-            localCheckoutChanged
+            (branchChanged && !local && !verifiedRename)
           ) {
             return yield* fail(
               "The implementation checkout changed. Restore it before applying the saved reviews.",
@@ -3808,6 +3822,14 @@ export const makeWorkflowService = Effect.gen(function* () {
                     type: "thread.turn.start",
                     commandId: dispatchId,
                     threadId,
+                    ...(local && project && implementation.branch !== undefined
+                      ? {
+                          expectedLocalCheckout: {
+                            cwd: project.workspaceRoot,
+                            branch: implementation.branch,
+                          },
+                        }
+                      : {}),
                     message: {
                       messageId: MessageId.makeUnsafe(
                         stableWorkflowUuid("apply-reviews-message", workflow.id, attempt),
@@ -5934,9 +5956,22 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
         branch = createdWorktree.worktree.branch;
         worktreePath = createdWorktree.worktree.path;
-      } else if (workspaceRoot) {
-        const identity = yield* gitCore.inspectCheckoutIdentity(workspaceRoot).pipe(Effect.option);
-        if (Option.isSome(identity)) branch = identity.value.branch;
+      } else {
+        if (!workspaceRoot)
+          return yield* Effect.fail(new Error("The implementation project is unavailable."));
+        const identity = yield* inspectLocalWorkflowCheckout(gitCore, workspaceRoot);
+        branch = identity?.branch ?? null;
+        if (identity && (input.codeReviewEnabled ?? true)) {
+          const prefix = Option.isSome(serverSettings)
+            ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
+            : "";
+          if (!branch || isPlaceholderBranch(branch, prefix))
+            return yield* Effect.fail(
+              new Error(
+                "Select a named, non-placeholder branch before starting a Local implementation with automatic reviews.",
+              ),
+            );
+        }
       }
 
       const implementationThreadId = ThreadId.makeUnsafe(crypto.randomUUID());

@@ -1,2 +1,2 @@
-- Local workflow implementations record their Git branch before starting. Apply Reviews checks the recorded branch against the actual local Git checkout before continuing.
+- Local workflows with automatic reviews verify the implementation branch before queuing and sending feedback, including after a restart. Restoring the recorded branch lets reviews continue even if thread metadata is stale. Setup reports unreadable Git checkouts, detached HEAD, and temporary branches before implementation starts.
 - Implementation agents are reminded to keep changes in the checkout used by workflow reviews and checkpoints.

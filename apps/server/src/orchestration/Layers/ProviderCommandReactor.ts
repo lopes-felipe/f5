@@ -28,6 +28,7 @@ import { readSubmissionSource } from "../../provider/submissionProvenance.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { readProjectSettings } from "../../project/projectSettings";
 import { isPlaceholderBranch } from "../../git/worktreePaths.ts";
+import { verifyLocalWorkflowCheckout } from "../localWorkflowCheckout.ts";
 import { ensureWorkspaceDirectory } from "../../provider/workspaceDirectory.ts";
 import {
   PROVIDER_CONTEXT_HANDOFF_ACTIVITY_KIND,
@@ -38,6 +39,7 @@ import {
   DEFAULT_NEW_THREAD_TITLE,
   defaultInstanceIdForDriver,
   EventId,
+  type ExpectedLocalCheckout,
   type ModelSelection,
   type McpApplyToLiveSessionsResult,
   type McpLiveSessionReloadFailure,
@@ -2176,6 +2178,7 @@ const make = Effect.gen(function* () {
   });
 
   interface SendTurnForThreadInput {
+    readonly expectedLocalCheckout?: ExpectedLocalCheckout;
     readonly freshContext?: boolean;
     readonly threadId: ThreadId;
     /** The user message being delivered; required for a context handoff. */
@@ -2234,10 +2237,48 @@ const make = Effect.gen(function* () {
     }
     // Nothing reaches the provider before sendTurn, so an earlier failure,
     // such as a session that cannot resume, is certainly not sent.
-    const { request, handoff, consumedWithReceipt } = yield* prepareTurnForThread(
+    const { request, handoff, consumedWithReceipt, workspace } = yield* prepareTurnForThread(
       input,
       thread,
     ).pipe(Effect.mapError(toPreSendDeliveryError));
+    let expectedCheckout = input.expectedLocalCheckout;
+    // Deliveries persisted before checkout guards carried only the workflow command ID.
+    if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
+      const model = yield* orchestrationEngine.getReadModel();
+      const implementation = model.planningWorkflows.find(
+        (workflow) =>
+          workflow.implementation?.threadId === thread.id &&
+          workflow.implementation.revisionDispatchCommandId === input.deliveryId,
+      )?.implementation;
+      if (!implementation || (implementation.worktreePath ?? null) !== thread.worktreePath)
+        return yield* providerSwitchRefused(
+          "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
+        );
+      if (!thread.worktreePath) {
+        const project = model.projects.find(
+          (entry) => entry.id === thread.projectId && entry.deletedAt === null,
+        );
+        if (!project)
+          return yield* providerSwitchRefused("The implementation project is unavailable.");
+        expectedCheckout = { cwd: project.workspaceRoot, branch: implementation.branch ?? null };
+      }
+    }
+    if (expectedCheckout) {
+      const current = yield* resolveThreadWorkspaceContext(input.threadId);
+      if (
+        !workspace ||
+        workspace !== expectedCheckout.cwd ||
+        !current.project ||
+        current.effectiveCwd !== workspace ||
+        current.thread.worktreePath !== null
+      )
+        return yield* providerSwitchRefused(
+          "The Local implementation folder changed. Restore it before applying reviews.",
+        );
+      yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
+        Effect.mapError((error) => providerSwitchRefused(error.message)),
+      );
+    }
     const result = yield* providerService
       .sendTurn(request)
       .pipe(
@@ -2669,6 +2710,7 @@ const make = Effect.gen(function* () {
       request,
       handoff: prepared?.handoff,
       consumedWithReceipt: prepared?.durable !== undefined,
+      workspace,
     };
   });
 
@@ -3159,6 +3201,9 @@ const make = Effect.gen(function* () {
     );
 
     return yield* sendTurnForThread({
+      ...(event.payload.expectedLocalCheckout
+        ? { expectedLocalCheckout: event.payload.expectedLocalCheckout }
+        : {}),
       ...(event.payload.freshContext ? { freshContext: true } : {}),
       ...(event.payload.continuationRequestId
         ? { continuationRequestId: event.payload.continuationRequestId }

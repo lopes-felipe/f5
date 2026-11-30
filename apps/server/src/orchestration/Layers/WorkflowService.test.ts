@@ -43,7 +43,7 @@ import {
 } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 
 import { ServerConfig, type ServerConfigShape } from "../../config.ts";
-import { TextGenerationError } from "../../git/Errors.ts";
+import { GitCommandError, TextGenerationError } from "../../git/Errors.ts";
 import { GitCore, type GitCoreShape } from "../../git/Services/GitCore.ts";
 import { TextGeneration, type TextGenerationShape } from "../../git/Services/TextGeneration.ts";
 import {
@@ -611,6 +611,7 @@ async function createHarness(
     readonly readEvents?: OrchestrationEngineShape["readEvents"];
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
     readonly checkoutBranch?: string | null;
+    readonly checkoutError?: string;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -799,11 +800,22 @@ async function createHarness(
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
           inspectCheckoutIdentity: (path: string) =>
-            Effect.succeed({
-              canonicalRoot: path,
-              commonDir: `${path}/.git`,
-              branch: options?.checkoutBranch ?? null,
-            }),
+            options?.checkoutBranch === undefined || options.checkoutError
+              ? Effect.fail(
+                  new GitCommandError({
+                    cwd: path,
+                    operation: "GitCore.inspectCheckoutIdentity",
+                    command: "git rev-parse",
+                    detail:
+                      options?.checkoutError ??
+                      "fatal: not a git repository (or any of the parent directories): .git",
+                  }),
+                )
+              : Effect.succeed({
+                  canonicalRoot: path,
+                  commonDir: `${path}/.git`,
+                  branch: options?.checkoutBranch ?? null,
+                }),
         } as unknown as GitCoreShape),
       ),
       Layer.provideMerge(Layer.succeed(ServerConfig, serverConfig)),
@@ -3630,47 +3642,63 @@ describe("WorkflowService", () => {
     expect(workflowUpsert?.workflow.implementation?.status).toBe("implementing");
   });
 
-  it("starts implementation with envMode=local and does not invoke createWorktree", async () => {
-    const workflow = makeWorkflow();
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("merge-thread"),
-            proposedPlans: [
-              {
-                id: "approved-plan",
-                turnId: TurnId.makeUnsafe("merge-turn"),
-                planMarkdown: "# Approved plan",
-                implementedAt: null,
-                implementationThreadId: null,
-                createdAt: NOW,
-                updatedAt: NOW,
-              },
-            ],
-          }),
-        ],
-      }),
-    );
+  it.each(["outside Git", "unreadable", "detached", "placeholder"])(
+    "checks the Local implementation checkout at setup: %s",
+    async (scenario) => {
+      const workflow = makeWorkflow();
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: ThreadId.makeUnsafe("merge-thread"),
+              proposedPlans: [
+                {
+                  id: "approved-plan",
+                  turnId: TurnId.makeUnsafe("merge-turn"),
+                  planMarkdown: "# Approved plan",
+                  implementedAt: null,
+                  implementationThreadId: null,
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                },
+              ],
+            }),
+          ],
+        }),
+        scenario === "detached"
+          ? { checkoutBranch: null }
+          : scenario === "placeholder"
+            ? { checkoutBranch: buildPlaceholderBranchName({ sourceText: "draft" }) }
+            : scenario === "unreadable"
+              ? { checkoutError: "timed out" }
+              : {},
+      );
 
-    await Effect.runPromise(
-      harness.service.startImplementation({
+      const start = harness.service.startImplementation({
         workflowId: workflow.id,
         provider: "codex",
         model: "gpt-5-codex",
         envMode: "local",
-      }),
-    );
+      });
+      if (scenario !== "outside Git") {
+        await expect(Effect.runPromise(start)).rejects.toThrow(
+          scenario === "unreadable" ? "Could not read" : "non-placeholder branch",
+        );
+        expect(harness.dispatched.some((command) => command.type === "thread.create")).toBe(false);
+        return;
+      }
+      await Effect.runPromise(start);
 
-    const threadCreate = harness.dispatched.find(
-      (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
-        command.type === "thread.create",
-    );
-    expect(threadCreate?.branch).toBeNull();
-    expect(threadCreate?.worktreePath).toBeNull();
-    expect(harness.createWorktree).not.toHaveBeenCalled();
-  });
+      const threadCreate = harness.dispatched.find(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+          command.type === "thread.create",
+      );
+      expect(threadCreate?.branch).toBeNull();
+      expect(threadCreate?.worktreePath).toBeNull();
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    },
+  );
 
   it("creates a worktree and links branch/path on thread.create when envMode=worktree", async () => {
     const workflow = makeWorkflow();
@@ -5141,8 +5169,10 @@ describe("WorkflowService", () => {
     "late local branch discovery",
     "unobserved local branch switch",
     "unknown local branch in Git",
-    "unverified local branch",
-    "changed local branch",
+    "unreadable local branch",
+    "unreadable unknown local branch",
+    "restored local branch with stale metadata",
+    "implementation created local branch",
     "changed local worktree",
     "unverified checkout",
     "intrinsically oversized",
@@ -5211,7 +5241,7 @@ describe("WorkflowService", () => {
             ? buildPlaceholderBranchName({ sourceText: "implement plan" })
             : scenario === "late local branch discovery" ||
                 scenario === "unknown local branch in Git" ||
-                scenario === "unverified local branch"
+                scenario === "unreadable unknown local branch"
               ? null
               : "implementation-branch",
         worktreePath: scenario.includes("local") ? null : "/tmp/project/worktrees/implementation",
@@ -5220,7 +5250,8 @@ describe("WorkflowService", () => {
     const implementationThread = makeThread({
       id: threadId,
       branch:
-        scenario === "changed local branch"
+        scenario === "restored local branch with stale metadata" ||
+        scenario === "implementation created local branch"
           ? "other-branch"
           : scenario === "unknown local branch in Git"
             ? null
@@ -5266,7 +5297,11 @@ describe("WorkflowService", () => {
       }),
       {
         checkoutBranch:
-          scenario === "unobserved local branch switch" ? "other-branch" : "implementation-branch",
+          scenario === "unobserved local branch switch" ||
+          scenario === "implementation created local branch"
+            ? "other-branch"
+            : "implementation-branch",
+        ...(scenario.startsWith("unreadable") ? { checkoutError: "timed out" } : {}),
         readEvents: () =>
           scenario === "verified rename" || scenario === "late local branch discovery"
             ? Stream.succeed({
@@ -5401,17 +5436,28 @@ describe("WorkflowService", () => {
       scenario === "recovered" ||
       scenario === "already fits" ||
       scenario === "verified rename" ||
-      scenario === "recorded local branch"
+      scenario === "recorded local branch" ||
+      scenario === "restored local branch with stale metadata"
     ) {
       await waitFor(() => starts().length === 1);
       expect(starts()[0]?.message.text).toContain(reportA);
+      if (scenario === "restored local branch with stale metadata")
+        expect(harness.dispatched).toContainEqual(
+          expect.objectContaining({
+            type: "thread.meta.update",
+            threadId,
+            branch: "implementation-branch",
+          }),
+        );
       expect(starts()[0]?.message.text).toContain(reportB);
       expect(current()?.status).toBe("applying_reviews");
       expect(current()?.revisionTurnId).toBeNull();
       expect(current()?.branch).toBe("implementation-branch");
       expect(
         harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
-      ).toBe(scenario === "recorded local branch" ? null : "/tmp/project/worktrees/implementation");
+      ).toBe(scenario.includes("local") ? null : "/tmp/project/worktrees/implementation");
+      if (scenario.includes("local"))
+        expect(starts()[0]?.expectedLocalCheckout?.branch).toBe("implementation-branch");
       const summary = summarizePlanningWorkflow(harness.getSnapshot().planningWorkflows[0]!);
       expect(summary.implementation).not.toHaveProperty("revisionCompaction");
       expect(summary.implementation).not.toHaveProperty("revisionDispatchCommandId");
@@ -5620,11 +5666,12 @@ describe("WorkflowService", () => {
       );
       const details = {
         "unverified checkout": "checkout changed",
-        "unverified local branch": "checkout changed",
-        "late local branch discovery": "checkout changed",
+        "unreadable local branch": "Could not read",
+        "unreadable unknown local branch": "Could not read",
+        "late local branch discovery": "Apply the saved feedback manually",
         "unobserved local branch switch": "checkout changed",
-        "unknown local branch in Git": "checkout changed",
-        "changed local branch": "checkout changed",
+        "implementation created local branch": "Restore branch implementation-branch",
+        "unknown local branch in Git": "Apply the saved feedback manually",
         "changed local worktree": "checkout changed",
         "intrinsically oversized": "maximum",
         "missing report": "Reviewer 2",
