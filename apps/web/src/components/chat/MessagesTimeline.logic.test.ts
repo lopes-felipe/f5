@@ -6,7 +6,42 @@ import {
   parseJsonObject,
   summarizeToolInputPairs,
   timelineIsAtEnd,
+  followGlideStep,
 } from "./MessagesTimeline.logic";
+
+describe("followGlideStep", () => {
+  it("eases toward the end and stops within half a pixel", () => {
+    let delta = 200;
+    let frames = 0;
+    while (delta > 0.5 && frames < 100) {
+      const move = followGlideStep(delta, 16, 700);
+      expect(move).toBeGreaterThan(0);
+      expect(move).toBeLessThanOrEqual(delta);
+      delta -= move;
+      frames += 1;
+    }
+    expect(frames).toBeGreaterThan(3);
+    expect(frames).toBeLessThan(60);
+    expect(followGlideStep(0.4, 16, 700)).toBe(0);
+  });
+
+  it("converges in the same wall time on slow frames", () => {
+    const remainingAfter = (frameMs: number, totalMs: number) => {
+      let delta = 200;
+      for (let elapsed = 0; elapsed < totalMs; elapsed += frameMs) {
+        delta -= followGlideStep(delta, frameMs, 700);
+      }
+      return delta;
+    };
+    expect(remainingAfter(100, 400)).toBeLessThan(8);
+    expect(remainingAfter(16, 400)).toBeLessThan(8);
+  });
+
+  it("jumps to half a viewport short of a far end first", () => {
+    expect(followGlideStep(2_000, 16, 400)).toBe(2_000 - 200);
+    expect(followGlideStep(500, 16, 400)).toBeLessThan(500);
+  });
+});
 
 describe("describeDynamicToolEntry", () => {
   const tool = (detail: string, overrides: { itemType?: string; toolTitle?: string } = {}) =>

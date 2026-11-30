@@ -37,6 +37,9 @@
   --animate-skeleton: skeleton 2s -1s infinite linear;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-rise: rise var(--duration-base) var(--ease-out) both;
+  /* Timeline rows landing while following: never transparent, so the space a
+     follow scroll opens is never empty. */
+  --animate-row-enter: row-enter 220ms var(--ease-out) both;
   --animate-panel-in: panel-in var(--duration-base) var(--ease-out) both;
   --animate-fade-in: fade-in var(--duration-fast) ease-out both;
   /* Type scale (F1): 11px is the floor and is reserved for meta text. */
@@ -133,6 +136,12 @@
     }
     100% {
       opacity: 1;
+    }
+  }
+  @keyframes row-enter {
+    from {
+      opacity: 0.55;
+      transform: translateY(8px);
     }
   }
   @keyframes rise {

@@ -46,6 +46,13 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["tokens", "response"],
     ],
     [
+      "follow-motion",
+      "Scroll to new messages",
+      "Glide smoothly to new content, or jump instantly.",
+      "Scroll to new messages",
+      ["follow", "smooth", "instant", "animation", "motion", "auto-scroll"],
+    ],
+    [
       "remote-images",
       "Load remote images in chat",
       "Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it.",

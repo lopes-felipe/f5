@@ -11,6 +11,26 @@ import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 
 /** A small pixel band prevents a large viewport from rearming while the reader is in history. */
 export const TIMELINE_AT_END_PX = 40;
+/** Time constant of the tail-follow glide: about 95% of the way after three of these. */
+export const FOLLOW_GLIDE_TAU_MS = 80;
+/**
+ * Beyond this many viewports from the end, following first jumps to half a viewport
+ * short of it and glides the rest, rather than crossing the whole distance.
+ */
+export const FOLLOW_FAR_VIEWPORTS = 1.5;
+
+/**
+ * One frame of the tail-follow glide: the distance to move toward the end, given the
+ * remaining `delta`, the frame's elapsed time and the viewport height.
+ */
+export function followGlideStep(delta: number, elapsedMs: number, viewportPx: number): number {
+  if (delta <= 0.5) return 0;
+  if (delta > viewportPx * FOLLOW_FAR_VIEWPORTS) return delta - viewportPx * 0.5;
+  // Time-based, so slow frames converge in the same wall time; the cap only
+  // bounds the first frame after a paused (background) tab.
+  const dt = Math.min(200, Math.max(1, elapsedMs));
+  return Math.min(delta, Math.max(1, delta * (1 - Math.exp(-dt / FOLLOW_GLIDE_TAU_MS))));
+}
 
 export function timelineIsAtEnd(state: {
   contentLength: number;

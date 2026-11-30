@@ -236,6 +236,7 @@ export function selectChatViewSettings(settings: AppSettings) {
     showPromptCacheIndicator: settings.showPromptCacheIndicator,
     showProviderRuntimeMetadata: settings.showProviderRuntimeMetadata,
     tasksPanelAutoOpen: settings.tasksPanelAutoOpen,
+    timelineFollowMotion: settings.timelineFollowMotion,
     timestampFormat: settings.timestampFormat,
     workLogFilter: settings.workLogFilter,
     workLogMode: settings.workLogMode,

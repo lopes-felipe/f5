@@ -4,6 +4,7 @@ import {
   WORK_LOG_FILTER_OPTIONS,
   WORK_LOG_MODE_OPTIONS,
   SCREEN_READER_ANNOUNCEMENT_OPTIONS,
+  TIMELINE_FOLLOW_MOTION_OPTIONS,
   type AppSettings,
   buildAppSettingsPatch,
   parsePersistedAppSettings,
@@ -52,8 +53,14 @@ const COMPOSER_KEYS = [
   "composerCollapseOnScroll",
   "compactChatLayout",
 ] as const;
+const TIMELINE_FOLLOW_MOTION_LABELS = {
+  smooth: "Smooth",
+  instant: "Instant",
+} as const;
+
 const MESSAGE_KEYS = [
   "enableAssistantStreaming",
+  "timelineFollowMotion",
   "loadRemoteImagesInChat",
   "diffWordWrap",
   "diffFileDefaultState",
@@ -192,6 +199,7 @@ export function ConversationSettings() {
               onClick={() =>
                 updateSettings({
                   enableAssistantStreaming: defaults.enableAssistantStreaming,
+                  timelineFollowMotion: defaults.timelineFollowMotion,
                   loadRemoteImagesInChat: defaults.loadRemoteImagesInChat,
                   diffWordWrap: defaults.diffWordWrap,
                   diffFileDefaultState: defaults.diffFileDefaultState,
@@ -212,6 +220,32 @@ export function ConversationSettings() {
               }
               aria-label="Stream assistant messages"
             />
+          }
+        />
+        <SettingsRow
+          title="Scroll to new messages"
+          description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
+          control={
+            <Select
+              value={settings.timelineFollowMotion}
+              onValueChange={(value) => {
+                if (value === "smooth" || value === "instant")
+                  updateSettings({ timelineFollowMotion: value });
+              }}
+            >
+              <SelectTrigger className="w-36" aria-label="Scroll to new messages">
+                <SelectValue>
+                  {TIMELINE_FOLLOW_MOTION_LABELS[settings.timelineFollowMotion]}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end">
+                {TIMELINE_FOLLOW_MOTION_OPTIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {TIMELINE_FOLLOW_MOTION_LABELS[option]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
         <SettingsRow

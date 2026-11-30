@@ -277,7 +277,7 @@ describe("row entrance", () => {
   const entering = (host: HTMLElement, rowId: string) =>
     host
       .querySelector(`[data-timeline-row-id="${rowId}"]`)
-      ?.classList.contains("motion-safe:animate-rise") ?? false;
+      ?.classList.contains("motion-safe:animate-row-enter") ?? false;
 
   it("animates a row appended during a turn, never mounted or prepended rows", async () => {
     const user = makeUserEntry("rise-user", "Question", 2);
