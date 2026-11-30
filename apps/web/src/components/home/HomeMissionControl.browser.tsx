@@ -2,6 +2,7 @@ import "../../index.css";
 import { emptyDiskSpaceStatus } from "../../test/emptyAppRpc";
 
 import {
+  DEFAULT_SERVER_SETTINGS,
   type DiskSpaceStatus,
   type NativeApi,
   type OrchestrationThreadPeeks,
@@ -2577,7 +2578,7 @@ describe("HomeMissionControl", () => {
       setServerBootstrap(serverBootstrapFixture);
       getServerConfig.mockImplementation(async () => ({
         ...(await serverConfig()),
-        settings: { resourceHistoryLogging: true },
+        settings: { ...DEFAULT_SERVER_SETTINGS, resourceHistoryLogging: true },
       }));
       const older = await renderHome();
       try {
@@ -2596,7 +2597,7 @@ describe("HomeMissionControl", () => {
       enableResourceCapability();
       getServerConfig.mockImplementation(async () => ({
         ...(await serverConfig()),
-        settings: { resourceHistoryLogging: true },
+        settings: { ...DEFAULT_SERVER_SETTINGS, resourceHistoryLogging: true },
       }));
       getResourceUsage.mockResolvedValue(summary(reason));
       const view = await renderHome();
