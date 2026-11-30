@@ -15,6 +15,8 @@ export const PlanningWorkflowSummary = Schema.Struct({
   implementation: Schema.NullOr(
     Schema.Struct({
       ...Struct.omit(WorkflowImplementation.fields, [
+        "localWorkspaceRoot",
+        "implementationDispatchCommandId",
         "reviewArtifact",
         "revisionAttempt",
         "revisionDispatchCommandId",

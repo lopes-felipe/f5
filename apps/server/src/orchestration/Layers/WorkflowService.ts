@@ -77,6 +77,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import {
   inspectLocalWorkflowCheckout,
+  implementationWorkspaceRoot,
   verifyLocalWorkflowCheckout,
 } from "../localWorkflowCheckout.ts";
 import { syncObservedBranch } from "../../project/observedBranch.ts";
@@ -277,22 +278,21 @@ function isCondensingSource(branch: WorkflowBranch, turnId: string | null | unde
 function implementationCheckoutFields(
   workflow: PlanningWorkflow,
   snapshot: OrchestrationReadModel,
+  engine: OrchestrationEngineShape,
 ) {
   const implementation = workflow.implementation;
-  if (
-    implementation?.worktreePath !== null ||
-    implementation.branch === undefined ||
-    (implementation.branch === null && !implementation.codeReviewEnabled)
-  ) {
+  if (implementation?.worktreePath !== null || implementation.branch === undefined) {
     return Effect.succeed({});
   }
-  const project = snapshot.projects.find(
-    (entry) => entry.id === workflow.projectId && entry.deletedAt === null,
+  const branch = implementation.branch;
+  return implementationWorkspaceRoot(workflow, snapshot, engine).pipe(
+    Effect.map((cwd) => ({
+      expectedLocalCheckout: {
+        cwd,
+        ...(branch === null && !implementation.codeReviewEnabled ? {} : { branch }),
+      },
+    })),
   );
-  if (!project) return Effect.fail(new Error("The implementation project is unavailable."));
-  return Effect.succeed({
-    expectedLocalCheckout: { cwd: project.workspaceRoot, branch: implementation.branch },
-  });
 }
 
 export const makeWorkflowService = Effect.gen(function* () {
@@ -3146,10 +3146,51 @@ export const makeWorkflowService = Effect.gen(function* () {
       };
     });
 
-  const getRevisionDelivery = (commandId: CommandId) =>
+  const getStageDelivery = (commandId: CommandId) =>
     providerTurnDeliveryRepository._tag === "Some"
       ? providerTurnDeliveryRepository.value.getByCommandId(commandId)
       : Effect.succeed(null);
+
+  const reconcileImplementationDelivery = (workflowId: PlanningWorkflowId, commandId: CommandId) =>
+    withWorkflowGate(
+      workflowId,
+      Effect.gen(function* () {
+        const workflow = yield* readWorkflow(orchestrationEngine, workflowId);
+        const implementation = workflow?.implementation;
+        if (
+          !workflow ||
+          isArchivedWorkflow(workflow) ||
+          isDeletedWorkflow(workflow) ||
+          implementation?.implementationDispatchCommandId !== commandId ||
+          (implementation.status !== "implementing" &&
+            !(
+              implementation.status === "error" &&
+              (implementation.errorStage === "implementation" ||
+                implementation.errorStage === "implementation-start")
+            ))
+        )
+          return;
+        const delivery = yield* getStageDelivery(commandId);
+        if (
+          !delivery ||
+          delivery.threadId !== implementation.threadId ||
+          (delivery.state !== "rejected" && delivery.state !== "ambiguous")
+        )
+          return;
+        const detail =
+          delivery.errorDetail ?? "Implementation delivery failed. Retry the implementation step.";
+        if (implementation.errorStage === "implementation-start" && implementation.error === detail)
+          return;
+        yield* writeWorkflow(
+          markImplementationError(
+            workflow,
+            detail,
+            new Date().toISOString(),
+            "implementation-start",
+          ),
+        );
+      }),
+    );
 
   const revisionContext = (
     thread: OrchestrationThread,
@@ -3206,7 +3247,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         const current = yield* readWorkflow(orchestrationEngine, workflowId);
         const implementation = current?.implementation;
         if (implementation?.threadId && implementation.revisionDispatchCommandId) {
-          const delivery = yield* getRevisionDelivery(implementation.revisionDispatchCommandId);
+          const delivery = yield* getStageDelivery(implementation.revisionDispatchCommandId);
           if (
             delivery?.state === "sending" ||
             (options.retry === "manual" && delivery?.state === "ambiguous")
@@ -3268,7 +3309,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return yield* fail("The Apply Reviews implementation thread is unavailable.");
 
           let commandId = implementation.revisionDispatchCommandId;
-          let delivery = commandId ? yield* getRevisionDelivery(commandId) : null;
+          let delivery = commandId ? yield* getStageDelivery(commandId) : null;
           if (options.preflightOnly && (delivery?.state === "accepted" || repairOnly))
             return result;
           if (!commandId && implementation.revisionAttempt === undefined) {
@@ -3318,7 +3359,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 );
               const [intent] = evidence;
               if (evidence.length === 1 && intent?.commandId)
-                latest = yield* getRevisionDelivery(intent.commandId);
+                latest = yield* getStageDelivery(intent.commandId);
             }
             // The legacy dispatcher used the same timestamp for the durable
             // turn-start event and the applying state. Require the exact outbox
@@ -3607,12 +3648,13 @@ export const makeWorkflowService = Effect.gen(function* () {
             (entry) => entry.id === thread.projectId && entry.deletedAt === null,
           );
           if (local && implementation.branch !== undefined) {
-            if (!project) return yield* fail("The implementation project is unavailable.");
-            const error = yield* verifyLocalWorkflowCheckout(
-              gitCore,
-              project.workspaceRoot,
-              implementation.branch,
+            const branch = implementation.branch;
+            const error = yield* implementationWorkspaceRoot(
+              workflow,
+              snapshot,
+              orchestrationEngine,
             ).pipe(
+              Effect.flatMap((cwd) => verifyLocalWorkflowCheckout(gitCore, cwd, branch)),
               Effect.match({ onFailure: (failure) => failure.message, onSuccess: () => null }),
             );
             if (error) return yield* fail(error);
@@ -3843,7 +3885,11 @@ export const makeWorkflowService = Effect.gen(function* () {
                     type: "thread.turn.start",
                     commandId: dispatchId,
                     threadId,
-                    ...(yield* implementationCheckoutFields(workflow, snapshot)),
+                    ...(yield* implementationCheckoutFields(
+                      workflow,
+                      snapshot,
+                      orchestrationEngine,
+                    )),
                     message: {
                       messageId: MessageId.makeUnsafe(
                         stableWorkflowUuid("apply-reviews-message", workflow.id, attempt),
@@ -3967,7 +4013,8 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (
         workflow.implementation.status === "not_started" ||
         (workflow.implementation.status === "error" &&
-          workflow.implementation.errorStage === "implementation-start")
+          workflow.implementation.errorStage === "implementation-start" &&
+          !workflow.implementation.implementationDispatchCommandId)
       ) {
         yield* resumeImplementationStart(workflow, snapshot, updatedAt);
         return;
@@ -4088,17 +4135,40 @@ export const makeWorkflowService = Effect.gen(function* () {
         templateId: workflow.templateId,
         templateVersion: workflow.templateVersion,
       });
-      const existingDelivery = behavior.idempotentStageSetup
-        ? yield* deliveryForStage(implementation.threadId, implementation.updatedAt)
-        : null;
+      let commandId = implementation.implementationDispatchCommandId;
+      const recordedDelivery = commandId ? yield* getStageDelivery(commandId) : null;
+      const existingDelivery =
+        recordedDelivery ??
+        (behavior.idempotentStageSetup
+          ? yield* deliveryForStage(implementation.threadId, implementation.updatedAt)
+          : null);
       const deliveryError = ensureDeliveryCanResume(existingDelivery, "Implementation");
       if (deliveryError) return yield* Effect.fail(deliveryError);
 
-      if (!implementationThread?.latestTurn && !existingDelivery) {
+      if (
+        (!implementationThread?.latestTurn && !existingDelivery) ||
+        existingDelivery?.state === "abandoned"
+      ) {
+        const receipt =
+          commandId && commandReceipts._tag === "Some"
+            ? yield* commandReceipts.value.getByCommandId({ commandId })
+            : Option.none();
+        if (
+          existingDelivery?.state === "abandoned" ||
+          (Option.isSome(receipt) && receipt.value.status === "rejected") ||
+          !commandId
+        ) {
+          commandId = CommandId.makeUnsafe(timeOrderedUuid());
+          workflow = {
+            ...workflow,
+            implementation: { ...implementation, implementationDispatchCommandId: commandId },
+          };
+          yield* upsertWorkflow(workflow);
+        }
         yield* orchestrationEngine.dispatch({
           type: "thread.turn.start",
-          ...(yield* implementationCheckoutFields(workflow, snapshot)),
-          commandId: CommandId.makeUnsafe(timeOrderedUuid()),
+          ...(yield* implementationCheckoutFields(workflow, snapshot, orchestrationEngine)),
+          commandId,
           threadId: implementation.threadId,
           message: {
             messageId: MessageId.makeUnsafe(crypto.randomUUID()),
@@ -4122,6 +4192,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         ...workflow,
         implementation: {
           ...implementation,
+          implementationDispatchCommandId: commandId ?? existingDelivery?.commandId ?? null,
           status: "implementing",
           error: null,
           errorStage: null,
@@ -4130,6 +4201,11 @@ export const makeWorkflowService = Effect.gen(function* () {
         updatedAt,
       };
       yield* upsertWorkflow(startedWorkflow);
+      if (startedWorkflow.implementation?.implementationDispatchCommandId)
+        yield* reconcileImplementationDelivery(
+          workflow.id,
+          startedWorkflow.implementation.implementationDispatchCommandId,
+        );
       return startedWorkflow;
     }).pipe(
       Effect.catchCause((cause) =>
@@ -4150,6 +4226,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     readonly snapshot: OrchestrationReadModel;
     readonly thread: OrchestrationReadModel["threads"][number];
     readonly createdAt: string;
+    readonly manual?: boolean;
   }) =>
     Effect.gen(function* () {
       if (!input.workflow.implementation) {
@@ -4167,23 +4244,56 @@ export const makeWorkflowService = Effect.gen(function* () {
         );
       }
 
-      return yield* orchestrationEngine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.makeUnsafe(timeOrderedUuid()),
-        threadId: input.thread.id,
-        ...(yield* implementationCheckoutFields(input.workflow, input.snapshot)),
-        message: {
-          messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-          role: "user",
-          text: latestUserMessage.text,
-          attachments: latestUserMessage.attachments ?? [],
+      const commandId = CommandId.makeUnsafe(timeOrderedUuid());
+      const next: PlanningWorkflow = {
+        ...input.workflow,
+        updatedAt: input.createdAt,
+        implementation: {
+          ...input.workflow.implementation,
+          implementationDispatchCommandId: commandId,
+          status:
+            input.workflow.implementation.codeReviews.length > 0 &&
+            input.workflow.implementation.codeReviews.every(
+              (review) => review.status === "completed",
+            )
+              ? "applying_reviews"
+              : "implementing",
+          error: null,
+          errorStage: null,
+          updatedAt: input.createdAt,
+          ...(input.manual ? { retryCount: 0, lastRetryAt: null } : {}),
         },
-        ...workflowTurnProviderFields(input.workflow.implementation.implementationSlot),
-        titleSourceText: input.workflow.title,
-        runtimeMode: input.thread.runtimeMode,
-        interactionMode: input.thread.interactionMode,
-        createdAt: input.createdAt,
-      });
+      };
+      yield* upsertWorkflow(next);
+      return yield* Effect.gen(function* () {
+        yield* orchestrationEngine.dispatch({
+          type: "thread.turn.start",
+          commandId,
+          threadId: input.thread.id,
+          ...(yield* implementationCheckoutFields(
+            input.workflow,
+            input.snapshot,
+            orchestrationEngine,
+          )),
+          message: {
+            messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+            role: "user",
+            text: latestUserMessage.text,
+            attachments: latestUserMessage.attachments ?? [],
+          },
+          ...workflowTurnProviderFields(input.workflow.implementation.implementationSlot),
+          titleSourceText: input.workflow.title,
+          runtimeMode: input.thread.runtimeMode,
+          interactionMode: input.thread.interactionMode,
+          createdAt: input.createdAt,
+        });
+        yield* reconcileImplementationDelivery(next.id, commandId);
+        return next;
+      }).pipe(
+        Effect.tapError((error) =>
+          upsertWorkflow(markImplementationError(next, error.message, new Date().toISOString())),
+        ),
+      );
     });
 
   const reconcileWorkflowImplementationLifecycle = (
@@ -4563,12 +4673,20 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       if (reconciledWorkflow.implementation?.status === "implementing") {
+        const commandId = reconciledWorkflow.implementation.implementationDispatchCommandId;
+        const delivery = commandId ? yield* getStageDelivery(commandId) : null;
+        if (commandId && (delivery?.state === "rejected" || delivery?.state === "ambiguous")) {
+          yield* reconcileImplementationDelivery(workflow.id, commandId);
+          return;
+        }
         const implementationThread = reconciledWorkflow.implementation.threadId
           ? latestSnapshot.threads.find(
               (thread) => thread.id === reconciledWorkflow.implementation?.threadId,
             )
           : null;
         if (
+          delivery?.state !== "pending" &&
+          delivery?.state !== "sending" &&
           isSessionUnavailableForReconciliation(implementationThread, {
             allowCompletedTurn: true,
           })
@@ -5576,6 +5694,8 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (workflow?.implementation?.revisionDispatchCommandId === outcome.commandId) {
             yield* reconcileApplyReviews(workflow.id, { expectedCommandId: outcome.commandId });
           }
+          if (workflow?.implementation?.implementationDispatchCommandId === outcome.commandId)
+            yield* reconcileImplementationDelivery(workflow.id, outcome.commandId);
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not reconcile Apply Reviews delivery outcome", {
@@ -5587,6 +5707,18 @@ export const makeWorkflowService = Effect.gen(function* () {
       ).pipe(Effect.forkIn(sources.scope, { startImmediately: true }));
     }
     const latest = yield* orchestrationEngine.getReadModel();
+    for (const workflow of latest.planningWorkflows) {
+      const id = workflow.implementation?.implementationDispatchCommandId;
+      if (id)
+        yield* reconcileImplementationDelivery(workflow.id, id).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not reconcile implementation delivery at startup", {
+              workflowId: workflow.id,
+              error,
+            }),
+          ),
+        );
+    }
     yield* Effect.forEach(
       latest.planningWorkflows.filter(
         (workflow) =>
@@ -6006,6 +6138,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
           },
           threadId: implementationThreadId,
+          ...(envMode === "local" && workspaceRoot ? { localWorkspaceRoot: workspaceRoot } : {}),
+          implementationDispatchCommandId: stableWorkflowCommandId(
+            "implementation-start",
+            implementationWorkflow.id,
+            implementationThreadId,
+          ),
           branch,
           worktreePath,
           runtimeMode,
@@ -6090,6 +6228,70 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       if (isArchivedWorkflow(workflow))
         return yield* Effect.fail(new Error("Restore the workflow before retrying it."));
+
+      const implementation = workflow.implementation;
+      if (
+        implementation?.status === "error" &&
+        implementation.errorStage === "implementation-start" &&
+        implementation.threadId &&
+        implementation.implementationDispatchCommandId &&
+        providerTurnDeliveryWorker._tag === "Some"
+      ) {
+        const commandId = implementation.implementationDispatchCommandId;
+        const threadId = implementation.threadId;
+        const delivery = yield* providerTurnDeliveryWorker.value.recheck(threadId, commandId);
+        if (
+          delivery &&
+          delivery.commandId === commandId &&
+          delivery.threadId === threadId &&
+          delivery.state !== "abandoned"
+        ) {
+          if (
+            (delivery.state === "ambiguous" ||
+              (delivery.state === "rejected" && delivery.certainty !== "not_sent")) &&
+            !input.allowPossibleDuplicate
+          )
+            return { status: "confirmation_required" as const, threadIds: [threadId] };
+          const worker = providerTurnDeliveryWorker.value;
+          yield* withWorkflowGate(
+            workflow.id,
+            Effect.gen(function* () {
+              const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+              if (
+                !current ||
+                isArchivedWorkflow(current) ||
+                isDeletedWorkflow(current) ||
+                current.implementation?.implementationDispatchCommandId !== commandId ||
+                current.implementation.status !== "error"
+              )
+                return;
+              if (delivery.state === "rejected" || delivery.state === "ambiguous") {
+                const budgetError = workflowBudgetError(current);
+                if (budgetError) return yield* Effect.fail(new Error(budgetError.message));
+                yield* worker.retry({
+                  threadId,
+                  deliveryId: delivery.deliveryId,
+                  allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
+                });
+              }
+              const updatedAt = new Date().toISOString();
+              yield* writeWorkflow({
+                ...current,
+                implementation: {
+                  ...current.implementation,
+                  status: "implementing",
+                  error: null,
+                  errorStage: null,
+                  updatedAt,
+                },
+                updatedAt,
+              });
+            }),
+          );
+          yield* reconcileImplementationDelivery(workflow.id, commandId);
+          return { status: "started" as const };
+        }
+      }
 
       if (
         isApplyReviewsLifecycle(workflow) &&
@@ -7270,30 +7472,13 @@ export const makeWorkflowService = Effect.gen(function* () {
                   yield* upsertWorkflow(retriedWorkflow);
                 }
               } else {
-                yield* retryImplementationTurn({
+                retriedWorkflow = yield* retryImplementationTurn({
                   workflow: retriedWorkflow,
                   snapshot,
                   thread: implementationThread!,
                   createdAt: updatedAt,
+                  manual: true,
                 });
-                const retryStatus =
-                  implementation.codeReviews.length > 0 &&
-                  implementation.codeReviews.every((review) => review.status === "completed")
-                    ? "applying_reviews"
-                    : "implementing";
-                retriedWorkflow = {
-                  ...retriedWorkflow,
-                  implementation: {
-                    ...implementation,
-                    status: retryStatus,
-                    error: null,
-                    retryCount: 0,
-                    lastRetryAt: null,
-                    updatedAt,
-                  },
-                  updatedAt,
-                };
-                yield* upsertWorkflow(retriedWorkflow);
               }
             }
           }

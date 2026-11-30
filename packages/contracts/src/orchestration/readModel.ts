@@ -174,7 +174,7 @@ export type WorkflowTurnExecutionProfile = typeof WorkflowTurnExecutionProfile.T
 
 export const ExpectedLocalCheckout = Schema.Struct({
   cwd: FilesystemPath,
-  branch: Schema.NullOr(TrimmedNonEmptyString),
+  branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
 });
 export type ExpectedLocalCheckout = typeof ExpectedLocalCheckout.Type;
 /**

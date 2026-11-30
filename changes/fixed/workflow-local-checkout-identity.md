@@ -1,3 +1,4 @@
 - Local workflows with automatic reviews verify the implementation branch before queuing and sending feedback, including after a restart. Restoring the recorded branch lets reviews continue even if thread metadata is stale. Setup reports unreadable Git checkouts, detached HEAD, and temporary branches before implementation starts.
 - Implementation agents are reminded to keep changes in the checkout used by workflow reviews and checkpoints.
 - Local implementation turns and their retries verify the recorded checkout immediately before provider delivery. Restoring the recorded branch allows a blocked delivery to proceed.
+- Local implementations remember the assigned project folder even when another folder has the same branch. A rejected implementation delivery exposes Retry in the workflow and reuses the original delivery after the checkout is restored.

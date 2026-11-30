@@ -33,7 +33,10 @@ import { readSubmissionSource } from "../../provider/submissionProvenance.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { readProjectSettings } from "../../project/projectSettings";
 import { isPlaceholderBranch } from "../../git/worktreePaths.ts";
-import { verifyLocalWorkflowCheckout } from "../localWorkflowCheckout.ts";
+import {
+  implementationWorkspaceRoot,
+  verifyLocalWorkflowCheckout,
+} from "../localWorkflowCheckout.ts";
 import { ensureWorkspaceDirectory } from "../../provider/workspaceDirectory.ts";
 import {
   PROVIDER_CONTEXT_HANDOFF_ACTIVITY_KIND,
@@ -2320,22 +2323,21 @@ const make = Effect.gen(function* () {
     // Deliveries persisted before checkout guards carried only the workflow command ID.
     if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
       const model = yield* orchestrationEngine.getReadModel();
-      const implementation = model.planningWorkflows.find(
+      const workflow = model.planningWorkflows.find(
         (workflow) =>
           workflow.implementation?.threadId === thread.id &&
           workflow.implementation.revisionDispatchCommandId === input.deliveryId,
-      )?.implementation;
+      );
+      const implementation = workflow?.implementation;
       if (!implementation || (implementation.worktreePath ?? null) !== thread.worktreePath)
         return yield* providerSwitchRefused(
           "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
         );
       if (!thread.worktreePath) {
-        const project = model.projects.find(
-          (entry) => entry.id === thread.projectId && entry.deletedAt === null,
+        const cwd = yield* implementationWorkspaceRoot(workflow, model, orchestrationEngine).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
         );
-        if (!project)
-          return yield* providerSwitchRefused("The implementation project is unavailable.");
-        expectedCheckout = { cwd: project.workspaceRoot, branch: implementation.branch ?? null };
+        expectedCheckout = { cwd, branch: implementation.branch ?? null };
       }
     }
     if (expectedCheckout) {
@@ -2350,9 +2352,10 @@ const make = Effect.gen(function* () {
         return yield* providerSwitchRefused(
           "The Local implementation folder changed. Restore it before retrying this workflow step.",
         );
-      yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
-        Effect.mapError((error) => providerSwitchRefused(error.message)),
-      );
+      if (expectedCheckout.branch !== undefined)
+        yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
+        );
     }
     const result = yield* providerService
       .sendTurn(request)
