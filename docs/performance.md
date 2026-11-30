@@ -271,7 +271,11 @@ Copy only the harness directories `scripts/lib/performance`,
 contains no production-source changes (installation may regenerate the MSW public
 worker; preserve the checked-in baseline version). Invoke the copied runner using
 `bun scripts/performance.ts` and `bun scripts/performance.ts interactive`, since
-the baseline's package manifest has no performance commands. Keep its original
+the baseline's package manifest has no performance commands. The historical pin
+predates production modules now used by the server benchmark, including
+`attachmentUploads.ts`. If the copied suite fails on a missing runtime module,
+use a compatible pre-change revision with both reports collected using the same
+harness. Keep its original
 lockfile and dependencies; never substitute the candidate's node_modules.
 
 Run baseline and candidate sequentially on the same machine and runtime. Reports
