@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   attributeTree,
   cpuPercentBetween,
@@ -30,13 +30,18 @@ describe("process resource tables", () => {
     expect(parseMacPs(mac, 2).complete).toBe(false);
   });
   it("requires a clean probe and passes fixed locale and bounds", async () => {
-    const probe = createProcessTableReader(async (command, args, options) => {
-      expect(command).toBe("ps");
-      expect(args).toContain("pid=,ppid=,rss=,time=,lstart=,comm=");
-      expect(options).toMatchObject({ timeoutMs: 2000, env: { LC_ALL: "C", TZ: "UTC" } });
-      return { stdout: mac.replace("42", String(process.pid)), code: 1 };
-    }, "darwin");
+    const runner = vi.fn(async () => ({ stdout: mac.replace("42", String(process.pid)), code: 1 }));
+    const probe = createProcessTableReader(runner, "darwin");
     expect((await probe()).complete).toBe(false);
+    expect(runner).toHaveBeenCalledExactlyOnceWith(
+      "ps",
+      ["-axo", "pid=,ppid=,rss=,time=,lstart=,comm="],
+      expect.objectContaining({
+        timeoutMs: 2000,
+        maxBufferBytes: 4 * 1024 * 1024,
+        env: expect.objectContaining({ LC_ALL: "C", TZ: "UTC" }),
+      }),
+    );
   });
   it("uses the last closing parenthesis in a Linux command name and drops zombies", () => {
     const stat = "42 (a ) b) S 1 0 0 0 0 0 0 0 0 0 800 400 0 0 0 0 0 0 520 0 128";
@@ -48,6 +53,9 @@ describe("process resource tables", () => {
       rssBytes: 524_288,
     });
     expect(parseLinuxStat(stat.replace(" S ", " Z "), 4096, 100, 1_000_000)).toBeNull();
+    expect(parseLinuxStat(stat.replace("a ) b", " "), 4096, 100, 1_000_000)?.name).toBe(
+      "(unknown)",
+    );
   });
   it("requires both the Windows frame delimiter and the observer row", () => {
     const row = "42|1|test.exe|2048|12345678901234567|400000|1790000000000";
