@@ -5,7 +5,7 @@ import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type SendIntent = "auto" | "queue-tail" | "queue-head" | "send-now";
 
@@ -79,30 +79,27 @@ export function ComposerSendControl({
             {textLabel}
           </Button>
         ) : (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="submit"
-                  className={cn(
-                    "flex size-8 items-center justify-center bg-primary text-primary-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-40",
-                    showMenu ? "rounded-l-full rounded-r-none" : "rounded-full",
-                  )}
-                  disabled={disabled}
-                  aria-label={connecting ? "Connecting" : busy ? busyLabel : "Send message"}
-                />
-              }
-            >
-              {busy || connecting ? (
-                <LoaderCircleIcon className="size-4 animate-spin" />
-              ) : (
-                <ArrowUpIcon className="size-4" aria-hidden="true" />
-              )}
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {sendShortcutLabel ? `Send (${sendShortcutLabel})` : "Send"}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="submit"
+                className={cn(
+                  "flex size-8 items-center justify-center bg-primary text-primary-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-40",
+                  showMenu ? "rounded-l-full rounded-r-none" : "rounded-full",
+                )}
+                disabled={disabled}
+                aria-label={connecting ? "Connecting" : busy ? busyLabel : "Send message"}
+              />
+            }
+            side="top"
+            label={sendShortcutLabel ? `Send (${sendShortcutLabel})` : "Send"}
+          >
+            {busy || connecting ? (
+              <LoaderCircleIcon className="size-4 animate-spin" />
+            ) : (
+              <ArrowUpIcon className="size-4" aria-hidden="true" />
+            )}
+          </SharedTooltipTrigger>
         )}
         {showMenu ? (
           <Menu>

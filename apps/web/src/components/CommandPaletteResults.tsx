@@ -1,7 +1,7 @@
 import { type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "lucide-react";
-import { type RefObject } from "react";
+import { memo, type RefObject } from "react";
 import { shortcutLabelForCommand } from "../keybindings";
 import {
   type CommandPaletteActionItem,
@@ -119,30 +119,7 @@ function CommandPaletteResultRow(props: {
         props.onExecuteItem(props.item);
       }}
     >
-      {props.item.icon}
-      {props.item.description ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
-            <span className="truncate">{props.item.title}</span>
-            {props.item.statusPill ? (
-              <ThreadStatusPillBadge pill={props.item.statusPill} hideLabelBelowMd />
-            ) : null}
-          </span>
-          <span className="truncate text-muted-foreground text-xs">{props.item.description}</span>
-        </span>
-      ) : (
-        <span className="flex min-w-0 items-center gap-1.5 truncate text-sm text-foreground">
-          <span className="truncate">{props.item.title}</span>
-          {props.item.statusPill ? (
-            <ThreadStatusPillBadge pill={props.item.statusPill} hideLabelBelowMd />
-          ) : null}
-        </span>
-      )}
-      {props.item.timestamp ? (
-        <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
-          {props.item.timestamp}
-        </span>
-      ) : null}
+      <CommandPaletteResultContent item={props.item} />
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
       {props.item.kind === "submenu" ? (
         <ChevronRightIcon className="ml-auto size-4 shrink-0 text-muted-foreground" />
@@ -150,3 +127,38 @@ function CommandPaletteResultRow(props: {
     </CommandItem>
   );
 }
+
+const CommandPaletteResultContent = memo(function CommandPaletteResultContent({
+  item,
+}: {
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
+}) {
+  return (
+    <>
+      {item.icon}
+      {item.description ? (
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
+            <span className="truncate">{item.title}</span>
+            {item.statusPill ? (
+              <ThreadStatusPillBadge pill={item.statusPill} hideLabelBelowMd />
+            ) : null}
+          </span>
+          <span className="truncate text-muted-foreground text-xs">{item.description}</span>
+        </span>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-sm text-foreground">
+          <span className="truncate">{item.title}</span>
+          {item.statusPill ? (
+            <ThreadStatusPillBadge pill={item.statusPill} hideLabelBelowMd />
+          ) : null}
+        </span>
+      )}
+      {item.timestamp ? (
+        <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
+          {item.timestamp}
+        </span>
+      ) : null}
+    </>
+  );
+});

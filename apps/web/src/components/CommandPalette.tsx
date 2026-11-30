@@ -1159,149 +1159,162 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  actionItems.push({
-    kind: "action",
-    value: "action:settings",
-    searchTerms: ["settings", "preferences", "configuration", "keybindings"],
-    title: "Open settings",
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await navigate({
-        to: "/settings",
-        search: resolveSettingsNavigationSearch(location),
-      });
-    },
-  });
-  actionItems.push({
-    kind: "action",
-    value: "action:project-settings",
-    searchTerms: ["project", "settings", "scripts", "model", "rename", "checkout"],
-    title: "Project settings",
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await navigate({
-        to: "/settings",
-        search: {
-          category: "projects",
-          ...(currentProjectId ? { project: currentProjectId } : {}),
-        },
-      });
-    },
-  });
-
-  for (const [value, title] of [
-    ["switch-profile", "Switch profile..."],
-    ["new-profile", "New profile..."],
-  ] as const)
-    actionItems.push({
+  const settingsItems = useMemo(() => {
+    const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+    items.push({
       kind: "action",
-      value: `action:${value}`,
-      searchTerms: ["profile", "account", "work", "personal"],
-      title,
+      value: "action:settings",
+      searchTerms: ["settings", "preferences", "configuration", "keybindings"],
+      title: "Open settings",
       icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({
           to: "/settings",
-          search: { ...resolveSettingsNavigationSearch(location), category: "accounts" },
+          search: resolveSettingsNavigationSearch(location),
         });
       },
     });
-
-  actionItems.push(
-    {
+    items.push({
       kind: "action",
-      value: "action:pull-requests",
-      title: "Open Pull Requests",
-      searchTerms: ["pull requests", "PR hub", "review"],
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/pull-requests" });
-      },
-    },
-    {
-      kind: "action",
-      value: "action:worktrees",
-      title: "Open worktrees",
-      searchTerms: ["worktrees", "branches", "workspace"],
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/worktrees" });
-      },
-    },
-    {
-      kind: "action",
-      value: "action:usage",
-      title: "Open Usage",
-      searchTerms: ["usage", "cost", "tokens", "limits"],
-      shortcutCommand: "usage.open",
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/usage" });
-      },
-    },
-    {
-      kind: "action",
-      value: "action:keybindings",
-      title: "Edit keybindings",
-      searchTerms: ["keyboard", "shortcuts", "keybindings"],
+      value: "action:project-settings",
+      searchTerms: ["project", "settings", "scripts", "model", "rename", "checkout"],
+      title: "Project settings",
       icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({
           to: "/settings",
           search: {
-            ...resolveSettingsNavigationSearch(location),
-            category: "keyboard",
-            item: "keyboard.keybindings",
+            category: "projects",
+            ...(currentProjectId ? { project: currentProjectId } : {}),
           },
         });
       },
-    },
-    {
-      kind: "action",
-      value: "action:appearance-cycle",
-      title: "Cycle appearance",
-      searchTerms: ["theme", "appearance", "light", "dark", "system"],
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        setTheme(theme === "system" ? "light" : theme === "light" ? "dark" : "system");
-      },
-    },
-  );
-  actionItems.push({
-    kind: "submenu",
-    value: "action:theme-picker",
-    title: "Choose theme",
-    searchTerms: ["theme", "colors", "appearance"],
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    addonIcon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    groups: [
+    });
+
+    for (const [value, title] of [
+      ["switch-profile", "Switch profile..."],
+      ["new-profile", "New profile..."],
+    ] as const)
+      items.push({
+        kind: "action",
+        value: `action:${value}`,
+        searchTerms: ["profile", "account", "work", "personal"],
+        title,
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/settings",
+            search: { ...resolveSettingsNavigationSearch(location), category: "accounts" },
+          });
+        },
+      });
+
+    items.push(
       {
-        value: "themes",
-        label: "Themes",
-        items: getThemePalettes(settings.customThemes, environmentThemes).map((palette) => ({
-          kind: "action" as const,
-          value: `theme:${palette.id}`,
-          title: palette.name,
-          searchTerms: [palette.name],
-          icon: (
-            <span
-              aria-hidden="true"
-              className="flex size-4 overflow-hidden rounded-full border border-border"
-            >
-              {[palette.dark.background, palette.dark.primary, palette.dark.accent].map(
-                (color, index) => (
-                  <span key={index} className="flex-1" style={{ backgroundColor: color }} />
-                ),
-              )}
-            </span>
-          ),
-          run: async () => {
-            updateAppSettings({ themeId: palette.id });
-          },
-        })),
+        kind: "action",
+        value: "action:pull-requests",
+        title: "Open Pull Requests",
+        searchTerms: ["pull requests", "PR hub", "review"],
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({ to: "/pull-requests" });
+        },
       },
-    ],
-  });
+      {
+        kind: "action",
+        value: "action:worktrees",
+        title: "Open worktrees",
+        searchTerms: ["worktrees", "branches", "workspace"],
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({ to: "/worktrees" });
+        },
+      },
+      {
+        kind: "action",
+        value: "action:usage",
+        title: "Open Usage",
+        searchTerms: ["usage", "cost", "tokens", "limits"],
+        shortcutCommand: "usage.open",
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({ to: "/usage" });
+        },
+      },
+      {
+        kind: "action",
+        value: "action:keybindings",
+        title: "Edit keybindings",
+        searchTerms: ["keyboard", "shortcuts", "keybindings"],
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/settings",
+            search: {
+              ...resolveSettingsNavigationSearch(location),
+              category: "keyboard",
+              item: "keyboard.keybindings",
+            },
+          });
+        },
+      },
+      {
+        kind: "action",
+        value: "action:appearance-cycle",
+        title: "Cycle appearance",
+        searchTerms: ["theme", "appearance", "light", "dark", "system"],
+        icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          setTheme(theme === "system" ? "light" : theme === "light" ? "dark" : "system");
+        },
+      },
+    );
+    items.push({
+      kind: "submenu",
+      value: "action:theme-picker",
+      title: "Choose theme",
+      searchTerms: ["theme", "colors", "appearance"],
+      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+      groups: [
+        {
+          value: "themes",
+          label: "Themes",
+          items: getThemePalettes(settings.customThemes, environmentThemes).map((palette) => ({
+            kind: "action" as const,
+            value: `theme:${palette.id}`,
+            title: palette.name,
+            searchTerms: [palette.name],
+            icon: (
+              <span
+                aria-hidden="true"
+                className="flex size-4 overflow-hidden rounded-full border border-border"
+              >
+                {[palette.dark.background, palette.dark.primary, palette.dark.accent].map(
+                  (color, index) => (
+                    <span key={index} className="flex-1" style={{ backgroundColor: color }} />
+                  ),
+                )}
+              </span>
+            ),
+            run: async () => {
+              updateAppSettings({ themeId: palette.id });
+            },
+          })),
+        },
+      ],
+    });
+    return items;
+  }, [
+    currentProjectId,
+    environmentThemes,
+    location,
+    navigate,
+    setTheme,
+    settings.customThemes,
+    theme,
+  ]);
+  actionItems.push(...settingsItems);
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems });
   const activeGroups = currentView ? currentView.groups : rootGroups;
@@ -1551,24 +1564,26 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
-  function executeItem(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void {
-    if (item.kind === "submenu") {
-      pushView(item);
-      return;
-    }
+  const executeItem = useStableCallback(
+    (item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void => {
+      if (item.kind === "submenu") {
+        pushView(item);
+        return;
+      }
 
-    if (!item.keepOpen) {
-      setOpen(false);
-    }
+      if (!item.keepOpen) {
+        setOpen(false);
+      }
 
-    void item.run().catch((error: unknown) => {
-      toastManager.add({
-        type: "error",
-        title: "Unable to run command",
-        description: error instanceof Error ? error.message : "An unexpected error occurred.",
+      void item.run().catch((error: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: "Unable to run command",
+          description: error instanceof Error ? error.message : "An unexpected error occurred.",
+        });
       });
-    });
-  }
+    },
+  );
 
   const handleOpenProjectFromFileManager = useCallback(async () => {
     if (!canOpenProjectFromFileManager || isPickingProjectFolder) {
@@ -1814,3 +1829,4 @@ function OpenCommandPaletteDialog(props: {
     </CommandDialogPopup>
   );
 }
+import { useStableCallback } from "../hooks/useStableCallback";

@@ -1,0 +1,1 @@
+- The app shares one tooltip across ordinary hover and focus controls, reducing the work needed to switch threads.

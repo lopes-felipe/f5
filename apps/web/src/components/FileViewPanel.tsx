@@ -23,6 +23,7 @@ import { type EditorId, type ResolvedKeybindingsConfig, ThreadId } from "@t3tool
 import {
   AlertTriangleIcon,
   ExternalLinkIcon,
+  DownloadIcon,
   CodeXmlIcon,
   FolderOpenIcon,
   PencilIcon,
@@ -44,7 +45,9 @@ import { isExternalTextPreviewPath, resolveFilePreviewTarget } from "../lib/file
 import { fileContentQueryOptions, providerQueryKeys } from "../lib/providerReactQuery";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
 import { useComposerDraftStore } from "../composerDraftStore";
-import { readNativeApi } from "../nativeApi";
+import { ensureNativeApi, readNativeApi } from "../nativeApi";
+import { downloadWorkspaceFile } from "../lib/downloadAsset";
+import { toastManager } from "./ui/toast";
 import { type RightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { useStore } from "../store";
 import { resolvePathLinkTarget } from "../terminal-links";
@@ -586,12 +589,13 @@ export default function FileViewPanel({
         cwd: workspaceRoot,
         projectId: activeProjectId,
         threadId: activeThreadId,
+        downloadFromProject: !activeThread,
         entry: { path: filePath, kind: "file" },
         position: { x: event.clientX, y: event.clientY },
         onAddToChat: (relativePath) => insertFileMentionIntoComposer(activeThreadId, relativePath),
       });
     },
-    [activeProjectId, activeThreadId, filePath, workspaceRoot, readOnly],
+    [activeProjectId, activeThread, activeThreadId, filePath, workspaceRoot, readOnly],
   );
 
   const closeFileView = useCallback(() => {
@@ -690,6 +694,38 @@ export default function FileViewPanel({
             ) : (
               <SaveIcon className="size-3.5" />
             )}
+          </Button>
+        ) : null}
+        {watchedFilePath &&
+        !readOnly &&
+        activeProjectId &&
+        (showSource || !fileQuery.data?.truncated) ? (
+          <Button
+            size="icon-xs"
+            variant="outline"
+            aria-label="Download file"
+            title="Download file"
+            onClick={() => {
+              void Promise.resolve()
+                .then(() =>
+                  downloadWorkspaceFile(
+                    ensureNativeApi(),
+                    activeThread
+                      ? { kind: "thread", threadId: activeThread.id }
+                      : { kind: "project", projectId: activeProjectId },
+                    watchedFilePath,
+                  ),
+                )
+                .catch((error: unknown) =>
+                  toastManager.add({
+                    type: "error",
+                    title: "Unable to download file",
+                    description: error instanceof Error ? error.message : undefined,
+                  }),
+                );
+            }}
+          >
+            <DownloadIcon />
           </Button>
         ) : null}
         <Button

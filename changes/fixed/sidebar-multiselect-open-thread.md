@@ -1,0 +1,1 @@
+- Cmd-click or Ctrl-click in the sidebar starts a selection with the open thread when it is in the same list.

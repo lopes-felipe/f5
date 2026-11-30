@@ -56,6 +56,9 @@ const MIME: Readonly<Record<string, string>> = {
   ".json": "application/json",
   ".html": "text/html",
   ".htm": "text/html",
+  ".shtml": "text/html",
+  ".xhtml": "application/xhtml+xml",
+  ".xml": "application/xml",
   ".css": "text/css",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -128,7 +131,7 @@ export function assetHeaders(name: string, htmlPrefix?: string): Record<string, 
     "Content-Security-Policy":
       mime === "text/html"
         ? `sandbox; default-src 'none'; style-src ${passiveSource}; img-src ${passiveSource}; font-src ${passiveSource}; script-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'`
-        : mime === "image/svg+xml"
+        : /(?:\/xml(?:$|-)|\+xml$)/u.test(mime)
           ? "default-src 'none'; style-src 'unsafe-inline'; sandbox"
           : mime === "application/pdf"
             ? "default-src 'none'"

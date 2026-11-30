@@ -1,0 +1,1 @@
+- Typing in the command palette reuses thread result content as rows move through the filtered list.

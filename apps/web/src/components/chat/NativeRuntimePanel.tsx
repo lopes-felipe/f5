@@ -22,7 +22,7 @@ import {
   refusedFastModeReason,
 } from "@t3tools/shared/runtimeInfo";
 import { OpenLinkAnchor } from "../OpenLinkAnchor";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useEffect, useState } from "react";
 import type {
   NativeOperationRecord,
@@ -200,31 +200,29 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
     >
       <Dialog open={open} onOpenChange={setOpen}>
         {props.compact ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <DialogTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      className="relative text-muted-foreground"
-                      aria-label={pending ? "Runtime details, pending" : "Runtime details"}
-                    />
-                  }
-                />
-              }
-            >
-              <SlidersHorizontalIcon />
-              {pending ? (
-                <span
-                  aria-hidden
-                  className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-info"
-                />
-              ) : null}
-            </TooltipTrigger>
-            <TooltipPopup>Runtime details{pending ? " · pending" : ""}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <DialogTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="relative text-muted-foreground"
+                    aria-label={pending ? "Runtime details, pending" : "Runtime details"}
+                  />
+                }
+              />
+            }
+            label={<>Runtime details{pending ? " · pending" : ""}</>}
+          >
+            <SlidersHorizontalIcon />
+            {pending ? (
+              <span
+                aria-hidden
+                className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-info"
+              />
+            ) : null}
+          </SharedTooltipTrigger>
         ) : (
           <DialogTrigger render={<Button variant="ghost" size="xs" />}>
             <SlidersHorizontalIcon /> Runtime details{pending ? " · pending" : ""}

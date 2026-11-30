@@ -24,7 +24,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { LedgerChip } from "./PublicationBanner";
 import { UpstreamSettingsPopover } from "./UpstreamSettingsPopover";
 import { UpstreamPortQueueChip } from "./UpstreamPortQueue";
@@ -152,8 +152,10 @@ function RunButton(props: {
   const triage: UpstreamRunTriage = overview.triageModelAvailable ? "llm" : "rules-only";
   return (
     <div className="flex">
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex" />}>
+      <SharedTooltipTrigger render={<span className="inline-flex" />} label={disabledReason ??
+            (triage === "llm"
+              ? "Fetch upstream and triage new commits"
+              : "No Claude instance is available, so triage runs on rules only")}>
           <Button
             size="sm"
             className="rounded-e-none"
@@ -163,14 +165,7 @@ function RunButton(props: {
             <PlayIcon />
             {overview.lastRun ? "Run again" : "Run now"}
           </Button>
-        </TooltipTrigger>
-        <TooltipPopup>
-          {disabledReason ??
-            (triage === "llm"
-              ? "Fetch upstream and triage new commits"
-              : "No Claude instance is available, so triage runs on rules only")}
-        </TooltipPopup>
-      </Tooltip>
+        </SharedTooltipTrigger>
       <Menu>
         <MenuTrigger
           render={

@@ -1,8 +1,33 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { downloadAsset } from "./downloadAsset";
+import { ThreadId, type NativeApi } from "@t3tools/contracts";
+import { downloadAsset, downloadWorkspaceFile } from "./downloadAsset";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("downloads the bytes from a file capability for the active thread", async () => {
+  const identity = { kind: "thread" as const, threadId: ThreadId.make("worktree-thread") };
+  const issueAssetUrl = vi
+    .fn()
+    .mockResolvedValue([{ url: "/api/workspace-assets/grant/data.csv" }]);
+  const api = { projects: { issueAssetUrl } } as unknown as NativeApi;
+  const fetchFile = vi.fn().mockResolvedValue(new Response("name,value\nitem,1"));
+  vi.stubGlobal("fetch", fetchFile);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+    function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("data.csv");
+      expect(this.href).toMatch(/^blob:/);
+    },
+  );
+
+  await downloadWorkspaceFile(api, identity, "exports/data.csv");
+
+  expect(issueAssetUrl).toHaveBeenCalledWith({
+    identity,
+    files: [{ relativePath: "exports/data.csv", grant: "file" }],
+  });
+  expect(fetchFile).toHaveBeenCalledWith(`${location.origin}/api/workspace-assets/grant/data.csv`);
 });
 it("downloads a cross-origin inline asset through a blob instead of navigating to its HTTP URL", async () => {
   const clicks: { href: string; name: string }[] = [];

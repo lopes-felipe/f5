@@ -13,6 +13,7 @@ import {
   getProviderOptionStringSelectionValue,
   resolveCodexEffectiveReasoningEffort,
   resolveModelCapabilities,
+  resolveSelectableModel,
 } from "@t3tools/shared/model";
 import type { ReactNode } from "react";
 
@@ -49,6 +50,17 @@ type TraitsRenderInput = {
 
 export function getComposerProviderState(input: ComposerProviderStateInput): ComposerProviderState {
   const { provider, model, models, modelOptions } = input;
+  if (
+    provider === "codex" &&
+    modelOptions?.length &&
+    resolveSelectableModel(provider, model, models) === null
+  ) {
+    return {
+      provider,
+      promptEffort: getProviderOptionStringSelectionValue(modelOptions, "reasoningEffort") ?? null,
+      modelOptionsForDispatch: modelOptions,
+    };
+  }
   const caps = getProviderModelCapabilities(models, model, provider);
   const reportedDescriptors = getProviderOptionDescriptors({
     caps,

@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 
 import ChatMarkdown from "./ChatMarkdown";
+import { FileDownloadContext } from "../fileNavigationContext";
 import { OpenLinkThread } from "../hooks/useOpenLink";
 import { setPrHubAccount } from "../lib/prHubAccount";
 import { prHubListQueryOptions } from "../lib/prHubReactQuery";
@@ -217,5 +218,22 @@ it("offers the integrated browser for a link in a thread", async () => {
       { id: "copy-link", label: "Copy Link" },
     ],
     { x: 0, y: 0 },
+  );
+});
+
+it("downloads a workspace file link without its line and column", async () => {
+  const download = vi.fn(async (_path: string) => {});
+  showContextMenu.mockResolvedValueOnce("download");
+  const view = await render(
+    <FileDownloadContext value={{ cwd: "/workspace", download }}>
+      <ChatMarkdown text="[app.ts](src/app.ts:12:4)" cwd="/workspace" />
+    </FileDownloadContext>,
+  );
+  contextMenu(view.getByRole("link", { name: /app\.ts/ }).element() as HTMLElement);
+  await vi.waitFor(() => expect(download).toHaveBeenCalledWith("src/app.ts"));
+  expect(showContextMenu).toHaveBeenCalledWith(
+    expect.arrayContaining([{ id: "download", label: "Download" }]),
+    expect.anything(),
+    expect.anything(),
   );
 });

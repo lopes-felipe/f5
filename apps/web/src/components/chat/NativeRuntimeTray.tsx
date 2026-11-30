@@ -52,7 +52,7 @@ import {
 } from "../ui/dialog";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { COMPOSER_TRAY_PANEL_CLASS_NAME } from "./composer/ComposerTray";
 import { StatusChip, useComposerStatusStripHost } from "./composer/ComposerStatusStrip";
 import {
@@ -495,24 +495,22 @@ function NativeRuntimeTrayContent(props: NativeRuntimeTrayProps) {
           </Button>
         )}
         {canStopTasks && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={
-                    stopPending ? `Stopping ${description.title}` : `Stop ${description.title}`
-                  }
-                  disabled={stopBlocked || stopPending}
-                  onClick={() => void stopTasks([task])}
-                />
-              }
-            >
-              {stopPending ? <Spinner /> : <SquareIcon className="fill-current" />}
-            </TooltipTrigger>
-            <TooltipPopup>{stopPending ? "Stopping…" : "Stop"}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={
+                  stopPending ? `Stopping ${description.title}` : `Stop ${description.title}`
+                }
+                disabled={stopBlocked || stopPending}
+                onClick={() => void stopTasks([task])}
+              />
+            }
+            label={stopPending ? "Stopping…" : "Stop"}
+          >
+            {stopPending ? <Spinner /> : <SquareIcon className="fill-current" />}
+          </SharedTooltipTrigger>
         )}
       </div>
     );

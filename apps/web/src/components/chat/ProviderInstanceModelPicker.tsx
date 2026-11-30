@@ -43,7 +43,8 @@ import {
 import { Button, buttonVariants } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { TooltipProvider } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { COMPOSER_CHIP_CLASS_NAME } from "./composer/composerChip";
 import {
@@ -933,20 +934,21 @@ export const ProviderInstanceModelPicker = memo(function ProviderInstanceModelPi
               )}
             />
           ) : null}
-          <Tooltip>
-            <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
-              {fanOutCount > 1
-                ? `${fanOutCount} models`
-                : activeInstance && !activeInstance.isDefault
-                  ? `${activeInstance.displayName} · ${triggerTitle}`
-                  : triggerTitle}
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {fanOutCount > 1
+          <SharedTooltipTrigger
+            render={<span className="min-w-0 flex-1 truncate" />}
+            side="top"
+            label={
+              fanOutCount > 1
                 ? `${(props.selectedModels ?? []).map((entry) => entry.model).join(", ")} · each starts its own thread and worktree`
-                : triggerLabel}
-            </TooltipPopup>
-          </Tooltip>
+                : triggerLabel
+            }
+          >
+            {fanOutCount > 1
+              ? `${fanOutCount} models`
+              : activeInstance && !activeInstance.isDefault
+                ? `${activeInstance.displayName} · ${triggerTitle}`
+                : triggerTitle}
+          </SharedTooltipTrigger>
           <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
         </span>
       </PopoverTrigger>

@@ -84,7 +84,6 @@ export function useSidebarThreadActions(input: {
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
-  const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const [renamingThreadId, setRenamingThreadId] = useState<ThreadId | null>(null);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const { copyToClipboard } = useCopyToClipboard();
@@ -425,16 +424,20 @@ export function useSidebarThreadActions(input: {
       const isModClick = isMac ? event.metaKey : event.ctrlKey;
       const isShiftClick = event.shiftKey;
       const isDraft = options?.isDraft === true;
+      const openThreadId =
+        routeThreadId !== null && orderedProjectThreadIds.includes(routeThreadId)
+          ? routeThreadId
+          : null;
 
       if (!isDraft && isModClick) {
         event.preventDefault();
-        toggleThreadSelection(threadId);
+        toggleThreadSelection(threadId, openThreadId);
         return;
       }
 
       if (!isDraft && isShiftClick) {
         event.preventDefault();
-        rangeSelectTo(threadId, orderedProjectThreadIds);
+        rangeSelectTo(threadId, orderedProjectThreadIds, openThreadId);
         return;
       }
 
@@ -442,19 +445,15 @@ export function useSidebarThreadActions(input: {
         return;
       }
 
-      // Plain click — clear selection, set anchor for future shift-clicks, and navigate
       if (useThreadSelectionStore.getState().hasSelection() || isDraft) {
         clearSelection();
-      }
-      if (!isDraft) {
-        setSelectionAnchor(threadId);
       }
       void navigate({
         to: "/$threadId",
         params: { threadId },
       });
     },
-    [clearSelection, navigate, rangeSelectTo, setSelectionAnchor, toggleThreadSelection],
+    [clearSelection, navigate, rangeSelectTo, routeThreadId, toggleThreadSelection],
   );
 
   /** Plain navigation with no selection semantics ("Needs you" rows). */
@@ -504,22 +503,12 @@ export function useSidebarThreadActions(input: {
       if (useThreadSelectionStore.getState().hasSelection() || isDraft) {
         clearSelection();
       }
-      if (!isDraft) {
-        setSelectionAnchor(threadId);
-      }
       void navigate({
         to: "/$threadId",
         params: { threadId },
       });
     },
-    [
-      clearSelection,
-      navigate,
-      openThreadContextMenu,
-      renamingThreadId,
-      setSelectionAnchor,
-      startThreadRename,
-    ],
+    [clearSelection, navigate, openThreadContextMenu, renamingThreadId, startThreadRename],
   );
 
   const handleThreadRowDoubleClick = useCallback(

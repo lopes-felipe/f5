@@ -38,7 +38,7 @@ import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import { DraftInput, type DraftInputProps } from "../ui/draft-input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Switch } from "../ui/switch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   decodeDriverConfigField,
   hasStoredDriverSecret,
@@ -255,26 +255,23 @@ function ProviderAuthEmail(props: {
     <span className="inline-flex min-w-0 items-center gap-1.5">
       {props.separator ? <span aria-hidden>·</span> : null}
       {props.prefix ? <span className="text-muted-foreground">{props.prefix}</span> : null}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              className={cn(
-                "min-w-0 cursor-pointer rounded-sm font-mono text-2xs leading-none transition hover:text-foreground",
-                revealed ? "text-muted-foreground" : "select-none text-muted-foreground blur-[2px]",
-              )}
-              onClick={() => setRevealed((value) => !value)}
-              aria-label={revealed ? "Hide account email" : "Reveal account email"}
-            >
-              {revealed ? trimmed : redacted}
-            </button>
-          }
-        />
-        <TooltipPopup side="top">
-          {revealed ? "Click to hide email" : "Click to reveal email"}
-        </TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              "min-w-0 cursor-pointer rounded-sm font-mono text-2xs leading-none transition hover:text-foreground",
+              revealed ? "text-muted-foreground" : "select-none text-muted-foreground blur-[2px]",
+            )}
+            onClick={() => setRevealed((value) => !value)}
+            aria-label={revealed ? "Hide account email" : "Reveal account email"}
+          >
+            {revealed ? trimmed : redacted}
+          </button>
+        }
+        side="top"
+        label={revealed ? "Click to hide email" : "Click to reveal email"}
+      />
     </span>
   );
 }
@@ -786,22 +783,21 @@ export function ProviderInstanceCard({
               ) : null}
               {onDelete ? (
                 <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-destructive"
-                          onClick={onDelete}
-                          aria-label={`Delete provider instance ${instanceId}`}
-                        >
-                          <Trash2Icon className="size-3" />
-                        </Button>
-                      }
-                    />
-                    <TooltipPopup side="top">Delete instance</TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-destructive"
+                        onClick={onDelete}
+                        aria-label={`Delete provider instance ${instanceId}`}
+                      >
+                        <Trash2Icon className="size-3" />
+                      </Button>
+                    }
+                    side="top"
+                    label={"Delete instance"}
+                  />
                 </span>
               ) : null}
             </div>

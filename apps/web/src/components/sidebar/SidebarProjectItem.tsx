@@ -31,7 +31,7 @@ import {
 } from "../Sidebar.logic";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuSub } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Kbd } from "../ui/kbd";
 import {
   type ProjectSidebarLists,
@@ -545,105 +545,110 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 </span>
               ) : null}
             </SidebarMenuButton>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <SidebarMenuAction
-                    render={
-                      <button
-                        type="button"
-                        aria-label={`Project actions for ${project.name}`}
-                        data-sidebar-action-for={sidebarProjectRowId(project.id)}
-                      />
-                    }
-                    showOnHover
-                    className={cn(
-                      PROJECT_ACTION_CLASS_NAME,
-                      isScratchProject(project) ? "right-8" : "right-[3.75rem]",
-                    )}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
-                    }}
-                  >
-                    <EllipsisIcon className="size-4" />
-                  </SidebarMenuAction>
-                }
-              />
-              <TooltipPopup side="top">Project actions</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <SidebarMenuAction
+                  render={
+                    <button
+                      type="button"
+                      aria-label={`Project actions for ${project.name}`}
+                      data-sidebar-action-for={sidebarProjectRowId(project.id)}
+                    />
+                  }
+                  showOnHover
+                  className={cn(
+                    PROJECT_ACTION_CLASS_NAME,
+                    isScratchProject(project) ? "right-8" : "right-[3.75rem]",
+                  )}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
+                  }}
+                >
+                  <EllipsisIcon className="size-4" />
+                </SidebarMenuAction>
+              }
+              side="top"
+              label={"Project actions"}
+            />
             {/* Workflows review and implement in a repository, which a thread without a project lacks. */}
             {isScratchProject(project) ? null : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <SidebarMenuAction
-                      render={
-                        <button
-                          type="button"
-                          aria-label={`Create workflow in ${project.name}`}
-                          data-sidebar-action-for={sidebarProjectRowId(project.id)}
-                        />
-                      }
-                      showOnHover
-                      className={cn(PROJECT_ACTION_CLASS_NAME, "right-8")}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        projectActions.onCreateWorkflow(project.id);
-                      }}
-                    >
-                      <WorkflowIcon className="size-4" />
-                    </SidebarMenuAction>
-                  }
-                />
-                <TooltipPopup side="top" className="flex items-center gap-2">
-                  New workflow
-                  {props.workflowShortcutLabel ? <Kbd>{props.workflowShortcutLabel}</Kbd> : null}
-                </TooltipPopup>
-              </Tooltip>
-            )}
-            <Tooltip>
-              <TooltipTrigger
+              <SharedTooltipTrigger
                 render={
                   <SidebarMenuAction
                     render={
                       <button
                         type="button"
-                        aria-label={`Create new thread in ${project.name}`}
+                        aria-label={`Create workflow in ${project.name}`}
                         data-sidebar-action-for={sidebarProjectRowId(project.id)}
-                        data-testid="new-thread-button"
                       />
                     }
                     showOnHover
-                    className={cn(PROJECT_ACTION_CLASS_NAME, "right-1")}
+                    className={cn(PROJECT_ACTION_CLASS_NAME, "right-8")}
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      threadActions.createThreadInProject(project.id, {
-                        shiftKey: event.shiftKey,
-                        metaKey: event.metaKey,
-                        ctrlKey: event.ctrlKey,
-                      });
+                      projectActions.onCreateWorkflow(project.id);
                     }}
                   >
-                    <SquarePenIcon className="size-4" />
+                    <WorkflowIcon className="size-4" />
                   </SidebarMenuAction>
                 }
+                side="top"
+                className="flex items-center gap-2"
+                label={
+                  <>
+                    New workflow
+                    {props.workflowShortcutLabel ? <Kbd>{props.workflowShortcutLabel}</Kbd> : null}
+                  </>
+                }
               />
-              <TooltipPopup side="top" className="max-w-64 whitespace-normal">
-                <span className="flex items-center gap-2">
-                  New thread
-                  {props.newThreadShortcutLabel ? <Kbd>{props.newThreadShortcutLabel}</Kbd> : null}
-                </span>
-                <span className="mt-1 block text-muted-foreground">
-                  Shift-click uses the other workspace mode; Cmd/Ctrl+Shift-click opens a new
-                  window.
-                </span>
-              </TooltipPopup>
-            </Tooltip>
+            )}
+            <SharedTooltipTrigger
+              render={
+                <SidebarMenuAction
+                  render={
+                    <button
+                      type="button"
+                      aria-label={`Create new thread in ${project.name}`}
+                      data-sidebar-action-for={sidebarProjectRowId(project.id)}
+                      data-testid="new-thread-button"
+                    />
+                  }
+                  showOnHover
+                  className={cn(PROJECT_ACTION_CLASS_NAME, "right-1")}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    threadActions.createThreadInProject(project.id, {
+                      shiftKey: event.shiftKey,
+                      metaKey: event.metaKey,
+                      ctrlKey: event.ctrlKey,
+                    });
+                  }}
+                >
+                  <SquarePenIcon className="size-4" />
+                </SidebarMenuAction>
+              }
+              side="top"
+              className="max-w-64 whitespace-normal"
+              label={
+                <>
+                  <span className="flex items-center gap-2">
+                    New thread
+                    {props.newThreadShortcutLabel ? (
+                      <Kbd>{props.newThreadShortcutLabel}</Kbd>
+                    ) : null}
+                  </span>
+                  <span className="mt-1 block text-muted-foreground">
+                    Shift-click uses the other workspace mode; Cmd/Ctrl+Shift-click opens a new
+                    window.
+                  </span>
+                </>
+              }
+            />
           </div>
 
           <CollapsibleContent keepMounted>

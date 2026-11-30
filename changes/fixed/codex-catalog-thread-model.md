@@ -1,0 +1,1 @@
+- Codex threads keep their selected model and options when a model catalog refresh leaves it out.

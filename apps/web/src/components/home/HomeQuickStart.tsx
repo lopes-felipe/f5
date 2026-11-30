@@ -27,7 +27,7 @@ import { useServerMutationsAvailable } from "../../wsConnectionState";
 import { composerSendShortcutLabel, shouldSubmitComposer } from "../chat/composer/sendShortcut";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { HomeComposerHandle } from "./HomeComposerControls";
 import {
   applyHomeComposerSettings,
@@ -312,78 +312,72 @@ export function HomeQuickStart(props: {
           </Suspense>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="New workflow"
-                  className="text-muted-foreground hover:text-foreground"
-                  disabled={!projectId}
-                  onClick={() => {
-                    if (projectId) useWorkflowCreateDialogStore.getState().open(projectId);
-                  }}
-                />
-              }
-            >
-              <WorkflowIcon />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">New workflow</TooltipPopup>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Add project"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={() => useCommandPaletteStore.getState().openAddProject()}
-                />
-              }
-            >
-              <FolderPlusIcon />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">Add project</TooltipPopup>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Open full composer"
-                  className="text-muted-foreground hover:text-foreground"
-                  disabled={busy !== null}
-                  onClick={() => void openFullComposer()}
-                />
-              }
-            >
-              <Maximize2Icon />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">
-              Open the full composer for attachments, mentions and commands
-            </TooltipPopup>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={busy !== null || trimmed.length === 0 || controls === null}
-                />
-              }
-            >
-              Send
-              <ArrowUpIcon />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">{sendTooltip}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="New workflow"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={!projectId}
+                onClick={() => {
+                  if (projectId) useWorkflowCreateDialogStore.getState().open(projectId);
+                }}
+              />
+            }
+            side="bottom"
+            label={"New workflow"}
+          >
+            <WorkflowIcon />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Add project"
+                className="text-muted-foreground hover:text-foreground"
+                onClick={() => useCommandPaletteStore.getState().openAddProject()}
+              />
+            }
+            side="bottom"
+            label={"Add project"}
+          >
+            <FolderPlusIcon />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Open full composer"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={busy !== null}
+                onClick={() => void openFullComposer()}
+              />
+            }
+            side="bottom"
+            label={<>Open the full composer for attachments, mentions and commands</>}
+          >
+            <Maximize2Icon />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy !== null || trimmed.length === 0 || controls === null}
+              />
+            }
+            side="bottom"
+            label={sendTooltip}
+          >
+            Send
+            <ArrowUpIcon />
+          </SharedTooltipTrigger>
         </div>
       </div>
     </form>

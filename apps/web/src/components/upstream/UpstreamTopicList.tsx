@@ -9,7 +9,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Skeleton } from "../ui/skeleton";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   canAcceptSuggestion,
   formatConfidence,
@@ -117,18 +117,13 @@ const UpstreamTopicRowView = (props: {
           onCheckedChange={(_checked, details) => props.onToggle(eventModifiers(details.event))}
         />
       </span>
-      <Tooltip>
-        <TooltipTrigger
-          render={
+      <SharedTooltipTrigger render={
             <span
               role="img"
               aria-label={impactLabel(suggestion?.userImpact)}
               className={cn("size-2 shrink-0 rounded-full", impactClassName(suggestion?.userImpact))}
             />
-          }
-        />
-        <TooltipPopup>{impactLabel(suggestion?.userImpact)}</TooltipPopup>
-      </Tooltip>
+          } label={impactLabel(suggestion?.userImpact)} />
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex items-center gap-2">
           <span className="truncate font-medium">{topic.title}</span>

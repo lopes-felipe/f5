@@ -192,7 +192,8 @@ import {
   clearTurnDiffSearchParams,
 } from "../diffRouteSearch";
 import { requestDiffFileReveal } from "../diffFileReveal";
-import { FileNavigationProvider } from "../fileNavigationContext";
+import { FileDownloadContext, FileNavigationProvider } from "../fileNavigationContext";
+import { downloadWorkspaceFile } from "../lib/downloadAsset";
 import { TerminalCommandProvider } from "../terminalCommandContext";
 import {
   clampCollapsedComposerCursor,
@@ -8372,6 +8373,21 @@ export default memo(function ChatView({
     onComposerFileMentionDropCapture,
   };
 
+  const fileDownloadThreadId = activeThread?.id;
+  const fileDownloadProjectId = activeProject?.id;
+  const fileDownload = useMemo(() => {
+    const identity = fileDownloadThreadId
+      ? { kind: "thread" as const, threadId: fileDownloadThreadId }
+      : fileDownloadProjectId
+        ? { kind: "project" as const, projectId: fileDownloadProjectId }
+        : null;
+    if (!workspaceRoot || !identity) return null;
+    return {
+      cwd: workspaceRoot,
+      download: async (relativePath: string) =>
+        downloadWorkspaceFile(ensureNativeApi(), identity, relativePath),
+    };
+  }, [fileDownloadProjectId, fileDownloadThreadId, workspaceRoot]);
   const workspace = (
     <FileNavigationProvider value={handleFileNavigation}>
       <TerminalCommandProvider
@@ -9086,7 +9102,7 @@ export default memo(function ChatView({
     <OpenLinkThread.Provider value={threadId}>
       <RepositoryLinks.Provider value={repositoryLinks}>
         <div className="contents" data-chat-thread={threadId}>
-          {workspace}
+          <FileDownloadContext value={fileDownload}>{workspace}</FileDownloadContext>
         </div>
       </RepositoryLinks.Provider>
     </OpenLinkThread.Provider>

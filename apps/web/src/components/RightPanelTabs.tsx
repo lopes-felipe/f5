@@ -31,6 +31,7 @@ import { Kbd } from "./ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 import { ScrollArea } from "./ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 type AddableSurface = "preview" | "files" | "diff" | "plan" | "agents";
 type TabContextMenuAction = "copy-path" | "close" | "close-others" | "close-to-right" | "close-all";
@@ -535,31 +536,27 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
                         : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                     )}
                   >
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            className="flex min-w-0 flex-1 items-center gap-1.5"
-                            onClick={() => props.onActivate(surface)}
-                          >
-                            <SurfaceIcon
-                              surface={surface}
-                              previewPresentation={props.previewPresentation}
-                            />
-                            <span className="truncate">{title}</span>
-                            {surface.kind === "agents" && props.liveAgentCount > 0 ? (
-                              <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-info px-1 text-2xs leading-none font-semibold text-white tabular-nums">
-                                {props.liveAgentCount}
-                              </span>
-                            ) : null}
-                          </button>
-                        }
-                      />
-                      <TooltipPopup>
-                        {surface.kind === "file" ? surface.relativePath : title}
-                      </TooltipPopup>
-                    </Tooltip>
+                    <SharedTooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="flex min-w-0 flex-1 items-center gap-1.5"
+                          onClick={() => props.onActivate(surface)}
+                        >
+                          <SurfaceIcon
+                            surface={surface}
+                            previewPresentation={props.previewPresentation}
+                          />
+                          <span className="truncate">{title}</span>
+                          {surface.kind === "agents" && props.liveAgentCount > 0 ? (
+                            <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-info px-1 text-2xs leading-none font-semibold text-white tabular-nums">
+                              {props.liveAgentCount}
+                            </span>
+                          ) : null}
+                        </button>
+                      }
+                      label={surface.kind === "file" ? surface.relativePath : title}
+                    />
                     <button
                       type="button"
                       className={cn(

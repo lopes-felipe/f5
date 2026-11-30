@@ -5,7 +5,7 @@ import { useAppSettingsSelector } from "../appSettings";
 import { formatCompactCount } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { shortcutLabelForCommand, useServerKeybindings } from "../keybindings";
 import {
   unreadInboxCount,
@@ -45,39 +45,41 @@ export function NotificationsBell() {
   const Icon = dnd ? BellOffIcon : BellIcon;
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              ref={bellRef}
-              aria-label={label}
-              aria-pressed={open}
-              data-testid="sidebar-notifications"
-              className="relative text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-              onClick={toggle}
-              size="icon-xs"
-              variant="ghost"
-            />
-          }
-        >
-          <Icon aria-hidden="true" className="size-3.5" />
-          {unread > 0 ? (
-            <span className="pointer-events-none absolute -top-1 -right-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-2xs leading-none font-medium text-white tabular-nums">
-              <span aria-hidden="true">{formatCompactCount(unread)}</span>
-              <span className="sr-only">{` ${unread} unread`}</span>
-            </span>
-          ) : null}
-        </TooltipTrigger>
-        <TooltipPopup side="bottom" className="flex items-center gap-2">
-          {label}
-          {unread > 0 ? (
-            <span className="text-muted-foreground tabular-nums">
-              {unread.toLocaleString()} unread
-            </span>
-          ) : null}
-          {shortcutLabel ? <Kbd>{shortcutLabel}</Kbd> : null}
-        </TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <Button
+            ref={bellRef}
+            aria-label={label}
+            aria-pressed={open}
+            data-testid="sidebar-notifications"
+            className="relative text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            onClick={toggle}
+            size="icon-xs"
+            variant="ghost"
+          />
+        }
+        side="bottom"
+        className="flex items-center gap-2"
+        label={
+          <>
+            {label}
+            {unread > 0 ? (
+              <span className="text-muted-foreground tabular-nums">
+                {unread.toLocaleString()} unread
+              </span>
+            ) : null}
+            {shortcutLabel ? <Kbd>{shortcutLabel}</Kbd> : null}
+          </>
+        }
+      >
+        <Icon aria-hidden="true" className="size-3.5" />
+        {unread > 0 ? (
+          <span className="pointer-events-none absolute -top-1 -right-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-2xs leading-none font-medium text-white tabular-nums">
+            <span aria-hidden="true">{formatCompactCount(unread)}</span>
+            <span className="sr-only">{` ${unread} unread`}</span>
+          </span>
+        ) : null}
+      </SharedTooltipTrigger>
       <NotificationInboxPopover anchor={bellRef} />
     </>
   );

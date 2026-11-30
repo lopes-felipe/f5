@@ -13,7 +13,7 @@ import {
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME,
 } from "../../composerInlineChip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 
 type SerializedPullRequestReference = Spread<
   {
@@ -61,24 +61,23 @@ export class ComposerPullRequestReferenceNode extends DecoratorNode<ReactElement
     const match = pullRequestReferenceMatches(this.__raw)[0];
     if (!match || match.raw !== this.__raw) return <span>{this.__raw}</span>;
     return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span
-              contentEditable={false}
-              spellCheck={false}
-              className={COMPOSER_INLINE_CHIP_CLASS_NAME}
-              data-composer-pr-reference="true"
-            >
-              <GitPullRequestIcon className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
-              <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>
-                {match.ref.repository}#{match.ref.number}
-              </span>
+      <SharedTooltipTrigger
+        render={
+          <span
+            contentEditable={false}
+            spellCheck={false}
+            className={COMPOSER_INLINE_CHIP_CLASS_NAME}
+            data-composer-pr-reference="true"
+          >
+            <GitPullRequestIcon className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
+            <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>
+              {match.ref.repository}#{match.ref.number}
             </span>
-          }
-        />
-        <TooltipPopup className="max-w-[30rem] break-all">{match.url}</TooltipPopup>
-      </Tooltip>
+          </span>
+        }
+        className="max-w-[30rem] break-all"
+        label={match.url}
+      />
     );
   }
 }

@@ -25,7 +25,7 @@ import {
   type RuntimeAgentBrowser,
 } from "./AgentBrowserLiveCard.logic";
 import { Button } from "./ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 const TONE_CLASS: Record<BrowserCapabilityItem["tone"], string> = {
   ok: "bg-success",
@@ -43,36 +43,36 @@ export function BrowserCapabilityChip(props: {
   if (items.length === 0) return null;
   const Icon = items.some((item) => item.key === "computerUse") ? MonitorIcon : GlobeIcon;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-muted-foreground text-xs"
-            data-testid="browser-capability-chip"
-          />
-        }
-      >
-        <Icon className="size-3" />
-        {items.map((item) => (
-          <span key={item.key} className="inline-flex items-center gap-1">
-            <span className={cn("size-1.5 rounded-full", TONE_CLASS[item.tone])} />
-            {item.label}
-          </span>
-        ))}
-      </TooltipTrigger>
-      <TooltipPopup>
-        <div className="max-w-xs space-y-1 text-xs">
-          <p>Browser and computer access for this session.</p>
-          {items
-            .filter((item) => item.detail)
-            .map((item) => (
-              <p key={item.key}>
-                {item.label}: {item.detail}
-              </p>
-            ))}
-        </div>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-muted-foreground text-xs"
+          data-testid="browser-capability-chip"
+        />
+      }
+      label={
+        <>
+          <div className="max-w-xs space-y-1 text-xs">
+            <p>Browser and computer access for this session.</p>
+            {items
+              .filter((item) => item.detail)
+              .map((item) => (
+                <p key={item.key}>
+                  {item.label}: {item.detail}
+                </p>
+              ))}
+          </div>
+        </>
+      }
+    >
+      <Icon className="size-3" />
+      {items.map((item) => (
+        <span key={item.key} className="inline-flex items-center gap-1">
+          <span className={cn("size-1.5 rounded-full", TONE_CLASS[item.tone])} />
+          {item.label}
+        </span>
+      ))}
+    </SharedTooltipTrigger>
   );
 }
 

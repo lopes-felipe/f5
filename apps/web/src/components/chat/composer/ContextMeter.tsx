@@ -4,7 +4,7 @@ import { cn } from "~/lib/utils";
 
 import type { PromptCacheMeterView } from "../../../lib/useThreadCacheTurns";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { PromptCacheHistory } from "../PromptCacheHistory";
 import {
   contextMeterTone,
@@ -214,23 +214,21 @@ export function ContextMeter(props: {
   }
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={ariaLabel}
-            data-slot="context-meter"
-            data-tone={tone}
-            className={triggerClassName}
-          />
-        }
-      >
-        {triggerContent}
-      </TooltipTrigger>
-      <TooltipPopup side="top" className="max-w-72 leading-tight">
-        {details}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          aria-label={ariaLabel}
+          data-slot="context-meter"
+          data-tone={tone}
+          className={triggerClassName}
+        />
+      }
+      side="top"
+      className="max-w-72 leading-tight"
+      label={details}
+    >
+      {triggerContent}
+    </SharedTooltipTrigger>
   );
 }

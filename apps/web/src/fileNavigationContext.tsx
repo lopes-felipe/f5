@@ -11,6 +11,11 @@ const FileNavigationContext = createContext<FileNavigationHandler>(
 
 export const FileNavigationProvider = FileNavigationContext.Provider;
 
+export const FileDownloadContext = createContext<{
+  cwd: string;
+  download: (path: string) => Promise<void>;
+} | null>(null);
+
 export function useFileNavigation(): FileNavigationHandler {
   return useContext(FileNavigationContext);
 }

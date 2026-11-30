@@ -12,7 +12,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { resolveUsageLimitNotice } from "./UsageLimitNotice.logic";
 
 /** Re-renders every 30s until the reset passes so the countdown stays current. */
@@ -157,23 +157,24 @@ export function UsageLimitNotice({
         {scheduledTime ? (
           <p className="flex items-center gap-1 text-foreground">
             Continues automatically at {scheduledTime}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label="About automatic continue"
-                    className="inline-flex text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                }
-              >
-                <InfoIcon className="size-3.5" aria-hidden="true" />
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                F5 has to be running at {scheduledTime}. If it isn&apos;t, the thread continues the
-                next time F5 starts.
-              </TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="About automatic continue"
+                  className="inline-flex text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              }
+              side="top"
+              label={
+                <>
+                  F5 has to be running at {scheduledTime}. If it isn&apos;t, the thread continues
+                  the next time F5 starts.
+                </>
+              }
+            >
+              <InfoIcon className="size-3.5" aria-hidden="true" />
+            </SharedTooltipTrigger>
           </p>
         ) : null}
         {rejectedBeforeStart ? (
