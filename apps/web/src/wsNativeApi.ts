@@ -855,6 +855,8 @@ export function createWsNativeApi(): NativeApi {
           gitActionProgressListeners.delete(callback);
         };
       },
+      onStatusProgress: (callback) =>
+        transport.subscribe(WS_CHANNELS.gitStatusProgress, (message) => callback(message.data)),
       onStatusInvalidated: (callback) => {
         gitStatusInvalidatedListeners.add(callback);
         return () => {

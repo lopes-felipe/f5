@@ -38,6 +38,7 @@ export const SERVER_BOOTSTRAP: ServerBootstrap = {
     "custom-model-metadata",
     "assistant-quotes",
     "repository-issue-links",
+    "git-status-progress",
     // A started thread may switch providers; the server hands the conversation off.
     "provider-context-handoff",
     // On by default. The two open transport/retained-heap gates fail identically

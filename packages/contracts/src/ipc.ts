@@ -173,6 +173,7 @@ import type {
   GitRunStackedActionResult,
   GitStatusInvalidatedPayload,
   GitStatusInput,
+  GitStatusProgressPayload,
   GitStatusResult,
 } from "./git";
 import type {
@@ -1272,6 +1273,7 @@ export interface NativeApi {
     status: (input: GitStatusInput, context?: NativeRequestContext) => Promise<GitStatusResult>;
     runStackedAction: (input: GitRunStackedActionInput) => Promise<GitRunStackedActionResult>;
     onActionProgress: (callback: (event: GitActionProgressEvent) => void) => () => void;
+    onStatusProgress?: (callback: (event: GitStatusProgressPayload) => void) => () => void;
     onStatusInvalidated: (callback: (event: GitStatusInvalidatedPayload) => void) => () => void;
   };
   review: {

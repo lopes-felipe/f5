@@ -32,7 +32,12 @@ import { ServerBootstrap } from "./protocol";
 
 import { AGENT_BRIDGE_WS_CHANNELS, AgentBridgeStateChanged } from "./agentBridge";
 import { AGENTS_WS_CHANNELS, AgentsSnapshot } from "./backgroundWork";
-import { GitActionProgressEvent, GitCheckoutConflict, GitStatusInvalidatedPayload } from "./git";
+import {
+  GitActionProgressEvent,
+  GitCheckoutConflict,
+  GitStatusInvalidatedPayload,
+  GitStatusProgressPayload,
+} from "./git";
 import { McpStatusUpdatedPayload } from "./mcp";
 import { ScheduledTasksChanged } from "./scheduledTasks";
 import { NextTurnQueueSnapshot, NextTurnQueueSummary } from "./nextTurnQueue";
@@ -62,6 +67,7 @@ export const WS_CHANNELS = {
   profilesUpdated: "profiles.updated",
   providerAccountEvent: "providerAccount.event",
   gitActionProgress: "git.actionProgress",
+  gitStatusProgress: "git.statusProgress",
   gitStatusInvalidated: "git.status.invalidate",
   projectsWatchedPathsChanged: "projects.watchedPathsChanged",
   terminalEvent: "terminal.event",
@@ -186,6 +192,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.serverDatabaseDamaged]: DatabaseDamage;
   readonly [WS_CHANNELS.providerAdvisoriesUpdated]: typeof ServerProviderAdvisoriesUpdatedPayload.Type;
   readonly [WS_CHANNELS.gitActionProgress]: typeof GitActionProgressEvent.Type;
+  readonly [WS_CHANNELS.gitStatusProgress]: typeof GitStatusProgressPayload.Type;
   readonly [WS_CHANNELS.gitStatusInvalidated]: typeof GitStatusInvalidatedPayload.Type;
   readonly [WS_CHANNELS.projectsWatchedPathsChanged]: ProjectWatchedPathsChangedPayload;
   readonly [WS_CHANNELS.terminalEvent]: typeof TerminalEvent.Type;
@@ -266,6 +273,10 @@ export const WsPushProviderAdvisoriesUpdated = makeWsPushSchema(
 export const WsPushGitActionProgress = makeWsPushSchema(
   WS_CHANNELS.gitActionProgress,
   GitActionProgressEvent,
+);
+export const WsPushGitStatusProgress = makeWsPushSchema(
+  WS_CHANNELS.gitStatusProgress,
+  GitStatusProgressPayload,
 );
 export const WsPushGitStatusInvalidated = makeWsPushSchema(
   WS_CHANNELS.gitStatusInvalidated,
@@ -437,6 +448,7 @@ export const WsPushChannelSchema = Schema.Literals([
   AGENTS_WS_CHANNELS.snapshotUpdated,
   AGENT_BRIDGE_WS_CHANNELS.stateChanged,
   WS_CHANNELS.gitActionProgress,
+  WS_CHANNELS.gitStatusProgress,
   WS_CHANNELS.gitStatusInvalidated,
   WS_CHANNELS.projectsWatchedPathsChanged,
   WS_CHANNELS.serverWelcome,
@@ -486,6 +498,7 @@ export const WsPush = Schema.Union([
   WsPushServerConfigUpdated,
   WsPushProviderAdvisoriesUpdated,
   WsPushGitActionProgress,
+  WsPushGitStatusProgress,
   WsPushGitStatusInvalidated,
   WsPushProjectsWatchedPathsChanged,
   WsPushTerminalEvent,

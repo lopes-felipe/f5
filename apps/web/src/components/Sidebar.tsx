@@ -37,7 +37,7 @@ import { getMostRecentProject, getMostRecentThreadForProject } from "../lib/thre
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { useStore } from "../store";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { gitStatusQueryOptions } from "../lib/gitReactQuery";
+import { gitStatusQueryOptions, useObservedChatGitCwd } from "../lib/gitReactQuery";
 import { resolveThreadPullRequests, threadBranchPullRequest } from "../lib/threadPullRequests";
 import {
   linkedPullRequestLookupCwd,
@@ -328,9 +328,10 @@ export default function Sidebar() {
     ],
     [threadGitTargets],
   );
+  const activeChatCwd = useObservedChatGitCwd(routeThreadId);
   const polledGitStatusCwds = useMemo(
-    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId),
-    [routeThreadId, threadGitTargets],
+    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId, activeChatCwd),
+    [activeChatCwd, routeThreadId, threadGitTargets],
   );
   const threadGitStatusQueries = useQueries({
     queries: threadGitStatusCwds.map((cwd) => ({
@@ -340,7 +341,7 @@ export default function Sidebar() {
         staleTimeMs: 30_000,
         refetchIntervalMs: appSettings.gitStatusAutoRefreshIntervalSeconds * 1000,
         // Rows only show the branch's PR, so they never fetch from the remote.
-        includeRemote: false,
+        includeRemote: cwd === activeChatCwd && appSettings.gitStatusAutoRefreshIntervalSeconds > 0,
         // Focus and reconnect respect the 30 s stale time instead of refetching every row.
         refetchOnFocus: true,
         refetchOnReconnect: true,
@@ -360,7 +361,10 @@ export default function Sidebar() {
       const status = query?.data;
       if (status) {
         statusByCwd.set(cwd, status);
-      } else if (query?.status === "pending" && polledGitStatusCwds.has(cwd)) {
+      } else if (
+        query?.status === "pending" &&
+        (polledGitStatusCwds.has(cwd) || cwd === activeChatCwd)
+      ) {
         pendingCwds.add(cwd);
       }
     }
@@ -375,7 +379,13 @@ export default function Sidebar() {
       }
     }
     return { prByThreadId: map, prPendingThreadIds: pending };
-  }, [polledGitStatusCwds, threadGitStatusCwds, threadGitStatusQueries, threadGitTargets]);
+  }, [
+    activeChatCwd,
+    polledGitStatusCwds,
+    threadGitStatusCwds,
+    threadGitStatusQueries,
+    threadGitTargets,
+  ]);
   const threadPullRequestLookupCwds = useMemo(
     () =>
       new Map(

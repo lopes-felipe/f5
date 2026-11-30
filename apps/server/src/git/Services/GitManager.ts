@@ -60,7 +60,9 @@ export interface GitManagerShape {
    */
   readonly status: (
     input: GitStatusInput,
+    onInterim?: (status: GitStatusResult) => Effect.Effect<void>,
   ) => Effect.Effect<GitStatusResult, GitManagerServiceError>;
+  readonly invalidateStatus: (cwd?: string | null) => Effect.Effect<void>;
 
   /**
    * Resolve a pull request by URL/number against the current repository.

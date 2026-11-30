@@ -12,7 +12,7 @@ import { emptyGitProjectRepositories } from "../testDoubles";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Layer, Stream } from "effect";
+import { Deferred, Effect, Layer, Stream } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { ForgeAccounts, type ForgeAccountsShape } from "../../sourceControl/accountRouting.ts";
@@ -93,13 +93,21 @@ async function makeManager(options?: {
   readonly projects?: readonly ProjectionProject[];
   readonly textGeneration?: Partial<TextGenerationShape>;
   readonly gitHub?: FakeGitHubCliOptions;
+  readonly listOpenPullRequests?: ReturnType<
+    typeof makeFakeGitHubCli
+  >["service"]["listOpenPullRequests"];
   readonly forgeAccounts?: ForgeAccountsShape;
 }) {
   const git = makeFakeGitCore(options?.gitCore);
   const github = makeFakeGitHubCli(options?.gitHub);
   const layer = Layer.mergeAll(
     Layer.succeed(GitCore, git.service),
-    Layer.succeed(GitHubCli, github.service),
+    Layer.succeed(
+      GitHubCli,
+      options?.listOpenPullRequests
+        ? { ...github.service, listOpenPullRequests: options.listOpenPullRequests }
+        : github.service,
+    ),
     Layer.succeed(TextGeneration, makeFakeTextGeneration(options?.textGeneration)),
     Layer.succeed(ServerConfig, makeServerConfig()),
     ServerSettingsService.layerTest(options?.settings),
@@ -116,6 +124,85 @@ async function makeManager(options?: {
 }
 
 describe("GitManager unit", () => {
+  it("finishes status while optional progress delivery is stalled", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const { manager } = await makeManager({
+      gitCore: { statusDetails: () => Effect.succeed(cleanStatus) },
+      listOpenPullRequests: () => Effect.succeed([]),
+    });
+    const status = Effect.runPromise(
+      manager.status({ cwd }, () =>
+        Effect.sync(() => waiting.resolve()).pipe(Effect.andThen(Deferred.await(release))),
+      ),
+    );
+    await waiting.promise;
+    try {
+      expect((await status).branch).toBe(cleanStatus.branch);
+    } finally {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+    }
+  });
+  it("replays one interim to joiners even when the initiating caller aborts", async () => {
+    const forge = Deferred.makeUnsafe<void>();
+    const scanned = vi.fn(() => Effect.succeed(cleanStatus));
+    const { manager } = await makeManager({
+      gitCore: { statusDetails: scanned },
+      listOpenPullRequests: () => Deferred.await(forge).pipe(Effect.as([])),
+    });
+    const firstInterim = Promise.withResolvers<void>();
+    const secondInterim = Promise.withResolvers<void>();
+    const abort = new AbortController();
+    const first = Effect.runPromise(
+      manager.status({ cwd }, (local) =>
+        Effect.sync(() => {
+          expect(local.pr).toBeNull();
+          firstInterim.resolve();
+        }),
+      ),
+      { signal: abort.signal },
+    );
+    const canceled = expect(first).rejects.toThrow();
+    await firstInterim.promise;
+    const joined = Effect.runPromise(
+      manager.status({ cwd, includeRemote: true }, () =>
+        Effect.sync(() => secondInterim.resolve()),
+      ),
+    );
+    await secondInterim.promise;
+    abort.abort();
+    await canceled;
+    expect(scanned).toHaveBeenCalledTimes(1);
+    await Effect.runPromise(Deferred.succeed(forge, undefined));
+    expect((await joined).branch).toBe(cleanStatus.branch);
+    await Effect.runPromise(manager.status({ cwd }));
+    expect(scanned).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a new status run after invalidation while an older scan is in flight", async () => {
+    const release = Deferred.makeUnsafe<void>();
+    const firstScan = Promise.withResolvers<void>();
+    let runs = 0;
+    const { manager } = await makeManager({
+      gitCore: {
+        statusDetails: () =>
+          ++runs === 1
+            ? Effect.sync(() => firstScan.resolve()).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(cleanStatus),
+              )
+            : Effect.succeed(dirtyStatus),
+      },
+    });
+    const oldRun = Effect.runPromise(manager.status({ cwd, includePullRequest: false }));
+    await firstScan.promise;
+    await Effect.runPromise(manager.invalidateStatus(cwd + "/subfolder/"));
+    const fresh = await Effect.runPromise(manager.status({ cwd, includePullRequest: false }));
+    expect(fresh.hasWorkingTreeChanges).toBe(true);
+    await Effect.runPromise(Deferred.succeed(release, undefined));
+    expect((await oldRun).hasWorkingTreeChanges).toBe(false);
+    expect(runs).toBe(2);
+  });
   it("fails before Git mutations when project settings cannot be resolved", async () => {
     const { manager, git } = await makeManager({
       projectLookup: () =>

@@ -1,0 +1,1 @@
+- Share overlapping Git status scans and show local changes before pull request metadata loads.

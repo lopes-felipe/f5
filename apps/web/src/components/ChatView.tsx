@@ -175,6 +175,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
+  observeChatGitCwd,
   selectChatRepositoryStatus,
   selectGitWorkingTree,
 } from "~/lib/gitReactQuery";
@@ -2657,6 +2658,9 @@ export default memo(function ChatView({
   const workspaceCwd = threadWorkspaceCwd(activeThread, activeProject) ?? null;
   // A thread without a project has a folder but no repository, so nothing asks Git about it.
   const gitCwd = isScratchProject(activeProject) ? null : workspaceCwd;
+  useEffect(() => {
+    if (gitCwd && !embedded) return observeChatGitCwd(threadId, gitCwd);
+  }, [embedded, gitCwd, threadId]);
   const composerTriggerKind = composerTrigger?.kind ?? null;
   const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
   const isPathTrigger = composerTriggerKind === "path";

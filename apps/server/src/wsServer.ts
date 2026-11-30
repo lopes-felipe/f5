@@ -2498,7 +2498,11 @@ export const createServer = Effect.fn(function* (
     });
   if (git.subscribeStatusRefresh) {
     const unsubscribe = yield* git.subscribeStatusRefresh((cwd) => {
-      Effect.runFork(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }));
+      Effect.runFork(
+        gitManager
+          .invalidateStatus(cwd)
+          .pipe(Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }))),
+      );
     });
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
   }
@@ -2991,13 +2995,19 @@ export const createServer = Effect.fn(function* (
             return thread ? threadWorkspaceCwd(thread, project) : null;
           }),
         read: (cwd) =>
-          gitManager
-            .status({ cwd, includeRemote: false, includePullRequest: false })
-            .pipe(Effect.orElseSucceed(() => null)),
+          gitManager.invalidateStatus(cwd).pipe(
+            Effect.andThen(
+              gitManager.status({ cwd, includeRemote: false, includePullRequest: false }),
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
         publish: (cwd, status) =>
-          pushBus
-            .publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status })
-            .pipe(Effect.andThen(observeWorktreeBranch(orchestrationEngine, cwd, status.branch))),
+          gitManager
+            .invalidateStatus(cwd)
+            .pipe(
+              Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status })),
+              Effect.andThen(observeWorktreeBranch(orchestrationEngine, cwd, status.branch)),
+            ),
       });
       yield* Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) =>
         Effect.gen(function* () {
@@ -3026,6 +3036,7 @@ export const createServer = Effect.fn(function* (
             yield* wakeUpstreamPorts(event.aggregateId);
           const gitStatusInvalidation = resolveGitStatusInvalidation(event);
           if (gitStatusInvalidation.publish) {
+            yield* gitManager.invalidateStatus(gitStatusInvalidation.cwd);
             yield* pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, {
               cwd: gitStatusInvalidation.cwd,
             });
@@ -4240,6 +4251,8 @@ export const createServer = Effect.fn(function* (
         readBranchNamePrefix: makeBranchNamePrefixReader(serverSettings.getSettings),
         publishActionProgress: (ws, event) =>
           pushBus.publishClient(ws, WS_CHANNELS.gitActionProgress, event).pipe(Effect.asVoid),
+        publishStatusProgress: (ws, event) =>
+          pushBus.publishClient(ws, WS_CHANNELS.gitStatusProgress, event).pipe(Effect.asVoid),
         createWorktree: createConfiguredWorktree,
         prepareWorktree,
         runtime: Effect.map(

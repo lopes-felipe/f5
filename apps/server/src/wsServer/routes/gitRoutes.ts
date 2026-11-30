@@ -6,6 +6,7 @@ import {
   type GitActionProgressEvent,
   type GitCreateWorktreeResult,
   type GitPrepareWorktreeInput,
+  type GitStatusProgressPayload,
   type OrchestrationProject,
   type ThreadId,
   WS_METHODS,
@@ -47,7 +48,11 @@ export interface GitRouteDependencies {
   >;
   readonly gitManager: Pick<
     GitManagerShape,
-    "status" | "resolvePullRequest" | "preparePullRequestThread" | "runStackedAction"
+    | "status"
+    | "invalidateStatus"
+    | "resolvePullRequest"
+    | "preparePullRequestThread"
+    | "runStackedAction"
   >;
   /**
    * Checks out a branch in a thread's workspace as a tracked workspace
@@ -65,6 +70,10 @@ export interface GitRouteDependencies {
     event: GitActionProgressEvent,
   ) => Effect.Effect<void>;
   readonly observeStatus?: (cwd: string, branch: string | null) => Effect.Effect<void>;
+  readonly publishStatusProgress: (
+    ws: WebSocket,
+    event: GitStatusProgressPayload,
+  ) => Effect.Effect<void>;
   /** Creates a worktree with the project's worktree settings applied. */
   readonly createWorktree: GitCoreShape["createWorktree"];
   /** Creates a thread's worktree once per operation and runs the project's setup script. */
@@ -107,16 +116,22 @@ export const gitRoutes = ({
   renamePlaceholder,
   readBranchNamePrefix,
   publishActionProgress,
+  publishStatusProgress,
   observeStatus,
   createWorktree,
   prepareWorktree,
   runtime,
 }: GitRouteDependencies): RouteTable<GitMethod, never, Error> => ({
-  [WS_METHODS.gitStatus]: (body) =>
-    gitManager
-      .status(withoutTag(body))
-      .pipe(Effect.tap((status) => observeStatus?.(body.cwd, status.branch) ?? Effect.void)),
-  [WS_METHODS.gitPull]: (body) => git.pullCurrentBranch(body.cwd),
+  [WS_METHODS.gitStatus]: (body, ws) => {
+    const { progressId, ...input } = withoutTag(body);
+    return (
+      progressId
+        ? gitManager.status(input, (status) => publishStatusProgress(ws, { progressId, status }))
+        : gitManager.status(input)
+    ).pipe(Effect.tap((status) => observeStatus?.(body.cwd, status.branch) ?? Effect.void));
+  },
+  [WS_METHODS.gitPull]: (body) =>
+    git.pullCurrentBranch(body.cwd).pipe(Effect.ensuring(gitManager.invalidateStatus(body.cwd))),
   [WS_METHODS.gitRunStackedAction]: (request, ws) =>
     Effect.gen(function* () {
       const body = withoutTag(request);
@@ -150,13 +165,16 @@ export const gitRoutes = ({
             }),
           ),
         );
-    }),
+    }).pipe(Effect.ensuring(gitManager.invalidateStatus(request.cwd))),
   [WS_METHODS.gitResolvePullRequest]: (body) => gitManager.resolvePullRequest(withoutTag(body)),
   [WS_METHODS.gitPreparePullRequestThread]: (request) => {
     const body = withoutTag(request);
     return gitManager
       .preparePullRequestThread(body)
-      .pipe(Effect.provideService(GitWorkspaceSwitch, switchWorkspace(body.threadId)));
+      .pipe(
+        Effect.provideService(GitWorkspaceSwitch, switchWorkspace(body.threadId)),
+        Effect.ensuring(gitManager.invalidateStatus(body.cwd)),
+      );
   },
   [WS_METHODS.gitListBranches]: (body) => git.listBranches(withoutTag(body)),
   [WS_METHODS.gitCreateWorktree]: (request) =>
@@ -171,7 +189,7 @@ export const gitRoutes = ({
             branch: body.newBranch ?? body.branch,
           })),
       });
-    }),
+    }).pipe(Effect.ensuring(gitManager.invalidateStatus(request.cwd))),
   [WS_METHODS.gitPrepareWorktree]: (request) =>
     Effect.gen(function* () {
       const body = withoutTag(request);
@@ -203,7 +221,7 @@ export const gitRoutes = ({
         runSetupScript: body.runSetupScript ?? script !== null,
         setupIdentity: script?.command ?? null,
       });
-    }),
+    }).pipe(Effect.ensuring(gitManager.invalidateStatus(request.projectCwd))),
   [WS_METHODS.gitRemoveWorktree]: (body) =>
     Effect.gen(function* () {
       const { liveProjects, worktrees } = yield* runtime;
@@ -231,12 +249,16 @@ export const gitRoutes = ({
           message: result.blockedReasons.join("; ") || "Worktree was not removed.",
         });
       return;
-    }),
-  [WS_METHODS.gitCreateBranch]: (body) => git.createBranch(withoutTag(body)),
+    }).pipe(Effect.ensuring(gitManager.invalidateStatus(body.path))),
+  [WS_METHODS.gitCreateBranch]: (body) =>
+    git.createBranch(withoutTag(body)).pipe(Effect.ensuring(gitManager.invalidateStatus(body.cwd))),
   [WS_METHODS.gitCheckout]: (body) =>
     switchWorkspace(
       body.threadId,
       body.operationId,
-    )({ cwd: body.cwd, branch: body.branch, create: body.create === true }),
-  [WS_METHODS.gitInit]: (body) => git.initRepo(withoutTag(body)),
+    )({ cwd: body.cwd, branch: body.branch, create: body.create === true }).pipe(
+      Effect.ensuring(gitManager.invalidateStatus(body.cwd)),
+    ),
+  [WS_METHODS.gitInit]: (body) =>
+    git.initRepo(withoutTag(body)).pipe(Effect.ensuring(gitManager.invalidateStatus(body.cwd))),
 });
