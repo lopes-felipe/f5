@@ -427,7 +427,13 @@ export const makeForgePrHubService = (account: ForgeAccount, provider: ForgeProv
                   return {
                     ...cached.detail,
                     stale: true,
-                    readErrorKind: read.failure.kind === "rate_limited" ? "rate_limited" : "failed",
+                    readErrorKind:
+                      read.failure.kind === "rate_limited" ||
+                      read.failure.kind === "forbidden" ||
+                      read.failure.kind === "not_found" ||
+                      read.failure.kind === "unauthenticated"
+                        ? read.failure.kind
+                        : "failed",
                     ...(read.failure.rateLimit ? { rateLimit: read.failure.rateLimit } : {}),
                     warning: "Forge refresh failed; showing the last verified detail.",
                   };

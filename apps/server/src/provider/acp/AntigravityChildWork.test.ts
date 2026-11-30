@@ -727,6 +727,23 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           toolCallIds: ["call_alive", "call_killed"],
         }),
       ).toEqual(["call_alive"]);
+
+      // The runtime reports an idle child in the parent's inbox while its record stays ALIVE.
+      yield* writeJson([ROOT, ".system_generated", "messages", "idle.json"], {
+        sender: "system",
+        content:
+          "Subagent " +
+          CHILD +
+          " has gone idle. This was the subagent's most recent response: PONG",
+        sourceMetadata: { conversationId: CHILD, rootConversationId: ROOT, stepIndex: 1 },
+      });
+      expect(
+        yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_alive", "call_killed"],
+        }),
+      ).toEqual([]);
     }),
   );
 

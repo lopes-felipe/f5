@@ -5718,13 +5718,13 @@ export const createServer = Effect.fn(function* (
                 let dimensions;
                 let fileRevision: string | undefined;
                 try {
-                  if (path.extname(relativePath).toLowerCase() === ".pdf") {
+                  const pdf = path.extname(relativePath).toLowerCase() === ".pdf";
+                  if (!pdf) dimensions = await readAssetImageDimensions(file);
+                  if (pdf || dimensions) {
                     const stat = await file.stat({ bigint: true });
                     fileRevision = createHash("sha256")
                       .update([stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":"))
                       .digest("hex");
-                  } else {
-                    dimensions = await readAssetImageDimensions(file);
                   }
                 } finally {
                   await file.close();

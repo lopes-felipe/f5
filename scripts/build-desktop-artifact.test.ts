@@ -96,7 +96,11 @@ it("excludes unused Darwin natives across all packages, preserving universal bui
     );
     expect(config.mac).toHaveProperty("files", [
       "**/*",
+      "!**/*.map",
+      "!**/*.d.cts",
       ...EXTRA_RESOURCE_EXCLUSIONS,
+      "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
+      "!**/node_modules/node-pty/third_party/conpty/**/*",
       ...resolveMacFileExclusions(arch),
     ]);
     for (const pkg of ["node-pty", "objc-js"]) {
@@ -153,8 +157,39 @@ it("keeps the native helper, Lima, the VM pin and the Dock tile plug-in out of a
     expect(excluded(file), file).toBe(true);
   expect(excluded("apps/desktop/dist-electron/main.js")).toBe(false);
   const win = await Effect.runPromise(createBuildConfig("win", "nsis", "F5", false, false, "x64"));
-  expect(win.win).toHaveProperty("files", ["**/*", ...EXTRA_RESOURCE_EXCLUSIONS]);
+  expect(win.win).toHaveProperty("files", [
+    "**/*",
+    "!**/*.map",
+    "!**/*.d.cts",
+    ...EXTRA_RESOURCE_EXCLUSIONS,
+  ]);
 });
+
+it.each([
+  ["mac", "zip"],
+  ["linux", "AppImage"],
+  ["win", "nsis"],
+] as const)(
+  "sets platform-specific unpacking and Electron fuses for %s",
+  async (platform, target) => {
+    const config = await Effect.runPromise(createBuildConfig(platform, target, "F5", false, false));
+    expect(config.electronFuses).toMatchObject({
+      runAsNode: true,
+      enableNodeCliInspectArguments: false,
+      resetAdHocDarwinSignature: platform === "mac",
+    });
+    const unpacked = (file: string) =>
+      (config.asarUnpack as string[]).some((glob) => matchesGlob(file, glob));
+    for (const extension of ["otf", "ttf", "woff", "woff2", "glb"]) {
+      expect(unpacked("apps/server/dist/client/assets/example." + extension)).toBe(
+        platform === "mac",
+      );
+    }
+    expect(unpacked("apps/server/dist/client/assets/example.js")).toBe(false);
+    expect(unpacked("apps/server/dist/client/assets/example.wasm")).toBe(false);
+    expect(unpacked("node_modules/example/font.ttf")).toBe(false);
+  },
+);
 
 it("signs limactl and carries the VM backend pin only in macOS arm64 builds", async () => {
   const arm64 = (await Effect.runPromise(
@@ -229,8 +264,11 @@ describe("cookie encryption fuse", () => {
     try {
       const config = (await Effect.runPromise(
         createBuildConfig(platform, target, "F5", signed, false),
-      )) as { electronFuses: { enableCookieEncryption: boolean } };
+      )) as {
+        electronFuses: { enableCookieEncryption: boolean; resetAdHocDarwinSignature: boolean };
+      };
       expect(config.electronFuses.enableCookieEncryption).toBe(enabled);
+      expect(config.electronFuses.resetAdHocDarwinSignature).toBe(platform === "mac" && !signed);
     } finally {
       vi.unstubAllEnvs();
     }

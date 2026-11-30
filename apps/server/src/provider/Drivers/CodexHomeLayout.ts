@@ -43,6 +43,11 @@ export const KNOWN_SHARED_DIRECTORIES = [
 
 // auth.lock guards the shadow home's private auth.json.
 const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+const PARTITIONED_MODELS_CACHE_PATTERN = /^models_cache\.[^.]+\.json$/;
+
+function isPrivateEntryName(entryName: string): boolean {
+  return PRIVATE_ENTRY_NAMES.has(entryName) || PARTITIONED_MODELS_CACHE_PATTERN.test(entryName);
+}
 // Codex creates these runtime locks itself when it starts in a shadow home before
 // the shared home has one. They guard shared state, so a local copy is replaced
 // with the shared link.
@@ -443,18 +448,18 @@ const removePrivateSharedLink = Effect.fn("CodexHomeLayout.removePrivateSharedLi
   }): Effect.fn.Return<void, CodexShadowHomeError, Path.Path> {
     const path = yield* Path.Path;
     const privatePath = path.join(input.shadowPath, input.entryName);
-    const state = yield* readLinkState(input.fileSystem, privatePath);
+    const target = path.join(input.sharedPath, input.entryName);
+    const state = yield* readLinkState(input.fileSystem, privatePath, target, input.platform);
     if (state._tag === "Symlink") {
       return yield* normalizeShadowHomeError(input.fileSystem.remove(privatePath));
     }
     if (input.platform !== "win32" || state._tag === "Missing") return;
     const manifest = yield* readManagedFileManifest(input.fileSystem, input.shadowPath);
     if (!manifest.files[input.entryName]) return;
-    const owned = yield* isOwnedManagedWindowsFile({
-      ...input,
-      target: path.join(input.sharedPath, input.entryName),
-      link: privatePath,
-    });
+    // A live hard link still shares the file after writes change its saved fingerprint.
+    const owned =
+      state._tag === "HardLink" ||
+      (yield* isOwnedManagedWindowsFile({ ...input, target, link: privatePath }));
     if (owned) {
       // Codex may hold the old lock open; keep it and retry on a later setup.
       const removed = yield* input.fileSystem.remove(privatePath).pipe(
@@ -663,35 +668,41 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
     ),
   );
 
-  const sharedEntryNames = yield* normalizeShadowHomeError(
-    fileSystem.readDirectory(layout.sharedHomePath),
+  const [sharedEntryNames, shadowEntryNames] = yield* normalizeShadowHomeError(
+    Effect.all(
+      [
+        fileSystem.readDirectory(layout.sharedHomePath),
+        fileSystem.readDirectory(effectiveHomePath),
+      ],
+      { concurrency: "unbounded" },
+    ),
   );
   const entries = new Set<string>(KNOWN_SHARED_DIRECTORIES);
   for (const entryName of sharedEntryNames) {
-    if (!PRIVATE_ENTRY_NAMES.has(entryName) && !SHADOW_LOCAL_ENTRY_NAMES.has(entryName)) {
+    if (!isPrivateEntryName(entryName) && !SHADOW_LOCAL_ENTRY_NAMES.has(entryName)) {
       entries.add(entryName);
     }
   }
 
   yield* Effect.forEach(
-    PRIVATE_ENTRY_NAMES,
+    shadowEntryNames.filter(
+      (entryName) => entryName !== "auth.json" && isPrivateEntryName(entryName),
+    ),
     (entryName) =>
-      entryName === "auth.json"
-        ? Effect.void
-        : removePrivateSharedLink({
-            fileSystem,
-            shadowPath: effectiveHomePath,
-            sharedPath: layout.sharedHomePath,
-            entryName,
-            platform: options.platform ?? process.platform,
-          }),
+      removePrivateSharedLink({
+        fileSystem,
+        shadowPath: effectiveHomePath,
+        sharedPath: layout.sharedHomePath,
+        entryName,
+        platform: options.platform ?? process.platform,
+      }),
     { discard: true },
   );
 
   yield* Effect.forEach(
     entries,
     (entryName) => {
-      if (PRIVATE_ENTRY_NAMES.has(entryName)) {
+      if (isPrivateEntryName(entryName)) {
         return Effect.void;
       }
       return ensureSymlink({

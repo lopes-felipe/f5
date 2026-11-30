@@ -901,7 +901,9 @@ export const PrHubDetailResult = Schema.Struct({
   detail: PrHubDetail,
   stale: Schema.Boolean,
   warning: Schema.optional(Schema.String),
-  readErrorKind: Schema.optional(Schema.Literals(["rate_limited", "failed"])),
+  readErrorKind: Schema.optional(
+    Schema.Literals(["rate_limited", "failed", "forbidden", "not_found", "unauthenticated"]),
+  ),
   refreshedAt: IsoDateTime,
   rateLimit: Schema.optional(SourceControlRateLimit),
 });

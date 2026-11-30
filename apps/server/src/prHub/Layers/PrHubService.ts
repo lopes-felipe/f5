@@ -73,6 +73,7 @@ import {
   GITHUB_PR_DETAIL_QUERY,
   GITHUB_PR_DETAIL_REQUESTED_REVIEWERS,
   GITHUB_PR_TIMELINE_QUERY,
+  gitHubPrDetailRefusal,
   githubTimelineVariables,
   isRefusedRequestedReviewersOnly,
 } from "../githubPrDetails.ts";
@@ -532,8 +533,19 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
                 if (refusalKey) yield* Cache.set(refusedReviewers, refusalKey, undefined);
                 return yield* read(0);
               }).pipe(
-                Effect.flatMap((response) =>
-                  decodeDetailResponse(pr, "prHub.getDetail.decode", () => {
+                Effect.flatMap((response) => {
+                  const refusal = gitHubPrDetailRefusal(response);
+                  if (refusal)
+                    return Effect.fail(
+                      new SourceControlProviderError({
+                        provider: pr.provider,
+                        operation: "prHub.getDetail",
+                        detail: "GitHub refused access to the pull request or its details.",
+                        kind: refusal,
+                        host: pr.host,
+                      }),
+                    );
+                  return decodeDetailResponse(pr, "prHub.getDetail.decode", () => {
                     const decoded = decodeGitHubPrDetail(response, pr);
                     return {
                       detail: decoded.detail,
@@ -541,8 +553,8 @@ export const makePrHubServiceForHost = (accountHost = DEFAULT_HOST) =>
                       refreshedAt: new Date().toISOString(),
                       ...(decoded.rateLimit ? { rateLimit: decoded.rateLimit } : {}),
                     } satisfies PrHubDetailResult;
-                  }),
-                ),
+                  });
+                }),
               ),
             });
           }),

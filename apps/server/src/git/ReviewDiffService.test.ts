@@ -123,7 +123,7 @@ function terminalDiffRunner(
   terminalResult: Pick<ProcessRunResult, "aborted" | "timedOut">,
 ): NonNullable<ReviewDiffExecutionOptions["processRunner"]> {
   return async (command, args, options) => {
-    if (args[0] === "diff" && args.includes("--binary")) {
+    if (args.includes("--binary")) {
       return {
         stdout: "",
         stderr: "",
@@ -153,8 +153,12 @@ describe("getReviewPreviewDiff", () => {
       git(cwd, ["config", "diff.external", "false"]);
       git(cwd, ["config", "color.ui", "always"]);
       git(cwd, ["config", "diff.test.textconv", "false"]);
+      git(cwd, ["config", "diff.suppressBlankEmpty", "true"]);
+      write(cwd, "README.md", "original\n\n");
+      git(cwd, ["add", "README.md"]);
+      git(cwd, ["commit", "-m", "Add blank context"]);
       write(cwd, ".gitattributes", "*.md diff=test\n");
-      write(cwd, "README.md", "changed\n");
+      write(cwd, "README.md", "changed\n\n");
       write(cwd, "untracked.md", "new\n");
       if (source === "branch-range") {
         git(cwd, ["switch", "-c", "feature"]);
@@ -164,7 +168,7 @@ describe("getReviewPreviewDiff", () => {
       const result = await preview(cwd, source, source === "branch-range" ? "main" : undefined);
       expect(result.kind).toBe("success");
       if (result.kind !== "success") return;
-      expect(result.patch).toContain("+changed");
+      expect(result.patch).toContain("+changed\n \n");
       expect(result.patch).toContain("+new");
       expect(result.patch).not.toContain("\u001b[");
     },

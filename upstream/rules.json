@@ -20,6 +20,7 @@
     { "aliases": ["forge"], "key": "forges", "label": "Forges" },
     { "aliases": [], "key": "git", "label": "Git" },
     { "aliases": [], "key": "mcp", "label": "MCP" },
+    { "aliases": ["ios", "iphone", "phone"], "key": "mobile", "label": "Mobile" },
     { "aliases": ["notification"], "key": "notifications", "label": "Notifications" },
     { "aliases": ["reliability", "logging"], "key": "observability", "label": "Observability" },
     { "aliases": [], "key": "orchestration", "label": "Orchestration" },

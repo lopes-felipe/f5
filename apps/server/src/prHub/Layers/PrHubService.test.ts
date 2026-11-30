@@ -2632,8 +2632,8 @@ it.effect("does not retry GitHub detail for other GraphQL errors", () => {
     const tracked = snapshot.pullRequests[0];
     assert.ok(tracked);
 
-    const exit = yield* Effect.exit(service.getDetail({ key: tracked.key }));
-    assert.equal(Exit.isFailure(exit), true);
+    const error = yield* Effect.flip(service.getDetail({ key: tracked.key }));
+    assert.equal(error.kind, "forbidden");
     assert.equal(
       calls.graphql.filter((request) => request.query.includes("F5PrDetail(")).length,
       1,
