@@ -53,6 +53,13 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["images", "privacy", "markdown", "html", "scripts"],
     ],
     [
+      "interactive-html-pages",
+      "Interactive HTML pages",
+      "Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display.",
+      "Interactive HTML pages",
+      ["html", "render", "pages", "message", "state", "apps"],
+    ],
+    [
       "word-wrap",
       "Wrap long code and table lines",
       "Wrap chat code, tables, diffs, and previews.",

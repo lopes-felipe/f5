@@ -16,6 +16,10 @@ paths:
     ignore:
       # Same concurrency.queue support gap as ci-main-status.yml.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/release-mobile-ios.yml:
+    ignore:
+      # Same concurrency.queue support gap as ci-main-status.yml.
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
   .github/workflows/release.yml:
     ignore:
       # Single-quoted node -e template literals intentionally reach Node unchanged.

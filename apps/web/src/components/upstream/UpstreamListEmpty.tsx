@@ -1,11 +1,26 @@
-import type { UpstreamTopicList } from "@t3tools/contracts";
+import type { UpstreamOverview, UpstreamTopicList } from "@t3tools/contracts";
 import { InboxIcon, ListFilterIcon, PlayIcon } from "lucide-react";
 
+import { useNowMinute } from "../../lib/nowTicker";
+import { formatRelativeTimeLabel } from "../../lib/relativeTime";
 import { Button } from "../ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Kbd } from "../ui/kbd";
 import { useUpstreamShortcut } from "./UpstreamActionButton";
-import { UPSTREAM_STATE_LABELS } from "./upstreamPage.logic";
+import { runKindLabel, UPSTREAM_STATE_LABELS } from "./upstreamPage.logic";
+
+function describeRun(run: UpstreamOverview["lastRun"], now: number): string | null {
+  if (!run) return null;
+  const parts = [
+    `${run.kind === "upstream" ? "Last run" : runKindLabel(run.kind)} ${run.status}`,
+    formatRelativeTimeLabel(run.finishedAt ?? run.startedAt, now),
+    `${run.commitCount} commits`,
+    `${run.inboxCount} to review`,
+    `${run.autoDecidedCount} automatic`,
+  ];
+  if (run.remainingCount > 0) parts.push(`${run.remainingCount} remaining`);
+  return parts.join(" · ");
+}
 
 const EMPTY_TEXT: Readonly<Record<Exclude<UpstreamTopicList, "inbox" | "ready">, string>> = {
   "in-progress": "Start port on a Ready topic and its thread shows up here.",
@@ -17,12 +32,14 @@ const EMPTY_TEXT: Readonly<Record<Exclude<UpstreamTopicList, "inbox" | "ready">,
 export function UpstreamListEmpty(props: {
   readonly list: UpstreamTopicList;
   readonly filtered: boolean;
-  readonly lastRun: string | null;
+  readonly lastRun: UpstreamOverview["lastRun"];
   readonly runDisabled: boolean;
   readonly onRun: () => void;
   readonly onClearFilters: () => void;
 }) {
   const portShortcut = useUpstreamShortcut("upstream.port");
+  const now = useNowMinute();
+  const lastRun = describeRun(props.lastRun, now);
   if (props.filtered)
     return (
       <Empty className="md:p-8">
@@ -48,7 +65,7 @@ export function UpstreamListEmpty(props: {
             <InboxIcon />
           </EmptyMedia>
           <EmptyTitle>Inbox zero</EmptyTitle>
-          <EmptyDescription>{props.lastRun ?? "Run now to triage new upstream commits."}</EmptyDescription>
+          <EmptyDescription>{lastRun ?? "Run now to triage new upstream commits."}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           <Button size="sm" disabled={props.runDisabled} onClick={props.onRun}>

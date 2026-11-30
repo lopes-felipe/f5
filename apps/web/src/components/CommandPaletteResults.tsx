@@ -14,6 +14,7 @@ import {
   CommandListVirtualized,
   CommandShortcut,
 } from "./ui/command";
+import { RelativeTimeLabel } from "./RelativeTimeLabel";
 import { ThreadStatusPillBadge } from "./thread/ThreadStatusPillBadge";
 import { cn } from "~/lib/utils";
 
@@ -138,9 +139,9 @@ function CommandPaletteResultRow(props: {
           ) : null}
         </span>
       )}
-      {props.item.timestamp ? (
+      {props.item.timestampAt ? (
         <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
-          {props.item.timestamp}
+          <RelativeTimeLabel iso={props.item.timestampAt} />
         </span>
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}

@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { upstreamTopicFilesQueryOptions } from "../../lib/upstreamPortsReactQuery";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
@@ -131,7 +131,7 @@ function HistoryEntry(props: { readonly entry: UpstreamTopicHistoryEntry; readon
           </Badge>
         )}
         <span className="ml-auto text-muted-foreground" title={entry.at ? new Date(entry.at).toLocaleString() : undefined}>
-          {entry.at ? formatRelativeTimeLabel(entry.at) : "time unknown"}
+          {entry.at ? <RelativeTimeLabel iso={entry.at} /> : "time unknown"}
         </span>
       </div>
       {(reason || entry.reason) && (

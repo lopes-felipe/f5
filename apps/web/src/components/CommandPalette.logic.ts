@@ -4,7 +4,6 @@ import {
   type ProjectEntry,
 } from "@t3tools/contracts";
 import { type ReactNode } from "react";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { compareThreadsByActivity, isSnoozedThread } from "../lib/threadOrdering";
 import { pillForStatus, type ThreadStatus, type ThreadStatusPill } from "../threadStatus";
 import type { Project, ThreadListItem } from "../types";
@@ -21,7 +20,11 @@ export interface CommandPaletteItem {
   readonly searchTerms: ReadonlyArray<string>;
   readonly title: ReactNode;
   readonly description?: string;
-  readonly timestamp?: string;
+  /**
+   * ISO time shown as "5m ago". Kept raw so building, sorting and filtering
+   * items never depend on the clock; the row renders a live label.
+   */
+  readonly timestampAt?: string;
   readonly statusPill?: ThreadStatusPill | null;
   readonly icon: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
@@ -255,9 +258,7 @@ export function buildThreadActionItems(input: {
       searchTerms: [thread.title, thread.id, projectTitle ?? "", thread.branch ?? ""],
       title: thread.title,
       description: descriptionParts.join(" · "),
-      timestamp: formatRelativeTimeLabel(
-        input.activityAtOf?.(thread) ?? thread.lastInteractionAt ?? thread.createdAt,
-      ),
+      timestampAt: input.activityAtOf?.(thread) ?? thread.lastInteractionAt ?? thread.createdAt,
       statusPill: pillForStatus(thread.status ?? "none"),
       icon: input.icon,
       run: async () => {

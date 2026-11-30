@@ -15,6 +15,7 @@ import {
   readMcpAppCsp,
   readMcpAppReference,
   readMcpAppResourceUri,
+  toMcpAppJson,
 } from "./mcpApp";
 
 it("keeps resource reference identity scoped to the originating connector account", () => {
@@ -334,5 +335,15 @@ describe("mcpAppAllowAttribute", () => {
     ).toBe("clipboard-write");
     expect(mcpAppAllowAttribute({ microphone: {} })).toBe("");
     expect(mcpAppAllowAttribute(undefined)).toBe("");
+  });
+});
+
+describe("toMcpAppJson", () => {
+  it("drops undefined values the way JSON does, so the server schema accepts the request", () => {
+    expect(
+      toMcpAppJson({ city: "Berlin", unit: undefined, nested: { a: undefined, b: 1 } }),
+    ).toEqual({ city: "Berlin", nested: { b: 1 } });
+    expect(toMcpAppJson([1, undefined])).toEqual([1, null]);
+    expect(toMcpAppJson(undefined)).toBeUndefined();
   });
 });

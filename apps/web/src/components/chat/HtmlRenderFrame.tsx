@@ -9,7 +9,11 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { HTML_RENDER_MAX_PAGE_BYTES, type HtmlRenderReference } from "@t3tools/contracts";
+import {
+  HTML_RENDER_MAX_PAGE_BYTES,
+  type HtmlRenderReference,
+  type ThreadId,
+} from "@t3tools/contracts";
 import {
   HTML_RENDER_MAX_CONTENT_HEIGHT,
   HTML_RENDER_MAX_FIT_HEIGHT,
@@ -17,6 +21,7 @@ import {
   initialHtmlRenderFit,
   nextHtmlRenderFit,
   readHtmlRenderMeasurement,
+  readHtmlRenderPageRequest,
   type HtmlRenderFitState,
   type HtmlRenderMeasurement,
   type HtmlRenderTheme,
@@ -29,8 +34,12 @@ import { Maximize2Icon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { readPageGallery } from "./htmlRenderGallery";
 import { replayWheelOnTimeline } from "./timelineMinimapWheel";
+import { useSettings } from "../../hooks/useSettings";
+import { HostApprovalDialog } from "./hostApproval";
+import { type HtmlRenderRequestHandler, useHtmlRenderRequests } from "./htmlRenderRequests";
 
 type ShortcutKey = {
   readonly key: string;
@@ -90,10 +99,14 @@ function HtmlRenderDocumentFrame(props: {
    */
   readonly sizingMode: "fit" | "scroll" | "scroll-inner";
   readonly dialogFocus: boolean;
+  /** Keeps the page's scrollIntoView calls from scrolling the chat around an inline frame. */
+  readonly containScroll: boolean;
   readonly onMeasure: (measurement: HtmlRenderMeasurement) => void;
   readonly onEscape: () => void;
   readonly onShortcut: (key: ShortcutKey) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
+  /** Present when interactive pages are on: answers the page's `window.f5` calls. */
+  readonly onRequest: HtmlRenderRequestHandler | null;
   readonly style: CSSProperties;
 }) {
   const bindings = useServerKeybindings();
@@ -172,26 +185,33 @@ function HtmlRenderDocumentFrame(props: {
         /* Invalid page link. */
       }
     }
-    if (data.type === "image" && typeof data.value?.src === "string") {
-      const src: string = data.value.src;
-      if (
-        src.length > HTML_RENDER_MAX_PAGE_BYTES * 2 ||
-        !/^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml)[;,])/i.test(src)
-      )
-        return;
-      const preview = buildExpandedImagePreview(
-        [
-          {
-            id: current.attachmentId,
-            name: String(data.value.name ?? "Rendered image").slice(0, 255),
-            mimeType: /^data:([^;,]+)/i.exec(src)?.[1] ?? "image/png",
-            previewUrl: src,
-            sourceUrl: src,
-          },
-        ],
-        current.attachmentId,
-      );
+    if (data.type === "image") {
+      const preview = readPageGallery(data.value, current.attachmentId, current.allowRemoteContent);
       if (preview) current.onImageExpand(preview);
+    }
+    if (data.type === "request") {
+      const request = readHtmlRenderPageRequest(data.value);
+      const channel = port.current;
+      if (!request || !channel) return;
+      const answer = (value: { value: unknown } | { error: string }) => {
+        // A replaced document has its own port; this answer belongs to the retired page.
+        if (port.current === channel)
+          channel.postMessage({ type: "response", id: request.id, ...value });
+      };
+      if (!current.onRequest) {
+        answer({ error: "Interactive HTML pages are off." });
+        return;
+      }
+      current.onRequest(request, frame.current).then(
+        (value) => answer({ value: value ?? null }),
+        (error: unknown) =>
+          answer({
+            error:
+              error instanceof Error && error.message
+                ? error.message.slice(0, 300)
+                : "The request could not complete.",
+          }),
+      );
     }
   };
   useLayoutEffect(() => {
@@ -206,12 +226,15 @@ function HtmlRenderDocumentFrame(props: {
   // Bootstraps with the theme current when the document is built, not when the frame mounted.
   const themeRef = useRef(props.theme);
   themeRef.current = props.theme;
+  const interactive = props.onRequest !== null;
   const document = useMemo(
     () =>
       htmlRenderDocument(props.html, themeRef.current, bridgeId, {
         allowRemoteContent: props.allowRemoteContent,
+        containScroll: props.containScroll,
+        interactive: props.onRequest !== null,
       }),
-    [props.html, bridgeId, props.allowRemoteContent],
+    [props.html, bridgeId, props.allowRemoteContent, props.containScroll, interactive],
   );
   useLayoutEffect(() => {
     const connect = (event: MessageEvent) => {
@@ -257,6 +280,8 @@ function HtmlRenderDocumentFrame(props: {
       ref={frame}
       title={props.title}
       sandbox="allow-scripts"
+      // Lets a page's video or image viewer take the screen.
+      allow="fullscreen"
       referrerPolicy="no-referrer"
       srcDoc={document}
       onLoad={loaded}
@@ -279,12 +304,17 @@ function SizingPausedNotice(props: { readonly onRetry: () => void }) {
 
 export function HtmlRenderFrame({
   reference,
+  threadId,
   onImageExpand,
 }: {
   reference: HtmlRenderReference;
+  /** The thread the page belongs to; without it the page stays display-only. */
+  threadId?: ThreadId | null | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
 }) {
   const theme = useHtmlRenderTheme();
+  const interactivity = useSettings((settings) => settings.htmlRenderInteractivity === true);
+  const onRequest = useHtmlRenderRequests(interactivity && threadId ? threadId : null, reference);
   const host = useRef<HTMLDivElement>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -294,7 +324,8 @@ export function HtmlRenderFrame({
   const [zoom, setZoom] = useState(1);
   // Follows the chat's remote-image setting, so a page cannot reach the network on its own.
   const allowRemoteContent = useAppSettingsSelector((settings) => settings.loadRemoteImagesInChat);
-  const documentKey = `${reference.attachmentId}:${attempt}:${allowRemoteContent}`;
+  // Turning interactivity on or off rebuilds the page, so `window.f5` matches the setting.
+  const documentKey = `${reference.attachmentId}:${attempt}:${allowRemoteContent}:${onRequest !== null}`;
   const startState = () => {
     const remembered = measuredHeights.get(reference.attachmentId);
     return initialHtmlRenderFit(
@@ -418,7 +449,16 @@ export function HtmlRenderFrame({
     onEscape: escape,
     onShortcut: shortcut,
     onImageExpand,
+    onRequest: onRequest?.handle ?? null,
   };
+  // One state writer at a time: while full screen is open, the inline copy underneath cannot
+  // replace what the reader chose there.
+  const inlineRequest = useMemo<HtmlRenderRequestHandler | null>(() => {
+    const handle = onRequest?.handle;
+    if (!handle || !fullscreen) return handle ?? null;
+    return (request, frame) =>
+      request.type === "setState" ? Promise.resolve(null) : handle(request, frame);
+  }, [onRequest, fullscreen]);
   const zoomBy = (step: number) =>
     setZoom((current) => Math.min(2, Math.max(0.5, Math.round((current + step) * 4) / 4)));
   return (
@@ -450,8 +490,10 @@ export function HtmlRenderFrame({
           <HtmlRenderDocumentFrame
             key={documentKey}
             {...frameProps}
+            onRequest={inlineRequest}
             sizingMode={fit.mode === "fit" ? "fit" : "scroll"}
             dialogFocus={false}
+            containScroll
             onMeasure={measureInline}
             style={{ height: `${fit.height}px` }}
           />
@@ -483,7 +525,11 @@ export function HtmlRenderFrame({
         </p>
       ) : null}
       <Dialog open={fullscreen} onOpenChange={setFullscreen}>
-        <DialogPopup className="h-[90dvh] max-w-[95vw] gap-2 p-4" bottomStickOnMobile={false}>
+        {/* Pages are written for the reply column and stretch badly beyond 1176px. */}
+        <DialogPopup
+          className="h-[90dvh] w-[min(95vw,1176px)] max-w-[min(95vw,1176px)] gap-2 p-4"
+          bottomStickOnMobile={false}
+        >
           {/* Clear of the dialog's own close button. */}
           <div className="flex items-center justify-between gap-2 pe-10">
             <DialogTitle className="truncate">{reference.title}</DialogTitle>
@@ -517,18 +563,22 @@ export function HtmlRenderFrame({
               </Button>
             </div>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg bg-background p-4 ring-1 ring-border">
-            {fullscreen && html !== null ? (
-              // Its own copy of the page; the inline one keeps its state underneath.
-              <HtmlRenderDocumentFrame
-                key={`${documentKey}:fullscreen`}
-                {...frameProps}
-                sizingMode={fullFit.mode === "fit" ? "fit" : "scroll-inner"}
-                dialogFocus
-                onMeasure={measureFullscreen}
-                style={{ height: `${fullFit.height}px`, zoom }}
-              />
-            ) : null}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg bg-background p-4 ring-1 ring-border">
+            {/* Zoom shrinks the wrapper's layout width, so a 100%-wide page reflows to fill the box. */}
+            <div style={{ zoom }}>
+              {fullscreen && html !== null ? (
+                // Its own copy of the page; the inline one keeps its state underneath.
+                <HtmlRenderDocumentFrame
+                  key={`${documentKey}:fullscreen`}
+                  {...frameProps}
+                  sizingMode={fullFit.mode === "fit" ? "fit" : "scroll-inner"}
+                  dialogFocus
+                  containScroll={false}
+                  onMeasure={measureFullscreen}
+                  style={{ height: `${fullFit.height}px` }}
+                />
+              ) : null}
+            </div>
           </div>
           {fullFit.mode === "paused" ? (
             <SizingPausedNotice
@@ -541,6 +591,9 @@ export function HtmlRenderFrame({
           ) : null}
         </DialogPopup>
       </Dialog>
+      {onRequest ? (
+        <HostApprovalDialog approval={onRequest.approval} onDecide={onRequest.decide} />
+      ) : null}
     </div>
   );
 }

@@ -2785,6 +2785,27 @@ export const createServer = Effect.fn(function* (
           return grouped;
         }),
       ),
+    htmlRenders: (threadId) =>
+      sql<{ id: string; createdAt: string; payloadJson: string }>`
+        SELECT "id", "createdAt", "payloadJson" FROM (
+          SELECT activity_id AS "id", created_at AS "createdAt", payload_json AS "payloadJson",
+            rowid AS "position"
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId} AND kind = 'htmlRender'
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 200
+        ) ORDER BY "createdAt", "position"
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map(({ id, createdAt, payloadJson }) => {
+            let payload: unknown = null;
+            try {
+              payload = JSON.parse(payloadJson);
+            } catch {}
+            return { id, createdAt, payload };
+          }),
+        ),
+      ),
     dispatch: (engine, command, guard) =>
       runPromise(
         Effect.gen(function* () {

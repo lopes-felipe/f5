@@ -26,8 +26,11 @@ an estimate that includes shared pages in each process. Processes that start and
 exit between samples can be missed. On POSIX, `--accounting` runs the workload a
 second time under `/usr/bin/time -p` to measure the workload plus waited-for
 descendants. That figure cannot validate the individual process rankings.
-After the launcher exits, the audit tracks identities it already observed
-for up to three seconds and reports any still present at the end.
+After the launcher exits, the audit tracks observed identities for up to three
+seconds. A failed final measurement leaves the survivor count unknown.
+The report caps raw retention at 3,600 samples or 50,000 process rows and lists
+how many raw samples were omitted. Aggregate measurements continue after the cap.
+CPU observed across an executable-class change is listed as unattributed.
 
 The first audit started on a Mac16,7 (14 logical CPUs, 48 GiB, Bun 1.3.11,
 Node 26.13.1) at commit `2789c94b353a5f39de5d4286795a92ebea7302b2`. Test-full
@@ -55,10 +58,13 @@ provider, Git and browser comparisons on a host that allows process enumeration.
 
 After building the web app, run `bun run perf:interactive --sidebar-batch=replay`
 or `--sidebar-batch=churn` for the 1,000-thread variants. Each keeps ten active
-streams and records reducer apply p95, React commits, and a Chromium CPU profile
-while measuring composer input. Benchmark reports continue to validate their
+streams and records event batch apply p95, React commits, and a separate Chromium
+CPU profile after measuring composer input. Batch timings include cache and
+cleanup work and are available only on builds with the instrumentation.
+Benchmark reports continue to validate their
 fixture and harness digests when compared.
-Both smoke runs captured profiles and exceeded the 500 ms warm-switch bound.
+Both historical smoke runs recorded composer input with profiling enabled and
+exceeded the 500 ms warm-switch bound.
 The smoke runs had two repetitions under concurrent workspace testing.
 Qualification requires full paired runs.
 

@@ -32,7 +32,7 @@ const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 /**
  * Short commands share these slots across every service instance, so a burst
  * (status polling across many threads) cannot spawn unbounded processes and
- * stall the server. Longer or unbounded commands bypass the pool: a slow push
+ * stall the server. Longer commands bypass the pool by default: a slow push
  * or clone never holds a slot that short commands wait on. Queue time does not
  * count toward a command's timeout.
  */
@@ -300,7 +300,7 @@ const makeGitService = Effect.gen(function* () {
         }),
       ),
     );
-    if (timeoutMs > DEFAULT_TIMEOUT_MS) return yield* timed;
+    if (timeoutMs > DEFAULT_TIMEOUT_MS && !input.useProcessPool) return yield* timed;
     let waiting = true;
     return yield* Effect.uninterruptibleMask((restore) =>
       updateGitWaiters(1).pipe(
