@@ -1,6 +1,6 @@
 import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 
-import { REVIEW_NOTICE_LIMIT_BYTES, truncatePatchAtFileBoundary } from "../git/patchTruncation.ts";
+import { truncatePatchAtFileBoundary } from "../git/patchTruncation.ts";
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 import { buildCodeReviewPrompt } from "./workflowPrompts.ts";
 import {
@@ -70,31 +70,39 @@ export function prepareCodeReviewPrompt(
     });
   }
 
-  // Reserve detailed disclosure if possible; keep the compact one at a tight boundary.
-  const reservedPrompt = render(view("", " ".repeat(REVIEW_NOTICE_LIMIT_BYTES)));
-  const fixed = fits(reservedPrompt, "") ? reservedPrompt : fixedPrompt;
-  const budget = artifactBudget(fixed, "");
-  const remainingTokens = budget.availableTokens - budget.estimatedTokens;
-  let low = 0;
-  let high = WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - fixed.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (!input.enforceArtifactBudget || roughTokenEstimateFromCharacters(middle) <= remainingTokens)
-      low = middle;
-    else high = middle - 1;
+  const select = (fixed: string) => {
+    const budget = artifactBudget(fixed, "");
+    const remainingTokens = budget.availableTokens - budget.estimatedTokens;
+    let low = 0;
+    let high = WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - fixed.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (
+        !input.enforceArtifactBudget ||
+        roughTokenEstimateFromCharacters(middle) <= remainingTokens
+      )
+        low = middle;
+      else high = middle - 1;
+    }
+    return truncatePatchAtFileBoundary(input.reviewArtifact.patchText, false, low, "Reviewer view");
+  };
+  const maximum = select(fixedPrompt);
+  const notice = maximum.reason ?? compact;
+  const detailed = render(view(maximum.patch, notice));
+  if (fits(detailed, maximum.patch)) return result(detailed, maximum.patch);
+
+  // Recompute against the actual notice. If it grows after reselection, use
+  // the patch budget we calculated for compact disclosure, including its evidence.
+  const metadata = render(view("", notice));
+  if (fits(metadata, "")) {
+    const bounded = select(metadata);
+    const prompt = render(view(bounded.patch, bounded.reason ?? compact));
+    if (
+      bounded.patch &&
+      bounded.completeSections === maximum.completeSections &&
+      fits(prompt, bounded.patch)
+    )
+      return result(prompt, bounded.patch);
   }
-  const bounded = truncatePatchAtFileBoundary(
-    input.reviewArtifact.patchText,
-    false,
-    low,
-    "Reviewer view",
-  );
-  const detailed = render(view(bounded.patch, bounded.reason ?? compact));
-  const prompt = fits(detailed, bounded.patch) ? detailed : render(view(bounded.patch, compact));
-  if (!fits(prompt, bounded.patch))
-    return new OrchestrationCommandInvariantError({
-      commandType: "workflow.turn.start",
-      detail: "Implementation review prompt budgeting failed to satisfy the final input limits.",
-    });
-  return result(prompt, bounded.patch);
+  return result(render(view(maximum.patch, compact)), maximum.patch);
 }

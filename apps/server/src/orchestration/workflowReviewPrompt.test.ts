@@ -199,6 +199,61 @@ describe("prepareCodeReviewPrompt", () => {
     },
   );
 
+  it("retains a complete edit when a 1 KiB placeholder would consume the last available space", () => {
+    const small = "diff --git a/menu b/menu\n+menu-marker\n";
+    const options = input({
+      reviewArtifact: {
+        ...input().reviewArtifact,
+        patchText: "diff --git a/large b/large\n+" + "x".repeat(120_000) + "\n" + small,
+      },
+    });
+    const reserved = buildCodeReviewPrompt({
+      ...options,
+      reviewArtifact: {
+        ...options.reviewArtifact,
+        patchText: "",
+        truncated: true,
+        truncationReason: " ".repeat(1024),
+      },
+    });
+    const result = prepared({
+      ...options,
+      mergedPlanMarkdown:
+        options.mergedPlanMarkdown +
+        "p".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - reserved.length),
+    });
+    expect(result.artifacts[2]).toBe(small);
+    expect(result.prompt).toContain('"large"');
+  });
+
+  it("uses compact disclosure when detailed disclosure would evict the only complete edit", () => {
+    const small = "diff --git a/menu b/menu\n+" + "m".repeat(400) + "\n";
+    const options = input({
+      reviewArtifact: {
+        ...input().reviewArtifact,
+        patchText: "diff --git a/large b/large\n+" + "x".repeat(120_000) + "\n" + small,
+      },
+    });
+    const compact = "Additional patch content omitted.";
+    const fixed = buildCodeReviewPrompt({
+      ...options,
+      reviewArtifact: {
+        ...options.reviewArtifact,
+        patchText: small,
+        truncated: true,
+        truncationReason: compact,
+      },
+    });
+    const result = prepared({
+      ...options,
+      mergedPlanMarkdown:
+        options.mergedPlanMarkdown +
+        "p".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - fixed.length),
+    });
+    expect(result.artifacts[2]).toBe(small);
+    expect(result.prompt).toContain(compact);
+  });
+
   it("keeps an exactly full fitting prompt unchanged", () => {
     const options = input();
     const enlarged = {

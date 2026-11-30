@@ -12,22 +12,42 @@ interface Section {
   label: string;
 }
 
+/** Only trust complete metadata lines. The sample may end midway through a path. */
 function sectionLabel(section: Section) {
   const lines = section.label.split("\n");
-  const side =
-    lines.find((line) => line.startsWith("+++ ") && line !== "+++ /dev/null") ??
-    lines.find((line) => line.startsWith("--- ") && line !== "--- /dev/null");
-  const headerPath = / ("b\/(?:\\.|[^"\\])*"|b\/.*)$/.exec(lines[0]!)?.[1];
-  // Renames, binary changes and mode-only diffs may have no ---/+++ lines.
-  const path = side?.slice(4).split("\t")[0] ?? headerPath;
+  lines.pop();
+  let path: string | undefined;
+  for (const line of lines.slice(1)) {
+    if (line.startsWith("@@") || line === "GIT binary patch") break;
+    const rename = /^(?:rename|copy) to (.*)$/.exec(line);
+    if (rename) {
+      path = unquoteGitPatchPath(rename[1]!);
+      break;
+    }
+    if (/^(?:---|\+\+\+) /.test(line)) {
+      const token = line.slice(4).split("\t")[0]!;
+      if (token !== "/dev/null") path = unquoteGitPatchPath(token).replace(/^[ab]\//, "");
+    }
+  }
+  if (!path) {
+    // Binary and mode-only changes use the same path on both sides. For
+    // unquoted names the separator is at the midpoint, even with embedded " b/".
+    const pair = lines[0]?.slice(header.length) ?? "";
+    const middle = (pair.length - 1) / 2;
+    if (Number.isInteger(middle) && pair[middle] === " ") {
+      const from = unquoteGitPatchPath(pair.slice(0, middle));
+      const to = unquoteGitPatchPath(pair.slice(middle + 1));
+      if (from.startsWith("a/") && to === "b/" + from.slice(2)) path = from.slice(2);
+    }
+  }
   if (!path) return "section " + (section.index + 1);
-  const decoded = unquoteGitPatchPath(path)
-    .replace(/^[ab]\//, "")
-    .slice(0, 160);
-  return JSON.stringify(decoded).replace(
-    /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu,
-    (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
+  const safe = (value: string) =>
+    JSON.stringify(value).replace(
+      /[\p{Cf}\u007f-\u009f\u2028\u2029]/gu,
+      (char) => "\\u{" + char.codePointAt(0)!.toString(16) + "}",
+    );
+  const label = safe(path);
+  return Buffer.byteLength(label) <= 768 ? label : safe(path.slice(0, 48) + "…" + path.slice(-96));
 }
 
 /** Stream decoded Git output. Only complete candidates compete for the byte budget. */
@@ -58,7 +78,7 @@ export function createPatchCollector(
     const bytes = Buffer.byteLength(text);
     total += bytes;
     current.bytes += bytes;
-    if (current.label.length < 512) current.label += text.slice(0, 512 - current.label.length);
+    if (current.label.length < 8192) current.label += text.slice(0, 8192 - current.label.length);
     if (current.bytes <= limit) {
       current.text += text;
       return;
@@ -144,7 +164,9 @@ export function createPatchCollector(
       .sort((a, b) => a.index - b.index)
       .map((s) => s.text)
       .join("");
-    if (!omitted && !sourceTruncated) return { patch, truncated: false, reason: null };
+    const completeSections = candidates.length;
+    if (!omitted && !sourceTruncated)
+      return { patch, truncated: false, reason: null, completeSections };
     const excerpt = candidates.length === 0 && total > 0;
     if (excerpt) {
       const first = samples[0]!;
@@ -172,7 +194,7 @@ export function createPatchCollector(
       named++;
     }
     if (omitted > named) reason += " and " + (omitted - named) + " more.";
-    return { patch, truncated: true, reason };
+    return { patch, truncated: true, reason, completeSections };
   }
   return { write, finish };
 }

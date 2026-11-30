@@ -66,6 +66,7 @@ describe("CheckpointStoreLive", () => {
   it("decodes split UTF-8 and flushes malformed trailing bytes like buffered output", async () => {
     const bytes = Buffer.concat([Buffer.from("menu 😀"), Buffer.from([0xe2, 0x82])]);
     const chunks = Array.from(bytes, (b) => Uint8Array.of(b));
+    const calls: ExecuteGitInput[] = [];
     const input = {
       cwd: "/fixture",
       fromCheckpointRef: CheckpointRef.makeUnsafe("from"),
@@ -80,8 +81,11 @@ describe("CheckpointStoreLive", () => {
         });
         expect(text).toBe("menu 😀�");
         expect(text).toBe(yield* store.diffCheckpoints(input));
-      }).pipe(Effect.provide(makeLayer([], "", chunks))),
+      }).pipe(Effect.provide(makeLayer(calls, "", chunks))),
     );
+    const patches = calls.filter((call) => call.args.includes("--patch"));
+    expect(patches[0]).toMatchObject({ timeoutMs: 300_000, useProcessPool: true });
+    expect(patches[1]?.timeoutMs).toBeUndefined();
   });
   it("resolves thousands of exact checkpoint refs with one bounded Git listing", async () => {
     const refs = Array.from({ length: 2000 }, (_, turn) =>

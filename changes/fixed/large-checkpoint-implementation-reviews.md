@@ -1,1 +1,2 @@
 - Implementation reviews can start or retry after large checkpoint changes. Reviewers receive smaller file changes and a description of omitted content.
+- Working-tree and branch-range review previews also keep smaller complete file changes and name omitted files when the patch exceeds the preview limit.

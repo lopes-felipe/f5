@@ -900,6 +900,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             ],
             ...(onText
               ? {
+                  timeoutMs: 5 * 60_000,
+                  useProcessPool: true,
                   onStdoutChunk: (chunk: Uint8Array) =>
                     onText(decoder.decode(chunk, { stream: true })),
                 }

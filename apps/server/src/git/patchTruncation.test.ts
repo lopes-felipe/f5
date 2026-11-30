@@ -86,6 +86,15 @@ describe("truncatePatchAtFileBoundary", () => {
     expect(result.reason).toContain(JSON.stringify(name));
   });
 
+  it.each(["data b/image.png", "dir/".repeat(140) + "name.txt"])(
+    "names omitted complete paths in mode-only metadata",
+    (name) => {
+      const patch = "diff --git a/" + name + " b/" + name + "\nold mode 100644\nnew mode 100755\n";
+      const bounded = truncatePatchAtFileBoundary(patch + section("keep", 32), false, 32);
+      expect(bounded.reason).toContain(JSON.stringify(name));
+    },
+  );
+
   it("omits only the incomplete final section of a clipped prefix", () => {
     const small = section("keep", 32);
     const result = truncatePatchAtFileBoundary(small + section("partial", 64), true, 128);
