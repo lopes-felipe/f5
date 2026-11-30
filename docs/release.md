@@ -353,43 +353,69 @@ releases and tags outside `main` are ignored. The run then does one of three thi
   action and the TestFlight pipeline itself. Server changes, including the mobile API, do
   not rebuild the app.
 - **build**: the `xcode-27` job archives the tagged commit with build number
-  `github.run_number` and uploads it. Then the Ubuntu job distributes it.
+  `github.run_number` and uploads it. Xcode's automatic build numbering is off, so the
+  uploaded number matches. Then the Ubuntu job distributes it.
 - **distribute**: an earlier run uploaded this beta but did not finish distributing it. The
   run distributes that build without uploading again.
 
 Distribution waits up to 30 minutes for Apple to process the build. It fails if the build
 reports non-exempt encryption. It checks that `ASC_BETA_GROUP_ID` is an internal group of
 the F5 app. If the build is not already a member, it adds it once and reads the membership
-back. It also sets the build's What to Test note to the host tag and short SHA. Every job
-writes the host tag, commit, iOS version and result to the run summary.
+back. It then waits up to 10 minutes for the build to reach `IN_BETA_TESTING`, which means
+internal testers can install it. Every job writes the host tag, commit, iOS version and
+result to the run summary.
 
-Progress is recorded in 90-day artifacts named `testflight-uploaded-<tag>` and
-`testflight-distributed-<tag>`. Only artifacts from this workflow's own runs count. The
-uploaded receipt's run number is the build number. When no distributed receipt remains, the
-next eligible beta builds once.
+The What to Test note (host tag and short SHA) is best-effort. If Apple refuses it,
+distribution still succeeds, and the run summary shows a warning and "not set". Check the
+summary or the note in App Store Connect.
 
-The release event, a 30-minute cron and manual dispatch all start the same planner, and
-runs are serialized. Event and cron runs require the repository variable
+Progress is recorded in 90-day artifacts:
+
+- `testflight-uploaded-<tag>` and `testflight-distributed-<tag>` record progress. The
+  uploaded receipt's run number is the build number. When no distributed receipt remains,
+  the next eligible beta builds once.
+- `testflight-failed-<tag>` marks a run whose upload or distribution failed. Scheduled runs
+  skip that tag until a newer beta is published or someone runs the workflow manually, so a
+  persistent signing, Apple or configuration problem does not rebuild every 30 minutes.
+- `testflight-planned-<tag>` is kept inside each run. A full rerun reuses that tag, because
+  the rerun keeps the run number and therefore the build number of the earlier attempt.
+
+Only artifacts from this workflow's runs on `main` count.
+
+A 30-minute cron and manual dispatch start the same planner, and runs are queued one at a
+time, so a cron tick never replaces a pending dispatch. There is no release trigger: a
+release run executes on the tag's ref, and releases published with `github.token` emit no
+event. Every job requires `github.ref == 'refs/heads/main'`, so signing credentials only run
+with pipeline scripts from `main`. Cron runs require the repository variable
 `F5_TESTFLIGHT_AUTOMATION=on`. Manual dispatch always runs. Set the variable to `off` to
 stop automatic builds.
 
-One-time setup: in the `testflight` environment, set the variable `ASC_BETA_GROUP_ID` to the
-ID of the internal **F5 M0** group. It is the last path segment of the group's URL in
-App Store Connect. The existing `ASC_*` key needs the App Manager or Admin role.
+One-time setup:
+
+- In the `testflight` environment, set the variable `ASC_BETA_GROUP_ID` to the ID of the
+  internal **F5 M0** group. It is the last path segment of the group's URL in App Store
+  Connect. The existing `ASC_*` key needs the App Manager or Admin role.
+- Limit the `testflight` environment's deployment branches to `main`, so a modified
+  workflow on another branch cannot reach the signing credentials.
 
 Recovery:
 
-- If upload or distribution failed, use **Re-run failed jobs**. A rerun keeps the run
-  number, so the upload job finds the existing build and skips the archive. Distribution
-  treats existing membership as success.
+- If upload or distribution failed, use **Re-run failed jobs** or **Re-run all jobs**. A
+  rerun keeps the run number and the planned tag, so the upload job finds the existing build
+  and skips the archive. Distribution treats existing membership as success.
 - To build or distribute a specific beta, dispatch the workflow with its tag. A dispatched
   tag builds even when no iPhone files changed, unless it is already uploaded or
-  distributed.
+  distributed. Manual runs ignore failure receipts.
+- If Apple rejects a build (`FAILED` or `INVALID`), its build number cannot be reused.
+  Dispatch with the tag and **force_build**, which uploads it again with the new run's
+  number.
 
 Rollout: keep the variable `off` and dispatch with the latest published beta. Confirm the
 build shows **Testing** in **F5 M0** with its What to Test note, that both receipts exist,
-and that rerunning `distribute` succeeds without changes. Then set the variable to `on`.
-Physical iPhone acceptance stays manual.
+and that rerunning `distribute` succeeds without changes. Note whether F5 M0 has access to
+all builds and whether the membership read-back passed for it. Also confirm the uploaded
+build number equals the run number. Then set the variable to `on`. Physical iPhone
+acceptance stays manual.
 
 ## Build and validate CLI archives
 

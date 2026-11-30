@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import {
+  plannedName,
   planTestflightRelease,
   receiptName,
   type PlanDeps,
@@ -14,7 +15,7 @@ import {
 } from "./lib/testflight-plan.ts";
 
 const WORKFLOW_PATH = ".github/workflows/release-mobile-ios.yml";
-const TRUSTED_EVENTS = new Set(["release", "schedule", "workflow_dispatch"]);
+const TRUSTED_EVENTS = new Set(["schedule", "workflow_dispatch"]);
 const repository = process.env.GITHUB_REPOSITORY ?? "lopes-felipe/f5";
 if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Invalid repository");
 
@@ -28,8 +29,27 @@ const gitSucceeds = (args: readonly string[]) => {
     return false;
   }
 };
-const ghApi = (args: readonly string[]) =>
-  execFileSync("gh", ["api", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const ghOnce = (args: readonly string[]) =>
+  execFileSync("gh", ["api", ...args], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+const failureText = (error: unknown) => {
+  const failure = error as { stderr?: unknown; message?: unknown };
+  return `${String(failure.stderr ?? "")} ${String(failure.message ?? "")}`;
+};
+/** Read-only GitHub API call, retried once on transient failures; other errors propagate. */
+const ghApi = (args: readonly string[]) => {
+  try {
+    return ghOnce(args);
+  } catch (error) {
+    if (!/HTTP (?:429|5\d\d)|ECONNRESET|ETIMEDOUT|EAI_AGAIN|timeout/i.test(failureText(error)))
+      throw error;
+    console.warn("Transient GitHub API failure; retrying once.");
+    return ghOnce(args);
+  }
+};
 
 interface ArtifactRow {
   name: string;
@@ -41,23 +61,28 @@ interface RunRow {
   run_number: number;
   path: string;
   event: string;
+  head_branch?: string | null;
   head_repository?: { full_name?: string } | null;
 }
 
 const runs = new Map<number, RunRow | null>();
 function trustedRun(id: number): RunRow | null {
   if (!runs.has(id)) {
-    let run: RunRow | null = null;
+    // A deleted run's receipt is ignored; any other lookup failure fails planning, because
+    // dropping a valid receipt could upload a beta that already reached testers.
+    let run: RunRow | null;
     try {
       run = JSON.parse(ghApi([`repos/${repository}/actions/runs/${id}`])) as RunRow;
-    } catch {
+    } catch (error) {
+      if (!/HTTP 404/.test(failureText(error))) throw error;
       run = null;
     }
-    // Pull request runs can upload artifacts too; only this workflow's own runs count.
+    // Pull request and branch runs can upload artifacts too; only main runs of this workflow count.
     const trusted =
       run &&
       run.path.split("@")[0] === WORKFLOW_PATH &&
       TRUSTED_EVENTS.has(run.event) &&
+      run.head_branch === "main" &&
       run.head_repository?.full_name === repository;
     runs.set(id, trusted ? run : null);
   }
@@ -74,8 +99,8 @@ function receipt(kind: ReceiptKind, tag: string): Receipt | null {
     const runId = artifact.workflow_run?.id;
     if (artifact.name !== name || artifact.expired || !runId) continue;
     const run = trustedRun(runId);
-    if (run && (!newest || run.run_number > newest.buildNumber))
-      newest = { runId: run.id, buildNumber: run.run_number };
+    if (run && (!newest || run.run_number > newest.runNumber))
+      newest = { runId: run.id, runNumber: run.run_number };
   }
   return newest;
 }
@@ -101,8 +126,9 @@ const deps: PlanDeps = {
   isAncestor: (ancestor, descendant) =>
     gitSucceeds(["merge-base", "--is-ancestor", ancestor, descendant]),
   commitCount: (sha) => Number(git(["rev-list", "--count", sha])),
+  // NUL-separated so Git never quotes non-ASCII paths, which would break prefix matching.
   changedFiles: (from, to) =>
-    git(["diff", "--name-only", "--no-renames", from, to]).split("\n").filter(Boolean),
+    git(["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean),
   mobileVersion: (sha) => {
     const version = (
       JSON.parse(git(["show", `${sha}:apps/mobile/package.json`])) as {
@@ -138,12 +164,45 @@ function summarize(plan: TestflightPlan): string {
   ].join("\n");
 }
 
+/**
+ * On a full rerun, the tag an earlier attempt planned. The rerun keeps the run number, which
+ * is the build number, so switching to a newer beta would relabel the earlier binary.
+ */
+function pinnedTag(): string | undefined {
+  const attempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? 1);
+  const runId = process.env.GITHUB_RUN_ID;
+  if (attempt <= 1 || !runId) return undefined;
+  const prefix = plannedName("");
+  const tags = ghApi([
+    "--paginate",
+    `repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`,
+    "--jq",
+    ".artifacts[].name",
+  ])
+    .split("\n")
+    .filter((name) => name.startsWith(prefix))
+    .map((name) => name.slice(prefix.length));
+  const unique = [...new Set(tags)];
+  if (unique.length > 1)
+    throw new Error(`Earlier attempts of this run planned several tags: ${unique.join(", ")}`);
+  return unique[0];
+}
+
 const runNumber = Number(process.env.RUN_NUMBER ?? process.env.GITHUB_RUN_NUMBER);
 if (!Number.isSafeInteger(runNumber) || runNumber < 1) throw new Error("Missing RUN_NUMBER");
+const pinned = pinnedTag();
+const requestedTag = process.env.REQUESTED_TAG?.trim() || undefined;
+if (pinned && requestedTag && pinned !== requestedTag)
+  throw new Error(`This run planned ${pinned} but was dispatched for ${requestedTag}`);
 const plan = planTestflightRelease(deps, {
   mainRef: process.env.MAIN_REF || "origin/main",
   runNumber,
-  requestedTag: process.env.REQUESTED_TAG,
+  requestedTag,
+  pinnedTag: pinned,
+  forceBuild: process.env.FORCE_BUILD === "true",
+  manual:
+    process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ||
+    Number(process.env.GITHUB_RUN_ATTEMPT ?? 1) > 1,
 });
 console.log(`TestFlight plan: ${plan.action} — ${plan.reason}`);
 if (process.env.GITHUB_STEP_SUMMARY)

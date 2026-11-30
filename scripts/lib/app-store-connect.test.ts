@@ -23,7 +23,7 @@ interface Call {
   path: string;
   body?: unknown;
 }
-type Reply = { status: number; json?: unknown; headers?: Record<string, string> };
+type Reply = { status: number; json?: unknown; text?: string; headers?: Record<string, string> };
 
 /** In-memory App Store Connect with a fake clock. */
 class FakeAsc {
@@ -38,6 +38,8 @@ class FakeAsc {
   assignStatus = 204;
   assignJoins = true;
   localizations: { id: string; locale: string; whatsNew: string }[] = [];
+  /** Successive internal build states; the last one repeats. */
+  internalStates: string[] = ["IN_BETA_TESTING"];
   /** Replies consumed before normal routing, e.g. rate limits. */
   queued: Reply[] = [];
   client: AscClient;
@@ -54,7 +56,9 @@ class FakeAsc {
         const body = init.body ? JSON.parse(String(init.body)) : undefined;
         this.calls.push({ method: init.method ?? "GET", path, body });
         const reply = this.queued.shift() ?? this.route(init.method ?? "GET", path, body);
-        return new Response(reply.json === undefined ? null : JSON.stringify(reply.json), {
+        const payload =
+          reply.text ?? (reply.json === undefined ? null : JSON.stringify(reply.json));
+        return new Response(payload, {
           status: reply.status,
           headers: reply.headers ?? {},
         });
@@ -160,7 +164,12 @@ class FakeAsc {
           data: {
             id: "d",
             type: "buildBetaDetails",
-            attributes: { internalBuildState: "IN_BETA_TESTING" },
+            attributes: {
+              internalBuildState:
+                this.internalStates.length > 1
+                  ? this.internalStates.shift()
+                  : this.internalStates[0],
+            },
           },
         },
       };
@@ -239,7 +248,40 @@ describe("distributeBuild", () => {
   it("fails with the processing state when Apple rejects the build", async () => {
     asc.processing = ["PROCESSING", "FAILED"];
     await expect(distributeBuild(asc.client, input)).rejects.toThrow(
-      "Apple processing of build 0.1.0 (12) ended in FAILED",
+      "Apple processing of build 0.1.0 (12) ended in FAILED; dispatch the workflow with this tag and force_build",
+    );
+  });
+
+  it("never sleeps past the processing deadline", async () => {
+    asc.processing = ["PROCESSING"];
+    await expect(
+      distributeBuild(asc.client, input, { timeoutMs: 45_000, intervalMs: 30_000 }),
+    ).rejects.toThrow("is still PROCESSING");
+    expect(asc.slept).toEqual([30_000, 15_000]);
+  });
+
+  it("waits until the build is available to internal testers", async () => {
+    asc.internalStates = ["READY_FOR_BETA_TESTING", "READY_FOR_BETA_TESTING", "IN_BETA_TESTING"];
+    const result = await distributeBuild(asc.client, input);
+    expect(result.internalBuildState).toBe("IN_BETA_TESTING");
+    expect(asc.slept).toEqual([20_000, 20_000]);
+  });
+
+  it("fails when the build is in the group but not available to testers", async () => {
+    asc.internalStates = ["MISSING_EXPORT_COMPLIANCE"];
+    await expect(distributeBuild(asc.client, input)).rejects.toThrow(
+      "Build build-1 is in the group but not available to testers (MISSING_EXPORT_COMPLIANCE)",
+    );
+    asc.internalStates = ["READY_FOR_BETA_TESTING"];
+    await expect(
+      distributeBuild(asc.client, input, undefined, { timeoutMs: 40_000, intervalMs: 20_000 }),
+    ).rejects.toThrow("Build build-1 is in the group but still READY_FOR_BETA_TESTING");
+  });
+
+  it("keeps the HTTP status of non-JSON error pages", async () => {
+    asc.queued = [{ status: 404, text: "<html>Not Found</html>" }];
+    await expect(distributeBuild(asc.client, input)).rejects.toThrow(
+      "Beta group group-1 is not an internal F5 group (not found)",
     );
   });
 
@@ -262,6 +304,10 @@ describe("distributeBuild", () => {
     asc.usesNonExemptEncryption = null;
     await expect(distributeBuild(asc.client, input)).rejects.toThrow(
       "usesNonExemptEncryption=null",
+    );
+    asc.usesNonExemptEncryption = true;
+    await expect(distributeBuild(asc.client, input)).rejects.toThrow(
+      "usesNonExemptEncryption=true",
     );
   });
 

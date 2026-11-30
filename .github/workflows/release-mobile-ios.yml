@@ -2,9 +2,9 @@ name: Upload iOS build to TestFlight
 
 # Each run reconciles: it builds the newest published F5 beta with iPhone changes, finishes
 # distributing a build that is already uploaded, or does nothing. See docs/release.md.
+# There is no release trigger: a release run executes on refs/tags/*, which the main-only
+# guard and the testflight environment reject, and github.token releases emit no event.
 on:
-  release:
-    types: [published]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
@@ -13,22 +13,28 @@ on:
         description: Published F5 beta tag to build or distribute (empty selects the newest)
         required: false
         type: string
+      force_build:
+        description: Upload a new build number even if this beta was uploaded (after Apple rejects one)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# Runs are serialized so each planner sees the receipts left by the previous run.
+# Runs are serialized so each planner sees the receipts left by the previous run. Queued runs
+# keep their place, so a cron tick never replaces a pending manual dispatch.
 concurrency:
   group: release-mobile-ios
   cancel-in-progress: false
+  queue: max
 
 jobs:
   plan:
+    # Signing credentials and pipeline scripts run only from main; the beta tag is data.
     if: >-
-      github.repository == 'lopes-felipe/f5' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (vars.F5_TESTFLIGHT_AUTOMATION == 'on' &&
-      (github.event_name != 'release' || github.event.release.prerelease)))
+      github.repository == 'lopes-felipe/f5' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.F5_TESTFLIGHT_AUTOMATION == 'on')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -54,11 +60,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAIN_REF: origin/main
           REQUESTED_TAG: ${{ inputs.tag }}
+          FORCE_BUILD: ${{ inputs.force_build }}
           RUN_NUMBER: ${{ github.run_number }}
+      # A full rerun reads this back so it keeps the tag, and with it the build number's binary.
+      - if: steps.plan.outputs.action != 'none'
+        run: printf '%s\n' "$TAG" > "$RUNNER_TEMP/testflight-planned.txt"
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+      - if: steps.plan.outputs.action != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-planned-${{ steps.plan.outputs.tag }}
+          path: ${{ runner.temp }}/testflight-planned.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
   upload:
     needs: plan
-    if: needs.plan.outputs.action == 'build'
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.action == 'build'
     environment: testflight
     runs-on: xcode-27
     timeout-minutes: 60
@@ -123,6 +143,7 @@ jobs:
           export_options="$RUNNER_TEMP/F5-export.plist"
           /usr/libexec/PlistBuddy -c 'Clear dict' -c 'Add method string app-store-connect' \
             -c 'Add destination string upload' -c 'Add signingStyle string automatic' \
+            -c 'Add manageAppVersionAndBuildNumber bool false' \
             -c "Add teamID string $ASC_TEAM_ID" "$export_options"
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
@@ -163,7 +184,7 @@ jobs:
   distribute:
     needs: [plan, upload]
     if: >-
-      !cancelled() &&
+      !cancelled() && github.ref == 'refs/heads/main' &&
       (needs.plan.outputs.action == 'distribute' ||
       (needs.plan.outputs.action == 'build' && needs.upload.result == 'success'))
     environment: testflight
@@ -199,6 +220,25 @@ jobs:
         with:
           name: testflight-distributed-${{ needs.plan.outputs.tag }}
           path: ${{ runner.temp }}/testflight-receipt/receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  # Unattended runs skip a tag with a failure receipt until a newer beta or a manual run, so a
+  # persistent signing, Apple or configuration failure does not rebuild every 30 minutes.
+  record-failure:
+    needs: [plan, upload, distribute]
+    if: failure() && needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: printf '{"tag":"%s","runId":%s}\n' "$TAG" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/testflight-failed.json"
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-failed-${{ needs.plan.outputs.tag }}
+          path: ${{ runner.temp }}/testflight-failed.json
           if-no-files-found: error
           overwrite: true
           retention-days: 90

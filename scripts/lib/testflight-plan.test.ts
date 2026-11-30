@@ -7,6 +7,7 @@ import {
   planTestflightRelease,
   receiptName,
   type PlanDeps,
+  type PlanInput,
   type PublishedRelease,
   type Receipt,
 } from "./testflight-plan.ts";
@@ -24,10 +25,12 @@ const beta = (tag: string, sha: string, extra: Partial<PublishedRelease> = {}) =
   repo.git(["tag", tag, sha]);
   releases.push({ tag, draft: false, prerelease: true, ...extra });
 };
-const distributed = (tag: string, buildNumber = 1) =>
-  receipts.set(receiptName("distributed", tag), { runId: 100 + buildNumber, buildNumber });
-const uploaded = (tag: string, buildNumber: number) =>
-  receipts.set(receiptName("uploaded", tag), { runId: 100 + buildNumber, buildNumber });
+const distributed = (tag: string, runNumber = 1) =>
+  receipts.set(receiptName("distributed", tag), { runId: 100 + runNumber, runNumber });
+const uploaded = (tag: string, runNumber: number) =>
+  receipts.set(receiptName("uploaded", tag), { runId: 100 + runNumber, runNumber });
+const failed = (tag: string, runNumber: number) =>
+  receipts.set(receiptName("failed", tag), { runId: 100 + runNumber, runNumber });
 
 function deps(): PlanDeps {
   const succeeds = (args: string[]) => {
@@ -50,15 +53,15 @@ function deps(): PlanDeps {
     isAncestor: (a, b) => succeeds(["merge-base", "--is-ancestor", a, b]),
     commitCount: (sha) => Number(repo.git(["rev-list", "--count", sha])),
     changedFiles: (from, to) =>
-      repo.git(["diff", "--name-only", "--no-renames", from, to]).split("\n").filter(Boolean),
+      repo.git(["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean),
     mobileVersion: (sha) =>
       (JSON.parse(repo.git(["show", `${sha}:apps/mobile/package.json`])) as { version: string })
         .version,
     receipt: (kind, tag) => receipts.get(receiptName(kind, tag)) ?? null,
   };
 }
-const plan = (requestedTag?: string) =>
-  planTestflightRelease(deps(), { mainRef: "main", runNumber: 42, requestedTag });
+const plan = (requestedTag?: string, extra: Partial<PlanInput> = {}) =>
+  planTestflightRelease(deps(), { mainRef: "main", runNumber: 42, requestedTag, ...extra });
 
 describe("affectsMobileBinary", () => {
   it("covers app, shared packages, dependencies and the release pipeline", () => {
@@ -135,6 +138,7 @@ describe("planTestflightRelease", { timeout: 60_000 }, () => {
     expect(lookups).toEqual([
       "distributed:v0.1.2-beta.3",
       "uploaded:v0.1.2-beta.3",
+      "failed:v0.1.2-beta.3",
       "distributed:v0.1.2-beta.2",
     ]);
   });
@@ -245,7 +249,99 @@ describe("planTestflightRelease", { timeout: 60_000 }, () => {
     repo.git(["merge", "-q", "--no-ff", "-m", "merge", "side"]);
     beta("v0.1.2-beta.1", side);
     beta("v0.1.2-beta.2", mainTip);
+    distributed("v0.1.2-beta.1");
     expect(() => plan()).toThrow(/are not ordered on main/);
+    // An explicit tag resolves the ambiguity; only its own ancestors can be the baseline.
+    expect(plan("v0.1.2-beta.2")).toMatchObject({
+      action: "build",
+      selected: { tag: "v0.1.2-beta.2", sha: mainTip },
+      reason: "None of the 60 previous betas has a distribution receipt",
+    });
+  });
+
+  it("detects non-ASCII paths that Git would otherwise quote", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    distributed("v0.1.2-beta.1");
+    beta("v0.1.2-beta.2", commit({ "apps/mobile/assets/café.png": "x" }));
+    expect(plan()).toMatchObject({
+      action: "build",
+      reason: "1 mobile file(s) changed since v0.1.2-beta.1: apps/mobile/assets/café.png",
+    });
+  });
+
+  it("keeps the earlier attempt's tag on a full rerun when a newer beta shares the iOS version", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    distributed("v0.1.2-beta.1");
+    beta("v0.1.2-beta.2", commit({ "apps/mobile/src/a.ts": "2" }));
+    // Attempt 1 uploaded beta.2 as build 42, then distribution failed; beta.3 appeared since.
+    uploaded("v0.1.2-beta.2", 42);
+    failed("v0.1.2-beta.2", 42);
+    beta("v0.1.2-beta.3", commit({ "apps/mobile/src/a.ts": "3" }));
+    expect(plan(undefined, { pinnedTag: "v0.1.2-beta.2", manual: true })).toMatchObject({
+      action: "distribute",
+      selected: { tag: "v0.1.2-beta.2" },
+      buildNumber: 42,
+    });
+    // Without the pin, beta.3 would get build 42, which already holds beta.2's binary.
+    expect(plan(undefined, { manual: true })).toMatchObject({
+      action: "build",
+      selected: { tag: "v0.1.2-beta.3" },
+    });
+  });
+
+  it("rebuilds the pinned tag when the earlier attempt never recorded an upload", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    beta("v0.1.2-beta.2", commit({ "apps/mobile/src/a.ts": "2" }));
+    expect(plan(undefined, { pinnedTag: "v0.1.2-beta.1" })).toMatchObject({
+      action: "build",
+      selected: { tag: "v0.1.2-beta.1" },
+      buildNumber: 42,
+      reason: "An earlier attempt of this run planned v0.1.2-beta.1",
+    });
+  });
+
+  it("backs off after a failure until a newer beta or a manual run", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    distributed("v0.1.2-beta.1");
+    beta("v0.1.2-beta.2", commit({ "apps/mobile/src/a.ts": "2" }));
+    failed("v0.1.2-beta.2", 40);
+    expect(plan()).toMatchObject({
+      action: "none",
+      reason: "v0.1.2-beta.2 failed in run 140; a newer beta or a manual dispatch retries it",
+    });
+    expect(plan(undefined, { manual: true })).toMatchObject({ action: "build" });
+    // A distribution failure after an upload in the same run also backs off.
+    uploaded("v0.1.2-beta.2", 40);
+    expect(plan()).toMatchObject({ action: "none" });
+    expect(plan(undefined, { manual: true })).toMatchObject({
+      action: "distribute",
+      buildNumber: 40,
+    });
+    // A newer beta is planned normally.
+    beta("v0.1.2-beta.3", commit({ "apps/mobile/src/a.ts": "3" }));
+    expect(plan()).toMatchObject({ action: "build", selected: { tag: "v0.1.2-beta.3" } });
+  });
+
+  it("ignores a failure older than a later upload", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    failed("v0.1.2-beta.1", 40);
+    uploaded("v0.1.2-beta.1", 41);
+    expect(plan()).toMatchObject({ action: "distribute", buildNumber: 41 });
+  });
+
+  it("forces a fresh build number for a beta whose upload Apple rejected", () => {
+    beta("v0.1.2-beta.1", commit({ "apps/mobile/src/a.ts": "1" }));
+    uploaded("v0.1.2-beta.1", 7);
+    failed("v0.1.2-beta.1", 7);
+    expect(plan("v0.1.2-beta.1", { manual: true })).toMatchObject({
+      action: "distribute",
+      buildNumber: 7,
+    });
+    expect(plan("v0.1.2-beta.1", { manual: true, forceBuild: true })).toMatchObject({
+      action: "build",
+      buildNumber: 42,
+      reason: "Forced build of v0.1.2-beta.1",
+    });
   });
 
   it("does nothing before the first beta", () => {

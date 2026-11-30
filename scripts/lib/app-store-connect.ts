@@ -114,7 +114,16 @@ export function createAscClient(
       if (!response)
         throw new Error(`App Store Connect ${method} ${path} failed: ${String(networkError)}`);
       const text = await response.text();
-      const json: unknown = text ? JSON.parse(text) : null;
+      let json: unknown = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch (error) {
+        // An HTML or plain-text error page must still surface as an AscError with its status.
+        if (response.ok)
+          throw new Error(`App Store Connect ${method} ${path} returned invalid JSON`, {
+            cause: error,
+          });
+      }
       if (!response.ok)
         throw new AscError(response.status, describeFailure(method, path, response.status, json));
       return json as T;
@@ -183,6 +192,11 @@ export async function findBuild(client: AscClient, ref: BuildRef): Promise<Build
   };
 }
 
+/** Apple rejected the binary; its build number can never be uploaded again for this version. */
+export const REJECTED_PROCESSING_STATES = new Set(["FAILED", "INVALID"]);
+export const REJECTED_BUILD_HELP =
+  "dispatch the workflow with this tag and force_build to upload a new build number";
+
 export interface WaitOptions {
   timeoutMs?: number;
   intervalMs?: number;
@@ -205,15 +219,47 @@ export async function waitForProcessedBuild(
         );
       return build;
     }
-    if (build && (build.processingState === "FAILED" || build.processingState === "INVALID"))
-      throw new Error(`Apple processing of ${label} ended in ${build.processingState}`);
-    if (client.runtime.now() >= deadline)
+    if (build && REJECTED_PROCESSING_STATES.has(build.processingState))
+      throw new Error(
+        `Apple processing of ${label} ended in ${build.processingState}; ${REJECTED_BUILD_HELP}`,
+      );
+    const remaining = deadline - client.runtime.now();
+    if (remaining <= 0)
       throw new Error(
         build
           ? `${label} is still ${build.processingState} after ${timeoutMs / 60_000} minutes; rerun the distribute job`
           : `${label} did not appear in App Store Connect within ${timeoutMs / 60_000} minutes`,
       );
-    await client.runtime.sleep(intervalMs);
+    await client.runtime.sleep(Math.min(intervalMs, remaining));
+  }
+}
+
+/** Internal testers can install the build only in this state. */
+export const ACTIVE_INTERNAL_STATE = "IN_BETA_TESTING";
+const TERMINAL_INTERNAL_STATES = new Set([
+  "PROCESSING_EXCEPTION",
+  "MISSING_EXPORT_COMPLIANCE",
+  "EXPIRED",
+]);
+
+/** Waits until the build is available to internal testers, failing on states that never get there. */
+export async function waitForInternalTesting(
+  client: AscClient,
+  buildId: string,
+  { timeoutMs = 10 * 60_000, intervalMs = 20_000 }: WaitOptions = {},
+): Promise<string> {
+  const deadline = client.runtime.now() + timeoutMs;
+  for (;;) {
+    const state = await internalBuildState(client, buildId);
+    if (state === ACTIVE_INTERNAL_STATE) return state;
+    if (state && TERMINAL_INTERNAL_STATES.has(state))
+      throw new Error(`Build ${buildId} is in the group but not available to testers (${state})`);
+    const remaining = deadline - client.runtime.now();
+    if (remaining <= 0)
+      throw new Error(
+        `Build ${buildId} is in the group but still ${state ?? "without an internal state"} after ${timeoutMs / 60_000} minutes`,
+      );
+    await client.runtime.sleep(Math.min(intervalMs, remaining));
   }
 }
 
@@ -350,13 +396,14 @@ export interface DistributeResult {
   group: BetaGroup;
   assignment: "assigned" | "already-member" | "automatic";
   whatToTest: "set" | string;
-  internalBuildState: string | undefined;
+  internalBuildState: string;
 }
 
 export async function distributeBuild(
   client: AscClient,
   input: DistributeInput,
   wait?: WaitOptions,
+  testingWait?: WaitOptions,
 ): Promise<DistributeResult> {
   const group = await readInternalGroup(client, input.groupId, input.appId);
   const build = await waitForProcessedBuild(client, input, wait);
@@ -386,11 +433,7 @@ export async function distributeBuild(
     throw new Error(
       `Build ${build.id} is not in beta group ${group.name} (${group.id}) after assignment`,
     );
-  let state: string | undefined;
-  try {
-    state = await internalBuildState(client, build.id);
-  } catch (error) {
-    console.warn(`::warning::Could not read the internal build state: ${String(error)}`);
-  }
+  // Membership alone does not prove testers can install it; the receipt waits for that.
+  const state = await waitForInternalTesting(client, build.id, testingWait);
   return { build, group, assignment, whatToTest, internalBuildState: state };
 }

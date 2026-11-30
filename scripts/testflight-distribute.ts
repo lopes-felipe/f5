@@ -9,6 +9,8 @@ import {
   distributeBuild,
   findAppId,
   findBuild,
+  REJECTED_BUILD_HELP,
+  REJECTED_PROCESSING_STATES,
   type BuildRef,
 } from "./lib/app-store-connect.ts";
 
@@ -50,6 +52,11 @@ const version = required("VERSION");
 async function checkUpload(): Promise<void> {
   const ref: BuildRef = { appId: await findAppId(client, bundleId), version, buildNumber };
   const build = await findBuild(client, ref);
+  // A rejected build keeps its number; reusing it would fail, and rebuilding with it is refused.
+  if (build && REJECTED_PROCESSING_STATES.has(build.processingState))
+    throw new Error(
+      `Build ${version} (${buildNumber}) was rejected by Apple (${build.processingState}); ${REJECTED_BUILD_HELP}`,
+    );
   console.log(
     build
       ? `Build ${version} (${buildNumber}) already exists as ${build.id} (${build.processingState}); skipping the upload`
@@ -80,7 +87,7 @@ async function distribute(): Promise<void> {
       ["Processing", result.build.processingState],
       ["Group", `${result.group.name} (${result.group.id})`],
       ["Distribution", `**${result.assignment}**, membership verified`],
-      ["Internal state", result.internalBuildState ?? "unknown"],
+      ["Internal state", result.internalBuildState],
       ["What to Test", result.whatToTest],
     );
     summary(["## TestFlight distribution", "", table(rows)].join("\n"));
@@ -98,6 +105,8 @@ async function distribute(): Promise<void> {
           buildId: result.build.id,
           groupId: result.group.id,
           assignment: result.assignment,
+          internalBuildState: result.internalBuildState,
+          whatToTest: result.whatToTest,
           distributedAt: new Date(client.runtime.now()).toISOString(),
         },
         null,
