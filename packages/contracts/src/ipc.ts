@@ -882,6 +882,7 @@ export interface DesktopNotificationsBridge {
 }
 
 export interface DesktopBridge {
+  getProcessMetrics?: () => Promise<import("./resources").DesktopProcessMetrics>;
   takeAppActivations?: () => Promise<
     readonly import("./desktopAppActivation").DesktopAppActivationRequest[]
   >;

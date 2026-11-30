@@ -15,7 +15,7 @@ const formatDelay = (ms: number) => (ms === 0 ? "0ms" : formatDuration(ms));
 /** Thresholds are round numbers: "1s", not "1.0s". */
 const formatThreshold = (ms: number) => (ms % 1_000 === 0 ? `${ms / 1_000}s` : `${ms}ms`);
 
-function SlowOperations(props: {
+export function SlowOperations(props: {
   readonly title: string;
   readonly nameHeading: string;
   readonly empty: string;
@@ -108,7 +108,7 @@ export function ServerHealthSettings() {
     <SettingsCard
       title="Server health"
       description="What has been slow since the F5 server started. A long event loop delay means the server was busy and everything else waited, including streaming and terminals. Requests that are meant to run long, such as sign-ins, provider updates and preparing a worktree, are left out."
-      searchTarget="general.server-health"
+      searchTarget="performance.server-health"
       actions={
         <Button
           size="xs"

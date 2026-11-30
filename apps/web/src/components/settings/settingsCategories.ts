@@ -19,6 +19,7 @@ import { PROJECT_SETTINGS_DESCRIPTORS } from "./categories/ProjectSettings.descr
 import { PROJECTS_SETTINGS_DESCRIPTORS } from "./categories/ProjectsSettings.descriptors";
 import { PROVIDERS_SETTINGS_DESCRIPTORS } from "./categories/ProvidersSettings.descriptors";
 import { STORAGE_SETTINGS_DESCRIPTORS } from "./categories/StorageSettings.descriptors";
+import { PERFORMANCE_SETTINGS_DESCRIPTORS } from "./categories/PerformanceSettings.descriptors";
 import { THREADS_SETTINGS_DESCRIPTORS } from "./categories/ThreadsSettings.descriptors";
 import { TOOLS_SETTINGS_DESCRIPTORS } from "./categories/ToolsSettings.descriptors";
 import {
@@ -57,6 +58,7 @@ export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = 
   ...GIT_SETTINGS_DESCRIPTORS,
   ...ACCOUNTS_SETTINGS_DESCRIPTORS,
   ...STORAGE_SETTINGS_DESCRIPTORS,
+  ...PERFORMANCE_SETTINGS_DESCRIPTORS,
   ...ARCHIVE_SETTINGS_DESCRIPTORS,
   ...ABOUT_SETTINGS_DESCRIPTORS,
   ...PROJECT_SETTINGS_DESCRIPTORS,

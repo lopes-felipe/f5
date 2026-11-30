@@ -14,6 +14,7 @@ export const SETTINGS_CATEGORIES = [
   "git",
   "accounts",
   "storage",
+  "performance",
   "archive",
   "about",
   // Only exists while a project scope is selected.
@@ -56,7 +57,11 @@ export const SETTINGS_CATEGORY_GROUPS: ReadonlyArray<SettingsCategoryGroup> = [
   },
   { id: "agents", label: "Agents", categories: ["providers", "threads", "tools", "browser"] },
   { id: "workspace", label: "Workspace", categories: ["projects", "git"] },
-  { id: "account", label: "Account & data", categories: ["accounts", "storage", "archive"] },
+  {
+    id: "account",
+    label: "Account & data",
+    categories: ["accounts", "storage", "performance", "archive"],
+  },
   { id: "about", label: null, categories: ["about"] },
 ];
 
@@ -97,6 +102,7 @@ export const SETTINGS_CATEGORY_LABELS = {
   git: "Git & GitHub",
   accounts: "Profiles & Accounts",
   storage: "Storage",
+  performance: "Performance",
   archive: "Archive",
   about: "About",
   project: "Project",
@@ -118,6 +124,7 @@ export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
   "general.send-shortcut": "conversation.send-shortcut",
   "general.pr-merge-method": "git.merge-method",
   "general.default-worktree": "threads.default-workspace",
+  "general.server-health": "performance.server-health",
   // Display
   "display.diff-default": "conversation.diff-default",
   "display.diff-colors": "appearance.diff-colors",
@@ -389,9 +396,14 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "general.doctor": {
     category: "general",
   },
-  "general.server-health": {
-    category: "general",
-  },
+  "performance.overview": { category: "performance" },
+  "performance.groups": { category: "performance" },
+  "performance.threads": { category: "performance" },
+  "performance.processes": { category: "performance" },
+  "performance.activity": { category: "performance" },
+  "performance.server-health": { category: "performance" },
+  "performance.diagnose": { category: "performance" },
+  "performance.controls": { category: "performance" },
   "general.sidebar-preview": {
     category: "general",
   },

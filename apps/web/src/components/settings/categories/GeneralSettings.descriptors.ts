@@ -43,23 +43,6 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
     targetSelector: '[data-settings-search-target="general.doctor"]',
   },
   {
-    ...SETTINGS_ITEM_ROUTES["general.server-health"],
-    label: "Server health",
-    description: "See slow requests, slow database statements and event loop delay.",
-    keywords: [
-      "performance",
-      "slow",
-      "sql",
-      "database",
-      "latency",
-      "memory",
-      "event loop",
-      "lag",
-      "F5_LOG_WS_EVENTS",
-    ],
-    targetSelector: '[data-settings-search-target="general.server-health"]',
-  },
-  {
     ...SETTINGS_ITEM_ROUTES["general.sidebar-preview"],
     label: "Sidebar thread preview count",
     description: "Set how many threads appear before Show more.",

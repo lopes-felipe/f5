@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   ArchiveIcon,
   BellIcon,
   BotIcon,
@@ -35,6 +36,7 @@ export const SETTINGS_CATEGORY_ICONS = {
   git: GitBranchIcon,
   accounts: UsersIcon,
   storage: HardDriveIcon,
+  performance: ActivityIcon,
   archive: ArchiveIcon,
   about: InfoIcon,
   project: FolderCogIcon,

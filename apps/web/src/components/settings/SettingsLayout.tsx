@@ -23,6 +23,7 @@ import { ProjectSettings } from "./categories/ProjectSettings";
 import { ProjectsSettings } from "./categories/ProjectsSettings";
 import { ProvidersSettings } from "./categories/ProvidersSettings";
 import { StorageSettings } from "./categories/StorageSettings";
+import { PerformanceSettings } from "./categories/PerformanceSettings";
 import { ThreadsSettings } from "./categories/ThreadsSettings";
 import { ToolsSettings } from "./categories/ToolsSettings";
 import {
@@ -96,6 +97,8 @@ function CategoryContent({
       return active ? <AccountsSettings /> : null;
     case "storage":
       return active ? <StorageSettings /> : null;
+    case "performance":
+      return active ? <PerformanceSettings /> : null;
     case "archive":
       return <ArchiveSettings />;
     case "about":

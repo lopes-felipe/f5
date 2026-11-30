@@ -78,18 +78,18 @@ describe("createAppIpcRegistrar", () => {
     });
 
     const spy = vi.fn();
-    handleAppIpc("desktop:download-image", "Image download", spy);
-    const listener = handlers.get("desktop:download-image")!;
+    handleAppIpc("desktop:get-process-metrics", "Process metrics", spy);
+    const listener = handlers.get("desktop:get-process-metrics")!;
 
     expect(() => listener(makeInvokeEvent({ senderId: 99, origin: "t3://app" }))).toThrow(
-      /Image download require an F5 app main frame/,
+      /Process metrics require an F5 app main frame/,
     );
     expect(() =>
       listener(makeInvokeEvent({ senderId: 7, origin: "t3://app", isMainFrame: false })),
-    ).toThrow(/Image download require an F5 app main frame/);
+    ).toThrow(/Process metrics require an F5 app main frame/);
     expect(() =>
       listener(makeInvokeEvent({ senderId: 7, origin: "https://attacker.example" })),
-    ).toThrow(/Image download require an F5 app main frame/);
+    ).toThrow(/Process metrics require an F5 app main frame/);
     expect(spy).not.toHaveBeenCalled();
   });
 });
