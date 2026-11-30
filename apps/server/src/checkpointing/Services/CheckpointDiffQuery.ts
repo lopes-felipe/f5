@@ -11,6 +11,7 @@ import type {
   OrchestrationGetFullThreadDiffResult,
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
+  WorkflowImplementationReviewArtifact,
 } from "@t3tools/contracts";
 import { ServiceMap } from "effect";
 import type { Effect } from "effect";
@@ -38,6 +39,17 @@ export interface CheckpointDiffQueryShape {
   readonly getFullThreadDiff: (
     input: OrchestrationGetFullThreadDiffInput,
   ) => Effect.Effect<OrchestrationGetFullThreadDiffResult, CheckpointServiceError>;
+
+  /** Capture a bounded patch and digest the complete checkpoint range. */
+  readonly getImplementationReviewPatch: (
+    input: Pick<OrchestrationGetFullThreadDiffInput, "threadId" | "toTurnCount">,
+  ) => Effect.Effect<
+    Pick<
+      WorkflowImplementationReviewArtifact,
+      "patchText" | "fullPatchHash" | "truncated" | "truncationReason"
+    >,
+    CheckpointServiceError
+  >;
 }
 
 /**

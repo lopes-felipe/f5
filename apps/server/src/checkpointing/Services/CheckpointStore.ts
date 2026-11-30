@@ -154,6 +154,12 @@ export interface CheckpointStoreShape {
     input: DiffCheckpointsInput,
   ) => Effect.Effect<string, CheckpointStoreError>;
 
+  /** Deliver the same decoded patch in order without buffering Git stdout. */
+  readonly streamCheckpointDiff: (
+    input: DiffCheckpointsInput,
+    onText: (text: string) => void,
+  ) => Effect.Effect<void, CheckpointStoreError>;
+
   /**
    * Delete the provided checkpoint refs.
    *

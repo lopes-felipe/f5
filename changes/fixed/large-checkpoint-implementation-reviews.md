@@ -1,0 +1,1 @@
+- Implementation reviews can start or retry after large checkpoint changes. Reviewers receive smaller file changes and a description of omitted content.
