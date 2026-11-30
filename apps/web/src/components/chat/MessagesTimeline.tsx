@@ -170,6 +170,8 @@ import {
   type TimelineTurnRailItem,
   timelineIsAtEnd,
   TIMELINE_AT_END_PX,
+  followGlideStep,
+  FOLLOW_FAR_VIEWPORTS,
 } from "./MessagesTimeline.logic";
 import { TimelineTurnRail } from "./TimelineTurnRail";
 import { createPortal } from "react-dom";
@@ -520,6 +522,7 @@ function selectTimelineSettings(settings: AppSettings) {
     showFileChangeDiffsInline: settings.showFileChangeDiffsInline,
     showReasoningExpanded: settings.showReasoningExpanded,
     composerRichTextEnabled: settings.composerRichTextEnabled,
+    timelineFollowMotion: settings.timelineFollowMotion,
   };
 }
 
@@ -633,11 +636,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   // Following is the reader's intent: on while they sit at the end, off once
   // their own input moves away (`leaveEnd`), and back on when they return to
   // the end, send, or jump to latest.
-  const [liveFollowEnabled, setLiveFollowEnabled] = useState(restoredAnchor?.atEnd ?? true);
   const liveFollowEnabledRef = useRef(restoredAnchor?.atEnd ?? true);
   const expandingWorkGroupRef = useRef<string | null>(null);
-  const [workGroupExpansionSettling, setWorkGroupExpansionSettling] = useState(false);
-  const [atEndThreshold, setAtEndThreshold] = useState(0);
   const manualScrollGenerationRef = useRef(0);
   const newestTurnDiffId = useMemo(
     () =>
@@ -899,6 +899,70 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const [userRailHasPersistentGutter, setUserRailHasPersistentGutter] = useState(false);
   const [userRailHitStripWidth, setUserRailHitStripWidth] = useState(0);
 
+  // One rAF loop owns tail-following. It eases toward the live end and reads the
+  // target again every frame, so streamed growth and new rows join one motion
+  // instead of jumping. Reduced motion and the "instant" setting write the end at once.
+  const reducedMotionRef = useRef(reducedMotion);
+  const followMotionRef = useRef(settings.timelineFollowMotion);
+  useLayoutEffect(() => {
+    reducedMotionRef.current = reducedMotion;
+    followMotionRef.current = settings.timelineFollowMotion;
+  });
+  const followFrameRef = useRef(0);
+  const cancelGlide = useCallback(() => {
+    if (followFrameRef.current === 0) return;
+    window.cancelAnimationFrame(followFrameRef.current);
+    followFrameRef.current = 0;
+  }, []);
+  const glideToEnd = useCallback(() => {
+    const node = listRef.current?.getScrollableNode?.();
+    if (!(node instanceof HTMLElement)) return;
+    if (reducedMotionRef.current || followMotionRef.current === "instant") {
+      cancelGlide();
+      node.scrollTop = node.scrollHeight;
+      return;
+    }
+    // A running glide already reads the newest end each frame.
+    if (followFrameRef.current !== 0) return;
+    const generation = manualScrollGenerationRef.current;
+    let last: number | null = null;
+    const step = (now: number) => {
+      followFrameRef.current = 0;
+      if (
+        manualScrollGenerationRef.current !== generation ||
+        !liveFollowEnabledRef.current ||
+        !node.isConnected
+      ) {
+        return;
+      }
+      // A work group expanding under the reader settles within two frames;
+      // hold position until it has, then continue (a send that raced it).
+      if (expandingWorkGroupRef.current !== null) {
+        last = now;
+        followFrameRef.current = window.requestAnimationFrame(step);
+        return;
+      }
+      const delta = node.scrollHeight - node.clientHeight - node.scrollTop;
+      const move = followGlideStep(
+        delta,
+        last === null ? 1000 / 60 : now - last,
+        node.clientHeight,
+      );
+      last = now;
+      if (move <= 0) return;
+      const before = node.scrollTop;
+      node.scrollTop = before + move;
+      // A position the browser cannot represent (zoom rounding) would loop forever.
+      if (node.scrollTop <= before) {
+        node.scrollTop = node.scrollHeight;
+        return;
+      }
+      followFrameRef.current = window.requestAnimationFrame(step);
+    };
+    followFrameRef.current = window.requestAnimationFrame(step);
+  }, [cancelGlide, listRef]);
+  useEffect(() => cancelGlide, [cancelGlide]);
+
   // Follow later tail advances while the user is at the end. A newly mounted
   // list keeps LegendList's measured initial end target.
   const previousTailSignatureRef = useRef<{
@@ -945,12 +1009,21 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       isAtEndRef.current = true;
       liveFollowEnabledRef.current = true;
-      setLiveFollowEnabled(true);
-      // The first rows are positioned by the initial tail-settle effect.
-      // scrollToEnd here would replace that measured position with an estimate.
-      // Explicit sends jump directly to the tail even across a long history.
-      if (followRequested || previousTailSignature.rowCount > 0) {
-        list.scrollToEnd?.({ animated: !followRequested });
+      if (followRequested) {
+        // An explicit send or Jump to latest glides when the end is close. Farther
+        // away, LegendList's index-based jump lands exactly across virtualized
+        // history; later growth then glides from there.
+        const node = list.getScrollableNode?.();
+        const nearEnd =
+          node instanceof HTMLElement &&
+          node.scrollHeight - node.clientHeight - node.scrollTop <=
+            node.clientHeight * FOLLOW_FAR_VIEWPORTS;
+        if (nearEnd) glideToEnd();
+        else list.scrollToEnd?.({ animated: false });
+      } else if (previousTailSignature.rowCount > 0) {
+        // The first rows are positioned by the initial tail-settle effect;
+        // following here would replace that measured position.
+        glideToEnd();
       }
       onIsAtEndChange(true);
     };
@@ -962,7 +1035,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         window.cancelAnimationFrame(frame);
       }
     };
-  }, [followNextTailNonce, lastRowId, listRef, onIsAtEndChange, rowCount]);
+  }, [followNextTailNonce, glideToEnd, lastRowId, listRef, onIsAtEndChange, rowCount]);
 
   // Runs before the tail-follow effect above, so rows committed together with
   // the nonce (a bootstrap send's optimistic row) are followed too.
@@ -972,10 +1045,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     followNextTailNonceRef.current = followNextTailNonce;
     setSelectedNavigationRowId(null);
     expandingWorkGroupRef.current = null;
-    setWorkGroupExpansionSettling(false);
     isAtEndRef.current = true;
     liveFollowEnabledRef.current = true;
-    setLiveFollowEnabled(true);
   }, [followNextTailNonce]);
 
   const lastScrollTopRef = useRef<number | null>(null);
@@ -998,14 +1069,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         if (hasNode && (fromScroll || isAtEnd)) lastScrollTopRef.current = node.scrollTop;
         physicallyAtEndRef.current = isAtEnd;
         setRailIsAtEnd(isAtEnd);
-        if (isAtEnd && expandingWorkGroupRef.current === null) {
-          setWorkGroupExpansionSettling(false);
-        }
         if (isAtEnd && (fromScroll || state.contentLength <= state.scrollLength)) {
           // Reaching the end by scrolling, or content that fits without
           // scrolling, resumes following.
           liveFollowEnabledRef.current = true;
-          setLiveFollowEnabled(true);
         } else if (
           fromScroll &&
           !isAtEnd &&
@@ -1014,11 +1081,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           node.scrollTop < previousScrollTop - 1
         ) {
           // Only a scroll that moves up and away from the end stops following
-          // (find in page, a selection drag, the scrollbar). The list's own
-          // follow scroll only moves down, and streamed growth leaves the
-          // position alone, so neither pauses it while short of the end.
+          // (find in page, a selection drag, the scrollbar). The follow glide
+          // only moves down, and streamed growth leaves the position alone, so
+          // neither pauses it while short of the end.
           liveFollowEnabledRef.current = false;
-          setLiveFollowEnabled(false);
+          cancelGlide();
         }
         // While following, a position short of the end is a scroll or layout
         // correction still catching up, so report the end.
@@ -1026,13 +1093,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         onIsAtEndChange(isAtEndRef.current);
       }
     },
-    [listRef, onIsAtEndChange],
+    [cancelGlide, listRef, onIsAtEndChange],
   );
 
   const measureTurnRailGutter = useCallback(() => {
     const node = listRef.current?.getScrollableNode?.();
     if (!(node instanceof HTMLElement)) return;
-    setAtEndThreshold(node.clientHeight > 0 ? TIMELINE_AT_END_PX / node.clientHeight : 0);
     // Measure rendered geometry so scrollbars, responsive padding, and zoom
     // cannot make the hit target overlap the content column.
     const column = node.querySelector<HTMLElement>('[data-timeline-root="true"]');
@@ -1071,32 +1137,37 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     setSelectedNavigationRowId(null);
     onLeaveEnd?.();
     manualScrollGenerationRef.current++;
+    cancelGlide();
     isAtEndRef.current = false;
     physicallyAtEndRef.current = false;
     setRailIsAtEnd(false);
     liveFollowEnabledRef.current = false;
-    setLiveFollowEnabled(false);
     disclosurePinsEndRef.current = false;
     expandingWorkGroupRef.current = null;
-    setWorkGroupExpansionSettling(false);
     if (endSettleFrameRef.current !== null) {
       window.cancelAnimationFrame(endSettleFrameRef.current);
       endSettleFrameRef.current = null;
     }
-  }, [onLeaveEnd]);
+  }, [cancelGlide, onLeaveEnd]);
 
-  // Keep the tail in view as rows change height. A streaming resize also
-  // catches up after a disclosure moved the viewport while following stayed on.
+  // Keep the tail in view as rows change height. A disclosure the reader opened
+  // at the end stays pinned exactly; otherwise following glides. Off the end
+  // (an expanded work group moved the viewport), only a streaming resize
+  // catches up, so late layout inside that group never pulls the reader away.
   const pinTimelineToEnd = useCallback(
     (streamingResize = false) => {
       if (expandingWorkGroupRef.current !== null) return;
-      const followingAtEnd =
-        liveFollowEnabledRef.current && (physicallyAtEndRef.current || streamingResize);
-      if (!followingAtEnd && !disclosurePinsEndRef.current) return;
-      const node = listRef.current?.getScrollableNode?.();
-      if (node instanceof HTMLElement) node.scrollTop = node.scrollHeight;
+      if (disclosurePinsEndRef.current) {
+        const node = listRef.current?.getScrollableNode?.();
+        if (node instanceof HTMLElement) node.scrollTop = node.scrollHeight;
+        return;
+      }
+      if (!liveFollowEnabledRef.current) return;
+      if (physicallyAtEndRef.current || streamingResize || followFrameRef.current !== 0) {
+        glideToEnd();
+      }
     },
-    [listRef],
+    [glideToEnd, listRef],
   );
 
   useEffect(() => {
@@ -1271,11 +1342,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           expandingWorkGroupRef.current = null;
         }
         endSettleFrameRef.current = null;
-        // Keep `workGroupExpansionSettling` active while an expanded work group
-        // has moved the viewport away from the physical end: in @legendapp/list
-        // 3.7+, re-enabling `maintainScrollAtEnd` while `isFollowingEnd` is
-        // still set snaps immediately to the bottom. `syncIsAtEndFromListState`
-        // clears it once the viewport physically returns to the end.
         syncIsAtEndFromListState();
       });
     });
@@ -1284,10 +1350,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     (groupId: string) => {
       disclosurePinsEndRef.current = false;
       expandingWorkGroupRef.current = groupId;
-      setWorkGroupExpansionSettling(true);
+      cancelGlide();
       scheduleEndSettle();
     },
-    [scheduleEndSettle],
+    [cancelGlide, scheduleEndSettle],
   );
   const pinEndThroughDisclosure = useCallback(() => {
     if (!isAtEndRef.current) return;
@@ -1913,18 +1979,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                   }
                 : { initialScrollOffset: restoredAnchor.scroll }
               : {})}
-            // Do not auto-pin on raw data appends. When the user is looking at a
-            // historical file-change diff near the tail of the thread, a new user
-            // turn and its first assistant progress messages should preserve that
-            // viewport instead of snapping to the latest row. We still keep
-            // size/layout-based pinning so streaming growth at the tail continues to
-            // follow when the user is already at the end.
-            maintainScrollAtEnd={
-              liveFollowEnabled && !workGroupExpansionSettling
-                ? { on: { itemLayout: true, layout: true } }
-                : false
-            }
-            maintainScrollAtEndThreshold={atEndThreshold}
+            // Following is owned by `glideToEnd`: LegendList's own end-follow
+            // snaps instantly and would cut every glide short.
+            maintainScrollAtEnd={false}
             // Stabilize the visible window both when rows resize and when a new user
             // turn appends data. Without `data: true`, historical work rows can drop
             // out of the rendered window during live chat updates even though the
@@ -1950,14 +2007,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               </div>
             }
             // The follow control overlays the timeline; only the composer needs a spacer.
+            // One height while working and idle, so a finished turn does not nudge
+            // the pinned tail.
             ListFooterComponent={
-              <ComposerDockSpacer
-                className={
-                  isWorking
-                    ? "h-(--composer-dock-height)"
-                    : "h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]"
-                }
-              />
+              <ComposerDockSpacer className="h-[calc(var(--composer-dock-height,0px)+0.75rem)] sm:h-[calc(var(--composer-dock-height,0px)+1rem)]" />
             }
           />
           <ThreadFindHighlighter key={threadId} listRef={listRef} refreshRef={refreshFindRef} />
@@ -2252,7 +2305,7 @@ const TimelineRowWrapper = memo(function TimelineRowWrapper({
       data-row-entering={entering ? "" : undefined}
       className={cn(
         compactBottom ? "pb-1.5" : row.kind === "working" ? "pb-0.5 sm:pb-1.5" : "pb-4",
-        entering && "motion-safe:animate-rise",
+        entering && "motion-safe:animate-row-enter",
       )}
       {...testRenderCountProps}
       data-timeline-row-id={row.id}

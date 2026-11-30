@@ -94,6 +94,17 @@ describe("parsePersistedAppSettings", () => {
     expect(parsePersistedAppSettings(JSON.stringify({ appIcon: "retired" })).appIcon).toBe("lines");
   });
 
+  it("defaults timeline following to smooth and keeps an instant choice", () => {
+    expect(parsePersistedAppSettings(null).timelineFollowMotion).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ themeId: "f5-black" })).timelineFollowMotion,
+    ).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ timelineFollowMotion: "instant" }))
+        .timelineFollowMotion,
+    ).toBe("instant");
+  });
+
   it("defaults and preserves local palette selections and opaque invalid theme sources", () => {
     expect(parsePersistedAppSettings(null).themeId).toBe("f5-black");
     const customThemes = [{ version: 99, raw: "keep me" }];

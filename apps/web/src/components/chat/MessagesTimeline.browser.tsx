@@ -5112,3 +5112,331 @@ describe("MessagesTimeline HTML renders", () => {
     }
   });
 });
+
+describe("MessagesTimeline tail-follow motion", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    persistAppSettings();
+    reducedMotionStore.set(false);
+  });
+
+  afterEach(() => {
+    reducedMotionStore.set(false);
+  });
+
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const frames = async (count: number) => {
+    for (let index = 0; index < count; index += 1) await nextFrame();
+  };
+  const distanceFromEnd = (node: HTMLElement) =>
+    node.scrollHeight - node.clientHeight - node.scrollTop;
+
+  function streamingEntry(id: string, text: string, offset: number, streaming: boolean) {
+    const entry = makeAssistantEntry(id, text, offset);
+    if (entry.kind !== "message") throw new Error("Expected a message entry");
+    return { ...entry, message: { ...entry.message, streaming } } as TimelineEntry;
+  }
+
+  async function mountTimeline(options: { entries: TimelineEntry[]; height: number }) {
+    let api: TimelineHarnessApi | null = null;
+    let listRef: LegendListRef | null = null;
+    const host = document.createElement("div");
+    host.style.width = "900px";
+    document.body.append(host);
+    const screen = await render(
+      <TimelineHarness
+        initialEntries={options.entries}
+        initialHeight={options.height}
+        onIsAtEndChangeSpy={() => {}}
+        onListRefChange={(ref) => {
+          listRef = ref;
+        }}
+        setApi={(next) => {
+          api = next;
+        }}
+      />,
+      { container: host },
+    );
+    const node = await waitForScrollContainer(host);
+    await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8));
+    return {
+      host,
+      node,
+      api: () => api!,
+      listRef: () => listRef,
+      unmount: async () => {
+        await screen.unmount();
+        host.remove();
+      },
+    };
+  }
+
+  /** Records the scroll position on every animation frame until stopped. */
+  function recordScroll(node: HTMLElement, onFrame?: () => void) {
+    const tops: number[] = [];
+    let running = true;
+    const sample = () => {
+      if (!running) return;
+      tops.push(node.scrollTop);
+      onFrame?.();
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return {
+      tops,
+      stop: () => {
+        running = false;
+      },
+      motionFrames: (from = 0) => {
+        let moving = 0;
+        for (let index = Math.max(1, from); index < tops.length; index += 1) {
+          if (Math.abs(tops[index]! - tops[index - 1]!) > 0.5) moving += 1;
+        }
+        return moving;
+      },
+      largestStep: () => {
+        let largest = 0;
+        for (let index = 1; index < tops.length; index += 1) {
+          largest = Math.max(largest, Math.abs(tops[index]! - tops[index - 1]!));
+        }
+        return largest;
+      },
+    };
+  }
+
+  it("glides through a live turn with no blank band and no end-of-turn nudge", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 700 });
+    const { host, node } = mounted;
+    const api = mounted.api();
+    try {
+      api.setDockHeight(120);
+      api.setTimelineState({ isWorking: true });
+      await waitForTimelineLayout(() => node);
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8));
+      const spacerHeight = () =>
+        host
+          .querySelector<HTMLElement>('[data-slot="timeline-dock-spacer"]')!
+          .getBoundingClientRect().height;
+      const workingSpacerHeight = spacerHeight();
+
+      let newestId = "";
+      const faintTailFrames: number[] = [];
+      const blankBands: number[] = [];
+      const recorder = recordScroll(node, () => {
+        const viewport = node.getBoundingClientRect();
+        const contentBottom = viewport.bottom - spacerHeight() - 2;
+        const tail = newestId
+          ? node.querySelector<HTMLElement>(`[data-timeline-row-id="${newestId}"]`)
+          : null;
+        if (tail) {
+          const rect = tail.getBoundingClientRect();
+          const inView = rect.bottom > viewport.top && rect.top < contentBottom;
+          if (inView && Number(getComputedStyle(tail).opacity) < 0.5) {
+            faintTailFrames.push(recorder.tops.length);
+          }
+        }
+        // Space inside the viewport that no visible row covers.
+        const rows = [...node.querySelectorAll<HTMLElement>("[data-timeline-row-id]")]
+          .filter((row) => Number(getComputedStyle(row).opacity) >= 0.5)
+          .map((row) => row.getBoundingClientRect())
+          .filter((rect) => rect.height > 0 && rect.bottom > viewport.top)
+          .toSorted((left, right) => left.top - right.top);
+        let covered = viewport.top;
+        let band = 0;
+        for (const rect of rows) {
+          if (rect.top > covered)
+            band = Math.max(band, Math.min(rect.top, contentBottom) - covered);
+          covered = Math.max(covered, rect.bottom);
+          if (covered >= contentBottom) break;
+        }
+        if (distanceFromEnd(node) < 40) band = Math.max(band, contentBottom - covered);
+        blankBands.push(band);
+      });
+
+      newestId = "follow-send";
+      let entries = [...base, makeUserEntry(newestId, "Please do the thing ".repeat(6), 100)];
+      api.followNewTurn(entries);
+      await sleep(300);
+
+      newestId = "follow-stream";
+      let text = "First paragraph of the reply. ".repeat(6);
+      api.setEntries([...entries, streamingEntry(newestId, text, 101, true)]);
+      for (let chunk = 0; chunk < 30; chunk += 1) {
+        await sleep(50);
+        text += `\n\nParagraph ${chunk}: ` + "streamed words keep arriving here ".repeat(4);
+        api.setEntries([...entries, streamingEntry(newestId, text, 101, true)]);
+      }
+      entries = [...entries, streamingEntry(newestId, text, 101, false)];
+      api.setEntries(entries);
+      await sleep(300);
+
+      const appendStarts: number[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        newestId = `follow-append-${index}`;
+        entries = [
+          ...entries,
+          makeAssistantEntry(
+            newestId,
+            `Progress update ${index}. `.repeat(12 + index * 8),
+            110 + index,
+          ),
+        ];
+        appendStarts.push(recorder.tops.length);
+        api.setEntries(entries);
+        await sleep(400);
+      }
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), {
+        timeout: 400,
+        interval: 16,
+      });
+      recorder.stop();
+
+      expect(faintTailFrames, "the newest row is never transparent while in view").toEqual([]);
+      for (let index = 0; index < blankBands.length - 1; index += 1) {
+        expect(
+          blankBands[index]! > 24 && blankBands[index + 1]! > 24,
+          `blank band of ${Math.round(blankBands[index]!)}px lasted more than one frame`,
+        ).toBe(false);
+      }
+      for (const [index, start] of appendStarts.entries()) {
+        const end = appendStarts[index + 1] ?? recorder.tops.length;
+        const tops = recorder.tops.slice(start, end);
+        let moving = 0;
+        for (let frame = 1; frame < tops.length; frame += 1) {
+          if (Math.abs(tops[frame]! - tops[frame - 1]!) > 0.5) moving += 1;
+        }
+        // Before the glide every append was a single jump.
+        expect(moving, `append ${index} glides over several frames`).toBeGreaterThanOrEqual(2);
+      }
+      expect(recorder.largestStep()).toBeLessThan(node.clientHeight * 0.5);
+
+      api.setTimelineState({ isWorking: false });
+      await frames(4);
+      expect(spacerHeight()).toBe(workingSpacerHeight);
+    } finally {
+      await mounted.unmount();
+    }
+  }, 30_000);
+
+  it.each(["reduced motion", "instant setting"] as const)(
+    "jumps to new content at once with %s",
+    async (mode) => {
+      if (mode === "reduced motion") reducedMotionStore.set(true);
+      else persistAppSettings({ timelineFollowMotion: "instant" });
+      const base = makeOverflowEntries(16);
+      const mounted = await mountTimeline({ entries: base, height: 400 });
+      const { node } = mounted;
+      try {
+        const recorder = recordScroll(node);
+        mounted
+          .api()
+          .setEntries([...base, makeAssistantEntry("instant-tail", "Reply\n\n".repeat(20), 120)]);
+        await vi.waitFor(() => {
+          expect(node.querySelector('[data-message-id="instant-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        });
+        await frames(6);
+        recorder.stop();
+        expect(distanceFromEnd(node)).toBeLessThan(8);
+        expect(recorder.motionFrames()).toBeLessThanOrEqual(2);
+      } finally {
+        await mounted.unmount();
+      }
+    },
+  );
+
+  it("stops a running glide at once when the wheel turns up, and never pulls back", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 240 });
+    const { node } = mounted;
+    try {
+      mounted
+        .api()
+        .setEntries([...base, makeAssistantEntry("glide-tail", "Long reply\n\n".repeat(30), 120)]);
+      await vi.waitFor(
+        () => {
+          expect(node.querySelector('[data-message-id="glide-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeGreaterThan(8);
+        },
+        { interval: 4 },
+      );
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      node.scrollTop -= 150;
+      node.dispatchEvent(new Event("scroll"));
+      const stoppedAt = node.scrollTop;
+      await frames(12);
+      expect(node.scrollTop).toBeLessThanOrEqual(stoppedAt + 1);
+      expect(distanceFromEnd(node)).toBeGreaterThan(40);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("glides a send near the end and lands a send from far up exactly at the end", async () => {
+    const base = makeOverflowEntries(30);
+    const mounted = await mountTimeline({ entries: base, height: 300 });
+    const { node } = mounted;
+    const api = mounted.api();
+    try {
+      const recorder = recordScroll(node);
+      const nearSend = [...base, makeUserEntry("send-near", "Near send ".repeat(30), 100)];
+      api.followNewTurn(nearSend);
+      await vi.waitFor(() => {
+        expect(node.querySelector('[data-message-id="send-near"]')).not.toBeNull();
+        expect(distanceFromEnd(node)).toBeLessThan(8);
+      });
+      await frames(4);
+      recorder.stop();
+      expect(recorder.motionFrames()).toBeGreaterThanOrEqual(2);
+
+      await scrollTimelineToOffset(mounted.listRef(), node, 0);
+      api.followNewTurn([...nearSend, makeUserEntry("send-far", "Far send", 101)]);
+      await vi.waitFor(
+        () => {
+          const row = node.querySelector<HTMLElement>('[data-message-id="send-far"]');
+          expect(row).not.toBeNull();
+          expect(isElementVisibleWithinContainer(row!, node)).toBe(true);
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("jumps to latest from far up via half a screen short of the end, then glides", async () => {
+    const base = makeOverflowEntries(40);
+    const mounted = await mountTimeline({ entries: base, height: 300 });
+    const { node } = mounted;
+    try {
+      await scrollTimelineToOffset(mounted.listRef(), node, 0);
+      const distances: number[] = [];
+      const recorder = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+      mounted.api().jumpToLatest();
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+      await frames(2);
+      recorder.stop();
+      const halfway = distances.findIndex(
+        (distance) => distance > node.clientHeight * 0.3 && distance < node.clientHeight * 0.7,
+      );
+      expect(halfway, "lands about half a screen short of the end first").toBeGreaterThanOrEqual(0);
+      expect(recorder.motionFrames(halfway)).toBeGreaterThanOrEqual(2);
+
+      await scrollTimelineToOffset(
+        mounted.listRef(),
+        node,
+        node.scrollHeight - node.clientHeight - 100,
+      );
+      const near = recordScroll(node);
+      mounted.api().jumpToLatest();
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+      near.stop();
+      expect(near.motionFrames()).toBeGreaterThanOrEqual(2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+});

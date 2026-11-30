@@ -76,6 +76,9 @@ export type ScreenReaderAnnouncements = (typeof SCREEN_READER_ANNOUNCEMENT_OPTIO
 export type WorkLogMode = (typeof WORK_LOG_MODE_OPTIONS)[number];
 export const WORK_LOG_FILTER_OPTIONS = ["all", "tools", "hooks", "issues"] as const;
 export type WorkLogFilter = (typeof WORK_LOG_FILTER_OPTIONS)[number];
+/** How the timeline follows new content at the end. Reduced motion always jumps. */
+export const TIMELINE_FOLLOW_MOTION_OPTIONS = ["smooth", "instant"] as const;
+export type TimelineFollowMotion = (typeof TIMELINE_FOLLOW_MOTION_OPTIONS)[number];
 export const ONBOARDING_LITE_STATUS_OPTIONS = [
   "eligible",
   "dismissed",
@@ -543,6 +546,10 @@ export const AppSettingsSchema = Schema.Struct({
   toastPosition: Schema.Literals(TOAST_POSITIONS).pipe(
     Schema.withConstructorDefault(() => Option.some("top-right" as const)),
     Schema.withDecodingDefault(() => "top-right" as const),
+  ),
+  timelineFollowMotion: Schema.Literals(TIMELINE_FOLLOW_MOTION_OPTIONS).pipe(
+    Schema.withConstructorDefault(() => Option.some("smooth" as const)),
+    Schema.withDecodingDefault(() => "smooth" as const),
   ),
   showAgentCommandTranscripts: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),

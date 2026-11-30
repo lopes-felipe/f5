@@ -14,6 +14,8 @@ import { withTimelineApprovals, createTimelineApprovalCache } from "./chat/timel
 import { usePublishComposerSelection } from "../activeComposerSelection";
 import { useComposerTypingGuard } from "./chat/useComposerTypingGuard";
 import { settleListScroll } from "./chat/settleListScroll";
+import { jumpNearTimelineEnd } from "./chat/timelineFollow";
+import { useReducedMotion } from "../hooks/useReducedMotion";
 import { ThreadFindContext } from "./chat/threadFindContext";
 import { queuedTurnLabel } from "./chat/NextTurnQueuePanel.logic";
 import {
@@ -700,6 +702,9 @@ export default memo(function ChatView({
   );
   const changedFilesExpandedByThreadId = useStore((store) => store.changedFilesExpandedByThreadId);
   const settings = useAppSettingsSelector(selectChatViewSettings);
+  const reducedMotion = useReducedMotion();
+  // Jump to latest glides like tail-following unless motion is reduced or off.
+  const smoothFollow = !reducedMotion && settings.timelineFollowMotion !== "instant";
   const unifiedSettings = useSettings(selectModelCatalogSettings);
   const favoritePresets = useSettings(selectFavoritePresets);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
@@ -1087,7 +1092,20 @@ export default memo(function ChatView({
           generation !== endScrollGenerationRef.current
         )
           return;
-        await scrollToEnd(false);
+        const list = legendListRef.current;
+        if (smoothFollow && list) {
+          // Land half a viewport short of a far end; the timeline's follow glide,
+          // resumed by the nonce below, covers the rest (and a near end entirely).
+          await jumpNearTimelineEnd(list);
+          if (
+            controller.signal.aborted ||
+            !isMountedRef.current ||
+            generation !== endScrollGenerationRef.current
+          )
+            return;
+        } else {
+          await scrollToEnd(false);
+        }
         // Resume following explicitly: a list already at the end emits no
         // scroll event that would resume it.
         if (!controller.signal.aborted && isMountedRef.current) {
@@ -1115,6 +1133,7 @@ export default memo(function ChatView({
     clearFindMatch,
     queryClient,
     scrollToEnd,
+    smoothFollow,
     threadId,
   ]);
   const [navigationHost, setNavigationHost] = useState<HTMLElement | null>(null);
