@@ -8,10 +8,11 @@ import { runInNewContext } from "node:vm";
 
 import { Effect, Layer, Sink, Stream } from "effect";
 import { ChildProcessSpawner } from "effect/unstable/process";
-import type { ChatAttachment } from "@t3tools/contracts";
+import { ThreadId, type ChatAttachment } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { processOwners } from "../resources/processOwners.ts";
 
 import {
   buildOpenCodePermissionRules,
@@ -107,10 +108,13 @@ it("resolves local passwords from the child environment and honors explicit over
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP address");
   const directory = mkdtempSync(path.join(tmpdir(), "f5-opencode-auth-"));
+  const pidFile = path.join(directory, "opencode.pid");
+  const threadId = ThreadId.makeUnsafe("opencode-auth-thread");
   const binaryPath = writeCliScript(
     path.join(directory, "opencode"),
     [
       "if (process.env.OPENCODE_SERVER_PASSWORD !== process.env.EXPECTED_PASSWORD) process.exit(1);",
+      'require("node:fs").writeFileSync(process.env.TEST_SERVER_PID_FILE, String(process.pid));',
       'console.log("opencode server listening on " + process.env.TEST_SERVER_URL);',
       "setInterval(() => {}, 1000);",
     ].join("\n"),
@@ -125,9 +129,25 @@ it("resolves local passwords from the child environment and honors explicit over
           OPENCODE_SERVER_USERNAME: "custom-user",
           EXPECTED_PASSWORD: "from-environment",
           TEST_SERVER_URL: "http://127.0.0.1:" + address.port,
+          TEST_SERVER_PID_FILE: pidFile,
         };
-        const local = yield* runtime.connectToOpenCodeServer({ binaryPath, environment });
+        const local = yield* runtime.connectToOpenCodeServer({
+          binaryPath,
+          environment,
+          agentThreadId: threadId,
+        });
         expect(local.serverPassword).toBe("from-environment");
+        expect(
+          processOwners.resolve({
+            pid: Number(readFileSync(pidFile, "utf8")),
+            ppid: process.pid,
+            startedAt: Date.now(),
+            startId: "opencode-fixture",
+            name: "opencode",
+            rssBytes: 1024,
+            cpuTimeMs: 0,
+          }),
+        ).toEqual({ kind: "agent", threadId, label: "OpenCode" });
         const override = yield* runtime.connectToOpenCodeServer({
           binaryPath,
           environment: { ...environment, EXPECTED_PASSWORD: "from-settings" },

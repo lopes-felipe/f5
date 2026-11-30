@@ -30,7 +30,7 @@ export const AgentProcessPolicyLive = Layer.effect(
         ? null
         : yield* Effect.promise(() =>
             resolveExecutable("nice", process.env).then(
-              (file) => resolve(file),
+              (file) => (file === null ? null : resolve(file)),
               () => null,
             ),
           );
