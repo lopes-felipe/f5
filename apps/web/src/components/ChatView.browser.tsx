@@ -3292,6 +3292,9 @@ describe("ChatView timeline (full app)", () => {
         const text = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode()!;
         selection.setBaseAndExtent(text, 2, text, 8);
         await waitForLayout();
+        // Mark the reader's upward intent before positioning the virtual list.
+        // A bare scrollTop assignment can race with the pending tail pin.
+        timeline.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
         timeline.scrollTop = (timeline.scrollHeight - timeline.clientHeight) / 2;
         timeline.dispatchEvent(new Event("scroll"));
         await waitForLayout();
