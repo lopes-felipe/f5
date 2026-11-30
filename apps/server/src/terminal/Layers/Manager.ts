@@ -7,6 +7,11 @@ import { PROJECT_SCRIPT_ENV_NAMES } from "@t3tools/shared/projectScripts";
 import { BoundedTerminalHistory, TERMINAL_HISTORY_MAX_BYTES } from "../BoundedTerminalHistory";
 import { neutralizeInheritedHistory, readTerminalHistory } from "../historyPersistence";
 import { readTerminalProcessTable, type TerminalProcessTable } from "../processTable";
+import { registerProcessOwner } from "../../resources/processOwners.ts";
+import {
+  ProcessTableSampler,
+  supportsResourceProcessTable,
+} from "../../resources/processTableSampler.ts";
 import { githubTerminalStartup } from "../../git/githubShellStartup";
 import { buildAccountExecutionEnvironment } from "../../providerProcessEnv";
 import { withBrowserOpenThreadToken } from "../../browser/BrowserOpenThreadToken";
@@ -23,6 +28,7 @@ import {
   TerminalResizeInput,
   TerminalRestartInput,
   TerminalWriteInput,
+  ThreadId,
   type TerminalEvent,
   type TerminalSessionSnapshot,
 } from "@t3tools/contracts";
@@ -349,6 +355,7 @@ interface TerminalManagerOptions {
   ptyAdapter: PtyAdapterShape;
   shellResolver?: () => string | Promise<string>;
   processTableReader?: () => Promise<TerminalProcessTable>;
+  activityTableReader?: (maxAgeMs: number) => Promise<TerminalProcessTable | null>;
   subprocessPollIntervalMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
@@ -377,6 +384,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
   private readonly persistDebounceMs: number;
   private processTableReadFailed = false;
   private readonly processTableReader: () => Promise<TerminalProcessTable>;
+  private readonly activityTableReader:
+    | NonNullable<TerminalManagerOptions["activityTableReader"]>
+    | undefined;
   private readonly subprocessPollIntervalMs: number;
   private readonly processKillGraceMs: number;
   private readonly maxRetainedInactiveSessions: number;
@@ -404,6 +414,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
     this.shellResolver = options.shellResolver ?? defaultShellResolver;
     this.persistDebounceMs = DEFAULT_PERSIST_DEBOUNCE_MS;
     this.processTableReader = options.processTableReader ?? readTerminalProcessTable;
+    this.activityTableReader = options.activityTableReader;
     this.subprocessPollIntervalMs =
       options.subprocessPollIntervalMs ?? DEFAULT_SUBPROCESS_POLL_INTERVAL_MS;
     this.processKillGraceMs = options.processKillGraceMs ?? DEFAULT_PROCESS_KILL_GRACE_MS;
@@ -918,6 +929,11 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       }
       session.process = ptyProcess;
       session.pid = ptyProcess.pid;
+      session.unregisterOwner = registerProcessOwner(ptyProcess.pid, {
+        kind: "terminal",
+        threadId: ThreadId.makeUnsafe(session.threadId),
+        label: "Terminal",
+      });
       session.status = "running";
       session.updatedAt = new Date().toISOString();
       session.unsubscribeData = ptyProcess.onData((data) => {
@@ -939,6 +955,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
         this.killProcessWithEscalation(ptyProcess, session.threadId, session.terminalId);
       }
       session.status = "error";
+      this.cleanupProcessHandles(session);
       session.pid = null;
       session.process = null;
       session.hasRunningSubprocess = false;
@@ -1101,6 +1118,8 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
   }
 
   private cleanupProcessHandles(session: TerminalSessionState): void {
+    session.unregisterOwner?.();
+    session.unregisterOwner = undefined;
     session.unsubscribeData?.();
     session.unsubscribeData = null;
     session.unsubscribeExit?.();
@@ -1429,7 +1448,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
 
     this.subprocessPollInFlight = true;
     try {
-      const table = await this.processTableReader();
+      const table =
+        (await this.activityTableReader?.(this.subprocessPollIntervalMs).catch(() => null)) ??
+        (await this.processTableReader());
       if (this.processTableReadFailed) {
         this.logger.info("terminal process table reads recovered");
         this.processTableReadFailed = false;
@@ -1650,10 +1671,24 @@ export const TerminalManagerLive = Layer.effect(
     const { terminalLogsDir } = accountConfig;
 
     const ptyAdapter = yield* PtyAdapter;
+    const sampler = yield* Effect.serviceOption(ProcessTableSampler);
     const shutdown = yield* Effect.serviceOption(ServerShutdown);
     const runtime = yield* Effect.acquireRelease(
       Effect.sync(
-        () => new TerminalManagerRuntime({ logsDir: terminalLogsDir, ptyAdapter, accountConfig }),
+        () =>
+          new TerminalManagerRuntime({
+            logsDir: terminalLogsDir,
+            ptyAdapter,
+            accountConfig,
+            ...(supportsResourceProcessTable && Option.isSome(sampler)
+              ? {
+                  activityTableReader: async (maxAgeMs: number) => {
+                    const table = sampler.value.peek(maxAgeMs);
+                    return table ? new Set(table.rows.map((row) => row.ppid)) : null;
+                  },
+                }
+              : {}),
+          }),
       ),
       (r) => Effect.promise(() => r.dispose(Option.getOrUndefined(shutdown)?.deadline)),
     );

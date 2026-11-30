@@ -175,6 +175,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
+  observeChatGitCwd,
   selectChatRepositoryStatus,
   selectGitWorkingTree,
 } from "~/lib/gitReactQuery";
@@ -2668,11 +2669,19 @@ export default memo(function ChatView({
   const effectivePathQuery = pathTriggerQuery.length > 0 ? debouncedPathQuery : "";
   const gitAutoRefreshIntervalMs = settings.gitStatusAutoRefreshIntervalSeconds * 1000;
   const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
-  const repositoryQueryOptions = gitStatusQueryOptions({
-    cwd: gitCwd ?? null,
-    autoRefresh: gitAutoRefreshEnabled,
-    refetchIntervalMs: gitAutoRefreshIntervalMs,
-  });
+  const repositoryQueryOptions = useMemo(
+    () =>
+      gitStatusQueryOptions({
+        cwd: gitCwd ?? null,
+        autoRefresh: gitAutoRefreshEnabled,
+        refetchIntervalMs: gitAutoRefreshIntervalMs,
+      }),
+    [gitCwd, gitAutoRefreshEnabled, gitAutoRefreshIntervalMs],
+  );
+  useEffect(() => {
+    if (gitCwd && !embedded)
+      return observeChatGitCwd(threadId, gitCwd, repositoryQueryOptions.queryKey);
+  }, [embedded, gitCwd, repositoryQueryOptions.queryKey, threadId]);
   const repositoryStatus = useQuery({
     ...repositoryQueryOptions,
     select: selectChatRepositoryStatus,

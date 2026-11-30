@@ -532,6 +532,45 @@ it.effect("discards a same-instance cursor when a fresh adapter start does not r
   }).pipe(Effect.provide(layer), Effect.scoped);
 });
 
+it.effect("conditional stops recheck after the dispatch gate becomes available", () => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("queued-stop");
+    yield* provider.startSession(threadId, {
+      provider: "codex",
+      threadId,
+      runtimeMode: "full-access",
+    });
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const dispatch = yield* withProviderThreadAccess(
+      threadId,
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    let pressure = true;
+    let checks = 0;
+    const stopped = yield* provider
+      .stopSessionIf(threadId, () =>
+        Effect.sync(() => {
+          checks++;
+          return pressure;
+        }),
+      )
+      .pipe(Effect.forkChild);
+    yield* Effect.yieldNow;
+    assert.equal(checks, 0);
+    pressure = false;
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(dispatch);
+    assert.equal(yield* Fiber.join(stopped), false);
+    assert.equal(checks, 1);
+    assert.equal(codex.stopSession.mock.calls.length, 0);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
 it.effect("accepts a delivery when the adapter signals it, before the send returns", () => {
   const codex = makeFakeCodexAdapter();
   const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));

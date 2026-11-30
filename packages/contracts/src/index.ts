@@ -24,6 +24,7 @@ export * from "./model";
 export * from "./ws";
 export * from "./keybindings";
 export * from "./server";
+export * from "./resources";
 export * from "./settings";
 export * from "./git";
 export * from "./review";

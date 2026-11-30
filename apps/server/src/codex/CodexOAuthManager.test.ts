@@ -80,6 +80,7 @@ function makeProviderServiceStub(input?: {
     respondToRequest: (_input) => unused(),
     respondToUserInput: (_input) => unused(),
     respondToElicitation: (_input) => unused(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: (_input) => unused(),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([] satisfies ReadonlyArray<ProviderSession>),

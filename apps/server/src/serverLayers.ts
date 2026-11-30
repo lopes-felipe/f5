@@ -114,6 +114,9 @@ import { PrHubExtensionsLive } from "./prHub/PrHubExtensions";
 import { ForgeAccountsLive } from "./sourceControl/accountRouting";
 
 import { TerminalManagerLive } from "./terminal/Layers/Manager";
+import { ProcessTableSamplerLive } from "./resources/processTableSampler.ts";
+import { ResourceMonitorLive } from "./resources/ResourceMonitor.ts";
+import { AgentProcessPolicyLive } from "./provider/AgentProcessPolicy.ts";
 import { KeybindingsLive } from "./keybindings";
 import { GitManagerLive } from "./git/Layers/GitManager";
 import { GitHubCliLive } from "./git/Layers/GitHubCli";
@@ -226,6 +229,7 @@ export function makeServerProviderLayer(): Layer.Layer<
       canonical: canonicalEventLogger,
     });
     const serverSettingsLayer = ServerSettingsLive;
+    const agentProcessPolicyLayer = AgentProcessPolicyLive.pipe(Layer.provide(serverSettingsLayer));
     const previewAutomationBrokerLayer = PreviewAutomationBrokerLive.pipe(
       Layer.provide(serverSettingsLayer),
       Layer.provide(AgentControlPauseLive),
@@ -264,7 +268,8 @@ export function makeServerProviderLayer(): Layer.Layer<
       Layer.provide(ThreadMcpBrokerLive),
       Layer.provide(serverSettingsLayer),
       Layer.provide(providerEventLoggersLayer),
-      Layer.provide(OpenCodeRuntimeLive),
+      Layer.provide(agentProcessPolicyLayer),
+      Layer.provide(OpenCodeRuntimeLive.pipe(Layer.provide(agentProcessPolicyLayer))),
       Layer.provide(computerAutomationBrokerLayer),
       Layer.provide(previewMcpHttpServerLayer),
       Layer.provide(previewAutomationBrokerLayer),
@@ -430,10 +435,11 @@ export function makeServerRuntimeServicesLayer() {
     prHubAdvisoryLayer,
     prHubReviewGuideLayer,
     terminalLayer,
+    ResourceMonitorLive,
     KeybindingsLive,
     ObservabilityLive.pipe(Layer.provide(ServerSettingsLive)),
     NextTurnQueueStoreLive,
-  ).pipe(Layer.provideMerge(NodeServices.layer));
+  ).pipe(Layer.provideMerge(ProcessTableSamplerLive), Layer.provideMerge(NodeServices.layer));
 }
 
 /** Build orchestration workers with the same credential-aware Git composition as server routes. */

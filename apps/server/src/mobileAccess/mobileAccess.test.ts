@@ -331,6 +331,13 @@ describe("Phone access", () => {
       ok: false,
       error: { code: "forbidden" },
     });
+    for (const [method, body] of [
+      [WS_METHODS.serverGetResourceUsage, { view: "summary" }],
+      [WS_METHODS.serverCaptureCpuProfile, { durationSeconds: 10 }],
+      [WS_METHODS.serverListProfileArtifacts, {}],
+    ] as const) {
+      expect(await rpc(method, body)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    }
     expect(await rpc("subscribe", { selectedThreadId: threadId })).toMatchObject({
       ok: true,
       body: { snapshotRequired: true },

@@ -176,6 +176,7 @@ async function createHarness(input: {
     respondToRequest: () => unsupported(),
     respondToUserInput: () => unsupported(),
     respondToElicitation: () => unsupported(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: () => Effect.void,
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([]),

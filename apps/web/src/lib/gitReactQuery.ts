@@ -3,6 +3,38 @@ import type { GitListBranchesResult, GitStackedAction, GitStatusResult } from "@
 import { mutationOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
 import { ensureNativeApi } from "../nativeApi";
 import { rpcQueryContext, rpcQueryMeta, type RpcQueryPriority } from "./rpcQueryContext";
+import { hasServerCapability } from "../protocolState";
+import { randomUUID } from "./utils";
+import { useSyncExternalStore } from "react";
+
+type GitStatusQueryKey = ReturnType<typeof gitStatusQueryOptions>["queryKey"];
+const mountedChatCwds = new Map<ThreadId, { cwd: string; queryKey: GitStatusQueryKey }>();
+const chatCwdListeners = new Set<() => void>();
+const subscribeChatCwds = (listener: () => void) => {
+  chatCwdListeners.add(listener);
+  return () => {
+    chatCwdListeners.delete(listener);
+  };
+};
+
+export function observeChatGitCwd(threadId: ThreadId, cwd: string, queryKey: GitStatusQueryKey) {
+  const observer = { cwd, queryKey };
+  mountedChatCwds.set(threadId, observer);
+  for (const listener of chatCwdListeners) listener();
+  return () => {
+    if (mountedChatCwds.get(threadId) !== observer) return;
+    mountedChatCwds.delete(threadId);
+    for (const listener of chatCwdListeners) listener();
+  };
+}
+
+export function useObservedChatGitStatus(threadId: ThreadId | null) {
+  return useSyncExternalStore(
+    subscribeChatCwds,
+    () => (threadId ? (mountedChatCwds.get(threadId) ?? null) : null),
+    () => null,
+  );
+}
 
 const GIT_STATUS_STALE_TIME_MS = 5_000;
 /** Completion reads local refs even when background polling is disabled. */
@@ -144,17 +176,37 @@ export function gitStatusQueryOptions({
       const api = ensureNativeApi();
       if (!cwd) throw new Error("Git status is unavailable.");
       if (includeRemote) {
+        const applyInterim = (local: GitStatusResult) => {
+          if (context.signal.aborted) return;
+          context.client.setQueryData(context.queryKey, (previous: GitStatusResult | undefined) => {
+            const cached =
+              previous ??
+              context.client.getQueryData<GitStatusResult>([...gitQueryKeys.status(cwd), "local"]);
+            return !local.worktreeMissing && cached?.branch === local.branch
+              ? { ...local, pr: cached.pr, changeRequest: cached.changeRequest }
+              : local;
+          });
+        };
+        if (hasServerCapability("git-status-progress") && api.git.onStatusProgress) {
+          const progressId = randomUUID();
+          let active = true;
+          const unsubscribe = api.git.onStatusProgress((event) => {
+            if (active && event.progressId === progressId) applyInterim(event.status);
+          });
+          try {
+            return await api.git.status({ cwd, progressId }, rpcQueryContext(context));
+          } finally {
+            active = false;
+            unsubscribe();
+          }
+        }
         const local = await api.git.status(
           { cwd, includeRemote: false, includePullRequest: false },
           rpcQueryContext(context),
         );
         if (context.signal.aborted) throw context.signal.reason;
         // Publish the fast local scan while the forge lookup is still in flight.
-        context.client.setQueryData(context.queryKey, (previous: typeof local | undefined) =>
-          previous?.branch === local.branch
-            ? { ...local, pr: previous.pr, changeRequest: previous.changeRequest }
-            : local,
-        );
+        applyInterim(local);
       }
       return api.git.status(
         includeRemote ? { cwd } : { cwd, includeRemote: false },

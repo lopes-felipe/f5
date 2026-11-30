@@ -188,6 +188,7 @@ export const defaultProviderService: ProviderServiceShape = {
   respondToRequest: () => unsupportedProviderCall(),
   respondToUserInput: () => unsupportedProviderCall(),
   respondToElicitation: () => unsupportedProviderCall(),
+  stopSessionIf: () => Effect.succeed(false),
   stopSession: () => unsupportedProviderCall(),
   listStartingWorkspaces: () => Effect.succeed([]),
   listSessions: () => Effect.succeed([]),

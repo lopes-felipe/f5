@@ -24,6 +24,7 @@ import {
   HtmlRenderUpdateModelContextInput,
 } from "./threadTools";
 import { ReportClientDiagnosticsInput } from "./server";
+import { CaptureCpuProfileInput, ResourceUsageInput } from "./resources";
 import { Schema, Struct, Tuple } from "effect";
 import {
   AttachmentCloneToUploadInput,
@@ -688,6 +689,9 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.mobileAccessSetApnsConfig, MobileApnsUpdate),
   tagRequestBody(WS_METHODS.mobileAccessSendTestNotification, MobileDeviceId),
   tagRequestBody(WS_METHODS.serverGetHealth, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverGetResourceUsage, ResourceUsageInput),
+  tagRequestBody(WS_METHODS.serverCaptureCpuProfile, CaptureCpuProfileInput),
+  tagRequestBody(WS_METHODS.serverListProfileArtifacts, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetDoctorReport, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverUpdateSettings, ServerSettingsPatch),
   tagRequestBody(WS_METHODS.serverGetProjectSettings, Schema.Struct({ projectId: ProjectId })),

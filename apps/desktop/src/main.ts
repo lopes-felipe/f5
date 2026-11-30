@@ -1,4 +1,5 @@
 import "./stdioErrors";
+import { createDesktopProcessMetrics } from "./desktopProcessMetrics";
 import { systemLocale } from "./systemLocale";
 import { installKeepAwake } from "./keepAwake/install";
 import { registerHtmlPreviewIpc } from "./htmlPreview";
@@ -4051,6 +4052,8 @@ function reopenApplication(): void {
   });
 }
 
+const readDesktopProcessMetrics = createDesktopProcessMetrics(() => app.getAppMetrics());
+
 function registerIpcHandlers(): void {
   ipcMain.handle("desktop:is-app-activation-pending", (event, id: string) => {
     authorizeAppMainFrame(event, "Desktop activation");
@@ -4197,6 +4200,7 @@ function registerIpcHandlers(): void {
     ipcMain,
     authorize: authorizeAppMainFrame,
   });
+  handleAppIpc("desktop:get-process-metrics", "Process metrics", readDesktopProcessMetrics);
   handleAppIpc("desktop:take-prompt-links", "Prompt links", ({ event }) => {
     const runtime = runtimeForRenderer(event.sender.id);
     const links = promptLinks.take(runtime.profile.id);

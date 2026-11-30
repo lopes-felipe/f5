@@ -148,6 +148,9 @@ describe("polledSidebarGitStatusCwds", () => {
     ];
 
     expect([...polledSidebarGitStatusCwds(targets, null)]).toEqual(["/repo/shared"]);
+    expect([
+      ...polledSidebarGitStatusCwds(targets, ThreadId.makeUnsafe("live"), "/repo/shared"),
+    ]).toEqual([]);
   });
 });
 

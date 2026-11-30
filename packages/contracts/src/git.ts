@@ -44,8 +44,15 @@ export const GitStatusInput = Schema.Struct({
   includeRemote: Schema.optionalKey(Schema.Boolean),
   /** false skips forge lookup for the interim local scan; independent of upstream fetching. */
   includePullRequest: Schema.optionalKey(Schema.Boolean),
+  progressId: Schema.optionalKey(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128))),
 });
 export type GitStatusInput = typeof GitStatusInput.Type;
+
+export const GitStatusProgressPayload = Schema.Struct({
+  progressId: TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128)),
+  status: GitStatusResult,
+});
+export type GitStatusProgressPayload = typeof GitStatusProgressPayload.Type;
 
 export const GitPullInput = Schema.Struct({
   cwd: FilesystemPath,

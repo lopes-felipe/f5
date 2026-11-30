@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import { isSyntheticOneOffThreadId } from "../../codexAppServerManager";
 import { automationEventSanitizer } from "@t3tools/shared/automationActivitySanitizer";
@@ -538,6 +539,7 @@ export function makeCursorAdapter(
   options?: CursorAdapterLiveOptions,
 ) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Scope.Scope;
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("cursor");
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1081,6 +1083,8 @@ export function makeCursorAdapter(
             return resolved;
           };
           const acp = yield* makeCursorAcpRuntime({
+            processPriority,
+            owner: { kind: "agent", threadId: input.threadId, label: "Cursor" },
             cursorSettings: effectiveCursorSettings,
             runtimeMode: input.workflowExecutionProfile ? "approval-required" : input.runtimeMode,
             ...(readOnlyEnvironment

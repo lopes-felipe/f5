@@ -78,6 +78,8 @@ it("keeps the offered streaming workload bounded under real client delta semanti
     replacements = 0;
   for (let frame = 0; frame < 200; frame++) {
     for (const event of fixture.nextEvents()) {
+      if (event.type !== "thread.message-sent")
+        throw new Error("Unexpected event in the default fixture");
       const p = event.payload;
       const text = p.streaming ? (client.get(p.threadId) ?? "") + p.text : p.text;
       client.set(p.threadId, text);

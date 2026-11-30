@@ -1629,6 +1629,7 @@ export function makeOpenCodeAdapter(
               // we provide below — closing `sessionScope` kills the child
               // process automatically. No manual `server.close()` needed.
               const server = yield* openCodeRuntime.connectToOpenCodeServer({
+                agentThreadId: input.threadId,
                 binaryPath,
                 serverUrl,
                 ...(serverPassword ? { serverPassword } : {}),

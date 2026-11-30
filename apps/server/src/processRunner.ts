@@ -31,6 +31,7 @@ export interface ProcessRunOptions {
 }
 
 export interface ProcessRunResult {
+  pid?: number;
   stdout: string;
   stderr: string;
   code: number | null;
@@ -297,6 +298,7 @@ export async function runProcess(
     };
     const finish = () => {
       const result: ProcessRunResult = {
+        ...(child.pid === undefined ? {} : { pid: child.pid }),
         stdout: options.onStdoutChunk
           ? stdout
           : outputMode === "tail"

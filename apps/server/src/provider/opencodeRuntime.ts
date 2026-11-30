@@ -1,4 +1,9 @@
 import { ServerShutdown } from "../shutdown.ts";
+import {
+  agentInvocation,
+  readAgentProcessPolicy,
+  trackAgentProcess,
+} from "./AgentProcessPolicy.ts";
 import { normalizeSupportedSlashCommands } from "./supportedSlashCommands.ts";
 import { pathToFileURL } from "node:url";
 
@@ -7,6 +12,7 @@ import type {
   ProviderApprovalDecision,
   RuntimeMode,
   ServerProviderSkill,
+  ThreadId,
   WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
 import {
@@ -137,6 +143,7 @@ export interface OpenCodeRuntimeShape {
    * (see {@link Scope.make}) and close it when done.
    */
   readonly startOpenCodeServerProcess: (input: {
+    readonly agentThreadId?: ThreadId;
     readonly binaryPath: string;
     readonly serverPassword?: string;
     readonly environment?: NodeJS.ProcessEnv;
@@ -150,6 +157,7 @@ export interface OpenCodeRuntimeShape {
    * freshly spawned local server whose lifetime is bound to the caller's scope.
    */
   readonly connectToOpenCodeServer: (input: {
+    readonly agentThreadId?: ThreadId;
     readonly binaryPath: string;
     readonly serverUrl?: string | null;
     readonly serverPassword?: string;
@@ -470,6 +478,7 @@ export const loadOpenCodeCommands = (client: OpencodeClient) =>
   );
 
 const makeOpenCodeRuntime = Effect.gen(function* () {
+  const processPriority = yield* readAgentProcessPolicy;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const netService = yield* NetService;
 
@@ -548,7 +557,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         OPENCODE_CONFIG_CONTENT: inheritedEnvironment.OPENCODE_CONFIG_CONTENT ?? "{}",
         ...(serverPassword !== undefined ? { OPENCODE_SERVER_PASSWORD: serverPassword } : {}),
       };
-      const invocation = yield* resolveInvocationEffect(input.binaryPath, args, environment).pipe(
+      const resolved = yield* resolveInvocationEffect(input.binaryPath, args, environment).pipe(
         Effect.mapError((cause) =>
           ensureRuntimeError(
             "startOpenCodeServerProcess",
@@ -558,6 +567,9 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ),
       );
 
+      const policy = processPriority();
+      const invocation = input.agentThreadId ? agentInvocation(resolved, policy) : resolved;
+      const spawnedAt = Date.now();
       const child = yield* spawner
         .spawn(
           ChildProcess.make(invocation.file, [...invocation.args], {
@@ -566,6 +578,16 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           }),
         )
         .pipe(
+          Effect.tap((handle) =>
+            input.agentThreadId
+              ? trackAgentProcess(
+                  handle,
+                  { kind: "agent", threadId: input.agentThreadId, label: "OpenCode" },
+                  policy,
+                  spawnedAt,
+                )
+              : Effect.void,
+          ),
           Effect.provideService(Scope.Scope, runtimeScope),
           Effect.mapError(
             (cause) =>
@@ -757,6 +779,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
     return startOpenCodeServerProcess({
       binaryPath: input.binaryPath,
+      ...(input.agentThreadId ? { agentThreadId: input.agentThreadId } : {}),
       ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),

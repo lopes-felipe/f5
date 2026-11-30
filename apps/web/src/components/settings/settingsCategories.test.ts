@@ -193,6 +193,13 @@ describe("resolveSettingsCategoryFromSearch", () => {
 });
 
 describe("resolveSettingsSearch", () => {
+  it("routes the old server health link to Performance", () => {
+    expect(resolveSettingsSearch({ category: "general", item: "general.server-health" })).toEqual({
+      category: "performance",
+      item: "performance.server-health",
+    });
+  });
+
   it("keeps a provider instance focus only on the instances item", () => {
     expect(
       resolveSettingsSearch({

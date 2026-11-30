@@ -65,6 +65,9 @@ import {
   ServerConfigForwardCompatibleFields,
   ServerDoctorReport,
   ServerHealth,
+  ResourceUsage,
+  CpuProfileArtifact,
+  CpuProfileArtifacts,
   ServerKeybindingMutationResult,
   type DiskSpaceStatus,
   type StorageStatus,
@@ -148,6 +151,9 @@ const decodeKeybindingMutationResult = Schema.decodeUnknownSync(ServerKeybinding
 // version can answer in another shape. The card reads nested fields; a shape it
 // does not know must fail the request, not the render.
 const decodeServerHealth = Schema.decodeUnknownSync(ServerHealth);
+const decodeResourceUsage = Schema.decodeUnknownSync(ResourceUsage);
+const decodeCpuProfileArtifact = Schema.decodeUnknownSync(CpuProfileArtifact);
+const decodeCpuProfileArtifacts = Schema.decodeUnknownSync(CpuProfileArtifacts);
 const decodeServerDoctorReport = Schema.decodeUnknownSync(ServerDoctorReport);
 
 function decodeServerConfig(result: unknown): ServerConfig {
@@ -862,6 +868,8 @@ export function createWsNativeApi(): NativeApi {
           gitActionProgressListeners.delete(callback);
         };
       },
+      onStatusProgress: (callback) =>
+        transport.subscribe(WS_CHANNELS.gitStatusProgress, (message) => callback(message.data)),
       onStatusInvalidated: (callback) => {
         gitStatusInvalidatedListeners.add(callback);
         return () => {
@@ -901,6 +909,16 @@ export function createWsNativeApi(): NativeApi {
         decodeServerConfig(await transport.request(WS_METHODS.serverGetConfig)),
       getHealth: async () =>
         decodeServerHealth(await transport.request(WS_METHODS.serverGetHealth)),
+      getResourceUsage: async (input, context) =>
+        decodeResourceUsage(
+          await transport.request(WS_METHODS.serverGetResourceUsage, input, context),
+        ),
+      captureCpuProfile: async (input) =>
+        decodeCpuProfileArtifact(
+          await transport.request(WS_METHODS.serverCaptureCpuProfile, input),
+        ),
+      listProfileArtifacts: async () =>
+        decodeCpuProfileArtifacts(await transport.request(WS_METHODS.serverListProfileArtifacts)),
       getDoctorReport: async () =>
         decodeServerDoctorReport(await transport.request(WS_METHODS.serverGetDoctorReport)),
       getProjectSettings: requestMethod(WS_METHODS.serverGetProjectSettings),

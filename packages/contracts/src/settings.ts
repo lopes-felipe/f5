@@ -661,7 +661,21 @@ const EnvironmentThemes = Schema.Array(EnvironmentThemeDefinition).check(
   ),
 );
 
+const AgentProcessPriority = Schema.Literals(["normal", "below-normal"]);
+const AgentIdleStopMinutes = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 1440 })),
+);
+const AgentMemoryStopGiB = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+);
+
 export const ServerSettings = Schema.Struct({
+  resourceHistoryLogging: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  agentProcessPriority: AgentProcessPriority.pipe(
+    Schema.withDecodingDefault(() => "below-normal" as const),
+  ),
+  agentIdleStopMinutes: AgentIdleStopMinutes.pipe(Schema.withDecodingDefault(() => 30)),
+  agentMemoryStopGiB: AgentMemoryStopGiB.pipe(Schema.withDecodingDefault(() => null)),
   environmentThemes: EnvironmentThemes.pipe(Schema.withDecodingDefault(() => [])),
   environmentThemeSelection: EnvironmentThemeSelection.pipe(Schema.withDecodingDefault(() => ({}))),
   mobileAccess: MobileAccessSettings.pipe(
@@ -923,6 +937,10 @@ const PrHubSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  resourceHistoryLogging: Schema.optionalKey(Schema.Boolean),
+  agentProcessPriority: Schema.optionalKey(AgentProcessPriority),
+  agentIdleStopMinutes: Schema.optionalKey(AgentIdleStopMinutes),
+  agentMemoryStopGiB: Schema.optionalKey(AgentMemoryStopGiB),
   environmentThemes: Schema.optionalKey(EnvironmentThemes),
   environmentThemeSelection: Schema.optionalKey(EnvironmentThemeSelection),
   mobileAccess: Schema.optionalKey(

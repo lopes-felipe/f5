@@ -1,3 +1,9 @@
+import type {
+  CaptureCpuProfileInput,
+  CpuProfileArtifact,
+  ResourceUsage,
+  ResourceUsageInput,
+} from "./resources";
 import type { ThreadSearchInput, ThreadSearchResult } from "./threadSearch";
 import type {
   AgentSessionImportInput,
@@ -177,6 +183,7 @@ import type {
   GitRunStackedActionResult,
   GitStatusInvalidatedPayload,
   GitStatusInput,
+  GitStatusProgressPayload,
   GitStatusResult,
 } from "./git";
 import type {
@@ -879,6 +886,7 @@ export interface DesktopNotificationsBridge {
 }
 
 export interface DesktopBridge {
+  getProcessMetrics?: () => Promise<import("./resources").DesktopProcessMetrics>;
   takeAppActivations?: () => Promise<
     readonly import("./desktopAppActivation").DesktopAppActivationRequest[]
   >;
@@ -1280,6 +1288,7 @@ export interface NativeApi {
     status: (input: GitStatusInput, context?: NativeRequestContext) => Promise<GitStatusResult>;
     runStackedAction: (input: GitRunStackedActionInput) => Promise<GitRunStackedActionResult>;
     onActionProgress: (callback: (event: GitActionProgressEvent) => void) => () => void;
+    onStatusProgress?: (callback: (event: GitStatusProgressPayload) => void) => () => void;
     onStatusInvalidated: (callback: (event: GitStatusInvalidatedPayload) => void) => () => void;
   };
   review: {
@@ -1311,6 +1320,12 @@ export interface NativeApi {
     getConfig: () => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
+    getResourceUsage?: (
+      input: ResourceUsageInput,
+      context?: NativeRequestContext,
+    ) => Promise<ResourceUsage>;
+    captureCpuProfile?: (input: CaptureCpuProfileInput) => Promise<CpuProfileArtifact>;
+    listProfileArtifacts?: () => Promise<ReadonlyArray<CpuProfileArtifact>>;
     /** Point-in-time redacted diagnostic report across environment, database, providers, and storage. */
     getDoctorReport: () => Promise<ServerDoctorReport>;
     updateSettings: (input: ServerSettingsPatch) => Promise<ServerSettings>;

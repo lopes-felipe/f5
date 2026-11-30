@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import * as NodeOs from "node:os";
 import { acpPdfDocuments } from "../pdfDocuments.ts";
 import {
@@ -508,6 +509,7 @@ function selectAutoApprovedPermissionOption(
 
 export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapterLiveOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const PROVIDER = options?.provider ?? "grok";
     const providerLabel =
       PROVIDER === "acp" ? "Custom ACP agent" : PROVIDER === "antigravity" ? "Antigravity" : "Grok";
@@ -1235,6 +1237,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             };
 
           const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
+            processPriority,
+            owner: { kind: "agent", threadId: input.threadId, label: providerLabel },
             grokSettings,
             ...(PROVIDER === "antigravity" ? { expectedAccountRevision: accountRevision } : {}),
             runtimeMode: startRuntimeMode,

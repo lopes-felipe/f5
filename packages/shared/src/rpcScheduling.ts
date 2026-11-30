@@ -397,6 +397,9 @@ export const RPC_METHOD_POLICY = {
   "mobileAccess.sendTestNotification": MUTATION,
   "server.getDoctorReport": READ,
   "server.getHealth": READ,
+  "server.getResourceUsage": READ,
+  "server.captureCpuProfile": long(false, 75_000),
+  "server.listProfileArtifacts": READ,
   "server.getProjectSettings": READ,
   "server.getProviderInventory": READ,
   // Native calls are individually bounded. A cold connection plus queued work

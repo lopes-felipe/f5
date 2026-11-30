@@ -117,6 +117,11 @@ import {
   materializeCodexReadOnlyHome,
 } from "./codex/CodexReadOnlyHome.ts";
 import { resolveInvocation } from "./spawn/resolveCommand.ts";
+import {
+  admitAgentProcess,
+  agentInvocation,
+  type AgentLaunchPolicy,
+} from "./provider/AgentProcessPolicy.ts";
 
 import {
   buildCodexSampleParams,
@@ -277,7 +282,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
    * Codex's own consent prompt for it is accepted without showing.
    */
   mcpHubAsksBeforeCall?: (threadId: ThreadId, serverName: string, toolName: string) => boolean;
-  constructor(services?: ServiceMap.ServiceMap<never>) {
+  constructor(
+    services?: ServiceMap.ServiceMap<never>,
+    private readonly processPriority: () => AgentLaunchPolicy = () => ({
+      priority: "normal",
+      nicePath: null,
+    }),
+  ) {
     super();
     this.runPromise = services ? Effect.runPromiseWith(services) : Effect.runPromise;
   }
@@ -415,7 +426,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           }),
         );
       }
-      const invocation = await resolveInvocation(
+      const resolved = await resolveInvocation(
         codexBinaryPath,
         appServerCommand.argv,
         childEnvironment,
@@ -424,11 +435,24 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         },
       );
       signal?.throwIfAborted();
+      const policy = this.processPriority();
+      const invocation = agentInvocation(resolved, policy);
+      const spawnedAt = Date.now();
       const child = spawn(invocation.file, [...invocation.args], {
         cwd: processCwd,
         env: childEnvironment,
         stdio: ["pipe", "pipe", "pipe"],
       });
+      if (child.pid !== undefined) {
+        const release = admitAgentProcess(
+          child.pid,
+          { kind: "agent", threadId, label: "Codex" },
+          policy,
+          spawnedAt,
+        );
+        child.once("exit", release);
+        child.once("error", release);
+      }
       const output = new ProviderLineReader(child.stdout, CODEX_MAX_INCOMING_MESSAGE_BYTES);
       const writer = createJsonRpcStdinWriter({
         stdin: child.stdin,
