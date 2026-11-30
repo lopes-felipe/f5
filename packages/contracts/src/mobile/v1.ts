@@ -6,6 +6,8 @@ export const MOBILE_ROOT = "/mobile/v1";
 export const MOBILE_CLOSE = { revoked: 4401, disabled: 4403, upgradeRequired: 4426 } as const;
 // Leave room for JSON escaping and the envelope under the mobile socket's 64 KiB request cap.
 export const MOBILE_REPLY_MAX_CHARS = 10_000;
+/** Pages larger than this, fetched from `/attachments/<id>`, open on the desktop instead. */
+export const MOBILE_HTML_RENDER_MAX_BYTES = 8 * 1024 * 1024;
 
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -156,6 +158,10 @@ export const MobileThreadTail = Schema.Struct({
       kind: Schema.String,
       summary: Schema.String,
       executionId: Schema.optionalKey(Id),
+      /** On `htmlRender` entries: the page an agent showed, at its newest version. */
+      htmlRender: Schema.optionalKey(
+        Schema.Struct({ attachmentId: Id, title: Schema.String, height: Schema.Int }),
+      ),
     }),
   ),
 });

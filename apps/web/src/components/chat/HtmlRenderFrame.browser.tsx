@@ -15,16 +15,27 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
 const api = vi.hoisted(() => ({
   bindings: [] as import("@t3tools/contracts").ResolvedKeybindingsConfig,
   openExternal: vi.fn(async () => undefined),
+  interactive: false,
+  updateModelContext: vi.fn(async (_input: unknown) => undefined),
+  submit: vi.fn(async (_threadId: unknown, _text: string) => "sent" as const),
 }));
-vi.mock("../../nativeApi", () => ({
-  readNativeApi: () => ({
+vi.mock("../../nativeApi", async () => {
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const nativeApi = () => ({
     shell: api,
-    server: { getConfig: async () => ({ keybindings: api.bindings }) },
-  }),
-  ensureNativeApi: () => ({
-    shell: api,
-    server: { getConfig: async () => ({ keybindings: api.bindings }) },
-  }),
+    server: {
+      getConfig: async () => ({
+        keybindings: api.bindings,
+        settings: { ...DEFAULT_SERVER_SETTINGS, htmlRenderInteractivity: api.interactive },
+      }),
+    },
+    htmlRender: { updateModelContext: api.updateModelContext },
+  });
+  return { readNativeApi: nativeApi, ensureNativeApi: nativeApi };
+});
+vi.mock("./hostApproval", async (original) => ({
+  ...(await original<typeof import("./hostApproval")>()),
+  submitThreadMessage: api.submit,
 }));
 const reference = { attachmentId: "html-page", title: "HTML widget", height: 120 };
 const originalFetch = globalThis.fetch;
@@ -34,6 +45,9 @@ beforeEach(() => {
   source = "<p>Hello</p>";
   api.bindings = [];
   api.openExternal.mockClear();
+  api.interactive = false;
+  api.updateModelContext.mockClear();
+  api.submit.mockClear();
   localStorage.clear();
   window.desktopBridge = {
     openExternal: api.openExternal,
@@ -52,14 +66,18 @@ afterEach(async () => {
   delete window.desktopBridge;
   vi.restoreAllMocks();
 });
-async function mount(onImageExpand = vi.fn(), owner?: ThreadId) {
+async function mount(onImageExpand = vi.fn(), owner?: ThreadId, threadId?: ThreadId) {
   active = await render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <OpenLinkThread.Provider value={owner}>
         <TooltipProvider>
-          <HtmlRenderFrame reference={reference} onImageExpand={onImageExpand} />
+          <HtmlRenderFrame
+            reference={reference}
+            threadId={threadId}
+            onImageExpand={onImageExpand}
+          />
         </TooltipProvider>
       </OpenLinkThread.Provider>
     </QueryClientProvider>,
@@ -564,4 +582,214 @@ it("scrolls the thread sideways when the wheel turns horizontally over a page", 
   await expect.poll(frameHeight).toBe(316);
   await userEvent.wheel(page.getByTitle("HTML widget", { exact: true }), { delta: { x: 120 } });
   await expect.poll(() => thread.scrollLeft).toBeGreaterThan(0);
+});
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function pageMessages() {
+  const received: unknown[] = [];
+  const listener = (event: MessageEvent) => {
+    if (event.data?.test) received.push(event.data.test);
+  };
+  window.addEventListener("message", listener);
+  return { received, [Symbol.dispose]: () => window.removeEventListener("message", listener) };
+}
+
+async function mountInThread(height = 400) {
+  active = await render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <div data-testid="thread" style={{ height: `${height}px`, overflowY: "auto" }}>
+          <div style={{ height: "100px" }} />
+          <HtmlRenderFrame reference={reference} onImageExpand={vi.fn()} />
+          <div style={{ height: "100px" }} />
+        </div>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return page.getByTestId("thread").element();
+}
+
+it("opens a clicked image with the rest of the page's images, skipping linked and button images", async () => {
+  const image = vi.fn();
+  source = `<p style="display:none">Hello</p>
+    <img alt="First" style="display:block;height:40px;width:40px" src="${PIXEL}">
+    <a href="https://example.test/"><img alt="Linked" src="${PIXEL}"></a>
+    <button><img alt="Button" src="${PIXEL}"></button>
+    <img id="second" title="Second" style="display:block;height:40px;width:40px" src="${PIXEL}#2">`;
+  await mount(image);
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  await frame.getByTitle("Second", { exact: true }).click();
+  await expect.poll(() => image.mock.calls.length).toBe(1);
+  const preview = image.mock.calls[0]![0];
+  expect(preview.images.map((entry: { name: string }) => entry.name)).toEqual(["First", "Second"]);
+  expect(preview.index).toBe(1);
+});
+
+it("keeps the chat in place when a label far from its hidden radio is clicked", async () => {
+  source = `<p style="display:none">Hello</p><style>.r>input{position:absolute;opacity:0;pointer-events:none}</style>
+    <div class="r"><input type="radio" name="o" id="a" checked><input type="radio" name="o" id="b">
+    <label for="a">Top A</label><div style="height:1400px"></div><label for="b">Bottom B</label></div>
+    <script>document.getElementById('b').addEventListener('change',()=>parent.postMessage({test:'changed'},'*'))</script>`;
+  using messages = pageMessages();
+  const thread = await mountInThread();
+  const frame = page.getByTitle("HTML widget", { exact: true });
+  await expect.poll(() => frame.query()?.getBoundingClientRect().height).toBeGreaterThan(1400);
+  thread.scrollTop = thread.scrollHeight;
+  const scrollTop = thread.scrollTop;
+  await page.frameLocator(frame).getByText("Bottom B", { exact: true }).click();
+  await expect.poll(() => messages.received).toContain("changed");
+  expect(thread.scrollTop).toBe(scrollTop);
+});
+
+it("leaves a label's control alone when the page cancels the click", async () => {
+  source = `<p>Hello</p><input id="field" aria-label="Field"><label for="field">Label</label>
+    <script>addEventListener('click',e=>e.preventDefault());
+    document.querySelector('label').addEventListener('click',()=>setTimeout(()=>parent.postMessage({test:'active:'+document.activeElement.id},'*'),50))</script>`;
+  using messages = pageMessages();
+  await mount();
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  await frame.getByText("Label", { exact: true }).click();
+  await expect.poll(() => messages.received).toContain("active:");
+});
+
+it("scrolls a slot that holds the target when a page calls scrollIntoView", async () => {
+  source = `<p>Hello</p><div id="host"><div style="height:500px"></div><p id="target">Target</p></div>
+    <script>const root=document.getElementById('host').attachShadow({mode:'open'});
+    root.innerHTML='<slot id="slot" style="display:block;height:100px;overflow:auto"></slot>';
+    setTimeout(()=>{document.getElementById('target').scrollIntoView();parent.postMessage({test:'slot:'+root.getElementById('slot').scrollTop},'*')},300)</script>`;
+  using messages = pageMessages();
+  await mountInThread();
+  await expect.poll(() => String(messages.received.at(-1) ?? "")).toMatch(/^slot:[1-9]/);
+});
+
+it("keeps a page's scrollIntoView inside an inline frame", async () => {
+  source = `<p>Hello</p><div style="height:800px"></div><div id="box" style="height:100px;overflow:auto"><div style="height:500px"></div><p id="target">Target</p></div>
+    <script>setTimeout(()=>{document.getElementById('target').scrollIntoView();parent.postMessage({test:'box:'+document.getElementById('box').scrollTop},'*')},300)</script>`;
+  using messages = pageMessages();
+  const thread = await mountInThread();
+  await expect.poll(() => String(messages.received.at(-1) ?? "")).toMatch(/^box:[1-9]/);
+  expect(thread.scrollTop).toBe(0);
+});
+
+it("reflows a full-screen page to the zoomed width instead of magnifying it", async () => {
+  await mount();
+  await page.getByRole("figure", { name: "HTML render: HTML widget" }).hover();
+  await page.getByRole("button", { name: "Open full screen", exact: true }).click();
+  const fullscreen = () =>
+    page.getByRole("dialog").getByTitle("HTML widget", { exact: true }).element() as HTMLElement;
+  await expect.poll(() => fullscreen().offsetWidth).toBeGreaterThan(100);
+  const width = fullscreen().offsetWidth;
+  const box = fullscreen().parentElement!.parentElement!;
+  const contentWidth = () => {
+    const style = getComputedStyle(box);
+    return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  };
+  const zoom = async (button: "Zoom in" | "Zoom out", times: number) => {
+    for (let index = 0; index < times; index++)
+      await page.getByRole("button", { name: button, exact: true }).click();
+  };
+  // At 200% the page lays out at half the width and still fills the box.
+  await zoom("Zoom in", 4);
+  await expect.poll(() => Math.abs(fullscreen().offsetWidth - width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(fullscreen().getBoundingClientRect().width - contentWidth())).toBeLessThanOrEqual(
+    2,
+  );
+  // At 50% it lays out at twice the width, without overflowing the box.
+  await page.getByRole("button", { name: "Reset zoom", exact: true }).click();
+  await zoom("Zoom out", 2);
+  await expect.poll(() => Math.abs(fullscreen().offsetWidth - width * 2)).toBeLessThanOrEqual(2);
+  expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1);
+  expect(Math.abs(fullscreen().getBoundingClientRect().width - contentWidth())).toBeLessThanOrEqual(
+    2,
+  );
+});
+
+it("lets a page's own video load and take the screen", async () => {
+  source = `<p>Hello</p><video src="data:video/mp4;base64,AAAAIGZ0eXBpc29t"></video><script>
+    addEventListener('securitypolicyviolation',(e)=>parent.postMessage({test:'blocked:'+e.violatedDirective},'*'));
+    parent.postMessage({test:'fullscreen:'+document.fullscreenEnabled},'*');
+    setTimeout(()=>parent.postMessage({test:'settled'},'*'),300);
+  </script>`;
+  using messages = pageMessages();
+  await mount();
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[title="HTML widget"]')!;
+  expect(frame.allow).toBe("fullscreen");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  await expect.poll(() => messages.received).toContain("settled");
+  expect(messages.received).toContain("fullscreen:true");
+  expect(messages.received.filter((entry) => String(entry).startsWith("blocked:"))).toEqual([]);
+});
+
+const INTERACTIVE_PAGE = `<p>Hello</p><button id="go">Book</button><script>
+  const post=(test)=>parent.postMessage({test},'*');
+  post('f5:'+typeof window.f5);
+  if(window.f5){
+    f5.sendMessage('Too early').catch((e)=>post('early:'+e.message));
+    f5.setState({day:1}).catch((e)=>post('state-early:'+e.message));
+    document.getElementById('go').addEventListener('click',()=>f5.setState({day:2}).then(()=>post('state'),(e)=>post('state-error:'+e.message)));
+    document.getElementById('go').addEventListener('click',()=>post('click'));document.getElementById('go').addEventListener('click',()=>f5.sendMessage('Book it').then((r)=>post('sent:'+r),(e)=>post('error:'+e.message)));
+  }
+</script>`;
+
+it("keeps a page display-only while interactive pages are off", async () => {
+  source = INTERACTIVE_PAGE;
+  using messages = pageMessages();
+  await mount(vi.fn(), undefined, ThreadId.makeUnsafe("thread-1"));
+  await expect.poll(() => messages.received).toContain("f5:undefined");
+  expect(api.updateModelContext).not.toHaveBeenCalled();
+});
+
+it("lets an interactive page tell the agent its state and send a message the user confirms", async () => {
+  api.interactive = true;
+  source = INTERACTIVE_PAGE;
+  using messages = pageMessages();
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  await mount(vi.fn(), undefined, threadId);
+  // Without a click in the page, nothing reaches the user or the agent.
+  await expect
+    .poll(() => messages.received)
+    .toContain("state-early:State can only be saved from a click or key press.");
+  expect(messages.received).toContain("early:Messages can only be sent from a click or key press.");
+  expect(api.updateModelContext).not.toHaveBeenCalled();
+  const frame = page.frameLocator(page.getByTitle("HTML widget", { exact: true }));
+  // A dialog that just closed still takes clicks for a moment; retry until the page sees one.
+  const clicks = () => messages.received.filter((entry) => entry === "click").length;
+  const clickBook = async () => {
+    const before = clicks();
+    await expect
+      .poll(async () => {
+        if (clicks() === before) await frame.getByRole("button", { name: "Book" }).click();
+        return clicks();
+      })
+      .toBeGreaterThan(before);
+  };
+  await clickBook();
+  // A click lets the page tell the agent its state.
+  await expect.poll(() => messages.received).toContain("state");
+  expect(api.updateModelContext).toHaveBeenCalledWith({
+    threadId,
+    attachmentId: "html-page",
+    structuredContent: { day: 2 },
+  });
+  const dialog = page.getByRole("dialog", { name: "Send this message from “HTML widget”?" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText("Book it")).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.poll(() => messages.received).toContain("sent:false");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(api.submit).not.toHaveBeenCalled();
+  // Input in F5 itself also activates the page, so a click right after one does not count.
+  await clickBook();
+  await expect
+    .poll(() => messages.received)
+    .toContain("error:Messages can only be sent from a click or key press in the page.");
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => now() + 6_000);
+  await clickBook();
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect.poll(() => messages.received).toContain("sent:true");
+  expect(api.submit).toHaveBeenCalledWith(threadId, "Book it");
 });

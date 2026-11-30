@@ -354,6 +354,14 @@ export const THREAD_TOOL_DEFINITIONS = [
         .describe(
           "Pass contentHeight from html_preview; F5 clamps it to 120-2000 for the frame shown while loading.",
         ),
+      replaces: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe(
+          "attachmentId of a page you showed earlier in this thread; the new page supersedes it and the old one collapses.",
+        ),
     },
     annotations: annotations(false),
     alwaysLoad: true,

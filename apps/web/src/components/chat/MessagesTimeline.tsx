@@ -4,6 +4,13 @@ import { AttachmentImage } from "../AttachmentImage";
 import { ThreadFindContext } from "./threadFindContext";
 import { watchThreadFindHighlights } from "./threadFindHighlights";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import {
+  HtmlRenderVersionsContext,
+  newestHtmlRenderVersions,
+  SupersededHtmlRender,
+  useHtmlRenderVersions,
+  type HtmlRenderVersions,
+} from "./htmlRenderVersions";
 import { appIconUrl, useAppIcon } from "../../appIcon";
 import { recordTimelineRowRender } from "../../lib/performanceCounters";
 import { messageTextRevision, messageReasoningContent } from "../../lib/streamingTextRevision";
@@ -1345,6 +1352,46 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     },
     [navigateToTimelineRow, onNavigateToEntry],
   );
+  // Pages a newer version replaced collapse to one line. Derived once per rows change, and keyed
+  // by the replacements alone, so streaming rows do not re-render every page.
+  const htmlRenderReplacements = useMemo(
+    () =>
+      JSON.stringify(
+        rows
+          .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []))
+          .flatMap((entry) =>
+            entry.htmlRender?.replaces !== undefined
+              ? [
+                  {
+                    replaces: entry.htmlRender.replaces,
+                    attachmentId: entry.htmlRender.attachmentId,
+                  },
+                ]
+              : [],
+          ),
+      ),
+    [rows],
+  );
+  const showHtmlRender = useCallback(
+    (attachmentId: string) => {
+      const index = rowsRef.current.findIndex(
+        (row) =>
+          row.kind === "work" &&
+          row.groupedEntries.some((entry) => entry.htmlRender?.attachmentId === attachmentId),
+      );
+      if (index >= 0) navigateToRow(index, 0);
+    },
+    [navigateToRow],
+  );
+  const htmlRenderVersions = useMemo<HtmlRenderVersions>(
+    () => ({
+      newest: newestHtmlRenderVersions(
+        JSON.parse(htmlRenderReplacements) as Array<{ replaces: string; attachmentId: string }>,
+      ),
+      show: showHtmlRender,
+    }),
+    [htmlRenderReplacements, showHtmlRender],
+  );
 
   const navigationStore = useState(createConversationNavigationStore)[0];
   useEffect(() => {
@@ -1829,7 +1876,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   return (
     <TimelineRowContext.Provider value={timelineRowContext}>
-      <RowEnteringContext value={enteringRowIds}>
+      <TimelineRowProviders entering={enteringRowIds} htmlRenderVersions={htmlRenderVersions}>
         <TooltipScrollDismissArea
           ref={setTimelineSelectionRef}
           className="relative h-full min-h-0 [&[data-selecting-text]_[data-timeline-navigation]]:pointer-events-none"
@@ -1962,10 +2009,25 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           ) : null}
           {navigationControl}
         </TooltipScrollDismissArea>
-      </RowEnteringContext>
+      </TimelineRowProviders>
     </TimelineRowContext.Provider>
   );
 });
+
+/** The contexts timeline rows read besides `TimelineRowContext`. */
+function TimelineRowProviders(props: {
+  readonly entering: ReadonlyMap<string, number>;
+  readonly htmlRenderVersions: HtmlRenderVersions;
+  readonly children: ReactNode;
+}) {
+  return (
+    <RowEnteringContext value={props.entering}>
+      <HtmlRenderVersionsContext value={props.htmlRenderVersions}>
+        {props.children}
+      </HtmlRenderVersionsContext>
+    </RowEnteringContext>
+  );
+}
 
 function TimelineMinimap(props: {
   rows: ReadonlyArray<TimelineRow>;
@@ -3882,6 +3944,7 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
 }) {
   const { workEntry } = props;
   const { threadId, approvalActions } = useTimelineRowContext();
+  const htmlRenderVersions = useHtmlRenderVersions();
   if (workEntry.pendingApproval)
     return (
       <Suspense
@@ -3935,12 +3998,32 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
   const mcpCard =
     !workEntry.diagnostic && workEntry.itemType === "mcp_tool_call" && props.expandMcpToolCalls;
   const ownsTimestamp = mcpCard || Boolean(workEntry.userInput);
+  const renderHtmlRenderEntry = (reference: NonNullable<TimelineWorkEntry["htmlRender"]>) => {
+    const frame = (
+      <HtmlRenderFrame
+        reference={reference}
+        threadId={threadId}
+        onImageExpand={props.onImageExpand}
+      />
+    );
+    const newest = htmlRenderVersions?.newest.get(reference.attachmentId);
+    return newest !== undefined && htmlRenderVersions ? (
+      <SupersededHtmlRender
+        title={reference.title}
+        onShowNewest={() => htmlRenderVersions.show(newest)}
+      >
+        {frame}
+      </SupersededHtmlRender>
+    ) : (
+      frame
+    );
+  };
   const row = workEntry.userInput ? (
     <UserInputCard userInput={workEntry.userInput} timestamp={timestamp("shrink-0")} />
   ) : workEntry.mcpApp && threadId ? (
     <McpAppFrame app={workEntry.mcpApp} threadId={threadId} />
   ) : workEntry.htmlRender ? (
-    <HtmlRenderFrame reference={workEntry.htmlRender} onImageExpand={props.onImageExpand} />
+    renderHtmlRenderEntry(workEntry.htmlRender)
   ) : workEntry.diagnostic ? (
     <DiagnosticWorkEntryRow workEntry={workEntry} />
   ) : workEntry.hookApproval ? (

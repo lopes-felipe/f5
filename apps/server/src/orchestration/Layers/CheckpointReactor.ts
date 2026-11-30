@@ -28,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import { Cause, Effect, FileSystem, Layer, Option, Stream } from "effect";
 import { makeBackgroundWorker } from "../../backgroundWorker.ts";
+import { clearAppContextDeliveries } from "../../mcpApps/McpAppContext.ts";
 
 import { parseTurnDiffFilesFromUnifiedDiff } from "../../checkpointing/Diffs.ts";
 import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
@@ -1054,6 +1055,12 @@ const make = Effect.gen(function* () {
         threadId: sessionRuntime.value.threadId,
         numTurns: rolledBackTurns,
       });
+      // The removed turns may have carried app state: the next turn sends it again.
+      if (Option.isSome(sqlOption))
+        yield* clearAppContextDeliveries(sessionRuntime.value.threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sqlOption.value),
+          Effect.ignore,
+        );
     }
 
     const staleCheckpointRefs = thread.checkpoints
