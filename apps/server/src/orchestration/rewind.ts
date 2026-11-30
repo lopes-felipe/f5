@@ -24,6 +24,7 @@ import { listWorkspaceRepositories } from "../project/discoverProjectRepositorie
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { GitCore } from "../git/Services/GitCore.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import { clearAppContextDeliveries } from "../mcpApps/McpAppContext.ts";
 
 type Request = Extract<
   OrchestrationEvent,
@@ -436,11 +437,21 @@ export const makeConversationRewind = Effect.gen(function* () {
             return;
           }
           state = "provider-pending";
-          const conversation = provider.rollbackConversation({
-            threadId: thread.id,
-            numTurns: op.relative_count,
-            ...(removed[0] !== undefined ? { beforeTurnId: removed[0] } : {}),
-          });
+          const conversation = provider
+            .rollbackConversation({
+              threadId: thread.id,
+              numTurns: op.relative_count,
+              ...(removed[0] !== undefined ? { beforeTurnId: removed[0] } : {}),
+            })
+            .pipe(
+              // The removed turns may have carried app state: the next turn sends it again.
+              Effect.tap(() =>
+                clearAppContextDeliveries(thread.id).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.ignore,
+                ),
+              ),
+            );
           const attempt = yield* Effect.exit(
             nativeFiles
               ? Effect.gen(function* () {

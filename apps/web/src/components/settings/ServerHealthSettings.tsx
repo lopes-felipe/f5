@@ -2,7 +2,7 @@ import type { ServerHealth, ServerHealthSlowOperation } from "@t3tools/contracts
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCwIcon } from "lucide-react";
 
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { serverHealthQueryOptions } from "../../lib/serverReactQuery";
 import { formatDuration } from "../../session-logic";
 import { cn } from "../../lib/utils";
@@ -60,7 +60,7 @@ function SlowOperations(props: {
                     {formatDuration(operation.maxMs)}
                   </td>
                   <td className="py-1 text-right whitespace-nowrap text-muted-foreground">
-                    {formatRelativeTimeLabel(operation.lastAt)}
+                    <RelativeTimeLabel iso={operation.lastAt} />
                   </td>
                 </tr>
               ))}

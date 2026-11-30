@@ -18,18 +18,21 @@ const HtmlSource = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(HTML_RENDER_MAX_SOURCE_BYTES),
 );
+const HtmlRenderAttachmentId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
 export const HtmlRenderInput = Schema.Struct({
   html: Schema.optional(HtmlSource),
   path: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
   /** The preview's contentHeight; publishing clamps it for the stored reference. */
   height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 })),
+  /** A page shown earlier in this thread that this one supersedes. */
+  replaces: Schema.optional(HtmlRenderAttachmentId),
 });
 export type HtmlRenderInput = typeof HtmlRenderInput.Type;
 export const HTML_RENDER_MIN_REFERENCE_HEIGHT = 120;
 export const HTML_RENDER_MAX_REFERENCE_HEIGHT = 2000;
 export const HtmlRenderReference = Schema.Struct({
-  attachmentId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  attachmentId: HtmlRenderAttachmentId,
   title: HtmlRenderInput.fields.title,
   /** The height shown while the page loads, before it is measured. */
   height: Schema.Int.check(
@@ -38,6 +41,8 @@ export const HtmlRenderReference = Schema.Struct({
       maximum: HTML_RENDER_MAX_REFERENCE_HEIGHT,
     }),
   ),
+  /** The earlier page this one supersedes; the thread shows that one collapsed. */
+  replaces: Schema.optional(HtmlRenderAttachmentId),
 });
 export type HtmlRenderReference = typeof HtmlRenderReference.Type;
 export const HtmlPreviewInput = Schema.Struct({
@@ -105,8 +110,18 @@ export const HtmlPreviewResponse = Schema.Struct({
 });
 export type HtmlPreviewResponse = typeof HtmlPreviewResponse.Type;
 export const HtmlPreviewHostInput = Schema.Struct({ available: Schema.Boolean });
+/** What an interactive page tells the agent; one entry per page, replaced on every call. */
+export const HTML_RENDER_MAX_STATE_BYTES = 64 * 1024;
+export const HtmlRenderUpdateModelContextInput = Schema.Struct({
+  threadId: ThreadId,
+  attachmentId: HtmlRenderReference.fields.attachmentId,
+  /** Absent clears the page's state. */
+  structuredContent: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type HtmlRenderUpdateModelContextInput = typeof HtmlRenderUpdateModelContextInput.Type;
 export const HTML_RENDER_WS_METHODS = {
   host: "htmlRender.host",
   respond: "htmlRender.respond",
+  updateModelContext: "htmlRender.updateModelContext",
 } as const;
 export const HTML_RENDER_REQUEST_CHANNEL = "htmlRender.request";

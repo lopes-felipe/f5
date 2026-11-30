@@ -568,6 +568,7 @@ const decodeChildMessage = Schema.decodeUnknownOption(
       content: Schema.optional(Schema.String),
       sourceMetadata: Schema.optional(
         Schema.Struct({
+          conversationId: Schema.optional(Schema.String),
           tool: Schema.optional(
             Schema.Struct({
               conversationId: Schema.optional(Schema.String),
@@ -717,9 +718,9 @@ async function findDetachedInvokeRecord(
 
 /**
  * agy 1.5 children outlive their `invoke_subagent` call and the agent reports no end for them:
- * a child is done, or waits for guidance, once its message is in the parent's inbox or its record
- * says it was killed. Returns the launching tool call ids of children with neither; none when the
- * records prove nothing.
+ * a child is done, or waits for guidance, once its message or idle notice is in the parent's
+ * inbox or its record says it was killed. Returns the launching tool call ids of the remaining
+ * children, or none when the records prove nothing.
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
@@ -736,7 +737,10 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
       if (profileRoot === undefined || childIds === undefined) return [];
       const reported = new Set(
-        (await readInbox(profileRoot, input.rootSessionId)).map((message) => message.sender),
+        (await readInbox(profileRoot, input.rootSessionId)).map((message) =>
+          // The runtime's idle notice identifies the child in its metadata.
+          message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender,
+        ),
       );
       const atWork: Array<string> = [];
       for (const childId of childIds) {
