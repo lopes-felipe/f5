@@ -4,13 +4,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { resetProtocolStateForTests, setServerBootstrap } from "../../protocolState";
+import { serverBootstrapFixture } from "../../test/serverBootstrap";
 import { ServerHealthSettings } from "./ServerHealthSettings";
 
 const state = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("../../lib/serverReactQuery", () => ({
   serverHealthQueryOptions: () => ({ queryKey: ["server-health-fixture"], queryFn: state.read }),
 }));
-afterEach(() => state.read.mockReset());
+afterEach(() => {
+  state.read.mockReset();
+  resetProtocolStateForTests();
+});
 
 const health: ServerHealth = {
   startedAt: "2026-01-01T00:00:00.000Z",
@@ -84,6 +89,18 @@ it("reads again on Refresh", async () => {
   await expect
     .element(page.getByRole("row", { name: /SELECT \* FROM projection_threads/ }))
     .toHaveTextContent("900ms");
+});
+
+it("labels the interval aggregates when the server supports resource usage", async () => {
+  setServerBootstrap({
+    ...serverBootstrapFixture,
+    capabilities: [...serverBootstrapFixture.capabilities, "resource-usage"],
+  });
+  state.read.mockResolvedValue(health);
+  await mount();
+  await expect
+    .element(page.getByText("median interval p50 0ms, worst interval p99 240ms, max 7.3s"))
+    .toBeInTheDocument();
 });
 
 it("says statements are not measured when the server does not time them", async () => {

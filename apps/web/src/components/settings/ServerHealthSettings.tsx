@@ -8,6 +8,7 @@ import { formatDuration } from "../../session-logic";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { SettingsCard } from "./SettingsCard";
+import { useServerCapability } from "../../protocolState";
 
 const formatMegabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 /** `formatDuration` rounds anything under a millisecond up to 1ms; a delay of zero is a real answer. */
@@ -73,6 +74,7 @@ function SlowOperations(props: {
 }
 
 function Summary({ health }: { readonly health: ServerHealth }) {
+  const intervalDelay = useServerCapability("resource-usage");
   const facts: ReadonlyArray<readonly [label: string, value: string]> = [
     ["Running for", formatDuration(health.uptimeMs)],
     [
@@ -82,7 +84,9 @@ function Summary({ health }: { readonly health: ServerHealth }) {
     [
       "Event loop delay",
       health.eventLoopDelay
-        ? `median interval p50 ${formatDelay(health.eventLoopDelay.p50Ms)}, worst interval p99 ${formatDelay(health.eventLoopDelay.p99Ms)}, max ${formatDelay(health.eventLoopDelay.maxMs)}`
+        ? intervalDelay
+          ? `median interval p50 ${formatDelay(health.eventLoopDelay.p50Ms)}, worst interval p99 ${formatDelay(health.eventLoopDelay.p99Ms)}, max ${formatDelay(health.eventLoopDelay.maxMs)}`
+          : `typical ${formatDelay(health.eventLoopDelay.p50Ms)}, 99th percentile ${formatDelay(health.eventLoopDelay.p99Ms)}, worst ${formatDelay(health.eventLoopDelay.maxMs)}`
         : "Not measured",
     ],
   ];
