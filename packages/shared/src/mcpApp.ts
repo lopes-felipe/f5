@@ -8,6 +8,17 @@ export const MCP_APP_RESOURCE_SCHEME = "ui://";
 export const MCP_APP_OUTPUT_KEY = "t3McpApp";
 /** Providers whose adapters capture MCP Apps and route app tool calls/resource reads. */
 export const MCP_APP_PROVIDERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+/** A tool result can carry images, so it gets more room than other app messages. */
+export const MCP_APP_MAX_TOOL_RESULT_BYTES = 8 * 1024 * 1024;
+export const MCP_APP_MAX_MESSAGE_BYTES = 256 * 1024;
+
+/**
+ * Drops `undefined` the way JSON does, so an app's `{ value: undefined }` reaches the server as
+ * `{}` instead of failing schema decoding.
+ */
+export function toMcpAppJson<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+}
 
 const MCP_APP_MIN_HEIGHT = 80;
 export const MCP_APP_DEFAULT_HEIGHT = 320;
@@ -310,9 +321,19 @@ export function readMcpAppToolResult(
 }
 
 /** Runs before app scripts and keeps the document's private liveness port out of their reach. */
-export function injectMcpAppDocumentGuard(html: string, nonce: string): string {
+export function injectMcpAppDocumentGuard(
+  html: string,
+  nonce: string,
+  colorScheme?: "light" | "dark",
+): string {
   const token = JSON.stringify(nonce).replace(/</g, "\\u003c");
-  const script = `<script>(()=>{
+  // The app paints before `ui/initialize` tells it the theme; a dark host would otherwise show
+  // a white frame until then.
+  const scheme =
+    colorScheme === "light" || colorScheme === "dark"
+      ? `document.documentElement.style.colorScheme=${JSON.stringify(colorScheme)};`
+      : "";
+  const script = `<script>(()=>{${scheme}
     const token=${token},channel=new MessageChannel(),port=channel.port1;
     const send=port.postMessage.bind(port),close=port.close.bind(port);
     // Capture the native getter before app scripts can replace navigator properties.

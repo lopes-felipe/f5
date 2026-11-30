@@ -48,6 +48,9 @@ it("keeps activation context attached to each request across asynchronous handle
   host.dispose();
 });
 
+const isReply = (message: unknown, id: string) =>
+  typeof message === "object" && message !== null && "id" in message && message.id === id;
+
 const initialize = (
   host: ReturnType<typeof makeMcpAppHost>,
   appCapabilities: Record<string, unknown> = {},
@@ -94,6 +97,35 @@ function setup(overrides: Partial<Parameters<typeof makeMcpAppHost>[0]> = {}) {
 }
 
 describe("makeMcpAppHost", () => {
+  it("tags only tools/call responses for the larger result bound, and passes the activation", async () => {
+    const posts: Array<{ message: unknown; toolResult: boolean }> = [];
+    const contexts: boolean[] = [];
+    const { host } = setup({
+      post: (message, options) => posts.push({ message, toolResult: options?.toolResult === true }),
+      callTool: async (_, context) => {
+        contexts.push(context.userActive);
+        return { content: [] };
+      },
+    });
+    initialize(host);
+    host.receive(
+      { jsonrpc: "2.0", id: "call", method: "tools/call", params: { name: "forecast" } },
+      { userActive: true },
+    );
+    host.receive({
+      jsonrpc: "2.0",
+      id: "read",
+      method: "resources/read",
+      params: { uri: "ui://x" },
+    });
+    await vi.waitFor(() => expect(posts.some((post) => isReply(post.message, "read"))).toBe(true));
+    await vi.waitFor(() => expect(posts.some((post) => isReply(post.message, "call"))).toBe(true));
+    expect(posts.find((post) => isReply(post.message, "call"))?.toolResult).toBe(true);
+    expect(posts.find((post) => isReply(post.message, "read"))?.toolResult).toBe(false);
+    expect(posts.find((post) => isReply(post.message, "init"))?.toolResult).toBe(false);
+    expect(contexts).toEqual([true]);
+  });
+
   it("initializes, then replays the tool input and result after initialized", () => {
     const { host, sent } = setup();
     host.setToolCall({

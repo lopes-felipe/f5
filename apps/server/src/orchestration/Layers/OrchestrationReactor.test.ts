@@ -173,6 +173,8 @@ describe("OrchestrationReactor", () => {
               recordTurnStartFailure: () => Effect.void,
               applyMcpConfigToLiveSessions: (_input) =>
                 Effect.die(new Error("unused in OrchestrationReactor tests")),
+              resumeSessionForApps: () =>
+                Effect.die(new Error("unused in OrchestrationReactor tests")),
             }),
           ),
           Layer.provideMerge(

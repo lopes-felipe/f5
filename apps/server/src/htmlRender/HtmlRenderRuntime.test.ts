@@ -89,11 +89,16 @@ async function runtimeFixture(preview: HtmlPreviewResult = readyPreview(640)) {
   const make = makeHtmlRenderRuntime({
     engine: {
       getReadModel: () => Effect.succeed(model as never),
+      // Projects activities as the engine would, so later calls can find earlier pages.
       dispatch: (command) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           dispatched.push(command);
-          return { sequence: 1 } as never;
-        }),
+          const sql = yield* SqlClient.SqlClient;
+          if (command.type === "thread.activity.append")
+            yield* sql`INSERT INTO projection_thread_activities(activity_id,thread_id,kind,payload_json)
+              VALUES(${command.activity.id},${command.threadId},${command.activity.kind},${JSON.stringify(command.activity.payload)})`;
+          return { sequence: 1 };
+        }) as never,
     },
     attachmentsDir: attachments,
     preview: {
@@ -104,12 +109,16 @@ async function runtimeFixture(preview: HtmlPreviewResult = readyPreview(640)) {
         }),
     } as never,
   });
-  const run = <A, E>(use: (runtime: Effect.Success<typeof make>) => Effect.Effect<A, E>) =>
+  const run = <A, E>(
+    use: (runtime: Effect.Success<typeof make>) => Effect.Effect<A, E, SqlClient.SqlClient>,
+  ) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY)`;
         yield* sql`INSERT INTO projection_threads VALUES (${threadId})`;
+        yield* sql`CREATE TABLE projection_thread_activities (activity_id TEXT PRIMARY KEY, thread_id TEXT, kind TEXT, payload_json TEXT)`;
+        yield* sql`CREATE TABLE html_render_model_context (attachment_id TEXT PRIMARY KEY, thread_id TEXT)`;
         yield* ensureAttachmentSchema;
         yield* ownerKindsMigration;
         yield* activityOwnerMigration;
@@ -158,9 +167,54 @@ it("stores the clamped height and tells the agent not to restate the page", asyn
   );
   expect(published.map((result) => result.htmlRender.height)).toEqual([300, 2000]);
   expect(published[0]!.message).toBe(
-    "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
+    `Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say. To update this page later, call html_render with replaces: "${published[0]!.htmlRender.attachmentId}".`,
   );
   expect(dispatched).toHaveLength(2);
+});
+
+it("replaces only a page shown in this thread, and drops the old page's state", async () => {
+  const { threadId, dispatched, run } = await runtimeFixture();
+  const result = await run((runtime) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const first = yield* runtime.publish(threadId, {
+        html: "<p>v1</p>",
+        title: "Plan",
+        height: 300,
+      });
+      const refused = yield* Effect.flip(
+        runtime.publish(threadId, {
+          html: "<p>v2</p>",
+          title: "Plan",
+          height: 300,
+          replaces: "not-a-page",
+        }),
+      );
+      yield* sql`INSERT INTO html_render_model_context VALUES (${first.htmlRender.attachmentId}, ${threadId})`;
+      const second = yield* runtime.publish(threadId, {
+        html: "<p>v2</p>",
+        title: "Plan",
+        height: 300,
+        replaces: first.htmlRender.attachmentId,
+      });
+      const state = yield* sql`SELECT 1 FROM html_render_model_context`;
+      // An id from an earlier version resolves to the newest, so the chain never splits.
+      const third = yield* runtime.publish(threadId, {
+        html: "<p>v3</p>",
+        title: "Plan",
+        height: 300,
+        replaces: first.htmlRender.attachmentId,
+      });
+      return { first, refused, second, state, third };
+    }),
+  );
+  const { first, refused, second, state, third } = result;
+  expect(refused.message).toContain('"not-a-page" is not one. Omit replaces to add a new page.');
+  expect(second.htmlRender.replaces).toBe(first.htmlRender.attachmentId);
+  expect(second.message).toContain("replacing the earlier version");
+  expect(third.htmlRender.replaces).toBe(second.htmlRender.attachmentId);
+  expect(dispatched).toHaveLength(3);
+  expect(state).toEqual([]);
 });
 
 it("passes preview diagnostics through and notes pages past the inline limit", async () => {

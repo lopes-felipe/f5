@@ -1,6 +1,7 @@
 import {
   ApprovalRequestId,
   CommandId,
+  HtmlRenderReference,
   MessageId,
   OrchestrationCommandExecutionId,
   ProviderApprovalOption,
@@ -43,7 +44,7 @@ import {
   isLatestTurnSettled,
 } from "@t3tools/shared/threadAttention";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import type {
   OrchestrationCommandGuard,
@@ -124,6 +125,60 @@ function readApprovals(thread: OrchestrationThread): (typeof MobileApproval.Type
       };
     },
   );
+}
+
+export type MobileHtmlRenderRow = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly payload: unknown;
+};
+export const MOBILE_HTML_RENDER_CARDS = 8;
+
+/**
+ * The thread's latest pages, oldest first, each page at its newest version: every page in a
+ * chain or branch of versions collapses to the latest one. Rows come oldest first, and rows
+ * with the same time keep that order. The phone fetches them by id.
+ */
+export function latestHtmlRenders(rows: readonly MobileHtmlRenderRow[]) {
+  const pages = rows
+    .flatMap((activity) => {
+      const reference = Schema.decodeUnknownOption(HtmlRenderReference)(
+        (activity.payload as { htmlRender?: unknown } | null)?.htmlRender,
+      );
+      return Option.isSome(reference) ? [{ activity, reference: reference.value }] : [];
+    })
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt));
+  const predecessor = new Map(
+    pages.flatMap(({ reference }) =>
+      reference.replaces ? [[reference.attachmentId, reference.replaces] as const] : [],
+    ),
+  );
+  const root = (attachmentId: string) => {
+    const path = [attachmentId];
+    for (let next = predecessor.get(attachmentId); next; next = predecessor.get(next)) {
+      const loop = path.indexOf(next);
+      // A cycle has no first version; its smallest id stands in, the same from every member.
+      if (loop !== -1) return path.slice(loop).toSorted()[0]!;
+      path.push(next);
+    }
+    return path.at(-1)!;
+  };
+  // Later pages win, so each page keeps only its newest version.
+  const newest = new Map(pages.map((page) => [root(page.reference.attachmentId), page]));
+  return [...newest.values()]
+    .toSorted((left, right) => left.activity.createdAt.localeCompare(right.activity.createdAt))
+    .slice(-MOBILE_HTML_RENDER_CARDS)
+    .map(({ activity, reference }) => ({
+      id: activity.id,
+      createdAt: activity.createdAt,
+      kind: "htmlRender",
+      summary: boundedText(reference.title, 300),
+      htmlRender: {
+        attachmentId: reference.attachmentId,
+        title: boundedText(reference.title, 300),
+        height: reference.height,
+      },
+    }));
 }
 
 function readInputs(thread: OrchestrationThread): (typeof MobilePendingInput.Type)[] {
@@ -315,6 +370,8 @@ export function makeMobileApi(options: {
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
+  /** The thread's most recent `htmlRender` activities from storage, oldest first. */
+  htmlRenders: (threadId: string) => Effect.Effect<readonly MobileHtmlRenderRow[], SqlError>;
   dispatch: (
     engine: OrchestrationEngineShape,
     command: OrchestrationCommand,
@@ -492,51 +549,55 @@ export function makeMobileApi(options: {
             128 * 1024,
           ),
           plan: plan ? boundedText(plan.planMarkdown, MOBILE_PLAN_BYTES) : null,
-          activity: mobileTailActivities(thread.activities)
-            .slice(-24)
-            .map(({ id, createdAt, kind, summary, payload }) => {
-              const data = payload as Record<string, unknown> | undefined;
-              const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
-                ? data?.itemType
-                : undefined;
-              const providerItemId =
-                typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
-              const executionId =
-                itemType === "command_execution" && providerItemId
-                  ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
-                  : null;
-              const command =
-                itemType === "command_execution" ? readToolActivityPayload(payload) : null;
-              const display =
-                command && !command.command
-                  ? resolveCommandExecutionSummaryText({
-                      command: "",
-                      title: command.title ?? null,
-                      status:
-                        command.status === "failed"
-                          ? "failed"
-                          : command.status === "declined"
-                            ? "declined"
-                            : kind === "tool.completed"
-                              ? "completed"
-                              : "running",
-                    })
-                  : itemType
-                    ? deriveToolActivityPresentation({
-                        itemType,
-                        title: typeof data?.title === "string" ? data.title : undefined,
-                        data: data?.data,
-                        fallbackSummary: summary,
-                      }).summary
-                    : summary;
-              return {
-                id,
-                createdAt,
-                kind: kind === "tool.updated" ? "tool.started" : kind,
-                summary: boundedText(display, 300),
-                ...(executionId && executionId.length <= 128 && { executionId }),
-              };
-            }),
+          activity: [
+            ...mobileTailActivities(thread.activities)
+              .slice(-24)
+              .map(({ id, createdAt, kind, summary, payload }) => {
+                const data = payload as Record<string, unknown> | undefined;
+                const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
+                  ? data?.itemType
+                  : undefined;
+                const providerItemId =
+                  typeof data?.providerItemId === "string" ? data.providerItemId : undefined;
+                const executionId =
+                  itemType === "command_execution" && providerItemId
+                    ? commandExecutionIdForRuntimeItem(threadId, providerItemId)
+                    : null;
+                const command =
+                  itemType === "command_execution" ? readToolActivityPayload(payload) : null;
+                const display =
+                  command && !command.command
+                    ? resolveCommandExecutionSummaryText({
+                        command: "",
+                        title: command.title ?? null,
+                        status:
+                          command.status === "failed"
+                            ? "failed"
+                            : command.status === "declined"
+                              ? "declined"
+                              : kind === "tool.completed"
+                                ? "completed"
+                                : "running",
+                      })
+                    : itemType
+                      ? deriveToolActivityPresentation({
+                          itemType,
+                          title: typeof data?.title === "string" ? data.title : undefined,
+                          data: data?.data,
+                          fallbackSummary: summary,
+                        }).summary
+                      : summary;
+                return {
+                  id,
+                  createdAt,
+                  kind: kind === "tool.updated" ? "tool.started" : kind,
+                  summary: boundedText(display, 300),
+                  ...(executionId && executionId.length <= 128 && { executionId }),
+                };
+              }),
+            // Read from storage: the retained activity window drops pages in busy threads.
+            ...latestHtmlRenders(await Effect.runPromise(options.htmlRenders(threadId))),
+          ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
       const base = {

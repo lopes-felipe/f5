@@ -933,9 +933,62 @@ describe("MessagesTimeline (LegendList)", () => {
         expect(
           host.querySelector('[data-slot="work-group-summary"]')?.getAttribute("aria-expanded"),
         ).toBe("false");
-        expect(host.textContent).toContain("Send a message to reconnect.");
+        // The harness thread has no session.
+        expect(host.textContent).toContain("Not connected; send a message to reconnect");
       });
       expect(host.textContent).not.toContain("src/weather.ts");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("collapses a page a newer version replaced and jumps to the newest one", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const page = (id: string, offset: number, replaces?: string) => {
+      const entry = makeReadWorkEntry(id, "unused", offset);
+      if (entry.kind !== "work") throw new Error("Expected work entry");
+      entry.entry = {
+        ...entry.entry,
+        label: "Trip plan",
+        readPaths: [],
+        changedFiles: [],
+        htmlRender: {
+          attachmentId: `html-${id}`,
+          title: "Trip plan",
+          height: 200,
+          ...(replaces ? { replaces: `html-${replaces}` } : {}),
+        },
+      };
+      return entry;
+    };
+    const screen = await render(
+      <TimelineHarness
+        threadId={INLINE_DIFF_THREAD_ID}
+        initialEntries={[
+          makeUserEntry("plan-user", "Plan a trip", 0),
+          page("v1", 1),
+          page("v2", 2, "v1"),
+          page("v3", 3, "v2"),
+        ]}
+        onIsAtEndChangeSpy={() => {}}
+      />,
+      { container: host },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(host.querySelectorAll('[role="note"]')).toHaveLength(2);
+        expect(host.querySelectorAll('[aria-label="HTML render: Trip plan"]')).toHaveLength(1);
+      });
+      expect(host.textContent).toContain("replaced by a newer version");
+      const showVersion = [...host.querySelectorAll("button")].find(
+        (button) => button.textContent === "Show this version",
+      )!;
+      showVersion.click();
+      await vi.waitFor(() =>
+        expect(host.querySelectorAll('[aria-label="HTML render: Trip plan"]')).toHaveLength(2),
+      );
     } finally {
       await screen.unmount();
       host.remove();

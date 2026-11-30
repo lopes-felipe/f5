@@ -25,6 +25,17 @@ If the app loses the send response, it checks the host for the reply when it rec
 
 Choose **Take photo** or **Choose photo** to attach an image. Choose **Implement plan** to start a Build turn for the displayed proposal.
 
+## HTML pages on the phone
+
+Pages agents show with `html_render` appear in the conversation between the messages around
+them, at their newest version. A page is a still preview; tap it to open it full screen, where
+it scrolls and responds to touch. Pages use the app's colors, never reach the network, and
+cannot navigate away or open other apps. A page over 8 MiB asks you to open it on the desktop
+instead; the phone checks the size before downloading. Cards load once the phone is connected,
+and recently shown pages stay cached while you scroll. MCP apps and interactive page features
+stay on the desktop; a page whose buttons message the agent says so on its card. This needs a new iPhone build, since it adds a
+native web view.
+
 ## Apple setup and TestFlight
 
 Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.

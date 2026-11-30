@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
-import { checkMobileAttachment, connectMobile, readMobileShell } from "./wsClient";
+import { MOBILE_HTML_RENDER_MAX_BYTES } from "@t3tools/contracts/mobile/v1";
+import {
+  checkMobileAttachment,
+  connectMobile,
+  readMobileHtmlRender,
+  readMobileShell,
+} from "./wsClient";
 import { decodeMobileTail } from "./decode";
 
 const paired = {
@@ -9,6 +15,41 @@ const paired = {
   deviceName: "Phone",
 };
 afterEach(() => vi.unstubAllGlobals());
+
+it("refuses a page over the phone limit before downloading it", async () => {
+  const fetch = vi.fn().mockResolvedValue(
+    new Response(null, {
+      headers: { "Content-Length": String(MOBILE_HTML_RENDER_MAX_BYTES + 1) },
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    readMobileHtmlRender(paired.origins[0]!, paired, "page-1", new AbortController().signal),
+  ).rejects.toMatchObject({ code: "too-large" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith(
+    paired.origins[0] + "/mobile/v1/attachments/page-1",
+    expect.objectContaining({ method: "HEAD" }),
+  );
+});
+
+it("downloads a page that fits after checking its size", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { headers: { "Content-Length": "9" } }))
+    .mockResolvedValueOnce(new Response("<p>Hi</p>"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    readMobileHtmlRender(paired.origins[0]!, paired, "page-1", new AbortController().signal),
+  ).resolves.toBe("<p>Hi</p>");
+  expect(fetch).toHaveBeenLastCalledWith(
+    paired.origins[0] + "/mobile/v1/attachments/page-1",
+    expect.objectContaining({ method: "GET" }),
+  );
+  await expect(
+    readMobileHtmlRender(paired.origins[0]!, paired, "../x", new AbortController().signal),
+  ).rejects.toMatchObject({ code: "invalid-request" });
+});
 
 it("rejects a malformed upload receipt before issuing a download", async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ uploadId: "../private" }));

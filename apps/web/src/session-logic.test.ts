@@ -2469,6 +2469,44 @@ describe("deriveWorkLogEntries", () => {
     expect(entries.find((entry) => entry.id === "broken-app")?.mcpApp).toBeUndefined();
   });
 
+  it("keeps an MCP app call's tool row and result beside its app", () => {
+    const reference = {
+      attachmentId: "app-document",
+      server: "weather",
+      tool: "forecast",
+      resourceUri: "ui://weather/app",
+    };
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "call",
+          kind: "tool.completed",
+          summary: "forecast",
+          payload: {
+            itemType: "mcp_tool_call",
+            status: "completed",
+            title: "forecast",
+            detail: "Sunny",
+          },
+          turnId: "turn-1",
+        }),
+        makeActivity({
+          id: "call:mcp-app",
+          kind: "mcpApp",
+          payload: { reference, arguments: {}, result: { content: [] } },
+          turnId: "turn-1",
+        }),
+      ],
+      TurnId.makeUnsafe("turn-1"),
+    );
+    const call = entries.find((entry) => entry.id === "call");
+    expect(call?.mcpApp).toBeUndefined();
+    expect(call?.itemType).toBe("mcp_tool_call");
+    expect(entries.find((entry) => entry.id === "call:mcp-app")?.mcpApp?.reference).toEqual(
+      reference,
+    );
+  });
+
   it("filters noisy account diagnostics from the work log", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
