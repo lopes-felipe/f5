@@ -43,6 +43,7 @@ import {
   ProviderInteractionMode,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   WorkflowTurnExecutionProfile,
+  ExpectedLocalCheckout,
   AssistantDeliveryMode,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -470,6 +471,7 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
     Schema.withDecodingDefault(() => DEFAULT_PROVIDER_INTERACTION_MODE),
   ),
   workflowExecutionProfile: Schema.optional(WorkflowTurnExecutionProfile),
+  expectedLocalCheckout: Schema.optional(ExpectedLocalCheckout),
   sourceProposedPlan: Schema.optional(SourceProposedPlanReference),
   createdAt: IsoDateTime,
 });

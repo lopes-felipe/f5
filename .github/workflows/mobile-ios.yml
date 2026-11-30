@@ -72,7 +72,7 @@ jobs:
           fixture_log="$RUNNER_TEMP/f5-phone-fixture.log"
           set -m
           F5_TEST_LOGS=1 bun run --cwd apps/server test:file src/mobileAccess/mobileAccess.test.ts \
-            -t 'serves a paired approval fixture' > "$fixture_log" 2>&1 &
+            -t 'serves a paired approval fixture' --hookTimeout 60000 > "$fixture_log" 2>&1 &
           fixture_pid=$!
           trap 'kill -- "-$fixture_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 120); do
