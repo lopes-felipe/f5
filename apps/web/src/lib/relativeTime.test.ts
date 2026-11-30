@@ -1,25 +1,25 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "./relativeTime";
 
+const NOW = Date.parse("2026-03-25T12:00:00.000Z");
+
 describe("formatRelativeTimeLabel", () => {
   it("formats recent timestamps across the supported ranges", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-03-25T12:00:00.000Z"));
+    expect(formatRelativeTimeLabel("2026-03-25T11:59:30.000Z", NOW)).toBe("just now");
+    expect(formatRelativeTimeLabel("2026-03-25T11:55:00.000Z", NOW)).toBe("5m ago");
+    expect(formatRelativeTimeLabel("2026-03-25T09:00:00.000Z", NOW)).toBe("3h ago");
+    expect(formatRelativeTimeLabel("2026-03-20T12:00:00.000Z", NOW)).toBe("5d ago");
+  });
 
-    try {
-      expect(formatRelativeTimeLabel("2026-03-25T11:59:30.000Z")).toBe("just now");
-      expect(formatRelativeTimeLabel("2026-03-25T11:55:00.000Z")).toBe("5m ago");
-      expect(formatRelativeTimeLabel("2026-03-25T09:00:00.000Z")).toBe("3h ago");
-      expect(formatRelativeTimeLabel("2026-03-20T12:00:00.000Z")).toBe("5d ago");
-    } finally {
-      vi.useRealTimers();
-    }
+  it("measures against the given clock, not the system time", () => {
+    const later = NOW + 10 * 60_000;
+    expect(formatRelativeTimeLabel("2026-03-25T11:59:30.000Z", later)).toBe("10m ago");
   });
 
   it("returns an empty label for invalid timestamps", () => {
-    expect(formatRelativeTimeLabel("")).toBe("");
-    expect(formatRelativeTimeLabel("not-an-iso-timestamp")).toBe("");
+    expect(formatRelativeTimeLabel("", NOW)).toBe("");
+    expect(formatRelativeTimeLabel("not-an-iso-timestamp", NOW)).toBe("");
   });
 });
 

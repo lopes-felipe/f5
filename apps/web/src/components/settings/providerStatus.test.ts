@@ -68,7 +68,7 @@ describe("installation update presentations", () => {
     expect(formatProviderInstallChannel("bundled")).toBe("Bundled with F5");
     expect(formatProviderInstallChannel("self-update")).toBe("built-in updater");
     expect(formatProviderInstallChannel("unmanaged")).toContain("doesn't recognize");
-    expect(formatProviderUpdateCheckAge(null)).toBe("Not checked yet");
+    expect(formatProviderUpdateCheckAge(null, Date.now())).toBe("Not checked yet");
     expect(
       formatProviderUpdateCheckAge("2026-10-17T00:00:00Z", Date.parse("2026-10-17T00:30:00Z")),
     ).toBe("Last checked 30m ago");

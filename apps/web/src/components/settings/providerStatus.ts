@@ -155,7 +155,7 @@ export function formatProviderInstallChannel(
   }
 }
 
-export function formatProviderUpdateCheckAge(checkedAt: string | null, now = Date.now()): string {
+export function formatProviderUpdateCheckAge(checkedAt: string | null, now: number): string {
   if (!checkedAt) return "Not checked yet";
   const minutes = Math.max(0, Math.floor((now - Date.parse(checkedAt)) / 60_000));
   return minutes === 0

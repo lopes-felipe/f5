@@ -18,7 +18,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { resolveShortcutCommand, useServerKeybindings } from "../../keybindings";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
 import { projectSettingsQueryOptions } from "../../lib/projectSettingsQuery";
 import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import {
@@ -86,7 +85,6 @@ import {
   promptLimitError,
   reconcileFocus,
   runDisabledReason,
-  runKindLabel,
   selectRange,
   toggleId,
   topicCount,
@@ -113,19 +111,6 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_AREA_POLICY: Readonly<Record<string, UpstreamAreaPolicy>> = {};
 /** The age "Expire backlog…" uses while automatic expiry is off. */
 const DEFAULT_EXPIRE_BACKLOG_DAYS = 14;
-
-function describeRun(run: UpstreamOverview["lastRun"]): string | null {
-  if (!run) return null;
-  const parts = [
-    `${run.kind === "upstream" ? "Last run" : runKindLabel(run.kind)} ${run.status}`,
-    formatRelativeTimeLabel(run.finishedAt ?? run.startedAt),
-    `${run.commitCount} commits`,
-    `${run.inboxCount} to review`,
-    `${run.autoDecidedCount} automatic`,
-  ];
-  if (run.remainingCount > 0) parts.push(`${run.remainingCount} remaining`);
-  return parts.join(" · ");
-}
 
 function PageSkeleton() {
   return (
@@ -1216,7 +1201,7 @@ export function UpstreamPage(props: {
                 <UpstreamListEmpty
                   list={list}
                   filtered={filtered}
-                  lastRun={describeRun(overview.lastRun)}
+                  lastRun={overview.lastRun}
                   runDisabled={runBlocked}
                   onRun={() => runNow("upstream", runTriage)}
                   onClearFilters={() => onSearchChange({ ...withoutFilters(search), project: projectId, list })}

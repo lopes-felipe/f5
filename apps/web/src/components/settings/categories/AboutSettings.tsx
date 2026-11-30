@@ -1,3 +1,6 @@
+import type { DesktopUpdateState } from "@t3tools/contracts";
+
+import { useNowMinute } from "../../../lib/nowTicker";
 import { CliCommandSettings } from "../CliCommandSettings";
 import { useDesktopUpdate } from "../../sidebar/useDesktopUpdate";
 import {
@@ -21,6 +24,12 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 
 export { ABOUT_SETTINGS_DESCRIPTORS } from "./AboutSettings.descriptors";
+
+/** The update status line; "checked 5m ago" keeps counting with the minute clock. */
+function DesktopUpdateStatusSummary(props: { readonly state: DesktopUpdateState }) {
+  const now = useNowMinute();
+  return <>{getDesktopUpdateStatusSummary(props.state, now)}</>;
+}
 
 export function AboutSettings() {
   const navigate = useNavigate();
@@ -89,7 +98,7 @@ export function AboutSettings() {
         <div className="border-b border-border py-3" data-settings-search-target="about.updates">
           <p className="text-sm font-medium">Updates</p>
           <p className="text-xs text-muted-foreground" role="status">
-            {getDesktopUpdateStatusSummary(state)}
+            <DesktopUpdateStatusSummary state={state} />
           </p>
           {state.status === "downloading" ? (
             <div className="mt-2 max-w-sm">
