@@ -3,6 +3,48 @@ import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { ResourceWindow } from "./resourceLog.ts";
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isQuantity = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isQuantityMap = (value: unknown) => isRecord(value) && Object.values(value).every(isQuantity);
+
+function isResourceWindow(value: unknown): value is ResourceWindow {
+  if (!isRecord(value) || !isRecord(value.pressure)) return false;
+  const level = value.pressure.maxLevel;
+  return (
+    typeof value.windowStart === "string" &&
+    typeof value.windowEnd === "string" &&
+    Date.parse(value.windowEnd) > Date.parse(value.windowStart) &&
+    isQuantity(value.coveredMs) &&
+    isQuantity(value.peakResidentTotal) &&
+    [
+      value.serverCoveredMs,
+      value.treeCpuSeconds,
+      value.residentSamples,
+      value.averageResidentBytes,
+      value.peakCpuPercent,
+    ].every((entry) => entry === undefined || isQuantity(entry)) &&
+    isQuantityMap(value.cpuSecondsByGroup) &&
+    isQuantityMap(value.peakResidentByGroup) &&
+    Array.isArray(value.activity) &&
+    value.activity.every(
+      (row) =>
+        isRecord(row) &&
+        typeof row.key === "string" &&
+        isQuantity(row.count) &&
+        isQuantity(row.intervalMs),
+    ) &&
+    Array.isArray(value.stalls) &&
+    value.stalls.every((row) => isRecord(row) && isQuantity(row.maxMs)) &&
+    Array.isArray(value.threads) &&
+    value.threads.every(
+      (row) => isRecord(row) && typeof row.id === "string" && isQuantity(row.cpuSeconds),
+    ) &&
+    (level === "ok" || level === "elevated" || level === "high")
+  );
+}
+
 export function parseReportSince(value: string): number {
   const match = /^(\d+(?:\.\d+)?)(m|h|d)$/.exec(value);
   if (!match) throw new Error("Expected a duration such as 30m, 24h or 2d.");
@@ -36,20 +78,10 @@ export async function summarizeResourceHistory(
     const reader = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of reader) {
       try {
-        const row = JSON.parse(line) as ResourceWindow;
+        const row: unknown = JSON.parse(line);
+        if (!isResourceWindow(row)) throw new Error("Invalid resource window");
         const start = Date.parse(row.windowStart);
         const end = Date.parse(row.windowEnd);
-        if (
-          !(end > start) ||
-          !Number.isFinite(row.coveredMs) ||
-          !row.cpuSecondsByGroup ||
-          !row.peakResidentByGroup ||
-          !Array.isArray(row.activity) ||
-          !Array.isArray(row.stalls) ||
-          !Array.isArray(row.threads) ||
-          !row.pressure
-        )
-          throw new Error("Invalid resource window");
         if (end > now - sinceMs && start <= now) windows.push(row);
       } catch {
         unreadable++;

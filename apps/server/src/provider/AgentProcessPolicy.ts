@@ -1,4 +1,5 @@
 import { constants, setPriority } from "node:os";
+import { resolve } from "node:path";
 import type { ServerSettings } from "@t3tools/contracts";
 import { Effect, Layer, ServiceMap, Stream } from "effect";
 import type { ChildProcessSpawner } from "effect/unstable/process";
@@ -27,7 +28,12 @@ export const AgentProcessPolicyLive = Layer.effect(
     const nicePath =
       process.platform === "win32"
         ? null
-        : yield* Effect.promise(() => resolveExecutable("nice", process.env).catch(() => null));
+        : yield* Effect.promise(() =>
+            resolveExecutable("nice", process.env).then(
+              (file) => resolve(file),
+              () => null,
+            ),
+          );
     let priority = yield* settings.getSettings.pipe(
       Effect.map((value) => value.agentProcessPriority),
       Effect.orElseSucceed((): AgentPriority => "below-normal"),

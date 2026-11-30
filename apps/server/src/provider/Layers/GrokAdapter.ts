@@ -1238,7 +1238,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
           const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
             processPriority,
-            owner: { kind: "agent", threadId: input.threadId, label: PROVIDER },
+            owner: { kind: "agent", threadId: input.threadId, label: providerLabel },
             grokSettings,
             ...(PROVIDER === "antigravity" ? { expectedAccountRevision: accountRevision } : {}),
             runtimeMode: startRuntimeMode,

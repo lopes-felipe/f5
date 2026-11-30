@@ -82,7 +82,7 @@ function Summary({ health }: { readonly health: ServerHealth }) {
     [
       "Event loop delay",
       health.eventLoopDelay
-        ? `typical ${formatDelay(health.eventLoopDelay.p50Ms)}, 99th percentile ${formatDelay(health.eventLoopDelay.p99Ms)}, worst ${formatDelay(health.eventLoopDelay.maxMs)}`
+        ? `median interval p50 ${formatDelay(health.eventLoopDelay.p50Ms)}, worst interval p99 ${formatDelay(health.eventLoopDelay.p99Ms)}, max ${formatDelay(health.eventLoopDelay.maxMs)}`
         : "Not measured",
     ],
   ];

@@ -3399,10 +3399,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             if (
               startingSessions.has(threadId) ||
               Option.isNone(current) ||
-              current.value.status === "stopped" ||
-              readPersistedActiveTurnId(current.value.runtimePayload) !== undefined
+              current.value.status === "stopped"
             )
               return false;
+            if (readPersistedActiveTurnId(current.value.runtimePayload) !== undefined) {
+              const adapter = yield* registry.getByInstance(
+                resolveBindingInstanceId(current.value),
+              );
+              const live = (yield* adapter.listSessions()).find(
+                (session) => session.threadId === threadId,
+              );
+              if (live?.activeTurnId) return false;
+            }
             if (!(yield* check(current.value))) return false;
             yield* stopSessionUnlocked({ threadId });
             return true;

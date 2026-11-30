@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ThreadId, type ResourceUsage } from "@t3tools/contracts";
@@ -57,7 +57,9 @@ it("writes bounded minute windows and reports measured coverage and activity", a
       threadsTruncated: true,
     });
     expect(JSON.parse(text).threads).toHaveLength(50);
+    await appendFile(file, JSON.stringify({ ...JSON.parse(text), activity: [null] }) + "\n");
     const report = await summarizeResourceHistory(file, parseReportSince("1h"), start + 61_000);
+    expect(report).toContain("1 unreadable lines");
     expect(report).toContain("42.0 Git commands/min");
     expect(report).toContain("Top threads by CPU-minutes (estimate)");
     expect(report).toContain("200.0% average");
