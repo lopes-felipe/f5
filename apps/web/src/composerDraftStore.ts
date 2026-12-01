@@ -1,4 +1,5 @@
 import { ensureNativeApi } from "./nativeApi";
+import { environmentForThreadId } from "./environmentCapabilities";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
 import {
@@ -209,7 +210,7 @@ const fileUploads = new WeakMap<File, Map<string, Promise<AttachmentUpload>>>();
 export async function ensureComposerUpload(
   threadId: ThreadId,
   image: ComposerImageAttachment,
-  environmentId?: string,
+  environmentId = environmentForThreadId(threadId),
 ): Promise<string> {
   const scope = environmentId && environmentId !== "local" ? { environmentId } : {};
   if (image.uploadId && image.uploadThreadId === threadId) {

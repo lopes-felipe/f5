@@ -1,6 +1,5 @@
 import { Schema } from "effect";
 import { environmentUrl } from "../environmentUrl";
-import { environmentForThreadId } from "../environmentCapabilities";
 import {
   ATTACHMENT_CLIENT_UPLOAD_CONCURRENCY,
   F5_PROTOCOL_HEADER,
@@ -100,7 +99,7 @@ export function uploadAttachment(
   options: UploadOptions = {},
 ): Promise<AttachmentUpload> {
   const finish = beginProtocolUpload();
-  const environmentId = options.environmentId ?? environmentForThreadId(threadId);
+  const { environmentId } = options;
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
