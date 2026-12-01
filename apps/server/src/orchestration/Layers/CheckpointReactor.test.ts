@@ -973,7 +973,9 @@ describe("CheckpointReactor", () => {
       WHERE thread_id = ${threadId} AND processing_quiesced_at IS NOT NULL ORDER BY turn_id`),
     ).toEqual([{ turn_id: latest }, { turn_id: old }]);
     expect(capture).not.toHaveBeenCalled();
-    await Effect.runPromise(harness.reactor.retryCapture({ threadId, turnId: latest }));
+    const retryCapture = harness.reactor.retryCapture;
+    if (!retryCapture) throw new Error("The live checkpoint reactor must support retries.");
+    await Effect.runPromise(retryCapture({ threadId, turnId: latest }));
     expect(capture).toHaveBeenCalledOnce();
   });
 
