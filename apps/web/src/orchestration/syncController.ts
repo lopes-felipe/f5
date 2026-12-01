@@ -1015,6 +1015,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     subscribeConnection: subscribeWsConnectionState,
     scheduler: environment,
     now: environment.now,
+    visible: () => !environment.isHidden(),
   });
   // rAF does not run while the tab is hidden, so token deltas arriving in
   // the background accumulate in `pendingEvents`. On foregrounding we

@@ -13,6 +13,7 @@ const deferred = <A>() => {
 function fixture() {
   let sequence = 10,
     connected = true,
+    visible = true,
     onConnection: (() => void) | undefined;
   const probe = vi.fn(async () => ({ latestSequence: 10, backendIncarnation: "backend" }));
   const syncSnapshot = vi.fn(async () => {}),
@@ -56,6 +57,7 @@ function fixture() {
       clearTimeout,
     },
     now: Date.now,
+    visible: () => visible,
   });
   return {
     reconciliation,
@@ -71,15 +73,45 @@ function fixture() {
       connected = false;
       onConnection?.();
     },
+    setVisible(value: boolean) {
+      visible = value;
+    },
   };
 }
 
 describe("fixed-target sequence reconciliation", () => {
-  it("does no snapshot work when already in sync and retains the ten-minute full sync", async () => {
+  it("does no snapshot work when already in sync and keeps an hourly full sync", async () => {
     const f = fixture();
     await f.reconciliation.run();
     expect(f.syncSnapshot).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(f.syncSnapshot).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(49 * 60_000);
+    expect(f.syncSnapshot).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.syncSnapshot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(59 * 60_000);
+    expect(f.syncSnapshot).toHaveBeenCalledTimes(1);
+    f.reconciliation.dispose();
+  });
+  it("defers a due periodic snapshot while hidden and runs it on the first visible tick", async () => {
+    const f = fixture();
+    f.setVisible(false);
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    expect(f.syncSnapshot).not.toHaveBeenCalled();
+    expect(f.probe).toHaveBeenCalled();
+    f.setVisible(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.syncSnapshot).toHaveBeenCalledTimes(1);
+    f.reconciliation.dispose();
+  });
+  it("still recovers lag while hidden", async () => {
+    const f = fixture();
+    f.setVisible(false);
+    f.probe.mockResolvedValue({ latestSequence: 20, backendIncarnation: "backend" });
+    const cycle = f.reconciliation.run();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await cycle;
     expect(f.syncSnapshot).toHaveBeenCalledTimes(1);
     f.reconciliation.dispose();
   });

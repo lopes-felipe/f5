@@ -1,7 +1,14 @@
 import type { OrchestrationGetLatestSequenceResult } from "@t3tools/contracts";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 
+/** How recent an authoritative snapshot must be for a reconnect to resume by replay. */
 export const FULL_RECONCILIATION_INTERVAL_MS = 10 * 60_000;
+/**
+ * Safety-net full snapshot while nothing indicates divergence. A full snapshot
+ * costs the backend seconds of synchronous SQL and ships the whole read model,
+ * so it runs hourly and only while the window is visible.
+ */
+export const PERIODIC_FULL_SYNC_INTERVAL_MS = 60 * 60_000;
 
 interface ReconciliationDeps {
   readonly probe: () => Promise<OrchestrationGetLatestSequenceResult>;
@@ -17,9 +24,15 @@ interface ReconciliationDeps {
     clearTimeout(id: number): void;
   };
   readonly now: () => number;
+  /** A due periodic snapshot waits until the window is visible again. */
+  readonly visible: () => boolean;
 }
 
-/** One fixed target per minute; ten-minute snapshots still detect reducer divergence. */
+/**
+ * One fixed target per minute. Divergence (lag past the deadline or a new
+ * incarnation) resynchronizes immediately; hourly visible snapshots still
+ * detect silent reducer divergence.
+ */
 export function startSequenceReconciliation(deps: ReconciliationDeps) {
   let disposed = false;
   let active: AbortController | undefined;
@@ -42,7 +55,7 @@ export function startSequenceReconciliation(deps: ReconciliationDeps) {
         lastFullSync = deps.now();
         return;
       }
-      if (deps.now() - lastFullSync >= FULL_RECONCILIATION_INTERVAL_MS) {
+      if (deps.now() - lastFullSync >= PERIODIC_FULL_SYNC_INTERVAL_MS && deps.visible()) {
         await deps.syncSnapshot();
         lastFullSync = deps.now();
         return;
