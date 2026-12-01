@@ -1401,6 +1401,22 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       switch (event.type) {
+        case "thread.imported-messages-removed": {
+          const { threadId, messageIds, estimatedContextTokens } = event.payload;
+          if (messageIds.length === 0) return;
+          yield* sql`
+            DELETE FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND message_id IN ${sql.in(messageIds)}
+          `.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.removeImportedMessages")),
+          );
+          yield* projectionThreadRepository.touchActivity({
+            threadId,
+            estimatedContextTokens,
+            occurredAt: event.occurredAt,
+          });
+          return;
+        }
         case "thread.message-sent": {
           appendedStreamingEvents.delete(event);
           if (
@@ -2728,6 +2744,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     {
       name: ORCHESTRATION_PROJECTOR_NAMES.threadMessages,
       eventTypes: [
+        "thread.imported-messages-removed",
         "thread.message-sent",
         "thread.message-reasoning-tokens-added",
         "thread.reverted",

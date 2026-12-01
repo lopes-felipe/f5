@@ -712,6 +712,7 @@ export function mobileEventAffectsShell(event: OrchestrationEvent): boolean {
       );
     case "thread.message-sent":
       return !event.payload.streaming;
+    case "thread.imported-messages-removed":
     case "thread.session-set":
     case "thread.runtime-mode-set":
     case "thread.interaction-mode-set":

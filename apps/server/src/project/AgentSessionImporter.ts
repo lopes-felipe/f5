@@ -23,7 +23,7 @@ import type { ProviderSessionDirectoryShape } from "../provider/Services/Provide
 import { AgentSessionScanner, type AgentSessionHome } from "./AgentSessionScanner";
 import { readClaudeResumeCandidate } from "../provider/claudeResumeState";
 import { readResumeCursorThreadId } from "../codexAppServerManager";
-import { planImportedSessionHistory } from "./importedSessionHistory";
+import { planImportedSessionHistory } from "../orchestration/importedSessionHistory";
 
 export const resolveAgentSessionHomes = Effect.fn("resolveAgentSessionHomes")(function* (
   settings: ServerSettings,
@@ -211,6 +211,7 @@ export const importAgentSessionProject = Effect.fn("importAgentSessionProject")(
           update &&
           !update.hasExtraMessages &&
           update.changed.length === 0 &&
+          update.removed.length === 0 &&
           !update.needsNotice
         )
           return threadId;

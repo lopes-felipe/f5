@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { CommandId, EventId, MessageId } from "@t3tools/contracts";
-import { planImportedSessionHistory } from "../project/importedSessionHistory";
+import { planImportedSessionHistory } from "./importedSessionHistory";
+import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import { answerMessageIdFor } from "@t3tools/shared/answerDelivery";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { mobilePlanAction } from "./mobilePlanAction.ts";
@@ -283,12 +284,13 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           detail: "Imported history cannot create a worktree or change branches.",
         });
       const existing = readModel.threads.find((thread) => thread.id === command.threadId);
-      const { changed, hasExtraMessages, noticeId, needsNotice } = planImportedSessionHistory(
-        command.threadId,
-        existing,
-        command.messages,
-        command.truncated ?? false,
-      );
+      const { changed, removed, hasExtraMessages, noticeId, needsNotice } =
+        planImportedSessionHistory(
+          command.threadId,
+          existing,
+          command.messages,
+          command.truncated ?? false,
+        );
       const messageEvents = changed.map(({ messageId, message, replace }) => ({
         ...withEventBase({
           aggregateKind: "thread",
@@ -317,7 +319,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           existing.projectId !== project.id ||
           !existing.id.startsWith("import:") ||
           hasExtraMessages ||
-          ((changed.length > 0 || needsNotice) &&
+          ((changed.length > 0 || removed.length > 0 || needsNotice) &&
             (existing.latestTurn !== null || existing.session !== null))
         ) {
           return yield* new OrchestrationCommandInvariantError({
@@ -342,6 +344,24 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           : event,
       );
       events.push(...messageEvents);
+      if (removed.length > 0) {
+        events.push({
+          ...withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt: command.messages.at(-1)?.createdAt ?? command.createdAt,
+            commandId: command.commandId,
+          }),
+          type: "thread.imported-messages-removed",
+          payload: {
+            threadId: command.threadId,
+            messageIds: removed,
+            estimatedContextTokens: roughTokenEstimateFromCharacters(
+              command.messages.reduce((total, message) => total + message.text.length, 0),
+            ),
+          },
+        });
+      }
       if (needsNotice) {
         events.push({
           ...withEventBase({

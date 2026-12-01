@@ -121,6 +121,7 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.runtime-mode-set",
   "thread.interaction-mode-set",
   "thread.message-sent",
+  "thread.imported-messages-removed",
   "thread.message-reasoning-tokens-added",
   "thread.turn-start-requested",
   "thread.turn-steer-requested",
@@ -840,6 +841,15 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.message-sent"),
     payload: ThreadMessageSentPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.imported-messages-removed"),
+    payload: Schema.Struct({
+      threadId: ThreadId,
+      messageIds: Schema.Array(MessageId).check(Schema.isMaxLength(1000)),
+      estimatedContextTokens: NonNegativeInt,
+    }),
   }),
   Schema.Struct({
     ...EventBaseFields,

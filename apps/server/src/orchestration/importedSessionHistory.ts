@@ -22,9 +22,21 @@ export function planImportedSessionHistory(
       : [{ messageId, message, replace: previous !== undefined }];
   });
   const noticeId = EventId.make("import:history-truncated:" + threadId);
+  const slotPrefix = "import:" + threadId + ":";
+  const removed = truncated
+    ? [...remaining.values()]
+        .filter(
+          (message) =>
+            message.turnId === null &&
+            message.id.startsWith(slotPrefix) &&
+            /^(0|[1-9][0-9]*)$/.test(message.id.slice(slotPrefix.length)),
+        )
+        .map((message) => message.id)
+    : [];
   return {
     changed,
-    hasExtraMessages: remaining.size > 0,
+    removed,
+    hasExtraMessages: remaining.size > removed.length,
     noticeId,
     needsNotice: truncated && !existing?.activities.some((activity) => activity.id === noticeId),
   };

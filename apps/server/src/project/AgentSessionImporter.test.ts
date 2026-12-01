@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  IMPORTED_SESSION_MESSAGE_MAX_CHARS,
   CommandId,
   MessageId,
   ThreadId,
@@ -307,6 +308,32 @@ describe("onboarding history import", () => {
     expect((await f.run()).threadIds).toEqual([threadId]);
     expect(f.events).toHaveLength(afterRefresh);
     expect(f.model().threads).toHaveLength(1);
+  });
+
+  it("refreshes imported history when the text budget retains fewer messages", async () => {
+    const f = await fixture();
+    await f.appendPrompts(Array.from({ length: 20 }, (_, index) => `Short prompt ${index}`));
+    const {
+      threadIds: [threadId],
+    } = await f.run();
+    expect(f.model().threads[0]?.messages).toHaveLength(22);
+
+    await f.appendPrompts(
+      Array.from(
+        { length: 9 },
+        (_, index) => `Long prompt ${index}: ` + "x".repeat(IMPORTED_SESSION_MESSAGE_MAX_CHARS),
+      ),
+    );
+    expect(await f.run()).toMatchObject({
+      threadIds: [threadId],
+      skippedCount: 0,
+      truncated: true,
+    });
+    const updated = f.model().threads[0]!;
+    expect(updated.messages.length).toBeLessThan(22);
+    expect(updated.messages[0]?.text).toBe("Original prompt");
+    expect(updated.messages.at(-1)?.text).toMatch(/^Long prompt 8:/);
+    expect(updated.activities).toEqual([expect.objectContaining({ kind: "history-truncated" })]);
   });
 
   it("preserves imported history once a turn is requested in F5", async () => {

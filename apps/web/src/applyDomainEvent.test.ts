@@ -173,6 +173,55 @@ function makeEvent<TType extends OrchestrationEvent["type"]>(
 }
 
 describe("applyDomainEvent", () => {
+  it("replaces an imported message slot's role and timestamp in live state", () => {
+    const { id: threadId } = makeThread();
+    const messageId = MessageId.makeUnsafe("import:thread-1:0");
+    const first = "2026-04-01T09:00:00.000Z";
+    const updated = "2026-04-02T09:00:00.000Z";
+    const before = applyDomainEvent(
+      makeState(),
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId,
+          messageId,
+          role: "user",
+          text: "Old slot",
+          turnId: null,
+          streaming: false,
+          createdAt: first,
+          updatedAt: first,
+        },
+        { metadata: { source: "agent-history-import" } },
+      ),
+    );
+    const after = applyDomainEvent(
+      before,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: "New slot",
+          turnId: null,
+          streaming: false,
+          replace: true,
+          createdAt: updated,
+          updatedAt: updated,
+        },
+        { sequence: 2, metadata: { source: "agent-history-import" } },
+      ),
+    );
+    expect(after.threads[0]?.messages).toEqual([
+      expect.objectContaining({
+        id: messageId,
+        role: "assistant",
+        text: "New slot",
+        createdAt: updated,
+      }),
+    ]);
+  });
   it("clears moderated text and reasoning in both live state and batch estimates", () => {
     const at = "2026-04-01T09:05:00.000Z";
     const state = makeState({

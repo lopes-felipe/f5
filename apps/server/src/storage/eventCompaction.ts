@@ -452,12 +452,22 @@ export const compactThreadEvents = (input: {
       Effect.gen(function* () {
         const parsed: MessagePayload[] = [];
         for (const batch of chunks(group.sequences, SEQUENCES_PER_STATEMENT)) {
-          const rows = yield* sql<{ readonly sequence: number; readonly payloadJson: string }>`
-            SELECT sequence, payload_json AS "payloadJson" FROM orchestration_events
+          const rows = yield* sql<{
+            readonly sequence: number;
+            readonly payloadJson: string;
+            readonly imported: number | null;
+          }>`
+            SELECT sequence, payload_json AS "payloadJson",
+              CASE WHEN json_valid(metadata_json)
+                THEN json_extract(metadata_json, '$.source') = 'agent-history-import'
+              END AS imported
+            FROM orchestration_events
             WHERE sequence IN ${sql.in(batch)}
             ORDER BY sequence ASC
           `;
           for (const row of rows) {
+            // Import slots can be removed and reinserted with a new role and timestamp.
+            if (row.imported) return null;
             parsed.push(
               yield* parsePayload<MessagePayload>(row.sequence, row.payloadJson, isMessagePayload),
             );

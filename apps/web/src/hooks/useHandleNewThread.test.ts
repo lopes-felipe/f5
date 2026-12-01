@@ -282,7 +282,7 @@ describe("createProjectBackedDraftThread", () => {
     await settled;
     expect(settingsApi.getProjectSettings).toHaveBeenCalledOnce();
   });
-  it.each(["default", "manual", "removed", "occupied"] as const)(
+  it.each(["default", "manual", "removed", "occupied", "reused"] as const)(
     "opens before settings arrive and handles a %s workspace on settlement",
     async (workspace) => {
       const project = {
@@ -303,6 +303,11 @@ describe("createProjectBackedDraftThread", () => {
           envMode: "worktree",
         });
         useComposerDraftStore.getState().setPrompt(existingId, "Keep this other draft");
+      } else if (workspace === "reused") {
+        useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, existingId, {
+          envMode: "local",
+        });
+        useComposerDraftStore.getState().setPrompt(existingId, "Keep my checkout");
       }
       let finish!: (value: unknown) => void;
       settingsApi.getProjectSettings.mockReturnValue(
@@ -326,6 +331,12 @@ describe("createProjectBackedDraftThread", () => {
       expect(navigateSpy).toHaveBeenCalledOnce();
       expect(drafts.getDraftThread(threadId)?.envMode).toBe("local");
       const settled = readPendingWorkspaceDefault(threadId);
+      if (workspace === "reused") {
+        expect(threadId).toBe(existingId);
+        expect(settled).toBeUndefined();
+        expect(settingsApi.getProjectSettings).not.toHaveBeenCalled();
+        return;
+      }
       expect(settled).toBeDefined();
       if (workspace === "manual") {
         // Picking the provisional mode itself is still a manual choice.
@@ -343,7 +354,7 @@ describe("createProjectBackedDraftThread", () => {
       );
       await settled;
       expect(drafts.getDraftThread(threadId)?.envMode).toBe(
-        workspace === "default" || workspace === "occupied" ? "worktree" : "local",
+        workspace === "default" ? "worktree" : "local",
       );
       expect(drafts.getDraftThread(threadId)?.branch).toBe(
         workspace === "manual" ? "my-branch" : "main",
@@ -353,6 +364,9 @@ describe("createProjectBackedDraftThread", () => {
         expect(
           drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "worktree" })?.threadId,
         ).toBe(existingId);
+        expect(drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "local" })?.threadId).toBe(
+          threadId,
+        );
       }
       useStore.setState({ projects: [project] });
     },

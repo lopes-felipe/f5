@@ -1261,6 +1261,23 @@ function reduceDomainEvent(
         : { ...detailGate.state, threads };
     }
 
+    case "thread.imported-messages-removed": {
+      const { threadId, messageIds, estimatedContextTokens } = event.payload;
+      const detailGate = gateThreadDetailMutations(state, threadId, event);
+      if (!detailGate.applyDetailMutations) return detailGate.state;
+      const removed = new Set(messageIds);
+      const threads = updateThread(detailGate.state.threads, threadId, (thread) => {
+        const messages = thread.messages.filter((message) => !removed.has(message.id));
+        return {
+          ...thread,
+          messages,
+          estimatedContextTokens,
+          lastInteractionAt: event.occurredAt,
+        };
+      });
+      return { ...detailGate.state, threads };
+    }
+
     case "thread.message-sent": {
       const detailGate = gateThreadDetailMutations(state, event.payload.threadId, event);
       const threads = updateThread(detailGate.state.threads, event.payload.threadId, (thread) => {

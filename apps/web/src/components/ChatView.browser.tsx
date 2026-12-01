@@ -6191,79 +6191,99 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it.each([true, false])(
-    "opens before project settings and waits to send with the right workspace (git: %s)",
-    async (isRepo) => {
-      const settings = createDeferred<WsRequestResolution>();
-      const branches = createDeferred<WsRequestResolution>();
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot: createSnapshotForTargetUser({
-          targetMessageId: "msg-user-new-thread-default" as MessageId,
-          targetText: "Existing conversation",
-        }),
-        configureFixture: (next) => {
-          next.resolveWsRequest = (body) => {
-            if (body._tag === WS_METHODS.serverGetProjectSettings) return settings.promise;
-            if (!isRepo && body._tag === WS_METHODS.gitListBranches) return branches.promise;
-            return null;
-          };
-        },
-      });
-      try {
-        await page.getByTestId("new-thread-button").click();
-        const readDraft = () =>
-          useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID);
-        await vi.waitFor(() => expect(readDraft()?.threadId).toBeDefined());
-        const draftId = readDraft()!.threadId;
-        await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${draftId}`));
-        await waitForComposerEditor();
-        expect(readDraft()?.envMode).toBe("local");
-        useComposerDraftStore.getState().setPrompt(draftId, "Continue in the right workspace");
-        const sendButton = await waitForSendButton();
-        await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
+  it.each([
+    { isRepo: true, send: "Enter" },
+    { isRepo: false, send: "button" },
+    { isRepo: true, send: "edit after sending" },
+  ])("opens before project settings and handles $send (git: $isRepo)", async ({ isRepo, send }) => {
+    const settings = createDeferred<WsRequestResolution>();
+    const branches = createDeferred<WsRequestResolution>();
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-new-thread-default" as MessageId,
+        targetText: "Existing conversation",
+      }),
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.serverGetProjectSettings) return settings.promise;
+          if (!isRepo && body._tag === WS_METHODS.gitListBranches) return branches.promise;
+          return null;
+        };
+      },
+    });
+    try {
+      await page.getByTestId("new-thread-button").click();
+      const readDraft = () =>
+        useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID);
+      await vi.waitFor(() => expect(readDraft()?.threadId).toBeDefined());
+      const draftId = readDraft()!.threadId;
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${draftId}`));
+      const editor = await waitForComposerEditor();
+      expect(readDraft()?.envMode).toBe("local");
+      useComposerDraftStore.getState().setPrompt(draftId, "Continue in the right workspace");
+      const sendButton = await waitForSendButton();
+      await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
+      if (send === "Enter") {
+        editor.focus();
+        await userEvent.keyboard("{Enter}");
+      } else {
         sendButton.click();
-        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
-
-        settings.resolve({
-          type: "result",
-          result: resolveProjectSettings({
-            projectId: PROJECT_ID,
-            checkedIn: { defaultThreadEnvMode: "worktree" },
-            sourceFile: "t3.json",
-          }),
-        });
-        if (!isRepo) {
-          await vi.waitFor(() =>
-            expect(useComposerDraftStore.getState().getDraftThread(draftId)?.envMode).toBe(
-              "worktree",
-            ),
-          );
-          branches.resolve({
-            type: "result",
-            result: { isRepo: false, hasOriginRemote: false, branches: [] },
-          });
-        }
-        await vi.waitFor(
-          () => {
-            const requests = getDispatchCommandRequests("thread.turn.start");
-            expect(requests).toHaveLength(1);
-            const command = requests[0]?.command as {
-              threadId?: ThreadId;
-              bootstrap?: { prepareWorktree?: unknown };
-            };
-            expect(command?.threadId).toBe(draftId);
-            const bootstrap = command.bootstrap;
-            if (isRepo) expect(bootstrap?.prepareWorktree).toMatchObject({ baseBranch: "main" });
-            else expect(bootstrap?.prepareWorktree).toBeUndefined();
-          },
-          { timeout: 8_000, interval: 16 },
-        );
-      } finally {
-        await mounted.cleanup();
       }
-    },
-  );
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      if (send === "edit after sending")
+        useComposerDraftStore.getState().setPrompt(draftId, "Edited while settings load");
+
+      settings.resolve({
+        type: "result",
+        result: resolveProjectSettings({
+          projectId: PROJECT_ID,
+          checkedIn: { defaultThreadEnvMode: "worktree" },
+          sourceFile: "t3.json",
+        }),
+      });
+      if (!isRepo) {
+        await vi.waitFor(() =>
+          expect(useComposerDraftStore.getState().getDraftThread(draftId)?.envMode).toBe(
+            "worktree",
+          ),
+        );
+        branches.resolve({
+          type: "result",
+          result: { isRepo: false, hasOriginRemote: false, branches: [] },
+        });
+      }
+      if (send === "edit after sending") {
+        await expect
+          .element(
+            page.getByText("Draft changed while preparing this message. Review it and send again."),
+          )
+          .toBeVisible();
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt).toBe(
+          "Edited while settings load",
+        );
+        return;
+      }
+      await vi.waitFor(
+        () => {
+          const requests = getDispatchCommandRequests("thread.turn.start");
+          expect(requests).toHaveLength(1);
+          const command = requests[0]?.command as {
+            threadId?: ThreadId;
+            bootstrap?: { prepareWorktree?: unknown };
+          };
+          expect(command?.threadId).toBe(draftId);
+          const bootstrap = command.bootstrap;
+          if (isRepo) expect(bootstrap?.prepareWorktree).toMatchObject({ baseBranch: "main" });
+          else expect(bootstrap?.prepareWorktree).toBeUndefined();
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   it("dispatches a single bootstrap turn-start for a draft worktree first send", async () => {
     useComposerDraftStore.setState({

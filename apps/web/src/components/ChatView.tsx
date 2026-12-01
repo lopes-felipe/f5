@@ -5769,9 +5769,11 @@ export default memo(function ChatView({
       const { data } = await branchesQuery.refetch({ cancelRefetch: false });
       const drafts = useComposerDraftStore.getState();
       const draftNow = drafts.getDraftThread(threadIdForSend);
+      if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) {
+        sendInFlightRef.current = false;
+        return;
+      }
       if (
-        !isMountedRef.current ||
-        router.state.location.pathname !== composerRoutePath ||
         !draftNow ||
         draftNow.envMode !== draftContextBeforeRead?.envMode ||
         draftNow.worktreePath !== draftContextBeforeRead.worktreePath ||
@@ -5779,6 +5781,10 @@ export default memo(function ChatView({
         drafts.draftsByThreadId[threadIdForSend] !== draftBeforeRead
       ) {
         sendInFlightRef.current = false;
+        setThreadError(
+          threadIdForSend,
+          "Draft changed while preparing this message. Review it and send again.",
+        );
         return;
       }
       if (data?.isRepo === false && !data.worktreeMissing) worktreeRequested = false;
@@ -6229,23 +6235,60 @@ export default memo(function ChatView({
     }
   };
   const sendLatest = useStableCallback(onSend);
-  const submitComposer = useStableCallback(async (...args: Parameters<typeof onSend>) => {
-    args[0]?.preventDefault();
-    if (sendInFlightRef.current) return;
+  const submitComposer = useStableCallback((...args: Parameters<typeof onSend>) => {
     const pending =
       isLocalDraftThread && !wsInteractionBlocked
         ? readPendingWorkspaceDefault(threadId)
         : undefined;
-    if (pending) {
+    if (!pending) return onSend(...args);
+    args[0]?.preventDefault();
+    if (sendInFlightRef.current) return Promise.resolve();
+    const readContent = () => {
+      const draft = useComposerDraftStore.getState().draftsByThreadId[threadId];
+      return [
+        promptRef.current,
+        draft?.prompt,
+        draft?.mentions,
+        draft?.replyTo,
+        draft?.images,
+        draft?.persistedAttachments,
+        draft?.filePaths,
+        draft?.terminalContexts,
+      ];
+    };
+    const content = readContent();
+    return (async () => {
       sendInFlightRef.current = true;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let ready: boolean;
       try {
-        await pending;
+        ready = await Promise.race([
+          pending.catch(() => false),
+          new Promise<false>((resolve) => {
+            timeout = setTimeout(() => resolve(false), 10_000);
+          }),
+        ]);
       } finally {
+        clearTimeout(timeout);
         sendInFlightRef.current = false;
       }
       if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) return;
-    }
-    return sendLatest(undefined, args[1], args[2]);
+      if (!ready) {
+        setThreadError(
+          threadId,
+          "Project workspace settings are unavailable. Review the workspace and send again.",
+        );
+        return;
+      }
+      if (readContent().some((value, index) => !Object.is(value, content[index]))) {
+        setThreadError(
+          threadId,
+          "Draft changed while preparing this message. Review it and send again.",
+        );
+        return;
+      }
+      return sendLatest(undefined, args[1], args[2]);
+    })();
   });
   onSendRef.current = submitComposer;
 
@@ -6436,7 +6479,7 @@ export default memo(function ChatView({
     }
     const { progress: activePendingProgress } = pending;
     if (/^\/(?:side|btw)(?:\s|$)/i.test(promptRef.current.trim())) {
-      void onSend();
+      void submitComposer();
       return;
     }
     if (activePendingProgress.isLastQuestion) {
@@ -7604,7 +7647,7 @@ export default memo(function ChatView({
           modifierKey: isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey,
         })
       ) {
-        void onSend();
+        void submitComposer();
         return true;
       }
       return false;
@@ -8047,7 +8090,7 @@ export default memo(function ChatView({
     if (send) {
       promptRef.current = editor.readSnapshot().value;
       let admitted = false;
-      await onSend(undefined, "auto", () => {
+      await submitComposer(undefined, "auto", () => {
         admitted = true;
       });
       if (!admitted)
