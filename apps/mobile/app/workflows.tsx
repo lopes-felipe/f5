@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from "react";
 import { Alert, FlatList, Text, View } from "react-native";
 import { useMobileModel } from "../src/core/model";
 import { mobileSync } from "../src/core/sync";
+import { MobileRpcError } from "../src/core/wsClient";
 import { Action, Card, styles } from "../src/ui";
 
 type Workflow = (typeof mobileResults.getWorkflows.Type.workflows)[number];
@@ -13,56 +14,87 @@ const decodeRetry = Schema.decodeUnknownSync(mobileResults.retryWorkflow);
 const kinds = { planning: "Planning", review: "Code review", investigation: "Investigation" };
 
 export default function WorkflowsScreen() {
-  const router = useRouter();
   const serverId = useMobileModel((state) => state.server?.serverId);
+  return <WorkflowList key={serverId} serverId={serverId} />;
+}
+
+function WorkflowList({ serverId }: { serverId: string | undefined }) {
+  const router = useRouter();
   const projects = useMobileModel((state) => state.shell?.projects);
   const ready = useMobileModel((state) => state.status === "ready" && !state.stale);
   const [workflows, setWorkflows] = useState<readonly Workflow[]>([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [listProblem, setListProblem] = useState("");
   const busy = useRef(false);
 
   const load = useCallback(
     async (retry?: Workflow) => {
-      if (!ready || busy.current) return;
+      const current = () => useMobileModel.getState().server?.serverId === serverId;
+      const state = useMobileModel.getState();
+      if (!current() || state.status !== "ready" || state.stale || busy.current) {
+        if (retry && current()) setNotice("Wait for the host to finish syncing, then try again.");
+        return;
+      }
       busy.current = true;
       setLoading(true);
-      setNotice("");
       try {
         if (retry) {
-          const result = decodeRetry(
-            await mobileSync.rpc(
-              "retryWorkflow",
-              {
-                workflowId: retry.id,
-                kind: retry.kind,
-                updatedAt: retry.updatedAt,
-              },
-              true,
-            ),
-          );
-          if (result.status === "host-confirmation")
-            setNotice("Review this retry on the host. A previous attempt may already be running.");
-          else setNotice("Retry requested.");
+          setNotice("");
+          try {
+            const result = decodeRetry(
+              await mobileSync.rpc(
+                "retryWorkflow",
+                {
+                  workflowId: retry.id,
+                  kind: retry.kind,
+                  updatedAt: retry.updatedAt,
+                },
+                true,
+              ),
+            );
+            if (current())
+              setNotice(
+                result.status === "host-confirmation"
+                  ? "Open this workflow on the host and press Retry there. A previous attempt may already be running."
+                  : "Retry requested.",
+              );
+          } catch (error) {
+            if (current()) {
+              const code = error instanceof MobileRpcError ? error.code : "";
+              setNotice(
+                code === "stale-action"
+                  ? "The workflow changed. Review the current stages before retrying."
+                  : code === "forbidden"
+                    ? "The host denied this retry."
+                    : code === "rejected" || code === "host-only"
+                      ? "The host declined this retry. Open the workflow on the host."
+                      : "Couldn’t confirm the retry. Check the workflow before trying again.",
+              );
+            }
+          }
         }
-        setWorkflows(decodeList(await mobileSync.rpc("getWorkflows", {})).workflows);
+        const fresh = decodeList(await mobileSync.rpc("getWorkflows", {})).workflows;
+        if (current()) {
+          setWorkflows(fresh);
+          setListProblem("");
+        }
       } catch {
-        setNotice(
-          retry
-            ? "Couldn’t confirm the retry. Refresh before trying again."
-            : "Couldn’t load workflows. Check your connection and host version.",
-        );
+        if (current())
+          setListProblem("Couldn’t refresh workflows. Check your connection and host version.");
       } finally {
-        setLoading(false);
+        if (current()) setLoading(false);
         busy.current = false;
       }
     },
-    [ready],
+    [serverId],
   );
 
   useFocusEffect(
     useCallback(() => {
       void load();
+      const timer = setInterval(() => void load(), 10000);
+      return () => clearInterval(timer);
     }, [load]),
   );
 
@@ -79,6 +111,7 @@ export default function WorkflowsScreen() {
           <View style={{ gap: 8 }}>
             {!ready && <Text style={styles.muted}>Waiting for the host connection…</Text>}
             {!!notice && <Text style={styles.muted}>{notice}</Text>}
+            {!!listProblem && <Text style={styles.muted}>{listProblem}</Text>}
             <Action
               label="Refresh workflows"
               quiet

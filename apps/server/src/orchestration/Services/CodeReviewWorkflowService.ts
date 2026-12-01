@@ -29,6 +29,7 @@ export interface CodeReviewWorkflowServiceShape {
   ) => Effect.Effect<OrchestrationDeleteWorkflowResult, Error>;
   readonly retryWorkflow: (
     input: OrchestrationRetryCodeReviewWorkflowInput,
+    guard?: (workflow: CodeReviewWorkflow) => Error | undefined,
   ) => Effect.Effect<OrchestrationRetryWorkflowResult, Error>;
   /** Post the merged review to its GitHub PR, or re-verify an unknown earlier post. */
   readonly postWorkflow: (

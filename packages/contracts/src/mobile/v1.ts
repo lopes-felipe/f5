@@ -45,6 +45,7 @@ export const MobileBootstrap = Schema.Struct({
   backendIncarnation: Id,
   ready: Schema.Boolean,
   newConversations: Schema.optionalKey(Schema.Boolean),
+  workflows: Schema.optionalKey(Schema.Boolean),
   devicePreferences: Schema.optionalKey(Schema.Boolean),
   health: Schema.Literals(["ok", "degraded"]),
   attachmentLimits: Schema.Struct({

@@ -2673,6 +2673,7 @@ export const createServer = Effect.fn(function* (
     );
   const mobileApi = makeMobileApi({
     retryWorkflow: async (body, authorized) => {
+      if (!authorized()) throw new MobileRouteError("forbidden");
       const runtime = await runPromise(Deferred.await(orchestrationRuntime));
       const model = await runPromise(runtime.orchestrationEngine.getReadModel());
       return retryMobileWorkflow(body, model, authorized, runtime);
