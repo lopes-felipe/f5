@@ -1,4 +1,4 @@
-import { ensureNativeApi } from "./nativeApi";
+import { environmentForThreadId } from "./environmentCapabilities";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
 import {
@@ -175,7 +175,7 @@ export function resetComposerDraftBaseStorageForTesting(): void {
 }
 
 // Flush pending composer draft writes before page unload to prevent data loss.
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
     composerDebouncedStorage.flush();
   });
@@ -206,14 +206,25 @@ export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "prev
 }
 
 const fileUploads = new WeakMap<File, Map<string, Promise<AttachmentUpload>>>();
+async function attachmentApi() {
+  const { ensureNativeApi } = await import("./nativeApi");
+  return ensureNativeApi().attachments;
+}
+
 export async function ensureComposerUpload(
   threadId: ThreadId,
   image: ComposerImageAttachment,
+  environmentId = environmentForThreadId(threadId),
 ): Promise<string> {
-  if (image.uploadId && image.uploadThreadId === threadId) {
-    const [upload] = await ensureNativeApi().attachments.getUploads({
+  const scope = environmentId && environmentId !== "local" ? { environmentId } : {};
+  const uploadId = image.uploadId;
+  if (uploadId && image.uploadThreadId === threadId) {
+    const [upload] = await (
+      await attachmentApi()
+    ).getUploads({
       threadId,
-      uploadIds: [image.uploadId],
+      uploadIds: [uploadId],
+      ...scope,
     });
     if (!upload) throw new Error("Upload expired. Re-attach the file.");
     return upload.uploadId;
@@ -225,12 +236,11 @@ export async function ensureComposerUpload(
   }
   let pending = byThread.get(threadId);
   if (!pending) {
-    pending = image.uploadId
-      ? ensureNativeApi().attachments.cloneToUpload({
-          threadId,
-          source: { uploadId: image.uploadId },
-        })
-      : uploadAttachment(getServerHttpOrigin(), threadId, image.file);
+    pending = uploadId
+      ? attachmentApi().then((api) =>
+          api.cloneToUpload({ threadId, source: { uploadId }, ...scope }),
+        )
+      : uploadAttachment(getServerHttpOrigin(), threadId, image.file, scope);
     byThread.set(threadId, pending);
     pending.catch(() => byThread?.delete(threadId));
   }
@@ -257,7 +267,7 @@ async function releaseRemovedUpload(
       stash.draft.attachments.some((entry) => entry.uploadId === id),
     );
   if (!referenced)
-    await ensureNativeApi().attachments.releaseUploads({ threadId: owner, uploadIds: [id] });
+    await (await attachmentApi()).releaseUploads({ threadId: owner, uploadIds: [id] });
 }
 export async function persistComposerAttachment(
   threadId: ThreadId,
@@ -3350,7 +3360,7 @@ function promptStashesById(
   return Object.fromEntries(stashes.map((stash) => [stash.id, stash]));
 }
 
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key !== COMPOSER_DRAFT_STORAGE_KEY) return;
     const pendingRaw = composerDebouncedStorage.pendingValue();

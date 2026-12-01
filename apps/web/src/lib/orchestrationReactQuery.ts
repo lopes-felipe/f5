@@ -596,11 +596,15 @@ export async function fetchAndSyncThreadDetail(
   },
 ): Promise<OrchestrationThreadTailDetails | null> {
   const stateBeforeFetch = useStore.getState();
-  const lastAppliedSequenceBeforeFetch = stateBeforeFetch.lastAppliedSequence;
   const thread = stateBeforeFetch.threads.find((entry) => entry.id === threadId);
   if (!thread) {
     return null;
   }
+  const environmentId = thread.environmentId;
+  const lastAppliedSequenceBeforeFetch =
+    environmentId && environmentId !== "local"
+      ? (stateBeforeFetch.environmentSequences?.[environmentId] ?? 0)
+      : stateBeforeFetch.lastAppliedSequence;
   const captureLiveEvents = options?.captureLiveEvents ?? true;
   const hasDetailBufferForFetch =
     stateBeforeFetch.detailEventBufferByThreadId.has(threadId) ||
@@ -986,6 +990,11 @@ export function useThreadDetail(threadId: ThreadId | null | undefined) {
   const detailsLoaded = thread?.detailsLoaded ?? false;
   const threadExists = thread !== undefined;
   const backendGeneration = useStore((store) => store.backendGeneration);
+  const environmentSnapshot = useStore((store) =>
+    thread?.environmentId && thread.environmentId !== "local"
+      ? store.environmentSnapshots?.[thread.environmentId]
+      : undefined,
+  );
 
   useLayoutEffect(() => {
     if (!threadId || !threadExists || detailsLoaded) {
@@ -1011,7 +1020,13 @@ export function useThreadDetail(threadId: ThreadId | null | undefined) {
 
   const query = useQuery<OrchestrationThreadTailDetails>({
     queryKey: threadId
-      ? orchestrationQueryKeys.threadDetails(threadId)
+      ? environmentSnapshot === undefined
+        ? orchestrationQueryKeys.threadDetails(threadId)
+        : [
+            ...orchestrationQueryKeys.threadDetails(threadId),
+            thread?.environmentId,
+            environmentSnapshot,
+          ]
       : (["orchestration", "threadDetails", "idle"] as const),
     queryFn: async ({ signal }) => {
       if (!threadId) {

@@ -143,6 +143,7 @@ export default function FileViewPanel({
     activeProjectId ? store.projects.find((project) => project.id === activeProjectId) : undefined,
   );
   const workspaceRoot = threadWorkspaceCwd(activeThread ?? draftThread, activeProject);
+  const environmentId = activeProject?.environmentId ?? "local";
   const filePath = surface?.relativePath ?? fileSearch.fileViewPath;
   const fileLine = surface?.line ?? fileSearch.fileLine;
   const fileEndLine = surface?.endLine ?? fileSearch.fileEndLine;
@@ -173,12 +174,16 @@ export default function FileViewPanel({
   const watchedFilePath =
     canDisplayFileInPanel && (!mediaKind || showSource) ? previewTarget?.relativePath : undefined;
   const fileQuery = useQuery(
-    fileContentQueryOptions({ cwd: previewTarget?.cwd, relativePath: watchedFilePath }),
+    fileContentQueryOptions({
+      cwd: previewTarget?.cwd,
+      relativePath: watchedFilePath,
+      environmentId,
+    }),
   );
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   // External edits refetch the file; a dirty draft turns into a conflict below.
   useWatchedWorkspacePaths(
-    workspaceRoot,
+    environmentId === "local" ? workspaceRoot : undefined,
     watchedFilePath && !readOnly ? [watchedFilePath] : [],
     [],
   );
@@ -197,7 +202,7 @@ export default function FileViewPanel({
   const durableDraftRef = useRef<EditorDraft | null>(null);
   const draftBranchRef = useRef<string | null>(null);
   const durableFileKey = editorFileKey(
-    profileId,
+    environmentId === "local" ? profileId : JSON.stringify([profileId, environmentId]),
     fileQuery.data?.workspaceIdentity ?? workspaceRoot ?? "",
     fileQuery.data?.fileIdentity ?? filePath ?? "",
   );
@@ -209,7 +214,7 @@ export default function FileViewPanel({
     Boolean(workspaceRoot && filePath && canDisplayFileInPanel) &&
     Boolean(fileQuery.data?.contentSha256) &&
     fileQuery.data?.truncated === false;
-  const fileKey = JSON.stringify([profileId, workspaceRoot, filePath]);
+  const fileKey = JSON.stringify([profileId, environmentId, workspaceRoot, filePath]);
   const fileScopeRef = useRef({ key: fileKey });
   if (fileScopeRef.current.key !== fileKey) fileScopeRef.current = { key: fileKey };
   const fileScope = fileScopeRef.current;
@@ -389,6 +394,7 @@ export default function FileViewPanel({
     try {
       const result = await api.projects.writeFile({
         cwd: workspaceRoot,
+        environmentId,
         relativePath: requestedFilePath,
         contents: savedContents,
         condition: { type: "match", contentSha256: expectedContentSha256! },
@@ -418,6 +424,7 @@ export default function FileViewPanel({
         void queryClient.invalidateQueries({
           queryKey: providerQueryKeys.fileContent({
             cwd: workspaceRoot,
+            environmentId,
             relativePath: requestedFilePath,
           }),
         });
@@ -441,12 +448,20 @@ export default function FileViewPanel({
         contentSha256: result.contentSha256,
       };
       queryClient.setQueryData(
-        providerQueryKeys.fileContent({ cwd: workspaceRoot, relativePath: result.relativePath }),
+        providerQueryKeys.fileContent({
+          cwd: workspaceRoot,
+          relativePath: result.relativePath,
+          environmentId,
+        }),
         savedData,
       );
       if (result.relativePath !== requestedFilePath) {
         queryClient.setQueryData(
-          providerQueryKeys.fileContent({ cwd: workspaceRoot, relativePath: requestedFilePath }),
+          providerQueryKeys.fileContent({
+            cwd: workspaceRoot,
+            relativePath: requestedFilePath,
+            environmentId,
+          }),
           savedData,
         );
       }
@@ -465,6 +480,7 @@ export default function FileViewPanel({
     dirty,
     durableFileKey,
     draftContents,
+    environmentId,
     fileKey,
     fileScope,
     filePath,

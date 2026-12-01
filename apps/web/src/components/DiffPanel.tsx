@@ -129,6 +129,7 @@ export default function DiffPanel({ mode = "inline" }: DiffPanelProps) {
   const gitBranchesQuery = useQuery(
     gitBranchesQueryOptions({
       cwd: scratch ? null : (selectedRepository?.path ?? activeCwd ?? null),
+      environmentId: activeProject?.environmentId,
       autoRefresh: gitAutoRefreshEnabled,
     }),
   );

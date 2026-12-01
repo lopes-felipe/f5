@@ -79,6 +79,7 @@ import {
   useWorkflowCreatePreferencesStore,
 } from "../../workflowCreatePreferencesStore";
 import { readNativeApi } from "../../nativeApi";
+import { normalizeLocalPath } from "../../localPathBridge";
 import { useStore } from "../../store";
 import {
   getWorkflowSlotDefaults,
@@ -107,7 +108,6 @@ import {
   createCachedAbsolutePathComparisonNormalizer,
   getComposerModelOptionsByInstance,
   getProviderDispatchModelsByProvider,
-  identityAbsolutePathNormalizer,
   partitionAttachedFiles,
   resolveComposerPickerModel,
   resolveAttachedFileReferencePaths,
@@ -830,9 +830,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       return;
     }
 
-    const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
-    );
+    const normalizeAbsolutePathForComparison =
+      createCachedAbsolutePathComparisonNormalizer(normalizeLocalPath());
     const { filePaths, invalidPathCount } = resolveAttachedFileReferencePaths({
       files,
       isElectron,
@@ -1020,9 +1019,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-        window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
-      );
+      const normalizeAbsolutePathForComparison =
+        createCachedAbsolutePathComparisonNormalizer(normalizeLocalPath());
       const {
         filePaths: attachedFilePathsSnapshot,
         invalidPathCount: invalidAttachedFilePathCount,

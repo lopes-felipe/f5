@@ -1,5 +1,14 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts";
 
+export function workspaceQueryKey<T extends readonly unknown[]>(
+  environmentId: string | undefined,
+  key: T,
+) {
+  return environmentId && environmentId !== "local"
+    ? (["environment", environmentId, ...key] as const)
+    : key;
+}
+
 // Keep startup invalidation independent of the filesystem query implementations.
 export const projectQueryKeys = {
   all: ["projects"] as const,

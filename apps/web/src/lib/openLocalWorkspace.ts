@@ -17,15 +17,14 @@ export async function openLocalWorkspace(
   const { snapshot } = await api.orchestration.getStartupSnapshot();
   useStore.getState().syncStartupSnapshot(snapshot);
   await check();
-  const originals = [path, ...useStore.getState().projects.map((project) => project.cwd)];
+  const localProjects = useStore
+    .getState()
+    .projects.filter((project) => !project.environmentId || project.environmentId === "local");
+  const originals = [path, ...localProjects.map((project) => project.cwd)];
   const resolved = await bridge.resolveActivationPaths?.(originals);
   await check();
   const paths = new Map(originals.map((value, index) => [value, resolved?.[index] ?? value]));
-  const project = findActivationProject(
-    useStore.getState().projects,
-    path,
-    (value) => paths.get(value) ?? value,
-  );
+  const project = findActivationProject(localProjects, path, (value) => paths.get(value) ?? value);
   const projectId = project?.id ?? newProjectId();
   if (!project) {
     await api.orchestration.dispatchCommand({

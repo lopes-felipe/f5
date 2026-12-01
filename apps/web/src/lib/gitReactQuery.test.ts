@@ -250,6 +250,7 @@ describe("gitStatusQueryOptions", () => {
     await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2));
     expect(status.mock.calls[0]?.[0]).toEqual({
       cwd: "/local-first",
+      environmentId: "local",
       includeRemote: false,
       includePullRequest: false,
     });
@@ -257,6 +258,20 @@ describe("gitStatusQueryOptions", () => {
     resolveRemote({ ...local, pr: { number: 7 } });
     await pending;
     expect(client.getQueryData(options.queryKey)).toMatchObject({ pr: { number: 7 } });
+  });
+  it("isolates status and branches for two hosts with the same checkout path", async () => {
+    const client = new QueryClient();
+    const environmentId = "a".repeat(32);
+    const local = gitStatusQueryOptions({ cwd: "/repo", includeRemote: false });
+    const hosted = gitStatusQueryOptions({ cwd: "/repo", environmentId, includeRemote: false });
+    status.mockResolvedValueOnce({ branch: "local" }).mockResolvedValueOnce({ branch: "hosted" });
+    await client.fetchQuery(local);
+    await client.fetchQuery(hosted);
+    expect(client.getQueryData(local.queryKey)).toEqual({ branch: "local" });
+    expect(client.getQueryData(hosted.queryKey)).toEqual({ branch: "hosted" });
+    expect(gitQueryKeys.branches("/repo", environmentId)).not.toEqual(
+      gitQueryKeys.branches("/repo"),
+    );
   });
   it("keeps local-only status under its own key that cwd invalidation still covers", async () => {
     const local = gitStatusQueryOptions({ cwd: "/repo/a", includeRemote: false });
@@ -440,7 +455,11 @@ describe("refreshCheckedOutGitBranch", () => {
 
     await refreshCheckedOutGitBranch(queryClient, "/repo/a");
 
-    expect(listBranches).toHaveBeenLastCalledWith({ cwd: "/repo/a", refresh: true });
+    expect(listBranches).toHaveBeenLastCalledWith({
+      cwd: "/repo/a",
+      refresh: true,
+      environmentId: "local",
+    });
     expect(queryClient.getQueryData(statusKey)).toEqual(moved("feature"));
     expect(queryClient.getQueryData(localStatusKey)).toEqual(moved("feature"));
   });

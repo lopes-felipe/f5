@@ -19,6 +19,7 @@ import { GitSettings } from "./categories/GitSettings";
 import { KeyboardSettings } from "./categories/KeyboardSettings";
 import { NotificationsSettings } from "./categories/NotificationsSettings";
 import { PhoneAccessSettings } from "./PhoneAccessSettings";
+import { EnvironmentsSettings } from "./EnvironmentsSettings";
 import { ProjectSettings } from "./categories/ProjectSettings";
 import { ProjectsSettings } from "./categories/ProjectsSettings";
 import { ProvidersSettings } from "./categories/ProvidersSettings";
@@ -91,6 +92,8 @@ function CategoryContent({
       return <BrowserComputerSettings />;
     case "projects":
       return <ProjectsSettings />;
+    case "environments":
+      return active ? <EnvironmentsSettings /> : null;
     case "git":
       return <GitSettings />;
     case "accounts":
@@ -172,9 +175,17 @@ export function SettingsLayout({
   const composerRedesign = useServerCapability("composer-redesign");
   const resourceUsage = useServerCapability("resource-usage");
   const resourceControls = useServerCapability("resource-controls");
+  const remoteEnvironments = useServerCapability("remote-environments");
   const scope: SettingsScope = projectId ? "project" : "global";
-  const categoryGroups = settingsCategoryGroupsForScope(scope);
-  const scopeCategories = settingsCategoriesForScope(scope);
+  const categoryGroups = settingsCategoryGroupsForScope(scope).map((group) => ({
+    ...group,
+    categories: group.categories.filter(
+      (candidate) => remoteEnvironments || candidate !== "environments",
+    ),
+  }));
+  const scopeCategories = settingsCategoriesForScope(scope).filter(
+    (candidate) => remoteEnvironments || candidate !== "environments",
+  );
   const searchResults = useMemo(
     () =>
       filterSettingsItems(searchQuery, {

@@ -87,6 +87,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { toastManager } from "~/components/ui/toast";
 import { openInPreferredEditor } from "~/editorPreferences";
 import {
+  applyTurnGitStatus,
   gitBranchesQueryOptions,
   gitInitMutationOptions,
   gitMutationKeys,
@@ -98,6 +99,7 @@ import {
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "~/terminal-links";
 import { readNativeApi } from "~/nativeApi";
+import { useThreadEnvironmentId } from "~/environmentCapabilities";
 import { HEADER_ACTION_LABEL_CLASS_NAME } from "./headerActionLabel";
 
 interface GitActionsControlProps {
@@ -304,10 +306,12 @@ function RepositoryGitActionsControl({
   }, [threadToastData]);
   const gitAutoRefreshIntervalMs = settings.gitStatusAutoRefreshIntervalSeconds * 1000;
   const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
+  const environmentId = useThreadEnvironmentId(activeThreadId);
 
   const { data: gitStatus = null, error: gitStatusError } = useQuery(
     gitStatusQueryOptions({
       cwd: gitCwd,
+      environmentId,
       autoRefresh: gitAutoRefreshEnabled,
       refetchIntervalMs: gitAutoRefreshIntervalMs,
     }),
@@ -316,6 +320,7 @@ function RepositoryGitActionsControl({
   const { data: branchList = null } = useQuery(
     gitBranchesQueryOptions({
       cwd: gitCwd,
+      environmentId,
       autoRefresh: gitAutoRefreshEnabled,
     }),
   );
@@ -328,8 +333,8 @@ function RepositoryGitActionsControl({
 
   useEffect(() => {
     if (!isGitStatusOutOfSync) return;
-    void invalidateGitQueries(queryClient, { cwd: gitCwd });
-  }, [gitCwd, isGitStatusOutOfSync, queryClient]);
+    void invalidateGitQueries(queryClient, { cwd: gitCwd, environmentId });
+  }, [environmentId, gitCwd, isGitStatusOutOfSync, queryClient]);
 
   const nestedScopes = useMemo(() => {
     const prefix = !repositoryPath || repositoryPath === "." ? "" : repositoryPath + "/";
@@ -362,21 +367,30 @@ function RepositoryGitActionsControl({
   const allSelected = excludedFiles.size === 0;
   const noneSelected = selectedFiles.length === 0;
 
-  const initMutation = useMutation(gitInitMutationOptions({ cwd: gitCwd, queryClient }));
+  const initMutation = useMutation(
+    gitInitMutationOptions({ cwd: gitCwd, environmentId, queryClient }),
+  );
 
   const runImmediateGitActionMutation = useMutation(
     gitRunStackedActionMutationOptions({
       threadId: isServerThread ? activeThreadId : null,
       cwd: gitCwd,
+      environmentId,
       queryClient,
       model: settings.textGenerationModel ?? null,
     }),
   );
-  const pullMutation = useMutation(gitPullMutationOptions({ cwd: gitCwd, queryClient }));
+  const pullMutation = useMutation(
+    gitPullMutationOptions({ cwd: gitCwd, environmentId, queryClient }),
+  );
 
   const isRunStackedActionRunning =
-    useIsMutating({ mutationKey: gitMutationKeys.runStackedAction(gitCwd) }) > 0;
-  const isPullRunning = useIsMutating({ mutationKey: gitMutationKeys.pull(gitCwd) }) > 0;
+    useIsMutating({
+      mutationKey: gitMutationKeys.runStackedAction(gitCwd, environmentId),
+      exact: true,
+    }) > 0;
+  const isPullRunning =
+    useIsMutating({ mutationKey: gitMutationKeys.pull(gitCwd, environmentId), exact: true }) > 0;
   const isGitActionRunning = isRunStackedActionRunning || isPullRunning;
   const isDefaultBranch = useMemo(() => {
     const branchName = gitStatusForActions?.branch;
@@ -542,8 +556,17 @@ function RepositoryGitActionsControl({
       updateActiveProgressToast();
     };
 
-    return api.git.onActionProgress(applyProgressEvent);
-  }, [gitCwd, updateActiveProgressToast]);
+    return api.git.onActionProgress(applyProgressEvent, environmentId);
+  }, [environmentId, gitCwd, updateActiveProgressToast]);
+
+  useEffect(() => {
+    if (environmentId === "local") return;
+    return readNativeApi()?.git.onStatusInvalidated((event) => {
+      if (event.cwd && event.status)
+        applyTurnGitStatus(queryClient, event.cwd, event.status, environmentId);
+      else void invalidateGitQueries(queryClient, { cwd: event.cwd, environmentId });
+    }, environmentId);
+  }, [environmentId, queryClient]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -1121,7 +1144,7 @@ function RepositoryGitActionsControl({
           <GroupSeparator className="hidden @xl/header-actions:block" />
           <Menu
             onOpenChange={(open) => {
-              if (open) void invalidateGitQueries(queryClient, { cwd: gitCwd });
+              if (open) void invalidateGitQueries(queryClient, { cwd: gitCwd, environmentId });
             }}
           >
             <MenuTrigger

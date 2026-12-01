@@ -75,9 +75,12 @@ import {
   WS_CHANNELS,
   WS_METHODS,
   type WsWelcomePayload,
+  type WsPushChannel,
+  type WsPushData,
   type DatabaseDamage,
 } from "@t3tools/contracts";
 import { Schema } from "effect";
+import { isReadOnlyRpc } from "@t3tools/shared/rpcScheduling";
 
 import { showContextMenuFallback } from "./contextMenuFallback";
 import { WsTransport, type RequestContext } from "./wsTransport";
@@ -89,6 +92,18 @@ import {
   getPrHubSelectedAccountId,
 } from "./lib/prHubAccount";
 import { clearPrHubReadCache } from "./lib/prHubReadCache";
+import { LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
+import { useNextTurnQueueStore } from "./nextTurnQueueStore";
+import {
+  observeEnvironmentRows,
+  resetEnvironmentConnections,
+  retainEnvironment,
+} from "./environmentConnections";
+import { environmentsForPath, visibleEnvironmentId } from "./environmentCapabilities";
+import { localPathBridge } from "./localPathBridge";
+import { environmentUrl } from "./environmentUrl";
+import { useStore } from "./store";
+import { useComposerDraftStore } from "./composerDraftStore";
 
 let instance: { api: NativeApi; transport: WsTransport } | null = null;
 const profilesListeners = new Set<(payload: typeof ProfileListResult.Type) => void>();
@@ -287,6 +302,7 @@ export function onPrHubAdvisoriesUpdated(
 }
 
 export function resetWsNativeApiForTests(): void {
+  resetEnvironmentConnections();
   instance?.transport.dispose();
   instance = null;
 }
@@ -297,10 +313,145 @@ export function phoneAccessTransport() {
   return instance.transport;
 }
 
+export function retainRemoteEnvironment(id: string) {
+  return retainEnvironment(id, phoneAccessTransport());
+}
+
+function subscribeRemotePush<C extends WsPushChannel>(
+  environmentId: string,
+  channel: C,
+  listener: (data: WsPushData<C>) => void,
+) {
+  const connection = retainRemoteEnvironment(environmentId);
+  let live = true;
+  let unsubscribe: (() => void) | undefined;
+  void connection.ready
+    .then((transport) => {
+      if (live)
+        unsubscribe = transport.subscribe(channel, (message) =>
+          listener(message.data as WsPushData<C>),
+        );
+    })
+    .catch(() => undefined);
+  return () => {
+    live = false;
+    unsubscribe?.();
+    connection.release();
+  };
+}
+
+const remoteFamilies =
+  /^(orchestration|projects|git|terminal|filesystem|attachments|nextTurnQueue|worktreeSetup|worktrees|elicitation)\./u;
+function canRouteRemotely(method: string, command: Record<string, unknown> | undefined) {
+  if (
+    method === WS_METHODS.serverGetConfig ||
+    method === WS_METHODS.serverGetProjectSettings ||
+    method === WS_METHODS.reviewPreviewDiff
+  )
+    return true;
+  if (method === ORCHESTRATION_WS_METHODS.dispatchCommand)
+    return typeof command?.type === "string" && /^(thread|project)\./u.test(command.type);
+  if (!remoteFamilies.test(method))
+    return (
+      method === WS_METHODS.mcpGetThreadServers || method === WS_METHODS.mcpSetThreadServerEnabled
+    );
+  return !/Workflow|Scratch|Import|AgentSession|Preview|findByRepository|PullRequest/u.test(method);
+}
+
+function routeEnvironmentRequest<T>(
+  local: WsTransport,
+  method: string,
+  params: unknown,
+  options: Parameters<WsTransport["request"]>[2],
+): Promise<T> | undefined {
+  if (!params || typeof params !== "object") return undefined;
+  const { environmentId: explicit, ...body } = params as Record<string, unknown>;
+  const state = useStore.getState();
+  if (typeof explicit !== "string" && !state.environmentSequences) return undefined;
+  const command =
+    body.command && typeof body.command === "object"
+      ? (body.command as Record<string, unknown>)
+      : undefined;
+  const identity = body.identity as { projectId?: unknown; threadId?: unknown } | undefined;
+  const bootstrap = (command?.bootstrap ?? body.bootstrap) as
+    | { createThread?: { projectId?: unknown } }
+    | undefined;
+  const queueThreadId =
+    method.startsWith("nextTurnQueue.") && typeof body.itemId === "string"
+      ? Object.values(useNextTurnQueueStore.getState().byThreadId).find((row) =>
+          row?.snapshot?.items.some((item) => item.itemId === body.itemId),
+        )?.snapshot?.threadId
+      : undefined;
+  const threadId =
+    body.threadId ??
+    body.detailThreadId ??
+    command?.threadId ??
+    identity?.threadId ??
+    queueThreadId;
+  const projectId =
+    body.projectId ??
+    command?.projectId ??
+    identity?.projectId ??
+    bootstrap?.createThread?.projectId ??
+    (typeof threadId === "string"
+      ? useComposerDraftStore
+          .getState()
+          .getDraftThread(threadId as import("@t3tools/contracts").ThreadId)?.projectId
+      : undefined);
+  const thread =
+    typeof threadId === "string" ? state.threads.find((row) => row.id === threadId) : undefined;
+  const project =
+    typeof projectId === "string" ? state.projects.find((row) => row.id === projectId) : undefined;
+  const path = body.cwd ?? body.path ?? body.workspaceRoot ?? body.partialPath;
+  const owners =
+    typeof path === "string" && !thread && !project && typeof explicit !== "string"
+      ? environmentsForPath(path)
+      : undefined;
+  if (
+    owners &&
+    (owners.size > 1 || (owners.size === 0 && visibleEnvironmentId() !== LOCAL_ENVIRONMENT_ID))
+  )
+    return Promise.reject(new Error("Select the workspace environment before using this path."));
+  if (
+    method.startsWith("nextTurnQueue.") &&
+    body.itemId &&
+    !threadId &&
+    typeof explicit !== "string" &&
+    visibleEnvironmentId() !== LOCAL_ENVIRONMENT_ID
+  )
+    return Promise.reject(new Error("The queued turn's environment is unavailable."));
+  const environmentId =
+    typeof explicit === "string"
+      ? explicit
+      : thread
+        ? (thread.environmentId ?? LOCAL_ENVIRONMENT_ID)
+        : project
+          ? (project.environmentId ?? LOCAL_ENVIRONMENT_ID)
+          : owners?.values().next().value;
+  if (!environmentId || environmentId === LOCAL_ENVIRONMENT_ID) return undefined;
+  if ((thread?.offlineAt || project?.offlineAt) && !isReadOnlyRpc(method))
+    return Promise.reject(new Error("Reconnect to this remote environment before making changes."));
+  if (!canRouteRemotely(method, command))
+    return Promise.reject(new Error("This action is unavailable on remote environments."));
+  const connection = retainEnvironment(environmentId, local);
+  return connection.ready
+    .then((transport) => transport.request<T>(method, body, options))
+    .finally(connection.release);
+}
+
 export function createWsNativeApi(): NativeApi {
   if (instance) return instance.api;
 
-  const transport = new WsTransport();
+  const transport: WsTransport = new WsTransport(undefined, {
+    routeRequest: <T>(
+      method: string,
+      params: unknown,
+      options: Parameters<WsTransport["request"]>[2],
+    ) => routeEnvironmentRequest<T>(transport, method, params, options),
+  });
+  transport.subscribe(WS_CHANNELS.environmentsUpdated, (message) =>
+    observeEnvironmentRows(message.data),
+  );
 
   const requestPrHub = async <T>(
     method: string,
@@ -615,8 +766,10 @@ export function createWsNativeApi(): NativeApi {
       clear: requestMethod(WS_METHODS.terminalClear),
       restart: requestMethod(WS_METHODS.terminalRestart),
       close: requestMethod(WS_METHODS.terminalClose),
-      onEvent: (callback) =>
-        transport.subscribe(WS_CHANNELS.terminalEvent, (message) => callback(message.data)),
+      onEvent: (callback, environmentId) =>
+        environmentId && environmentId !== LOCAL_ENVIRONMENT_ID
+          ? subscribeRemotePush(environmentId, WS_CHANNELS.terminalEvent, callback)
+          : transport.subscribe(WS_CHANNELS.terminalEvent, (message) => callback(message.data)),
     },
     chrome: {
       listTransactions: (provider) =>
@@ -816,23 +969,38 @@ export function createWsNativeApi(): NativeApi {
         };
       },
       openHtmlPreview: requestMethod(WS_METHODS.projectsOpenHtmlPreview),
-      issueAssetUrl: async (input) =>
-        Schema.decodeUnknownSync(ProjectIssueAssetUrlResult)(
+      issueAssetUrl: async (input) => {
+        const grants = Schema.decodeUnknownSync(ProjectIssueAssetUrlResult)(
           await transport.request(WS_METHODS.projectsIssueAssetUrl, input),
-        ),
+        );
+        const state = useStore.getState();
+        const identity = input.identity as { projectId?: string; threadId?: string };
+        const environmentId =
+          state.threads.find((row) => row.id === identity.threadId)?.environmentId ??
+          state.projects.find((row) => row.id === identity.projectId)?.environmentId;
+        return environmentId
+          ? grants.map((grant) =>
+              grant ? { ...grant, url: environmentUrl(environmentId, grant.url, "") } : null,
+            )
+          : grants;
+      },
     },
     filesystem: {
       browse: requestMethod(WS_METHODS.filesystemBrowse),
     },
     shell: {
-      openInEditor: (cwd, editor, authorization) =>
-        editor === "vscode" && window.desktopBridge?.openInVSCode
-          ? authorization
-            ? window.desktopBridge.openInVSCode(cwd, authorization)
-            : window.desktopBridge.openInVSCode(cwd)
-          : transport.request(WS_METHODS.shellOpenInEditor, { cwd, editor }),
+      openInEditor: async (cwd, editor, authorization) =>
+        localPathBridge({ environmentId: visibleEnvironmentId(), path: cwd }, (path) =>
+          editor === "vscode" && window.desktopBridge?.openInVSCode
+            ? authorization
+              ? window.desktopBridge.openInVSCode(path, authorization)
+              : window.desktopBridge.openInVSCode(path)
+            : transport.request(WS_METHODS.shellOpenInEditor, { cwd: path, editor }),
+        ),
       revealInFileManager: requestMethod(WS_METHODS.shellRevealInFileManager),
       openExternal: async (url) => {
+        if (visibleEnvironmentId() !== LOCAL_ENVIRONMENT_ID && !isWebUrl(url))
+          throw new Error("Remote environments can only open HTTP and HTTPS links.");
         if (window.desktopBridge) {
           const opened = await window.desktopBridge.openExternal(url);
           if (!opened) {
@@ -862,7 +1030,9 @@ export function createWsNativeApi(): NativeApi {
       resolvePullRequest: requestMethod(WS_METHODS.gitResolvePullRequest),
       preparePullRequestThread: (input) =>
         transport.request(WS_METHODS.gitPreparePullRequestThread, input),
-      onActionProgress: (callback) => {
+      onActionProgress: (callback, environmentId) => {
+        if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+          return subscribeRemotePush(environmentId, WS_CHANNELS.gitActionProgress, callback);
         gitActionProgressListeners.add(callback);
         return () => {
           gitActionProgressListeners.delete(callback);
@@ -870,7 +1040,9 @@ export function createWsNativeApi(): NativeApi {
       },
       onStatusProgress: (callback) =>
         transport.subscribe(WS_CHANNELS.gitStatusProgress, (message) => callback(message.data)),
-      onStatusInvalidated: (callback) => {
+      onStatusInvalidated: (callback, environmentId) => {
+        if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+          return subscribeRemotePush(environmentId, WS_CHANNELS.gitStatusInvalidated, callback);
         gitStatusInvalidatedListeners.add(callback);
         return () => {
           gitStatusInvalidatedListeners.delete(callback);
@@ -886,6 +1058,11 @@ export function createWsNativeApi(): NativeApi {
         position?: { x: number; y: number },
         fileAction?: { editorTarget: string },
       ): Promise<T | null> => {
+        if (fileAction)
+          localPathBridge(
+            { environmentId: visibleEnvironmentId(), path: fileAction.editorTarget },
+            () => undefined,
+          );
         if (window.desktopBridge) {
           return (
             fileAction
@@ -1040,7 +1217,9 @@ export function createWsNativeApi(): NativeApi {
       retry: requestMethod(WS_METHODS.worktreeSetupRetry),
       workLocally: requestMethod(WS_METHODS.worktreeSetupWorkLocally),
       rerunScript: requestMethod(WS_METHODS.worktreeSetupRerunScript),
-      onUpdated: (callback) => {
+      onUpdated: (callback, environmentId) => {
+        if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+          return subscribeRemotePush(environmentId, WS_CHANNELS.worktreeSetupUpdated, callback);
         worktreeSetupUpdatedListeners.add(callback);
         return () => {
           worktreeSetupUpdatedListeners.delete(callback);
@@ -1369,7 +1548,10 @@ export function createWsNativeApi(): NativeApi {
 
 export function onMcpStatusUpdated(
   listener: (payload: McpStatusUpdatedPayload) => void,
+  environmentId?: string,
 ): () => void {
+  if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+    return subscribeRemotePush(environmentId, WS_CHANNELS.mcpStatusUpdated, listener);
   mcpStatusUpdatedListeners.add(listener);
 
   const latestPush = instance?.transport.getLatestPush(WS_CHANNELS.mcpStatusUpdated)?.data ?? null;

@@ -15,6 +15,7 @@ import { toastManager } from "~/components/ui/toast";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { readNativeApi } from "~/nativeApi";
 import type { Project, Thread } from "~/types";
+import { normalizeLocalPath } from "../localPathBridge";
 
 export function usePromptStashController(input: {
   readonly activeThread: Thread | null | undefined;
@@ -99,8 +100,7 @@ export function usePromptStashController(input: {
           threadId: activeThread.id,
           projectId: activeProject.id,
           workspaceRoots: threadAttachmentWorkspaceRoots(activeThread, activeProject),
-          normalizeAbsolutePathForComparison:
-            window.desktopBridge?.resolveRealPath ?? ((pathValue) => pathValue),
+          normalizeAbsolutePathForComparison: normalizeLocalPath(activeProject.environmentId),
           selection: resolvedSelection.selection,
           replaceNonEmpty,
           dropInvalidTerminalContexts,

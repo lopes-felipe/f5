@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { environmentUrl } from "../environmentUrl";
 import {
   ATTACHMENT_CLIENT_UPLOAD_CONCURRENCY,
   F5_PROTOCOL_HEADER,
@@ -13,6 +14,7 @@ import {
 } from "../protocolState";
 
 interface UploadOptions {
+  readonly environmentId?: string;
   readonly signal?: AbortSignal;
   readonly onProgress?: (loaded: number, total: number) => void;
 }
@@ -97,6 +99,7 @@ export function uploadAttachment(
   options: UploadOptions = {},
 ): Promise<AttachmentUpload> {
   const finish = beginProtocolUpload();
+  const { environmentId } = options;
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
@@ -118,7 +121,11 @@ export function uploadAttachment(
                 const cleanup = () => options.signal?.removeEventListener("abort", abort);
                 xhr.open(
                   "POST",
-                  `${baseUrl.replace(/\/$/u, "")}/api/attachments/uploads?threadId=${encodeURIComponent(threadId)}${attachmentSources.has(file) ? `&source=${attachmentSources.get(file)}` : ""}`,
+                  environmentUrl(
+                    environmentId,
+                    `/api/attachments/uploads?threadId=${encodeURIComponent(threadId)}${attachmentSources.has(file) ? `&source=${attachmentSources.get(file)}` : ""}`,
+                    baseUrl.replace(/\/$/u, ""),
+                  ),
                 );
                 xhr.withCredentials = true;
                 xhr.timeout = 10 * 60 * 1000;
@@ -161,7 +168,7 @@ export function uploadAttachment(
                     });
                     return;
                   }
-                  if (xhr.status === 426) requireProtocolUpgrade();
+                  if (xhr.status === 426 && environmentId === "local") requireProtocolUpgrade();
                   try {
                     const body = JSON.parse(xhr.responseText) as AttachmentUpload & {
                       error?: string;

@@ -11,6 +11,8 @@ import { threadIdOfThreadReferenceUrl } from "@t3tools/shared/threadReferences";
 import { toastManager } from "../components/ui/toast";
 import { useStore } from "../store";
 import { selectThreadById } from "../threadSelectors";
+import { environmentAllows, environmentForThreadId } from "../environmentCapabilities";
+import { localPathBridge } from "../localPathBridge";
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);
 /** Web builds always use the system browser. Preview URLs require a current thread. */
@@ -27,6 +29,7 @@ export function useCanOpenLinkInPreview(threadId?: ThreadId): boolean {
   const currentThread = useContext(OpenLinkThread);
   return (
     typeof window !== "undefined" &&
+    environmentAllows(environmentForThreadId(threadId ?? currentThread), "preview") &&
     Boolean(window.desktopBridge?.preview && (threadId ?? currentThread))
   );
 }
@@ -59,15 +62,26 @@ export function useOpenLink(threadId?: ThreadId) {
         return;
       }
       const target = new URL(url, window.location.href);
+      const environmentId = environmentForThreadId(threadId);
       if (parseLocalEditorFileUrl(target.href)) {
-        if (window.desktopBridge) await window.desktopBridge.openExternal(target.href);
-        else window.open(target.href, "_blank", "noopener,noreferrer");
+        if (!environmentAllows(environmentId, "localPath")) return;
+        await localPathBridge({ environmentId, path: decodeURIComponent(target.pathname) }, () =>
+          window.desktopBridge
+            ? window.desktopBridge.openExternal(target.href)
+            : window.open(target.href, "_blank", "noopener,noreferrer"),
+        );
         return;
       }
       if (!["http:", "https:", "mailto:"].includes(target.protocol)) return;
       const owner = threadId;
       const pr = parsePullRequestReference(target.href);
-      if (!options?.external && !options?.preview && settings.pullRequestLinksOpenInApp && pr) {
+      if (
+        environmentAllows(environmentId, "workflows") &&
+        !options?.external &&
+        !options?.preview &&
+        settings.pullRequestLinksOpenInApp &&
+        pr
+      ) {
         if (owner) {
           useRightPanelStore.getState().openPullRequest(owner, {
             key: formatSourceControlPullRequestKey(pr),
@@ -81,6 +95,7 @@ export function useOpenLink(threadId?: ThreadId) {
         }
       }
       if (
+        environmentAllows(environmentId, "preview") &&
         !options?.external &&
         (options?.preview ||
           (!(pr && !settings.pullRequestLinksOpenInApp) &&

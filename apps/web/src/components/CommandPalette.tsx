@@ -470,6 +470,7 @@ function OpenCommandPaletteDialog(props: {
   const fileSearchQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd: searchWorkspaceCwd,
+      environmentId: searchProject?.environmentId,
       query: activeFileSearchQuery,
       enabled: canSearchFiles && (searchMode === "files" || activeFileSearchQuery.length > 0),
       limit: FILE_SEARCH_LIMIT,
@@ -1034,7 +1035,11 @@ function OpenCommandPaletteDialog(props: {
           : threadWorkspaceCwd(activeThread ?? activeDraftThread, project);
         const status = cwd
           ? await ensureNativeApi()
-              .git.status({ cwd, includeRemote: false })
+              .git.status({
+                cwd,
+                environmentId: project?.environmentId ?? "local",
+                includeRemote: false,
+              })
               .catch(() => null)
           : null;
         await copyPromptLink(

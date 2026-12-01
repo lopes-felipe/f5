@@ -18,6 +18,7 @@ import { requestComposerFocus } from "../composerFocusRequestStore";
 import { useStore } from "../store";
 import { selectThreadById } from "../threadSelectors";
 import type { Project } from "../types";
+import { normalizeLocalPath } from "../localPathBridge";
 import {
   type CreateProjectBackedDraftThreadOptions,
   type CreateProjectBackedDraftThreadResult,
@@ -66,10 +67,6 @@ function targetSelection(threadId: ThreadId): PromptStashDraftSelection {
   };
 }
 
-const normalizeAbsolutePathForComparison = (pathValue: string) =>
-  (typeof window !== "undefined" ? window.desktopBridge?.resolveRealPath?.(pathValue) : null) ??
-  pathValue;
-
 const hasSendableContent = (threadId: ThreadId): boolean => {
   const draft = useComposerDraftStore.getState().draftsByThreadId[threadId];
   return draft !== undefined && hasSendableComposerDraftContent(draft);
@@ -104,7 +101,9 @@ async function returnStashToSource(stashId: string, sourceThreadId: ThreadId): P
       sourceDraftThread,
       projectById(sourceDraftThread.projectId),
     ),
-    normalizeAbsolutePathForComparison,
+    normalizeAbsolutePathForComparison: normalizeLocalPath(
+      projectById(sourceDraftThread.projectId)?.environmentId,
+    ),
     dropInvalidTerminalContexts: true,
     keepCurrentTerminalContexts: true,
   });
@@ -144,6 +143,16 @@ export async function switchDraftProject(
       ? isScratchProject(sourceProject)
       : target.projectId === sourceDraftThread.projectId;
   if (alreadyThere) return "unchanged";
+  const sourceEnvironmentId = sourceProject?.environmentId ?? "local";
+  const targetEnvironmentId =
+    target.kind === "none" ? "local" : (projectById(target.projectId)?.environmentId ?? "local");
+  if (sourceEnvironmentId !== targetEnvironmentId) {
+    toastManager.add({
+      type: "error",
+      title: "Drafts can only move between projects on the same host.",
+    });
+    return "failed";
+  }
 
   // 1. Network: settings, env mode and, for No project, the scratch project.
   let created: CreateProjectBackedDraftThreadResult | null;
@@ -211,7 +220,7 @@ export async function switchDraftProject(
           { worktreePath: targetDraftThread?.worktreePath ?? null },
           targetProject,
         ),
-        normalizeAbsolutePathForComparison,
+        normalizeAbsolutePathForComparison: normalizeLocalPath(targetEnvironmentId),
         selection: targetSelection(targetThreadId),
         omitReauthorizationWarning: true,
       });

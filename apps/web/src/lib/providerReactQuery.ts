@@ -115,6 +115,7 @@ export function checkpointDiffQueryOptions(input: CheckpointDiffQueryInput) {
 export function fileContentQueryOptions(input: {
   cwd: string | undefined;
   relativePath: string | undefined;
+  environmentId?: string | undefined;
 }) {
   return queryOptions({
     queryKey: providerQueryKeys.fileContent(input),
@@ -123,7 +124,11 @@ export function fileContentQueryOptions(input: {
       if (!input.cwd || !input.relativePath) {
         throw new Error("File path is unavailable.");
       }
-      return await api.projects.readFile({ cwd: input.cwd, relativePath: input.relativePath });
+      return api.projects.readFile({
+        cwd: input.cwd,
+        relativePath: input.relativePath,
+        environmentId: input.environmentId ?? "local",
+      });
     },
     enabled: !!input.cwd && !!input.relativePath,
     staleTime: 15_000,
