@@ -231,8 +231,7 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
           yield* manager.list({});
           expect(checked).toHaveLength(first);
 
-          // Staging rewrites the worktree's own index, so only it is checked again.
-          yield* Effect.sleep("20 millis");
+          // Staging replaces the worktree's own index, so only it is checked again.
           yield* Effect.promise(() => fs.writeFile(path.join(linked, "new.txt"), "new\n"));
           git(linked, "add", "new.txt");
           yield* manager.list({});
@@ -242,6 +241,12 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
           notify?.(null);
           yield* manager.list({});
           expect(checked.length).toBe(first + 1 + first);
+
+          // An explicit refresh checks every worktree again.
+          yield* manager.list({ refresh: true });
+          expect(checked.length).toBe(first + 1 + 2 * first);
+          yield* manager.list({});
+          expect(checked.length).toBe(first + 1 + 2 * first);
         }),
       {
         isDirty: (cwd) =>

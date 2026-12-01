@@ -27,7 +27,7 @@ type ReadModel = Effect.Success<ReturnType<OrchestrationEngineShape["getReadMode
 /** Git processes one inventory runs at once: 4 to 8, by half the logical CPUs. */
 export const WORKTREE_INVENTORY_CONCURRENCY = Math.min(
   8,
-  Math.max(4, Math.floor((os.cpus().length || os.availableParallelism()) / 2)),
+  Math.max(4, Math.floor((os.availableParallelism?.() || os.cpus().length) / 2)),
 );
 
 /** Local inventory only: no fetch, diff statistics, preparation, or mutation locks. */

@@ -1555,9 +1555,11 @@ export const makeGitManager = Effect.gen(function* () {
   };
   const invalidateStatus: GitManagerShape["invalidateStatus"] = (cwd) =>
     Effect.gen(function* () {
+      let resolved: string | null = null;
       if (cwd == null) statusFlights.clear();
       else {
         const path = yield* flightPath(cwd);
+        resolved = path;
         for (const active of statusFlights.keys()) {
           if (containsPath(path, active) || containsPath(active, path))
             statusFlights.delete(active);
@@ -1565,7 +1567,8 @@ export const makeGitManager = Effect.gen(function* () {
       }
       for (const listener of statusInvalidationListeners) {
         try {
-          listener(cwd ?? null);
+          // Listeners get the same resolved path the status flights use.
+          listener(resolved);
         } catch {
           // A listener's failure must not break invalidation for the others.
         }

@@ -540,10 +540,23 @@ export function worktreesListQueryOptions(projectId: ProjectId | null = null) {
     queryKey: gitQueryKeys.worktrees(projectId),
     queryFn: () => ensureNativeApi().worktrees.list(projectId ? { projectId } : {}),
     staleTime: 30_000,
-    // An inventory runs `git status` in every worktree. Opening the picker and
-    // mutations refresh it; regaining window focus does not.
+    // An inventory runs `git status` in every worktree. Opening the picker
+    // revalidates a stale inventory, mutations invalidate it and Refresh asks
+    // the server to skip its dirty-state cache; regaining window focus does not.
     refetchOnWindowFocus: false,
     refetchOnReconnect: true,
     refetchInterval: false,
+  });
+}
+
+/** An explicit Refresh: re-checks every worktree instead of reusing recent dirty states. */
+export function refreshWorktreesList(queryClient: QueryClient, projectId: ProjectId | null = null) {
+  return queryClient.fetchQuery({
+    ...worktreesListQueryOptions(projectId),
+    queryFn: () =>
+      ensureNativeApi().worktrees.list(
+        projectId ? { projectId, refresh: true } : { refresh: true },
+      ),
+    staleTime: 0,
   });
 }

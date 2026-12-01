@@ -77,7 +77,9 @@ export const makeWorktreeManager = Effect.gen(function* () {
       (unsubscribe) => Effect.sync(unsubscribe),
     );
   }
-  const listingGit = { ...git, isDirty: dirtyCache.get };
+  const listingGit = { ...git, isDirty: dirtyCache.isDirty };
+  // An explicit Refresh asks Git again and stores the fresh results.
+  const refreshingGit = { ...git, isDirty: dirtyCache.isDirtyFresh };
   const canonical = (path: string) => Effect.tryPromise(() => canonicalWorktreePath(path));
   const projectFor = (id: WorktreesInspectInput["projectId"]) =>
     Effect.gen(function* () {
@@ -607,16 +609,31 @@ export const makeWorktreeManager = Effect.gen(function* () {
       .getReadModel()
       .pipe(
         Effect.flatMap((model) =>
-          listWorktreeInventory(input, model, listingGit, config, fileSystem),
+          listWorktreeInventory(
+            input,
+            model,
+            input.refresh ? refreshingGit : listingGit,
+            config,
+            fileSystem,
+          ),
         ),
       );
   return {
     list,
     inspect,
-    remove,
+    remove: (input) =>
+      remove(input).pipe(
+        Effect.ensuring(
+          canonical(input.path).pipe(
+            Effect.catch(() => Effect.succeed(input.path)),
+            Effect.flatMap((path) => Effect.sync(() => dirtyCache.invalidate(path))),
+          ),
+        ),
+      ),
     threadState,
     switchAvailability,
     recover,
+    invalidateListing: dirtyCache.invalidate,
   } satisfies WorktreeManagerShape;
 });
 export const WorktreeManagerLive = Layer.effect(WorktreeManager, makeWorktreeManager);
