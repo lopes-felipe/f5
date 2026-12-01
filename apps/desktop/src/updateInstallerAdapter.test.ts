@@ -166,16 +166,22 @@ describe("Windows update signature check", () => {
   });
 
   it.each([false, true])("serializes overlapping checks (first throws: %s)", async (throws) => {
-    const firstStarted = Promise.withResolvers<void>();
-    const releaseFirst = Promise.withResolvers<void>();
+    let startFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      startFirst = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstReleased = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
     const error = new Error("Cannot execute PowerShell");
     const verify = vi
       .fn<VerifyUpdateCodeSignature>()
       .mockImplementationOnce(async () => {
-        firstStarted.resolve();
-        await releaseFirst.promise;
+        startFirst();
+        await firstReleased;
         if (throws) throw error;
-        updater.native.logger.warn(
+        updater.native.logger?.warn(
           "Ignoring signature validation due to unsupported powershell version.",
         );
         return null;
@@ -184,9 +190,9 @@ describe("Windows update signature check", () => {
     const updater = nsisUpdater(verify);
     const checks = Promise.allSettled([updater.check(), updater.check()]);
 
-    await firstStarted.promise;
+    await firstStarted;
     const concurrentCalls = verify.mock.calls.length;
-    releaseFirst.resolve();
+    releaseFirst();
 
     expect(await checks).toEqual([
       throws
