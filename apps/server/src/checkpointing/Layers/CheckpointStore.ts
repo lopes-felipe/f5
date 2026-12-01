@@ -471,17 +471,22 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
 
             let useUntrackedCache = untrackedCacheSupport.get(input.cwd);
             if (useUntrackedCache === undefined) {
-              useUntrackedCache = yield* executeCaptureOnce({
-                operation,
-                cwd: input.cwd,
-                args: ["update-index", "--test-untracked-cache"],
-                env: commitEnv,
-                allowNonZeroExit: true,
-                timeoutMs: 5_000,
-              }).pipe(
-                Effect.map((result) => result.code === 0),
-                Effect.orElseSucceed(() => false),
-              );
+              useUntrackedCache = yield* Effect.gen(function* () {
+                const workspaceInfo = yield* fs.stat(input.cwd);
+                const scratchInfo = yield* fs.stat(tempDir);
+                if (workspaceInfo.dev !== scratchInfo.dev) return false;
+                // Git creates mtime-test-* files in its work tree during the probe.
+                // Keep them out of the user's files even when Git is interrupted.
+                const result = yield* executeCaptureOnce({
+                  operation,
+                  cwd: input.cwd,
+                  args: ["--work-tree", tempDir, "update-index", "--test-untracked-cache"],
+                  env: commitEnv,
+                  allowNonZeroExit: true,
+                  timeoutMs: 5_000,
+                });
+                return result.code === 0;
+              }).pipe(Effect.orElseSucceed(() => false));
               if (untrackedCacheSupport.size >= 256)
                 untrackedCacheSupport.delete(untrackedCacheSupport.keys().next().value!);
               untrackedCacheSupport.set(input.cwd, useUntrackedCache);
