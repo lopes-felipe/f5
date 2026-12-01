@@ -293,7 +293,7 @@ it("ingests a Claude subscription failure, schedules one durable head continue, 
   const afterDeadline = await Effect.runPromise(dispatcher.getSnapshot(threadId));
   expect(afterDeadline).toMatchObject({
     paused: false,
-    reasonCode: "dispatch_in_flight",
+    wait: { reasonCode: "dispatch_in_flight" },
     items: [{ itemId: item.itemId, status: "dispatching", attemptCount: 1 }],
   });
   const continued = (await Effect.runPromise(engine.getReadModel())).threads[0]!;

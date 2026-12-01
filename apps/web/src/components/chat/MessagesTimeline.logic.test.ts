@@ -7,7 +7,116 @@ import {
   summarizeToolInputPairs,
   timelineIsAtEnd,
   followGlideStep,
+  advanceFreshTailRows,
+  collectLiveTurnRowIds,
+  FRESH_ROW_LIVE_MS,
+  hasFreshTailRow,
+  isFreshTailRow,
 } from "./MessagesTimeline.logic";
+
+describe("collectLiveTurnRowIds", () => {
+  type Row = { id: string; kind: string; turnId?: string | null; user?: boolean };
+  const collect = (
+    rows: Row[],
+    input: { isWorking?: boolean; activeTurnId?: string | null | undefined },
+  ) =>
+    [
+      ...collectLiveTurnRowIds(rows, {
+        isWorking: input.isWorking ?? true,
+        activeTurnId: input.activeTurnId,
+        turnIdOf: (row) => row.turnId,
+        isUserMessage: (row) => row.user === true,
+      }),
+    ].toSorted();
+
+  it("is empty while idle", () => {
+    expect(collect([{ id: "a", kind: "message", turnId: "t1" }], { isWorking: false })).toEqual([]);
+  });
+
+  it("matches the running turn by id, across a steering message and without a user row", () => {
+    const rows: Row[] = [
+      { id: "old-user", kind: "message", turnId: "t1", user: true },
+      { id: "old-reply", kind: "message", turnId: "t1" },
+      { id: "work", kind: "work", turnId: "t2" },
+      { id: "steer", kind: "message", turnId: null, user: true },
+      { id: "reply", kind: "message", turnId: "t2" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, { activeTurnId: "t2" })).toEqual(["reply", "work", "working"]);
+  });
+
+  it("keeps a continuation turn's previous reply settled", () => {
+    const rows: Row[] = [
+      { id: "user", kind: "message", turnId: "t1", user: true },
+      { id: "previous-reply", kind: "message", turnId: "t1" },
+      { id: "continuation", kind: "message", turnId: "t2" },
+    ];
+    expect(collect(rows, { activeTurnId: "t2" })).toEqual(["continuation"]);
+  });
+
+  it("marks only the working row before any turn is running", () => {
+    const rows: Row[] = [
+      { id: "reply", kind: "message", turnId: "t1" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, { activeTurnId: null })).toEqual(["working"]);
+  });
+
+  it("falls back to rows after the newest user message, never the whole list", () => {
+    const rows: Row[] = [
+      { id: "a", kind: "message" },
+      { id: "user", kind: "message", user: true },
+      { id: "b", kind: "work" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, {})).toEqual(["b", "working"]);
+    expect(
+      collect(
+        rows.filter((row) => row.id !== "user"),
+        {},
+      ),
+    ).toEqual(["working"]);
+  });
+});
+
+describe("advanceFreshTailRows", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ id, kind: id === "working" ? "working" : "message" }));
+
+  it("treats the first rows and an unchanged list as nothing new", () => {
+    const first = advanceFreshTailRows(null, rows("a", "b"), 0);
+    expect(hasFreshTailRow(first, 0)).toBe(false);
+    expect(advanceFreshTailRows(first, rows("a", "b"), 10)).toBe(first);
+  });
+
+  it("marks rows appended at the tail, also above a trailing working row, until they expire", () => {
+    const first = advanceFreshTailRows(null, rows("a", "b", "working"), 0);
+    const next = advanceFreshTailRows(first, rows("a", "b", "c", "working"), 100);
+    expect(isFreshTailRow(next, "c", 100)).toBe(true);
+    expect(isFreshTailRow(next, "working", 100)).toBe(false);
+    expect(hasFreshTailRow(next, 100 + FRESH_ROW_LIVE_MS)).toBe(false);
+    const expired = advanceFreshTailRows(
+      next,
+      rows("a", "b", "c", "working"),
+      200 + FRESH_ROW_LIVE_MS,
+    );
+    expect(expired.fresh.size).toBe(0);
+  });
+
+  it("ignores prepended history and rows inserted above the last known row", () => {
+    const first = advanceFreshTailRows(null, rows("b", "c"), 0);
+    const next = advanceFreshTailRows(first, rows("a", "b", "x", "c"), 10);
+    expect(hasFreshTailRow(next, 10)).toBe(false);
+  });
+
+  it("drops a fresh row as soon as it leaves the list", () => {
+    const first = advanceFreshTailRows(null, rows("a"), 0);
+    const added = advanceFreshTailRows(first, rows("a", "optimistic"), 10);
+    expect(hasFreshTailRow(added, 10)).toBe(true);
+    const removed = advanceFreshTailRows(added, rows("a"), 20);
+    expect(hasFreshTailRow(removed, 20)).toBe(false);
+  });
+});
 
 describe("followGlideStep", () => {
   it("eases toward the end and stops within half a pixel", () => {

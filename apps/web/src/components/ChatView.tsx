@@ -488,7 +488,13 @@ import {
   selectChatViewSettings,
   selectFavoritePresets,
 } from "./chat/chatViewHelpers";
-import { useCreateProjectBackedDraftThread } from "../hooks/useCreateProjectBackedDraftThread";
+import {
+  keepDraftWorkspaceChoice,
+  readPendingWorkspaceDefault,
+  useCreateProjectBackedDraftThread,
+  waitForWorkspaceDefault,
+} from "../hooks/useCreateProjectBackedDraftThread";
+import { isDraftWorkspaceChoicePending } from "../lib/draftWorkspaceChoice";
 import { EMPTY_QUEUE_THREAD_STATE, useNextTurnQueueStore } from "../nextTurnQueueStore";
 const EMPTY_FAN_OUT: ReadonlyArray<FanOutModel> = [];
 
@@ -1400,6 +1406,7 @@ export default memo(function ChatView({
         .catch(() => defaultDraftRuntimeMode(activeProject.id));
       const storedDraftThread = getDraftThreadByProjectId(activeProject.id, input);
       if (storedDraftThread) {
+        keepDraftWorkspaceChoice(storedDraftThread.threadId);
         setDraftThreadContext(storedDraftThread.threadId, input);
         setProjectDraftThreadId(activeProject.id, storedDraftThread.threadId, input);
         if (storedDraftThread.threadId !== threadId) {
@@ -1418,6 +1425,7 @@ export default memo(function ChatView({
         activeDraftThread.envMode === input.envMode &&
         activeDraftThread.worktreePath === input.worktreePath
       ) {
+        keepDraftWorkspaceChoice(threadId);
         setDraftThreadContext(threadId, input);
         setProjectDraftThreadId(activeProject.id, threadId, input);
         return;
@@ -5391,6 +5399,34 @@ export default memo(function ChatView({
     nativeGoalRequestPending,
   ]);
 
+  const isLocalClearCommand = () =>
+    promptRef.current.trim().toLowerCase() === "/clear" &&
+    composerImages.length === 0 &&
+    composerFilePaths.length === 0 &&
+    composerTerminalContexts.length === 0;
+  const isUsageLimitsCommand = (hasPendingQuestion: boolean) =>
+    !hasPendingQuestion &&
+    !sendInFlightRef.current &&
+    !hasPendingTurnDispatch &&
+    promptRef.current.trim() === "/usage-limits";
+  const resolveStandaloneModeCommand = (
+    prompt: string,
+    imageCount: number,
+    fileCount: number,
+    terminalContextCount: number,
+  ) =>
+    imageCount === 0 && fileCount === 0 && terminalContextCount === 0
+      ? parseStandaloneComposerSlashCommand(prompt)
+      : null;
+  const workspaceChoiceBlocksSend = () => {
+    if (!isLocalDraftThread || !isDraftWorkspaceChoicePending(threadId)) return false;
+    setThreadError(
+      threadId,
+      "The workspace is still being selected. Review it and send again when it is ready.",
+    );
+    return true;
+  };
+
   const onSend = async (
     e?: { preventDefault: () => void },
     intent: SendIntent = "auto",
@@ -5407,12 +5443,7 @@ export default memo(function ChatView({
     }
     const activePendingProgress = readActivePendingQuestion()?.progress;
     const sideChatCommand = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(promptRef.current.trim());
-    if (
-      promptRef.current.trim().toLowerCase() === "/clear" &&
-      composerImages.length === 0 &&
-      composerFilePaths.length === 0 &&
-      composerTerminalContexts.length === 0
-    ) {
+    if (isLocalClearCommand()) {
       useFreshSessionStore.getState().arm(threadId);
       promptRef.current = "";
       setPrompt("");
@@ -5433,13 +5464,7 @@ export default memo(function ChatView({
       return;
     }
     const api = readNativeApi();
-    if (
-      api &&
-      !activePendingProgress &&
-      !sendInFlightRef.current &&
-      !hasPendingTurnDispatch &&
-      promptRef.current.trim() === "/usage-limits"
-    ) {
+    if (api && isUsageLimitsCommand(Boolean(activePendingProgress))) {
       try {
         const accounts = await api.usage.getAccounts({ refresh: "none" });
         toastManager.add({
@@ -5633,12 +5658,12 @@ export default memo(function ChatView({
       });
       return;
     }
-    const standaloneSlashCommand =
-      composerImagesSnapshot.length === 0 &&
-      composerFilePathsSnapshotBeforePreflight.length === 0 &&
-      sendableComposerTerminalContexts.length === 0
-        ? parseStandaloneComposerSlashCommand(trimmed)
-        : null;
+    const standaloneSlashCommand = resolveStandaloneModeCommand(
+      trimmed,
+      composerImagesSnapshot.length,
+      composerFilePathsSnapshotBeforePreflight.length,
+      sendableComposerTerminalContexts.length,
+    );
     if (standaloneSlashCommand) {
       await handleInteractionModeChange(standaloneSlashCommand);
       promptRef.current = "";
@@ -5678,6 +5703,27 @@ export default memo(function ChatView({
       setThreadError(activeThread.id, attachmentIssue);
       return;
     }
+    if (workspaceChoiceBlocksSend()) return;
+    const readDraftWorkspace = () =>
+      useComposerDraftStore.getState().getDraftThread(activeThread.id);
+    const workspaceBeforePreflight = isLocalDraftThread ? readDraftWorkspace() : null;
+    const draftWorkspaceChanged = () => {
+      if (!workspaceBeforePreflight) return false;
+      const current = readDraftWorkspace();
+      return (
+        !current ||
+        current.envMode !== workspaceBeforePreflight.envMode ||
+        current.worktreePath !== workspaceBeforePreflight.worktreePath ||
+        current.plainWorktreeOptIn !== workspaceBeforePreflight.plainWorktreeOptIn
+      );
+    };
+    const reportDraftChanged = () => {
+      sendInFlightRef.current = false;
+      setThreadError(
+        activeThread.id,
+        "Draft changed while preparing this message. Review it and send again.",
+      );
+    };
     sendInFlightRef.current = true;
     const mentionsForSend = [
       ...(pendingSideQuestion
@@ -5745,7 +5791,50 @@ export default memo(function ChatView({
       }
     }
     const threadIdForSend = activeThread.id;
+    if (workspaceChoiceBlocksSend()) {
+      sendInFlightRef.current = false;
+      return;
+    }
+    if (draftWorkspaceChanged()) {
+      reportDraftChanged();
+      return;
+    }
     const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
+    let worktreeRequested = !sideChatCommand && isFirstMessage && envMode === "worktree";
+    let worktreeBaseBranch =
+      activeThread.branch ??
+      (isLocalDraftThread
+        ? (branchesQuery.data?.branches.find((branch) => branch.current)?.name ?? null)
+        : null);
+    if (
+      worktreeRequested &&
+      isLocalDraftThread &&
+      !plainWorktreeOptIn &&
+      !activeThread.worktreePath &&
+      branchesQuery.data === undefined
+    ) {
+      // A plain folder ignores the default. Resolve its Git status even on an early send.
+      const draftBeforeRead = useComposerDraftStore.getState().draftsByThreadId[threadIdForSend];
+      const { data } = await branchesQuery.refetch({ cancelRefetch: false });
+      const drafts = useComposerDraftStore.getState();
+      const draftNow = drafts.getDraftThread(threadIdForSend);
+      if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) {
+        sendInFlightRef.current = false;
+        return;
+      }
+      if (
+        !draftNow ||
+        draftWorkspaceChanged() ||
+        isDraftWorkspaceChoicePending(threadIdForSend) ||
+        drafts.draftsByThreadId[threadIdForSend] !== draftBeforeRead
+      ) {
+        reportDraftChanged();
+        return;
+      }
+      if (data?.isRepo === false && !data.worktreeMissing) worktreeRequested = false;
+      worktreeBaseBranch =
+        draftNow.branch ?? data?.branches.find((branch) => branch.current)?.name ?? null;
+    }
     // Always request worktree preparation on the first send in worktree mode,
     // even if the client cache shows a non-null `worktreePath`. The client
     // cache can be stale after preload/restore, and the server has the
@@ -5754,16 +5843,15 @@ export default memo(function ChatView({
     // requested preparation when `!activeThread.worktreePath`, which meant a
     // stale cached value silently skipped worktree creation and caused the
     // agent to run in the project root (main branch).
-    const baseBranchForWorktree =
-      !sideChatCommand && isFirstMessage && envMode === "worktree"
-        ? plainWorktreeDraft
-          ? plainWorktreeBase.trim() || "HEAD"
-          : activeThread.branch
-        : null;
+    const baseBranchForWorktree = worktreeRequested
+      ? plainWorktreeDraft
+        ? plainWorktreeBase.trim() || "HEAD"
+        : worktreeBaseBranch
+      : null;
 
     // In worktree mode, require an explicit base branch so we don't silently
     // fall back to local execution when branch selection is missing.
-    const shouldCreateWorktree = !sideChatCommand && isFirstMessage && envMode === "worktree";
+    const shouldCreateWorktree = worktreeRequested;
     // setThreadError, not the store setter: these fire before a draft has a
     // server thread, and the store drops errors for threads it does not know.
     if (shouldCreateWorktree && plainWorktreePending) {
@@ -6038,7 +6126,7 @@ export default memo(function ChatView({
           projectCwd: activeProject.cwd,
           projectModel: activeProject.model,
           projectScripts: activeProject.scripts,
-          baseBranch: activeThread.branch,
+          baseBranch: baseBranchForWorktree ?? activeThread.branch,
           createdAt: activeThread.createdAt,
           images: composerImagesSnapshot,
           text: outgoingMessageText,
@@ -6191,7 +6279,86 @@ export default memo(function ChatView({
       sendInFlightRef.current = false;
     }
   };
-  const submitComposer = useStableCallback(onSend);
+  const sendLatest = useStableCallback(onSend);
+  const submitComposer = useStableCallback((...args: Parameters<typeof onSend>) => {
+    if (
+      isLocalClearCommand() ||
+      isUsageLimitsCommand(Boolean(readActivePendingQuestion()?.progress))
+    )
+      return onSend(...args);
+    const pending =
+      isLocalDraftThread && !wsInteractionBlocked
+        ? readPendingWorkspaceDefault(threadId)
+        : undefined;
+    if (!pending) return onSend(...args);
+    if (
+      composerImages.length === 0 &&
+      composerFilePaths.length === 0 &&
+      (!showPlanFollowUpPrompt ||
+        !activeProposedPlan ||
+        useFreshSessionStore.getState().arms[threadId])
+    ) {
+      const { trimmedPrompt, sendableTerminalContexts } = deriveComposerSendState({
+        prompt: promptRef.current,
+        imageCount: 0,
+        filePathCount: 0,
+        terminalContexts: composerTerminalContexts,
+      });
+      if (resolveStandaloneModeCommand(trimmedPrompt, 0, 0, sendableTerminalContexts.length))
+        return onSend(...args);
+    }
+    args[0]?.preventDefault();
+    if (sendInFlightRef.current) return Promise.resolve();
+    const readContent = () => {
+      const draft = useComposerDraftStore.getState().draftsByThreadId[threadId];
+      return [
+        promptRef.current,
+        draft?.prompt,
+        draft?.mentions,
+        draft?.replyTo,
+        draft?.images,
+        draft?.persistedAttachments,
+        draft?.filePaths,
+        draft?.terminalContexts,
+      ];
+    };
+    const content = readContent();
+    const readWorkspaceMode = () =>
+      useComposerDraftStore.getState().getDraftThread(threadId)?.envMode;
+    const workspaceMode = readWorkspaceMode();
+    return (async () => {
+      sendInFlightRef.current = true;
+      let ready: boolean;
+      try {
+        ready = await waitForWorkspaceDefault(pending);
+      } finally {
+        sendInFlightRef.current = false;
+      }
+      if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) return;
+      if (!ready) {
+        setThreadError(
+          threadId,
+          "The project workspace default could not be applied. Review the workspace and send again.",
+        );
+        return;
+      }
+      if (readContent().some((value, index) => !Object.is(value, content[index]))) {
+        setThreadError(
+          threadId,
+          "Draft changed while preparing this message. Review it and send again.",
+        );
+        return;
+      }
+      if (workspaceMode === "worktree" && readWorkspaceMode() === "local") {
+        setThreadError(
+          threadId,
+          "The project default changed to the local checkout. Review the workspace and send again.",
+        );
+        return;
+      }
+      return sendLatest(undefined, args[1], args[2]);
+    })();
+  });
   onSendRef.current = submitComposer;
 
   const onInterrupt = useStableCallback(async () => {
@@ -6381,7 +6548,7 @@ export default memo(function ChatView({
     }
     const { progress: activePendingProgress } = pending;
     if (/^\/(?:side|btw)(?:\s|$)/i.test(promptRef.current.trim())) {
-      void onSend();
+      void submitComposer();
       return;
     }
     if (activePendingProgress.isLastQuestion) {
@@ -7106,6 +7273,7 @@ export default memo(function ChatView({
       return;
     }
     if (isLocalDraftThread) {
+      keepDraftWorkspaceChoice(threadId);
       // A non-git folder reads its mode from the opt-in, not `envMode`
       // (the "Send in Local" recovery goes through here).
       setDraftThreadContext(threadId, {
@@ -7548,7 +7716,7 @@ export default memo(function ChatView({
           modifierKey: isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey,
         })
       ) {
-        void onSend();
+        void submitComposer();
         return true;
       }
       return false;
@@ -7991,7 +8159,7 @@ export default memo(function ChatView({
     if (send) {
       promptRef.current = editor.readSnapshot().value;
       let admitted = false;
-      await onSend(undefined, "auto", () => {
+      await submitComposer(undefined, "auto", () => {
         admitted = true;
       });
       if (!admitted)
@@ -9017,9 +9185,10 @@ export default memo(function ChatView({
                                 : "ready"
                             }
                             worktree={envMode === "worktree"}
-                            onWorktreeChange={(worktree) =>
-                              setDraftThreadContext(threadId, { plainWorktreeOptIn: worktree })
-                            }
+                            onWorktreeChange={(worktree) => {
+                              keepDraftWorkspaceChoice(threadId);
+                              setDraftThreadContext(threadId, { plainWorktreeOptIn: worktree });
+                            }}
                             repositories={worktreeRepositories}
                             selected={worktreeRepositoryPaths}
                             onSelectedChange={repositoryChoices.select}

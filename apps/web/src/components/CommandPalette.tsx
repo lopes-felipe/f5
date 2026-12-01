@@ -350,6 +350,19 @@ function OpenCommandPaletteDialog(props: {
   const activeSession = useStore((store) =>
     activeThread ? (selectThreadById(store, activeThread.id)?.session ?? null) : null,
   );
+  const retryCheckpointTurnId = useStore((store) => {
+    const thread = activeThread ? selectThreadById(store, activeThread.id) : null;
+    const latest = thread?.latestTurn;
+    if (!thread || !latest?.processingQuiescedAt || thread.session?.activeTurnId) return null;
+    const lastCapture = thread.activities.findLast(
+      (activity) =>
+        activity.turnId === latest.turnId &&
+        (activity.kind === "checkpoint.capture.failed" || activity.kind === "checkpoint.captured"),
+    );
+    return lastCapture?.kind === "checkpoint.capture.failed" && lastCapture.tone === "error"
+      ? latest.turnId
+      : null;
+  });
   const activeQueueSnapshot = useNextTurnQueueStore((store) =>
     activeThread ? (store.byThreadId[activeThread.id]?.snapshot ?? null) : null,
   );
@@ -1136,6 +1149,34 @@ function OpenCommandPaletteDialog(props: {
       },
     );
   }
+
+  if (activeThread && retryCheckpointTurnId) {
+    actionItems.push({
+      kind: "action",
+      value: "action:retry-checkpoint",
+      title: "Retry checkpoint capture from current files",
+      searchTerms: ["checkpoint", "save files", "retry", "rewind"],
+      icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await ensureNativeApi().orchestration.retryCheckpointCapture({
+          threadId: activeThread.id,
+          turnId: retryCheckpointTurnId,
+        });
+        toastManager.add({ type: "success", title: "Checkpoint saved" });
+      },
+    });
+  }
+  actionItems.push({
+    kind: "action",
+    value: "action:queued-turns",
+    searchTerms: ["queue", "held turns", "resume"],
+    title: "View queued turns",
+    icon: <HomeIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/", hash: "queued-turns" });
+      document.getElementById("queued-turns")?.focus();
+    },
+  });
 
   if (location.pathname !== "/") {
     actionItems.push({

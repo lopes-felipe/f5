@@ -873,6 +873,7 @@ export const ThreadTurnDiffCompleteCommand = Schema.Struct({
   threadId: ThreadId,
   turnId: TurnId,
   completedAt: IsoDateTime,
+  checkpointOverlappedAt: Schema.optional(IsoDateTime),
   checkpointRef: CheckpointRef,
   status: OrchestrationCheckpointStatus,
   files: Schema.Array(OrchestrationCheckpointFile),
@@ -1079,6 +1080,7 @@ export const InternalOrchestrationCommand = Schema.Union([
     type: Schema.Literal("thread.import"),
     expectedWorkspaceRoot: FilesystemPath,
     messages: ImportedSessionMessages,
+    truncated: Schema.optionalKey(Schema.Boolean),
   }),
   ProjectScratchCreateCommand,
   Schema.Struct({

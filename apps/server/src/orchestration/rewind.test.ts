@@ -10,6 +10,7 @@ import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { makeConversationRewind } from "./rewind.ts";
 
@@ -42,6 +43,7 @@ const harness = (
     nativeWorkspace?: string;
     isGit?: boolean;
     gitCheckpointPath?: string;
+    firstCheckpointNumber?: number;
     sibling?: "live" | "deleted";
     usePersistedTurns?: boolean;
   } = {},
@@ -55,7 +57,7 @@ const harness = (
     const operationId = CommandId.makeUnsafe(`rewind:${name}`);
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES (${projectId}, 'No Git', '/tmp/no-git-phase8', '[]', ${at}, ${at})`;
     yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,created_at,last_interaction_at,updated_at) VALUES (${threadId}, ${projectId}, 'No Git', 'gpt-5-codex', ${at}, ${at}, ${at})`;
-    yield* sql`INSERT INTO next_turn_queue_state(thread_id,paused,revision,updated_at) VALUES (${threadId},1,0,${at})`;
+    yield* sql`INSERT INTO next_turn_queue_state(thread_id,revision,updated_at) VALUES (${threadId},0,${at})`;
     const request = {
       type: "thread.conversation.revert" as const,
       commandId: operationId,
@@ -73,6 +75,7 @@ const harness = (
     const activityCommandIds: string[] = [];
     const activityPayloads: unknown[] = [];
     const restoredPaths: string[] = [];
+    const restoredRefs: string[] = [];
     const queueReasonsAtFailure: Array<string | null> = [];
     let rollbackCalls = 0;
     let identity = "provider-session";
@@ -110,7 +113,7 @@ const harness = (
         id: ThreadId.makeUnsafe(`${name}:sibling`),
         deletedAt: options.sibling === "deleted" ? at : null,
       });
-    const rewind = yield* makeConversationRewind.pipe(
+    const rewind = yield* makeConversationRewind().pipe(
       Effect.provideService(ProviderService, {
         getSessionCapabilities: () =>
           Effect.succeed(
@@ -235,11 +238,12 @@ const harness = (
                   : Effect.void;
               })
             : Effect.die("conversation-only must not access Git"),
-        restoreCheckpoint: ({ cwd }: { cwd: string }) =>
+        restoreCheckpoint: ({ cwd, checkpointRef }: { cwd: string; checkpointRef: string }) =>
           worktreePath
             ? Effect.sync(() => {
                 fileActions.push("restore");
                 restoredPaths.push(cwd);
+                restoredRefs.push(checkpointRef);
                 return true;
               })
             : Effect.die("conversation-only must not restore files"),
@@ -259,6 +263,10 @@ const harness = (
                     turnId: "first",
                     pendingMessageId: options.zeroTurnClaude ? messageId : "earlier",
                     requestedAt: at,
+                    checkpointRef: checkpointRefForThreadTurn(
+                      threadId,
+                      options.firstCheckpointNumber ?? 1,
+                    ),
                   },
                   {
                     turnId: "second",
@@ -277,7 +285,7 @@ const harness = (
               activityPayloads.push(command.activity?.payload);
               const rows = yield* sql<{
                 reason: string | null;
-              }>`SELECT pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id = ${threadId}`;
+              }>`SELECT reason_code AS reason FROM next_turn_queue_holds WHERE thread_id = ${threadId}`;
               queueReasonsAtFailure.push(rows[0]?.reason ?? null);
             }
             if (command.type !== "thread.revert.complete") return { sequence: 4 };
@@ -302,6 +310,7 @@ const harness = (
       activityCommandIds,
       activityPayloads,
       restoredPaths,
+      restoredRefs,
       queueReasonsAtFailure,
       deletedRefs,
       rollbackCalls: () => rollbackCalls,
@@ -315,14 +324,14 @@ layer("conversation rewind recovery", (it) => {
     Effect.gen(function* () {
       const h = yield* harness("rewind-preflight-pause", null, null, { usePersistedTurns: true });
       const sql = yield* SqlClient.SqlClient;
-      const prior = { paused: 1, pause_reason_code: "manual_pause", pause_detail: "User paused" };
-      yield* sql`UPDATE rewind_requests SET queue_state_json = ${JSON.stringify(prior)} WHERE operation_id = ${h.operationId}`;
-      yield* sql`UPDATE next_turn_queue_state SET pause_reason_code = 'rewind_in_progress' WHERE thread_id = ${h.request.threadId}`;
+      const prior = { reason_code: "manual_pause", detail: "User paused" };
+      yield* sql`INSERT INTO next_turn_queue_holds(thread_id,kind,reason_code,detail,actor,placed_at)
+        VALUES (${h.request.threadId},'user','manual_pause','User paused','test',${at})`;
       // Missing turn boundary fails preflight.
       yield* h.rewind.run(h.request);
       assert.deepEqual(h.queueReasonsAtFailure, ["manual_pause"]);
       const queue =
-        (yield* sql`SELECT paused, pause_reason_code, pause_detail FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+        (yield* sql`SELECT reason_code, detail FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
       assert.deepEqual(queue, prior);
     }),
   );
@@ -491,10 +500,12 @@ layer("conversation rewind recovery", (it) => {
           nativeWorkspace: cwd,
           gitCheckpointPath: cwd,
           isGit: true,
+          firstCheckpointNumber: 2,
         });
         yield* h.rewind.run({ ...h.request, restoreFiles: true });
         assert.equal(h.rollbackCalls(), 1);
         assert.deepEqual(h.restoredPaths, [cwd]);
+        assert.deepEqual(h.restoredRefs, [checkpointRefForThreadTurn(h.request.threadId, 2)]);
         assert.deepEqual(h.activityPayloads, [{ repositories: ["service"] }]);
       }).pipe(Effect.provide(nodeFileSystem)),
   );
@@ -600,7 +611,7 @@ layer("conversation rewind recovery", (it) => {
       );
       const queue = (yield* sql<{
         reason: string | null;
-      }>`SELECT pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+      }>`SELECT reason_code AS reason FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
       assert.equal(queue.reason, "reconciliation_required");
       yield* h.rewind.run(h.request);
       assert.equal(h.rollbackCalls(), 2);
@@ -635,7 +646,7 @@ layer("conversation rewind recovery", (it) => {
           paused: number;
           reason: string | null;
           detail: string | null;
-        }>`SELECT paused, pause_reason_code AS reason, pause_detail AS detail FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+        }>`SELECT 1 AS paused, reason_code AS reason, detail FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
         assert.equal(queue.paused, 1);
         assert.equal(queue.reason, "reconciliation_required");
         assert.include(queue.detail ?? "", "did not apply this rewind");

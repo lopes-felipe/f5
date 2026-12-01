@@ -187,6 +187,7 @@ export const MobileNotificationPrefs = Schema.Struct({
   failed: Schema.Boolean,
   "plan-ready": Schema.Boolean,
   completed: Schema.Boolean,
+  queue: Schema.optionalKey(Schema.Boolean),
   previews: Schema.Boolean,
 });
 export type MobileNotificationPrefs = typeof MobileNotificationPrefs.Type;
@@ -220,6 +221,7 @@ export const MobileSubmitReply = Schema.Struct({
 export const MobileReplyReceipt = Schema.Struct({
   disposition: Schema.Literals(["unknown", "started", "queued", "paused", "steered", "rejected"]),
   reason: Schema.optionalKey(Schema.String),
+  holdReasons: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export const MobileNewConversationDefaults = Schema.Struct({
   revision: Id,

@@ -113,6 +113,8 @@ Need help or want to follow along? Join the [Discord](https://discord.gg/jn4EGJj
 
 We are not actively accepting contributions. Small, focused bug fixes and reliability improvements are most likely to be reviewed. Details in [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
+For changelog entries, see [Changelog fragments](changes/README.md).
+
 ## License
 
 [MIT](./LICENSE)

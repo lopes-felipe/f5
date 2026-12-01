@@ -32,6 +32,112 @@ export function followGlideStep(delta: number, elapsedMs: number, viewportPx: nu
   return Math.min(delta, Math.max(1, delta * (1 - Math.exp(-dt / FOLLOW_GLIDE_TAU_MS))));
 }
 
+const NO_LIVE_ROWS: ReadonlySet<string> = new Set();
+
+/**
+ * Ids of the rows that belong to the running turn, so their growth glides while
+ * other rows pin. The running turn is matched by id when it is known (`null`:
+ * none is running yet), since automation and continuation turns have no user
+ * message and a steering message can land inside the turn. Only when it is
+ * unknown do rows after the newest user message count, and with no user message
+ * loaded nothing does: the whole list is never live. The working row always is.
+ */
+export function collectLiveTurnRowIds<Row extends { readonly id: string; readonly kind: string }>(
+  rows: ReadonlyArray<Row>,
+  input: {
+    readonly isWorking: boolean;
+    readonly activeTurnId: string | null | undefined;
+    readonly turnIdOf: (row: Row) => string | null | undefined;
+    readonly isUserMessage: (row: Row) => boolean;
+  },
+): ReadonlySet<string> {
+  if (!input.isWorking) return NO_LIVE_ROWS;
+  const live = new Set<string>();
+  const working = new Set<string>();
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    if (row.kind === "working") {
+      live.add(row.id);
+      working.add(row.id);
+      continue;
+    }
+    if (input.activeTurnId !== undefined) {
+      const turnId = input.turnIdOf(row);
+      if (turnId == null) continue;
+      // Rows sit in turn order, so the first row of another turn ends the scan.
+      if (turnId !== input.activeTurnId) return live;
+      live.add(row.id);
+      continue;
+    }
+    if (input.isUserMessage(row)) return live;
+    live.add(row.id);
+  }
+  return input.activeTurnId !== undefined ? live : working;
+}
+
+/** How long an appended row's size changes count as new content that glides. */
+export const FRESH_ROW_LIVE_MS = 1000;
+
+export interface FreshTailRowState {
+  readonly ids: ReadonlyArray<string>;
+  readonly known: ReadonlySet<string>;
+  /** Rows appended at the tail that are still laying out, with their expiry. */
+  readonly fresh: ReadonlyMap<string, number>;
+}
+
+/**
+ * Tracks rows appended at the tail after the first rows. Prepended history and
+ * rows inserted above the last known content row (regrouping) are not new
+ * content; the trailing working row may sit below appended rows. Rows that
+ * expire or leave the list drop out. Unchanged ids return `previous`.
+ */
+export function advanceFreshTailRows(
+  previous: FreshTailRowState | null,
+  rows: ReadonlyArray<{ readonly id: string; readonly kind: string }>,
+  now: number,
+): FreshTailRowState {
+  const sameIds =
+    previous !== null &&
+    previous.ids.length === rows.length &&
+    rows.every((row, index) => row.id === previous.ids[index]);
+  if (sameIds) {
+    if ([...previous.fresh.values()].every((expiresAt) => expiresAt > now)) return previous;
+    return {
+      ...previous,
+      fresh: new Map([...previous.fresh].filter(([, expiresAt]) => expiresAt > now)),
+    };
+  }
+  const ids = rows.map((row) => row.id);
+  const known = new Set(ids);
+  const fresh = new Map<string, number>();
+  for (const [id, expiresAt] of previous?.fresh ?? []) {
+    if (expiresAt > now && known.has(id)) fresh.set(id, expiresAt);
+  }
+  if (previous && previous.known.size > 0) {
+    const lastKnownContentIndex = rows.findLastIndex(
+      (row) => row.kind !== "working" && previous.known.has(row.id),
+    );
+    if (lastKnownContentIndex !== -1) {
+      for (const row of rows.slice(lastKnownContentIndex + 1)) {
+        if (row.kind !== "working" && !previous.known.has(row.id)) {
+          fresh.set(row.id, now + FRESH_ROW_LIVE_MS);
+        }
+      }
+    }
+  }
+  return { ids, known, fresh };
+}
+
+export function hasFreshTailRow(state: FreshTailRowState | null, now: number): boolean {
+  if (!state) return false;
+  for (const expiresAt of state.fresh.values()) if (expiresAt > now) return true;
+  return false;
+}
+
+export function isFreshTailRow(state: FreshTailRowState | null, id: string, now: number): boolean {
+  return (state?.fresh.get(id) ?? 0) > now;
+}
+
 export function timelineIsAtEnd(state: {
   contentLength: number;
   scroll: number;

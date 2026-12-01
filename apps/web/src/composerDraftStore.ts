@@ -484,6 +484,7 @@ interface ComposerDraftStoreState {
       sharedFilesystemConfirmed?: boolean;
       plainWorktreeOptIn?: boolean;
       promoting?: boolean | "accepted";
+      preserveExistingWorkspaceDraft?: boolean;
       branch?: string | null;
       worktreePath?: string | null;
       projectId?: ProjectId;
@@ -1848,7 +1849,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             nextProjectDraftThreadIdByProjectId[key] = existingThreadId;
           }
           if (
-            options.promoting === undefined ||
+            (options.promoting === undefined && !options.preserveExistingWorkspaceDraft) ||
             !nextProjectDraftThreadIdByProjectId[nextProjectDraftKey] ||
             nextProjectDraftThreadIdByProjectId[nextProjectDraftKey] === threadId
           ) {

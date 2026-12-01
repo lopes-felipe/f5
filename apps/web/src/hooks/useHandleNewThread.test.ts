@@ -12,7 +12,12 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useModelPreferencesStore } from "../modelPreferencesStore";
 import { useStore } from "../store";
 import { seedDraftThreadFromModelPreferences } from "./useHandleNewThread";
-import { createProjectBackedDraftThread } from "./useCreateProjectBackedDraftThread";
+import {
+  createProjectBackedDraftThread,
+  keepDraftWorkspaceChoice,
+  readPendingWorkspaceDefault,
+} from "./useCreateProjectBackedDraftThread";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { QueryClient } from "@tanstack/react-query";
 import { resolveProjectThreadEnvMode } from "../lib/projectConfigReactQuery";
 import {
@@ -28,7 +33,9 @@ beforeEach(() => {
   noteWsConnectionOpened();
   settingsApi.getProjectSettings
     .mockReset()
-    .mockResolvedValue({ settings: DEFAULT_SERVER_SETTINGS });
+    .mockResolvedValue(
+      resolveProjectSettings({ projectId: PROJECT_ID, global: DEFAULT_SERVER_SETTINGS }),
+    );
 });
 
 const NOW_ISO = "2026-04-22T12:00:00.000Z";
@@ -139,6 +146,41 @@ describe("seedDraftThreadFromModelPreferences", () => {
       model: "claude-opus-4-6",
     });
   });
+
+  it("clears the provisional instance and options when project settings resolve to a legacy model", () => {
+    const threadId = ThreadId.makeUnsafe("legacy-project");
+    const instanceId = ProviderInstanceId.makeUnsafe("codex-work");
+    const namedInstance = { driver: ProviderDriverKind.make("codex"), enabled: true };
+    useStore.setState({
+      projects: useStore.getState().projects.map((project) => ({
+        ...project,
+        defaultModel: "gpt-5.4-mini",
+        defaultModelSelection: {
+          instanceId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      })),
+    });
+    seedDraftThreadFromModelPreferences(threadId, PROJECT_ID, {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [instanceId]: namedInstance },
+    });
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toMatchObject({
+      providerInstanceId: instanceId,
+      modelOptions: { codex: { reasoningEffort: "high" } },
+    });
+    seedDraftThreadFromModelPreferences(threadId, PROJECT_ID, {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [instanceId]: { ...namedInstance, enabled: false } },
+    });
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toMatchObject({
+      provider: "codex",
+      providerInstanceId: null,
+      model: "gpt-5.4-mini",
+      modelOptions: null,
+    });
+  });
   it("hydrates a fresh draft thread from remembered provider, model, and options", () => {
     const threadId = ThreadId.makeUnsafe("thread-pref-seed");
     useModelPreferencesStore.setState({
@@ -234,6 +276,7 @@ describe("createProjectBackedDraftThread", () => {
       const envMode = await resolveProjectThreadEnvMode(new QueryClient(), PROJECT_ID);
       const result = await createProjectBackedDraftThread({
         navigate: navigateSpy,
+        queryClient: new QueryClient(),
         onboardingLiteStatus: "completed",
         projectId: PROJECT_ID,
         routeThreadId: null,
@@ -258,6 +301,7 @@ describe("createProjectBackedDraftThread", () => {
     settingsApi.getProjectSettings.mockReturnValue(response);
     const input = {
       navigate,
+      queryClient: new QueryClient(),
       onboardingLiteStatus: "completed" as const,
       projectId: PROJECT_ID,
       routeThreadId: null,
@@ -265,47 +309,115 @@ describe("createProjectBackedDraftThread", () => {
     };
     const one = createProjectBackedDraftThread(input);
     const two = createProjectBackedDraftThread(input);
-    finish({ settings: DEFAULT_SERVER_SETTINGS });
     const [a, b] = await Promise.all([one, two]);
     expect(a?.threadId).toBe(b?.threadId);
     expect(Object.keys(useComposerDraftStore.getState().draftThreadsByThreadId)).toHaveLength(1);
+    const settled = readPendingWorkspaceDefault(a!.threadId);
+    finish(resolveProjectSettings({ projectId: PROJECT_ID, global: DEFAULT_SERVER_SETTINGS }));
+    await settled;
+    expect(settingsApi.getProjectSettings).toHaveBeenCalledOnce();
   });
-  it("abandons the draft when the project is removed while settings load", async () => {
-    const project = {
-      id: PROJECT_ID,
-      name: "Project",
-      cwd: "/repo/project",
-      model: "gpt-5.4",
-      createdAt: NOW_ISO,
-      expanded: true,
-      scripts: [],
-      memories: [],
-      skills: [],
-    };
-    useStore.setState({ projects: [project], threads: [] });
-    let finish!: (value: unknown) => void;
-    settingsApi.getProjectSettings.mockReturnValue(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
-    const navigateSpy = vi.fn(async () => undefined);
-    const pending = createProjectBackedDraftThread({
-      navigate: navigateSpy,
-      onboardingLiteStatus: "eligible",
-      projectId: PROJECT_ID,
-      routeThreadId: null,
-      updateSettings: vi.fn(),
-    });
+  it.each(["default", "manual", "removed", "occupied", "reused", "remapped"] as const)(
+    "opens before settings arrive and handles a %s workspace on settlement",
+    async (workspace) => {
+      const project = {
+        id: PROJECT_ID,
+        name: "Project",
+        cwd: "/repo/project",
+        model: "gpt-5.4",
+        createdAt: NOW_ISO,
+        expanded: true,
+        scripts: [],
+        memories: [],
+        skills: [],
+      };
+      useStore.setState({ projects: [project], threads: [] });
+      const existingId = ThreadId.makeUnsafe("existing-worktree-draft");
+      if (workspace === "occupied" || workspace === "remapped") {
+        useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, existingId, {
+          envMode: "worktree",
+        });
+        useComposerDraftStore.getState().setPrompt(existingId, "Keep this other draft");
+      } else if (workspace === "reused") {
+        useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, existingId, {
+          envMode: "local",
+        });
+        useComposerDraftStore.getState().setPrompt(existingId, "Keep my checkout");
+      }
+      let finish!: (value: unknown) => void;
+      settingsApi.getProjectSettings.mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const navigateSpy = vi.fn(async () => undefined);
+      const opened = await createProjectBackedDraftThread({
+        navigate: navigateSpy,
+        queryClient: new QueryClient(),
+        onboardingLiteStatus: "completed",
+        options: { branch: "main", worktreePath: null },
+        projectId: PROJECT_ID,
+        routeThreadId: null,
+        updateSettings: vi.fn(),
+      });
 
-    useStore.setState({ projects: [] });
-    finish({ settings: DEFAULT_SERVER_SETTINGS });
-
-    await expect(pending).resolves.toBeNull();
-    expect(navigateSpy).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID)).toBeNull();
-    useStore.setState({ projects: [project] });
-  });
+      const { threadId } = opened!;
+      const drafts = useComposerDraftStore.getState();
+      expect(navigateSpy).toHaveBeenCalledOnce();
+      expect(drafts.getDraftThread(threadId)?.envMode).toBe("local");
+      const settled = readPendingWorkspaceDefault(threadId);
+      if (workspace === "reused") {
+        expect(threadId).toBe(existingId);
+        expect(settled).toBeUndefined();
+        expect(settingsApi.getProjectSettings).not.toHaveBeenCalled();
+        return;
+      }
+      expect(settled).toBeDefined();
+      if (workspace === "manual") {
+        // Picking the provisional mode itself is still a manual choice.
+        keepDraftWorkspaceChoice(threadId);
+        drafts.setDraftThreadContext(threadId, { branch: "my-branch", envMode: "local" });
+        expect(readPendingWorkspaceDefault(threadId)).toBeUndefined();
+      } else if (workspace === "removed") {
+        useStore.setState({ projects: [] });
+      } else if (workspace === "remapped") {
+        drafts.setDraftThreadContext(existingId, { envMode: "local" });
+      }
+      finish(
+        resolveProjectSettings({
+          projectId: PROJECT_ID,
+          global: {
+            ...DEFAULT_SERVER_SETTINGS,
+            defaultThreadEnvMode: workspace === "remapped" ? "local" : "worktree",
+            defaultRuntimeMode: "full-access",
+          },
+        }),
+      );
+      expect(await settled).toBe(workspace !== "removed" && workspace !== "occupied");
+      expect(drafts.getDraftThread(threadId)?.envMode).toBe(
+        workspace === "default" ? "worktree" : "local",
+      );
+      expect(drafts.getDraftThread(threadId)?.branch).toBe(
+        workspace === "manual" ? "my-branch" : "main",
+      );
+      expect(readPendingWorkspaceDefault(threadId)).toBeUndefined();
+      if (workspace === "occupied") {
+        expect(
+          drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "worktree" })?.threadId,
+        ).toBe(existingId);
+        expect(drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "local" })?.threadId).toBe(
+          threadId,
+        );
+      }
+      if (workspace === "remapped") {
+        expect(drafts.getDraftThread(threadId)?.runtimeMode).toBe("full-access");
+        expect(drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "local" })?.threadId).toBe(
+          existingId,
+        );
+      }
+      useStore.setState({ projects: [project] });
+    },
+  );
   it("creates a draft with the last safe project mode when settings fail", async () => {
     rememberDraftSettings(
       { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode: "approval-required" },
@@ -315,6 +427,7 @@ describe("createProjectBackedDraftThread", () => {
     settingsApi.getProjectSettings.mockRejectedValue(new Error("Disconnected"));
     const result = await createProjectBackedDraftThread({
       navigate,
+      queryClient: new QueryClient(),
       onboardingLiteStatus: "completed",
       projectId: PROJECT_ID,
       routeThreadId: null,
@@ -323,17 +436,19 @@ describe("createProjectBackedDraftThread", () => {
     expect(useComposerDraftStore.getState().getDraftThread(result!.threadId)?.runtimeMode).toBe(
       "approval-required",
     );
+    await readPendingWorkspaceDefault(result!.threadId);
   });
   it("marks onboarding complete when the shared new-thread flow creates the first draft thread", async () => {
     const updateSettings = vi.fn();
 
     await createProjectBackedDraftThread({
       navigate,
+      queryClient: new QueryClient(),
       onboardingLiteStatus: "eligible",
       projectId: PROJECT_ID,
       routeThreadId: null,
       updateSettings,
-    });
+    }).then((result) => readPendingWorkspaceDefault(result!.threadId));
 
     const draftThread = useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID);
     expect(draftThread).not.toBeNull();
@@ -343,6 +458,7 @@ describe("createProjectBackedDraftThread", () => {
   it("creates worktree drafts when only worktreePath is provided", async () => {
     await createProjectBackedDraftThread({
       navigate,
+      queryClient: new QueryClient(),
       onboardingLiteStatus: "completed",
       options: { worktreePath: "/tmp/project-new-thread-worktree" },
       projectId: PROJECT_ID,
@@ -370,11 +486,12 @@ describe("createProjectBackedDraftThread", () => {
 
     await createProjectBackedDraftThread({
       navigate,
+      queryClient: new QueryClient(),
       onboardingLiteStatus: "dismissed",
       projectId: PROJECT_ID,
       routeThreadId,
       updateSettings,
-    });
+    }).then((result) => readPendingWorkspaceDefault(result!.threadId));
 
     expect(useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID)?.threadId).toBe(
       routeThreadId,

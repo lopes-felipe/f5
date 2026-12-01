@@ -132,9 +132,10 @@ describe("restoring a thread's worktree", { timeout: 60_000 }, () => {
         }),
       );
       await f.runtime.runPromise(
-        f.queue.setPaused({
+        f.queue.placeHold({
           threadId: f.threadId,
-          paused: true,
+          kind: "workspace",
+          actor: "test",
           reasonCode: "worktree_setup_failed",
           detail: "The setup script failed.",
         }),

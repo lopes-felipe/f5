@@ -123,6 +123,7 @@ export function getLiveThreadWarmThreadIdForDomainEvent(
   event: OrchestrationEvent,
 ): ThreadId | null {
   switch (event.type) {
+    case "thread.imported-messages-removed":
     case "thread.message-sent":
     case "thread.reverted":
     case "thread.turn-diff-completed":

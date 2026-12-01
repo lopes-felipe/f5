@@ -571,6 +571,7 @@ export function deriveActivePlanState(
 }
 
 const ALWAYS_VISIBLE_KINDS = new Set([
+  "history-truncated",
   "runtime.warning",
   "runtime.error",
   "config.warning",

@@ -408,6 +408,9 @@ import type {
   NextTurnQueueClearInput,
   NextTurnQueueDuplicateInput,
   NextTurnQueueListInput,
+  NextTurnQueueDiagnostics,
+  NextTurnQueueHoldPlacement,
+  NextTurnQueueSetSendConditionInput,
   NextTurnQueueMutationResult,
   NextTurnQueuePromoteInput,
   NextTurnQueueSteerInput,
@@ -572,6 +575,7 @@ import type {
   OrchestrationThreadHistoryPage,
   OrchestrationThreadTailDetails,
   OrchestrationGetTurnDiffInput,
+  OrchestrationRetryCheckpointCaptureInput,
   OrchestrationGetTurnDiffResult,
   OrchestrationEvent,
   OrchestrationReadModel,
@@ -1505,6 +1509,8 @@ export interface NativeApi {
   };
   nextTurnQueue: {
     list: (input: NextTurnQueueListInput) => Promise<NextTurnQueueSnapshot>;
+    diagnostics: (input: NextTurnQueueListInput) => Promise<NextTurnQueueDiagnostics>;
+    setSendCondition: (input: NextTurnQueueSetSendConditionInput) => Promise<NextTurnQueueSnapshot>;
     submit: (input: NextTurnQueueSubmitInput) => Promise<TurnSubmissionResult>;
     summary: (context?: NativeRequestContext) => Promise<NextTurnQueueSummary>;
     update: (input: NextTurnQueueUpdateInput) => Promise<NextTurnQueueSnapshot>;
@@ -1537,6 +1543,7 @@ export interface NativeApi {
     retryDelivery: (input: NextTurnQueueRetryDeliveryInput) => Promise<NextTurnQueueSnapshot>;
     discardDelivery: (input: NextTurnQueueDiscardDeliveryInput) => Promise<NextTurnQueueSnapshot>;
     onUpdated: (callback: (payload: NextTurnQueueSnapshot) => void) => () => void;
+    onHoldPlaced: (callback: (payload: NextTurnQueueHoldPlacement) => void) => () => void;
     onSummaryUpdated: (callback: (payload: NextTurnQueueSummary) => void) => () => void;
   };
   worktrees: {
@@ -1803,6 +1810,7 @@ export interface NativeApi {
     ) => Promise<OrchestrationGetThreadDetailsResult>;
     dispatchCommand: (command: ClientOrchestrationCommand) => Promise<{ sequence: number }>;
     getTurnDiff: (input: OrchestrationGetTurnDiffInput) => Promise<OrchestrationGetTurnDiffResult>;
+    retryCheckpointCapture: (input: OrchestrationRetryCheckpointCaptureInput) => Promise<void>;
     getFullThreadDiff: (
       input: OrchestrationGetFullThreadDiffInput,
     ) => Promise<OrchestrationGetFullThreadDiffResult>;

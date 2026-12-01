@@ -29,6 +29,13 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Version 55 gives each next-turn queue snapshot an array of holds with server-computed actions
+and a separate transient wait. Queue summaries include hold reasons, and
+`nextTurnQueue.diagnostics` returns queue metadata, hold history, and gate inputs with
+message lengths and attachment counts. Prompt content and provider error details are omitted.
+`nextTurnQueue.setSendCondition` sets per-item send conditions, and
+`orchestration.retryCheckpointCapture` explicitly captures the latest finished turn again.
+
 Version 51 gives each thread one server-computed workspace status. `worktrees.threadState` and
 `worktrees.recover` return a `ThreadWorkspaceStatus` (`ready`, `dormant`, `working` or
 `attention`, the last with the actions that apply) instead of the raw registration fields, and

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   switchWorkspace: vi.fn(),
   newThread: vi.fn(),
+  keepDraftWorkspaceChoice: vi.fn(),
   toast: vi.fn(),
   store: { projects: [{ id: "project", name: "Repository" }] },
 }));
@@ -26,6 +27,9 @@ vi.mock("../../nativeApi", () => ({
 }));
 vi.mock("../../hooks/useHandleNewThread", () => ({
   useHandleNewThread: () => ({ handleNewThread: mocks.newThread }),
+}));
+vi.mock("../../hooks/useCreateProjectBackedDraftThread", () => ({
+  keepDraftWorkspaceChoice: mocks.keepDraftWorkspaceChoice,
 }));
 vi.mock("../../lib/workspaceTransitions", () => ({
   switchConversationWorkspace: mocks.switchWorkspace,
@@ -257,6 +261,7 @@ it("uses the project checkout for a worktree-mode draft instead of preparing a n
   await expect
     .poll(() => useComposerDraftStore.getState().getDraftThread(draftId))
     .toMatchObject({ envMode: "local", worktreePath: null, branch: "main" });
+  expect(mocks.keepDraftWorkspaceChoice).toHaveBeenCalledExactlyOnceWith(draftId);
   expect(mocks.switchWorkspace).not.toHaveBeenCalled();
 });
 it("attaches a new draft to the selected worktree, acknowledging sharing without a dialog", async () => {

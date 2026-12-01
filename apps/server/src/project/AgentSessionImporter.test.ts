@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  IMPORTED_SESSION_MESSAGE_MAX_CHARS,
   CommandId,
+  MessageId,
   ThreadId,
   ProviderInstanceId,
   type OrchestrationEvent,
@@ -36,8 +38,9 @@ async function fixture({ shadow = false } = {}) {
   const cwd = join(root, "project");
   await mkdir(join(home, "sessions"), { recursive: true });
   await mkdir(cwd);
+  const transcript = join(home, "sessions", "native.jsonl");
   await writeFile(
-    join(home, "sessions", "native.jsonl"),
+    transcript,
     [
       { type: "session_meta", payload: { id: "11111111-1111-4111-8111-111111111111", cwd } },
       {
@@ -128,7 +131,33 @@ async function fixture({ shadow = false } = {}) {
         directory,
       }),
     );
-  return { run, request, scanner, homes, engine, directory, bindings, events, model: () => model };
+  const appendPrompts = async (prompts: string[], startAt = now) => {
+    await appendFile(
+      transcript,
+      prompts
+        .map((message, index) =>
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: new Date(Date.parse(startAt) + (index + 1) * 1000).toISOString(),
+            payload: { type: "user_message", message },
+          }),
+        )
+        .join("\n") + "\n",
+    );
+    await scanner.scan(homes, [], join(root, "worktrees"), new AbortController().signal);
+  };
+  return {
+    run,
+    request,
+    scanner,
+    homes,
+    engine,
+    directory,
+    bindings,
+    events,
+    appendPrompts,
+    model: () => model,
+  };
 }
 describe("onboarding history import", () => {
   it("imports one thread per RPC and resumes through a snapshot-bound continuation", async () => {
@@ -251,6 +280,137 @@ describe("onboarding history import", () => {
     await expect(f.run({ expectedWorkspaceRoot: "/moved" })).rejects.toThrow(
       "Scan for projects again",
     );
+  });
+  it("refreshes imported history in place, including when the retained window shifts", async () => {
+    const f = await fixture();
+    const original = await f.run();
+    const threadId = original.threadIds[0]!;
+    await f.appendPrompts(["Continued in the CLI"]);
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
+    expect(f.model().threads[0]?.messages.map((message) => message.text)).toEqual([
+      "Original prompt",
+      "Original answer",
+      "Continued in the CLI",
+    ]);
+    await f.appendPrompts(Array.from({ length: 200 }, (_, index) => `Prompt ${index}`));
+    expect(await f.run()).toMatchObject({
+      threadIds: [threadId],
+      skippedCount: 0,
+      truncated: true,
+    });
+    const updated = f.model().threads[0]!;
+    expect(updated.messages).toHaveLength(200);
+    expect(updated.messages[0]?.text).toBe("Original prompt");
+    expect(updated.messages[1]).toMatchObject({ role: "user", text: "Prompt 1" });
+    expect(updated.messages.at(-1)?.text).toBe("Prompt 199");
+    expect(updated.activities).toEqual([expect.objectContaining({ kind: "history-truncated" })]);
+    const afterRefresh = f.events.length;
+    expect((await f.run()).threadIds).toEqual([threadId]);
+    expect(f.events).toHaveLength(afterRefresh);
+    expect(f.model().threads).toHaveLength(1);
+  });
+
+  it("refreshes imported history when the text budget retains fewer messages", async () => {
+    const f = await fixture();
+    await f.appendPrompts(Array.from({ length: 20 }, (_, index) => `Short prompt ${index}`));
+    const {
+      threadIds: [threadId],
+    } = await f.run();
+    expect(f.model().threads[0]?.messages).toHaveLength(22);
+
+    await f.appendPrompts(
+      Array.from(
+        { length: 9 },
+        (_, index) => `Long prompt ${index}: ` + "x".repeat(IMPORTED_SESSION_MESSAGE_MAX_CHARS),
+      ),
+    );
+    expect(await f.run()).toMatchObject({
+      threadIds: [threadId],
+      skippedCount: 0,
+      truncated: true,
+    });
+    const updated = f.model().threads[0]!;
+    expect(updated.messages.length).toBeLessThan(22);
+    expect(updated.messages[0]?.text).toBe("Original prompt");
+    expect(updated.messages.at(-1)?.text).toMatch(/^Long prompt 8:/);
+    expect(updated.activities).toEqual([expect.objectContaining({ kind: "history-truncated" })]);
+  });
+
+  it("updates timestamps when a retained slot shifts to identical text", async () => {
+    const f = await fixture();
+    await f.appendPrompts(Array<string>(200).fill("Continue"));
+    const [threadId] = (await f.run()).threadIds;
+    const previous = f.model().threads[0]!.messages[1]!;
+
+    await f.appendPrompts(["Continue"], "2026-11-19T10:04:00.000Z");
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
+    const current = f.model().threads[0]!.messages[1]!;
+    expect(current).toMatchObject({
+      id: previous.id,
+      role: previous.role,
+      text: previous.text,
+      createdAt: "2026-11-19T10:00:03.000Z",
+    });
+    expect(current.createdAt).not.toBe(previous.createdAt);
+  });
+
+  it("serializes transcript reads for overlapping imports of the same project", async () => {
+    const f = await fixture();
+    const read = f.scanner.read.bind(f.scanner);
+    const getSnapshot = vi.spyOn(f.scanner, "get");
+    const { promise: captured, resolve: snapshotRead } = Promise.withResolvers<void>();
+    const { promise: waiting, resolve: resumeFirst } = Promise.withResolvers<void>();
+    const readSpy = vi.spyOn(f.scanner, "read").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } finally {
+        snapshotRead();
+        await waiting;
+      }
+    });
+    const first = f.run();
+    try {
+      await captured;
+      await f.appendPrompts(["New message"]);
+      const second = f.run();
+      expect(getSnapshot).toHaveBeenCalledOnce();
+      expect(readSpy).toHaveBeenCalledOnce();
+      resumeFirst();
+      const [old, latest] = await Promise.all([first, second]);
+      expect(latest).toMatchObject({ threadIds: old.threadIds, skippedCount: 0 });
+      expect(f.model().threads).toHaveLength(1);
+      expect(f.model().threads[0]?.messages.at(-1)?.text).toBe("New message");
+    } finally {
+      resumeFirst();
+      await first;
+    }
+  });
+
+  it("preserves imported history once a turn is requested in F5", async () => {
+    const f = await fixture();
+    const {
+      threadIds: [threadId],
+    } = await f.run();
+    await Effect.runPromise(
+      f.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("first-turn"),
+        threadId: threadId!,
+        message: {
+          messageId: MessageId.make("new-prompt"),
+          role: "user",
+          text: "Continue in F5",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: now,
+      }),
+    );
+    const before = f.model().threads[0]?.messages;
+    await f.appendPrompts(["Continued in the CLI"]);
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
+    expect(f.model().threads[0]?.messages).toEqual(before);
   });
   it("reuses an existing F5 conversation bound to the discovered CLI session", async () => {
     const f = await fixture();

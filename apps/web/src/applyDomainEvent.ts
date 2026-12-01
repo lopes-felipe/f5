@@ -231,6 +231,7 @@ function upsertInvestigationWorkflow(
 function upsertMessage(
   messages: Thread["messages"],
   payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"],
+  imported: boolean,
   environmentId?: string,
 ): Thread["messages"] {
   const existingIndex = messages.findIndex((entry) => entry.id === payload.messageId);
@@ -274,7 +275,7 @@ function upsertMessage(
       : {}),
     ...(payload.skillCall !== undefined ? { skillCall: payload.skillCall } : {}),
     ...(payload.turnId !== null ? { turnId: payload.turnId } : {}),
-    createdAt: existing?.createdAt ?? payload.createdAt,
+    createdAt: imported ? payload.createdAt : (existing?.createdAt ?? payload.createdAt),
     streaming: payload.streaming,
     ...(completedAt ? { completedAt } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
@@ -460,6 +461,7 @@ function upsertTurnDiffSummary(
     existing.status === payload.status &&
     existing.assistantMessageId === (payload.assistantMessageId ?? undefined) &&
     existing.checkpointTurnCount === payload.checkpointTurnCount &&
+    existing.checkpointOverlappedAt === payload.checkpointOverlappedAt &&
     existing.checkpointRef === payload.checkpointRef &&
     sameFiles
       ? existing
@@ -469,6 +471,7 @@ function upsertTurnDiffSummary(
           status: payload.status,
           assistantMessageId: payload.assistantMessageId ?? undefined,
           checkpointTurnCount: payload.checkpointTurnCount,
+          checkpointOverlappedAt: payload.checkpointOverlappedAt,
           checkpointRef: payload.checkpointRef,
           files: sameFiles ? (existing?.files ?? []) : payload.files.map((file) => ({ ...file })),
         };
@@ -1260,6 +1263,22 @@ function reduceDomainEvent(
         : { ...detailGate.state, threads };
     }
 
+    case "thread.imported-messages-removed": {
+      const { threadId, messageIds, estimatedContextTokens } = event.payload;
+      if (detailEventIsCovered(state, threadId, event)) return state;
+      const detailGate = gateThreadDetailMutations(state, threadId, event);
+      const removed = new Set(messageIds);
+      const threads = updateThread(detailGate.state.threads, threadId, (thread) => ({
+        ...thread,
+        messages: detailGate.applyDetailMutations
+          ? thread.messages.filter((message) => !removed.has(message.id))
+          : thread.messages,
+        estimatedContextTokens,
+        lastInteractionAt: event.occurredAt,
+      }));
+      return { ...detailGate.state, threads };
+    }
+
     case "thread.message-sent": {
       const detailGate = gateThreadDetailMutations(state, event.payload.threadId, event);
       const threads = updateThread(detailGate.state.threads, event.payload.threadId, (thread) => {
@@ -1285,7 +1304,12 @@ function reduceDomainEvent(
           ...(attachmentsForEstimate?.length ? { attachments: attachmentsForEstimate } : {}),
         };
         const messages = detailGate.applyDetailMutations
-          ? upsertMessage(thread.messages, event.payload, thread.environmentId)
+          ? upsertMessage(
+              thread.messages,
+              event.payload,
+              event.metadata.source === "agent-history-import",
+              thread.environmentId,
+            )
           : thread.messages;
         const latestTurn = updateLatestTurnFromMessage(thread, event.payload);
         const nextMessage =
@@ -1296,9 +1320,8 @@ function reduceDomainEvent(
           !hasProviderTokenUsage && thread.estimatedContextTokens === null;
         const nextEstimatedContextTokens = hasProviderTokenUsage
           ? thread.estimatedContextTokens
-          : nextMessage === undefined
-            ? thread.estimatedContextTokens
-            : shouldRecomputeFromMessages && detailGate.applyDetailMutations
+          : (event.metadata.importedHistoryEstimatedTokens ??
+            (shouldRecomputeFromMessages && detailGate.applyDetailMutations
               ? roughTokenEstimateFromCharacters(totalMessageCharacters(messages))
               : estimateContextTokensAfterMessageUpdate({
                   previousEstimatedContextTokens: thread.estimatedContextTokens,
@@ -1309,7 +1332,7 @@ function reduceDomainEvent(
                   fallbackTotalCharacters: detailGate.applyDetailMutations
                     ? totalMessageCharacters(messages)
                     : undefined,
-                });
+                })));
         const nextSession = hasProviderTokenUsage
           ? thread.session
           : thread.session &&
@@ -1480,11 +1503,14 @@ function reduceDomainEvent(
             lastInteractionAt: event.occurredAt,
           };
         }
+        const explicitRetainedTurnIds =
+          event.payload.retainedTurnIds && new Set(event.payload.retainedTurnIds);
         const turnDiffSummaries = thread.turnDiffSummaries
-          .filter(
-            (summary) =>
-              summary.checkpointTurnCount !== undefined &&
-              summary.checkpointTurnCount <= event.payload.turnCount,
+          .filter((summary) =>
+            explicitRetainedTurnIds
+              ? explicitRetainedTurnIds.has(summary.turnId)
+              : summary.checkpointTurnCount !== undefined &&
+                summary.checkpointTurnCount <= event.payload.turnCount,
           )
           .toSorted(
             (left, right) => (left.checkpointTurnCount ?? 0) - (right.checkpointTurnCount ?? 0),
@@ -1511,7 +1537,11 @@ function reduceDomainEvent(
           retainThreadActivitiesAfterRevert(thread.activities, retainedTurnIds),
           MAX_THREAD_ACTIVITIES,
         );
-        const latestTurnSummary = turnDiffSummaries.at(-1) ?? null;
+        const latestRetainedTurnId = event.payload.retainedTurnIds?.at(-1);
+        const latestTurnSummary =
+          (event.payload.retainedTurnIds
+            ? turnDiffSummaries.find((summary) => summary.turnId === latestRetainedTurnId)
+            : turnDiffSummaries.at(-1)) ?? null;
         const latestTurnStatus =
           latestTurnSummary?.status === "missing" || latestTurnSummary?.status === "error"
             ? latestTurnSummary.status
@@ -1672,6 +1702,11 @@ function reduceDomainEvent(
           return thread;
         }
         const previousTurn = thread.latestTurn;
+        if (previousTurn && previousTurn.turnId !== event.payload.turnId) {
+          return turnDiffSummaries === thread.turnDiffSummaries
+            ? thread
+            : { ...thread, turnDiffSummaries };
+        }
         const preserveTurn =
           previousTurn?.turnId === event.payload.turnId &&
           (previousTurn.state === "running" || previousTurn.state === "interrupted");

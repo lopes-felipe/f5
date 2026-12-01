@@ -476,6 +476,7 @@ export const makeOrchestrationIntegrationHarness = (
       drain: Effect.void,
       submitAndSettle: () => Effect.die("unsupported in orchestration harness"),
       getSnapshot: () => Effect.die("unsupported in orchestration harness"),
+      diagnostics: () => Effect.die("unsupported in orchestration harness"),
       getWorkspaceStatus: () => Effect.succeed(null),
       setWorkspaceRestorer: () => Effect.void,
       getSummary: Effect.die("unsupported in orchestration harness"),

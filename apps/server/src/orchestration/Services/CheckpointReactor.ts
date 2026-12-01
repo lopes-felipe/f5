@@ -9,11 +9,16 @@ import type { WorkerAdmissionError } from "@t3tools/shared/DrainableWorker";
  */
 import { ServiceMap } from "effect";
 import type { Effect, Scope } from "effect";
+import type { ThreadId, TurnId } from "@t3tools/contracts";
 
 /**
  * CheckpointReactorShape - Service API for checkpoint reactor lifecycle.
  */
 export interface CheckpointReactorShape {
+  readonly retryCapture?: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+  }) => Effect.Effect<void, Error>;
   /**
    * Start the checkpoint reactor.
    *

@@ -24,8 +24,10 @@ import {
   thread,
 } from "../../storage/storageAutomation.testHarness.ts";
 import { GitCore, type GitCoreShape } from "../../git/Services/GitCore.ts";
+import { GitManager, type GitManagerShape } from "../../git/Services/GitManager.ts";
 import { WorktreeSetupGate, WorktreeSetupGateLive } from "../Services/WorktreeSetupGate.ts";
 import { makeWorktreeManager } from "./WorktreeManager.ts";
+import { WORKTREE_INVENTORY_CONCURRENCY } from "../worktreeInventory.ts";
 import { holdsWorktreeLifecycleLock } from "./WorktreeLifecycleCoordinator.ts";
 
 describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
@@ -51,6 +53,7 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
         beforeStop?: () => Effect.Effect<void>;
         onDispatch?: (command: OrchestrationCommand) => void;
         failTokenClear?: () => boolean;
+        gitManager?: Partial<GitManagerShape>;
       } = {},
     ) =>
       Effect.runPromise(
@@ -90,6 +93,9 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
                   : queue.setWorktreeBlockToken(input),
             }),
             Effect.provideService(GitCore, { ...originalGit, ...overrides }),
+            hooks.gitManager
+              ? Effect.provideService(GitManager, hooks.gitManager as GitManagerShape)
+              : (self) => self,
           );
           const config = yield* ServerConfig;
           yield* Effect.promise(async () => {
@@ -210,7 +216,61 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
     );
   });
 
-  it("bounds dirty inspections to four across all projects in a request", async () => {
+  it("reuses recent dirty states across lists until Git state changes or status is invalidated", async () => {
+    const { repo, run } = await fixture();
+    const checked: string[] = [];
+    let notify: ((cwd: string | null) => void) | undefined;
+    await run(
+      (manager, root) =>
+        Effect.gen(function* () {
+          const linked = path.join(root, "cached");
+          git(repo.root, "worktree", "add", "-q", "-b", "cached", linked, "main");
+          yield* manager.list({});
+          const first = checked.length;
+          expect(first).toBeGreaterThanOrEqual(2);
+          yield* manager.list({});
+          expect(checked).toHaveLength(first);
+
+          // Staging replaces the worktree's own index, so only it is checked again.
+          yield* Effect.promise(() => fs.writeFile(path.join(linked, "new.txt"), "new\n"));
+          git(linked, "add", "new.txt");
+          yield* manager.list({});
+          expect(checked.slice(first)).toEqual([yield* Effect.promise(() => fs.realpath(linked))]);
+
+          // A status invalidation from GitManager drops the cached states.
+          notify?.(null);
+          yield* manager.list({});
+          expect(checked.length).toBe(first + 1 + first);
+
+          // An explicit refresh checks every worktree again.
+          yield* manager.list({ refresh: true });
+          expect(checked.length).toBe(first + 1 + 2 * first);
+          yield* manager.list({});
+          expect(checked.length).toBe(first + 1 + 2 * first);
+        }),
+      {
+        isDirty: (cwd) =>
+          Effect.sync(() => {
+            checked.push(cwd);
+            return false;
+          }),
+      },
+      {
+        gitManager: {
+          onStatusInvalidated: (listener) => {
+            notify = listener;
+            return () => {
+              notify = undefined;
+            };
+          },
+        },
+      },
+    );
+    // The subscription ends with the manager's scope.
+    expect(notify).toBeUndefined();
+  });
+
+  it("bounds dirty inspections across all projects in a request", async () => {
     const { repo, world, run } = await fixture();
     world.projects.push(project("alias", repo.root));
     let active = 0;
@@ -218,7 +278,8 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
     await run(
       (manager, root) =>
         Effect.gen(function* () {
-          for (let i = 0; i < 6; i++)
+          // More distinct checkouts than the bound; the alias project shares them.
+          for (let i = 0; i < WORKTREE_INVENTORY_CONCURRENCY + 2; i++)
             git(
               repo.root,
               "worktree",
@@ -232,7 +293,7 @@ describe("WorktreeManager safety and recovery", { timeout: 60_000 }, () => {
           const result = yield* manager.list({});
           expect(result.projects).toHaveLength(2);
           expect(result.projects.every((p) => p.error === null)).toBe(true);
-          expect(peak).toBe(4);
+          expect(peak).toBe(WORKTREE_INVENTORY_CONCURRENCY);
           expect(active).toBe(0);
         }),
       {

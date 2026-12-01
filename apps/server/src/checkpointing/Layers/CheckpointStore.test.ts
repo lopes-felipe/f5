@@ -117,6 +117,7 @@ describe("CheckpointStoreLive", () => {
   const captureOnPlatform = (
     platform: NodeJS.Platform,
     fail: (input: ExecuteGitInput) => string | null = () => null,
+    cwd = "/repo",
   ) => {
     const calls: ExecuteGitInput[] = [];
     const layer = makeCheckpointStoreLayer(platform).pipe(
@@ -144,13 +145,35 @@ describe("CheckpointStoreLive", () => {
       Effect.result(
         Effect.gen(function* () {
           yield* (yield* CheckpointStore).captureCheckpoint({
-            cwd: "/repo",
+            cwd,
             checkpointRef: CheckpointRef.makeUnsafe("refs/t3/test"),
           });
         }).pipe(Effect.provide(layer)),
       ),
     ).then((result) => ({ result, calls }));
   };
+  it("isolates and cleans up the untracked cache probe when it is interrupted", async () => {
+    let probeDirectory: string | undefined;
+    const cwd = os.tmpdir();
+    const { result, calls } = await captureOnPlatform(
+      "linux",
+      ({ args }) => {
+        if (!args.includes("--test-untracked-cache")) return null;
+        expect(args[0]).toBe("--work-tree");
+        probeDirectory = args[1]!;
+        expect(probeDirectory).not.toBe(cwd);
+        writeFileSync(path.join(probeDirectory, "mtime-test-interrupted"), "probe");
+        return "Git command timed out";
+      },
+      cwd,
+    );
+    expect(result._tag).toBe("Success");
+    expect(probeDirectory).toBeDefined();
+    expect(existsSync(probeDirectory!)).toBe(false);
+    expect(calls.find((call) => call.args.includes("add"))?.args).toContain(
+      "core.untrackedCache=false",
+    );
+  });
   const durableCalls = (calls: ReadonlyArray<ExecuteGitInput>) =>
     calls.filter((call) =>
       ["add", "write-tree", "commit-tree", "update-ref"].some((command) =>

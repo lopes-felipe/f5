@@ -1520,15 +1520,14 @@ export const makeScheduledTaskService = (deps: {
               if (
                 item &&
                 (item.status === "failed" ||
-                  (queue.items[0]?.itemId === item.itemId &&
-                    (queue.blockedKind === "error" || queue.blockedKind === "paused")))
+                  (queue.items[0]?.itemId === item.itemId && queue.paused))
               )
                 yield* store.transition(
                   current.run.id,
                   "needs_attention",
                   "manual_pause",
                   at,
-                  queue.reasonDetail ?? item.lastErrorDetail,
+                  queue.holds[0]?.detail ?? item.lastErrorDetail,
                 );
             } else if (!receipt && !thread && stale)
               yield* store.transition(
@@ -1549,18 +1548,15 @@ export const makeScheduledTaskService = (deps: {
             if (current.run.threadId && current.snapshot.workspace.kind !== "thread") {
               const queue = yield* host.getQueueSnapshot(current.run.threadId);
               const item = queue.items.find((i) => i.submissionId === submissionId);
-              if (
-                item &&
-                (item.status === "failed" ||
-                  queue.blockedKind === "error" ||
-                  queue.blockedKind === "paused")
-              )
+              if (item && (item.status === "failed" || queue.paused))
                 yield* store.transition(
                   current.run.id,
                   "needs_attention",
-                  queue.reasonCode === "worktree_setup_failed" ? "setup_failed" : "manual_pause",
+                  queue.holds.some((hold) => hold.reasonCode === "worktree_setup_failed")
+                    ? "setup_failed"
+                    : "manual_pause",
                   at,
-                  queue.reasonDetail ?? item.lastErrorDetail,
+                  queue.holds[0]?.detail ?? item.lastErrorDetail,
                 );
             }
             if (

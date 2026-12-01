@@ -17,19 +17,24 @@ import { nextQueuedMessageId } from "@t3tools/shared/answerDelivery";
 
 import {
   CommandId,
+  isAdmittedDeliveryQueueItem,
   MAX_QUEUED_TURNS_PER_THREAD,
+  NextTurnQueueSendCondition,
   MessageId,
   type NextTurnQueueItem,
   type NextTurnQueueSummary,
-  type QueueReasonCode,
+  type QueueHoldReason,
   ThreadId,
   ThreadTurnStartCommand,
+  TurnId,
 } from "@t3tools/contracts";
 import { Effect, Exit, FileSystem, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import { canonicalRequestHash } from "../canonicalRequestHash.ts";
+import { makeQueueHolds } from "./queueHolds.ts";
+import type { QueueHold } from "../Services/NextTurnQueueStore.ts";
 import { ServerConfig } from "../../config.ts";
 import {
   NextTurnQueueConflictError,
@@ -65,6 +70,7 @@ interface QueueRow {
   readonly status: string;
   readonly attemptCount: number;
   readonly notBefore: string | null;
+  readonly sendConditionJson: string | null;
   readonly scheduleReason: "usage_limit_reset" | "pull_request_watch" | null;
   readonly dispatchStartedAt: string | null;
   readonly commandJson: string;
@@ -76,10 +82,8 @@ interface QueueRow {
 
 interface StateRow {
   readonly threadId: string;
-  readonly paused: number;
-  readonly pauseReasonCode: string | null;
-  readonly pauseDetail: string | null;
-  readonly resumedAt: string | null;
+  readonly acknowledgedFailedTurnId: string | null;
+  readonly acknowledgedSessionFailureKey: string | null;
   readonly interruptSuppressionCommandId: string | null;
   readonly worktreeBlockToken: string | null;
   readonly revision: number;
@@ -126,13 +130,17 @@ function normalizeError(error: unknown): NextTurnQueueError {
   return toNextTurnQueueStorageError(error);
 }
 
-function toState(row: StateRow): NextTurnQueueState {
+function toState(row: StateRow, holds: ReadonlyArray<QueueHold>): NextTurnQueueState {
   return {
     threadId: ThreadId.makeUnsafe(row.threadId),
-    paused: row.paused === 1,
-    pauseReasonCode: row.pauseReasonCode as QueueReasonCode | null,
-    pauseDetail: row.pauseDetail,
-    resumedAt: row.resumedAt,
+    paused: holds.length > 0,
+    pauseReasonCode: holds[0]?.reasonCode ?? null,
+    pauseDetail: holds[0]?.detail ?? null,
+    holds,
+    acknowledgedFailedTurnId: row.acknowledgedFailedTurnId
+      ? TurnId.makeUnsafe(row.acknowledgedFailedTurnId)
+      : null,
+    acknowledgedSessionFailureKey: row.acknowledgedSessionFailureKey,
     interruptSuppressionCommandId:
       row.interruptSuppressionCommandId === null
         ? null
@@ -163,6 +171,12 @@ function decodeRow(row: QueueRow): NextTurnQueueItem {
     command,
     attemptCount: row.attemptCount,
     notBefore: row.notBefore,
+    sendCondition:
+      row.sendConditionJson == null
+        ? null
+        : Schema.decodeUnknownSync(Schema.fromJsonString(NextTurnQueueSendCondition))(
+            row.sendConditionJson,
+          ),
     scheduleReason: row.scheduleReason,
     dispatchStartedAt: row.dispatchStartedAt,
     lastErrorCode: row.lastErrorCode,
@@ -174,6 +188,7 @@ function decodeRow(row: QueueRow): NextTurnQueueItem {
 
 export const makeNextTurnQueueStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const holds = makeQueueHolds(sql);
   const fileSystem = yield* FileSystem.FileSystem;
   const config = yield* ServerConfig;
 
@@ -189,6 +204,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
          status,
          attempt_count AS attemptCount,
          not_before AS notBefore,
+         send_condition_json AS sendConditionJson,
          schedule_reason AS scheduleReason,
          dispatch_started_at AS dispatchStartedAt,
          command_json AS commandJson,
@@ -203,8 +219,8 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
 
   const ensureState = (threadId: ThreadId, at = now()) =>
     sql`
-      INSERT INTO next_turn_queue_state (thread_id, paused, revision, updated_at)
-      VALUES (${threadId}, 0, 0, ${at})
+      INSERT INTO next_turn_queue_state (thread_id, revision, updated_at)
+      VALUES (${threadId}, 0, ${at})
       ON CONFLICT (thread_id) DO NOTHING
     `;
 
@@ -224,10 +240,8 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
       const rows = yield* sql<StateRow>`
         SELECT
           thread_id AS "threadId",
-          paused,
-          pause_reason_code AS "pauseReasonCode",
-          pause_detail AS "pauseDetail",
-          resumed_at AS "resumedAt",
+          acknowledged_failed_turn_id AS "acknowledgedFailedTurnId",
+          acknowledged_session_failure_key AS "acknowledgedSessionFailureKey",
           interrupt_suppression_command_id AS "interruptSuppressionCommandId",
           worktree_block_token AS "worktreeBlockToken",
           revision,
@@ -241,7 +255,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           message: "Could not read the queued turns.",
         });
       }
-      return toState(row);
+      return toState(row, yield* holds.listHolds(threadId));
     });
 
   const normalizePositions = (threadId: ThreadId, at = now()) =>
@@ -279,7 +293,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                       item_id, thread_id, command_json, detail, quarantined_at
                     ) VALUES (
                       ${row.itemId}, ${row.threadId}, ${row.commandJson},
-                      'Queued turn contains invalid command JSON.', ${quarantinedAt}
+                      'Queued turn contains invalid command or send condition JSON.', ${quarantinedAt}
                     )
                   `;
                   yield* sql`
@@ -479,13 +493,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
     sql<{ readonly threadId: string }>`
       SELECT DISTINCT queue.thread_id AS "threadId"
       FROM next_turn_queue AS queue
-      LEFT JOIN next_turn_queue_state AS state ON state.thread_id = queue.thread_id
       WHERE queue.deleted_at IS NULL
         AND queue.status = 'queued'
         AND (${afterThreadId} IS NULL OR queue.thread_id > ${afterThreadId})
         AND (${throughThreadId} IS NULL OR queue.thread_id <= ${throughThreadId})
         AND (queue.not_before IS NULL OR julianday(queue.not_before) <= julianday('now'))
-        AND COALESCE(state.paused, 0) = 0
+        AND NOT EXISTS (SELECT 1 FROM next_turn_queue_holds WHERE thread_id = queue.thread_id)
       ORDER BY queue.thread_id LIMIT 64
     `.pipe(
       Effect.map((rows) => rows.map((row) => ThreadId.makeUnsafe(row.threadId))),
@@ -493,6 +506,66 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
     );
 
   const store: NextTurnQueueStoreShape = {
+    setSendCondition: (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const item = yield* requireItem(input.itemId);
+            if (
+              item.threadId !== input.threadId ||
+              item.updatedAt !== input.expectedUpdatedAt ||
+              item.status !== "queued"
+            ) {
+              return yield* new NextTurnQueueConflictError({
+                message: "The queued turn changed. Refresh and try again.",
+              });
+            }
+            yield* rejectAcceptedMutation(item);
+            if (input.condition && item.command.expectedTurnId)
+              return yield* new NextTurnQueueConflictError({
+                message: "This turn is already queued for steering.",
+              });
+            if (
+              input.sendAnyway &&
+              (input.condition ||
+                item.sendCondition?.kind !== "if_previous_succeeded" ||
+                !(yield* holds.listHolds(input.threadId)).some(
+                  (hold) => hold.kind === "item" && hold.token === item.itemId,
+                ))
+            ) {
+              return yield* new NextTurnQueueConflictError({
+                message: "This turn is no longer waiting for a successful previous turn.",
+              });
+            }
+            const at = new Date(Math.max(Date.now(), Date.parse(item.updatedAt) + 1)).toISOString();
+            yield* sql`UPDATE next_turn_queue SET send_condition_json = ${input.condition === null ? null : JSON.stringify(input.condition)},
+          updated_at = ${at} WHERE item_id = ${input.itemId}`;
+            yield* holds.releaseHold({
+              threadId: input.threadId,
+              kind: "item",
+              actor: "user",
+              onlyIfToken: input.itemId,
+            });
+            if (input.sendAnyway) {
+              yield* holds.acknowledgeFailures(input.threadId);
+              yield* holds.releaseHold({
+                threadId: input.threadId,
+                kind: "turn",
+                onlyIfReason: "turn_failed",
+                actor: "user",
+              });
+            }
+            yield* bumpRevision(input.threadId, at);
+          }),
+        )
+        .pipe(Effect.mapError(normalizeError)),
+    placeHold: (input) => holds.placeHold(input).pipe(Effect.mapError(normalizeError)),
+    releaseHold: (input) => holds.releaseHold(input).pipe(Effect.mapError(normalizeError)),
+    resume: (input) => holds.resume(input).pipe(Effect.mapError(normalizeError)),
+    listHolds: (threadId) => holds.listHolds(threadId).pipe(Effect.mapError(normalizeError)),
+    listHoldEvents: (threadId, limit) =>
+      holds.listHoldEvents(threadId, limit).pipe(Effect.mapError(normalizeError)),
+    listHeldThreads: holds.listHeldThreads.pipe(Effect.mapError(normalizeError)),
     readWorkspaceClaims: (threadIds) =>
       Effect.gen(function* () {
         if (threadIds.length === 0) return [];
@@ -678,7 +751,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                 notBefore: input.notBefore,
               }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
             yield* sql`UPDATE next_turn_queue SET schedule_provider_fingerprint=${input.providerFingerprint ?? null} WHERE item_id=${itemId}`;
-            yield* sql`UPDATE next_turn_queue_state SET paused=0,pause_reason_code=NULL,pause_detail=NULL WHERE thread_id=${threadId} AND pause_reason_code='turn_failed'`;
+            yield* holds.releaseHold({
+              threadId,
+              kind: "turn",
+              onlyIfReason: "turn_failed",
+              actor: "usage-limit-resume",
+            });
             yield* sql`INSERT INTO usage_limit_resumes(thread_id,limit_key,state,source,auto_eligible_at_failure,item_id,not_before,prev_target,created_at,updated_at) VALUES(${threadId},${input.limitKey},'scheduled',${input.source},1,${itemId},${input.notBefore},${existing?.notBefore ?? null},${at},${at}) ON CONFLICT(thread_id,limit_key) DO UPDATE SET state='scheduled',source=excluded.source,item_id=excluded.item_id,prev_target=usage_limit_resumes.not_before,not_before=excluded.not_before,updated_at=excluded.updated_at`;
             if (input.source === "auto")
               yield* sql`INSERT INTO usage_limit_resume_streaks(thread_id,auto_count,updated_at) VALUES(${threadId},1,${at}) ON CONFLICT(thread_id) DO UPDATE SET auto_count=auto_count+1,updated_at=excluded.updated_at`;
@@ -864,13 +942,21 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                   COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'orchestration_events'), 0)
                 WHERE thread_id = ${input.command.threadId}
               `;
-              yield* sql`
-                UPDATE next_turn_queue_state
-                SET paused = 0, pause_reason_code = NULL, pause_detail = NULL
-                WHERE thread_id = ${input.command.threadId} AND paused = 1
-                  AND pause_reason_code IN ('manual_pause', 'turn_interrupted')
-                  AND worktree_block_token IS NULL
-              `;
+              const threadId = input.command.threadId;
+              yield* holds.releaseHold({ threadId, kind: "user", actor: "human-send" });
+              yield* holds.releaseHold({
+                threadId,
+                kind: "turn",
+                onlyIfReason: "turn_interrupted",
+                actor: "human-send",
+              });
+              yield* holds.releaseHold({
+                threadId,
+                kind: "turn",
+                onlyIfReason: "turn_failed",
+                actor: "human-send",
+              });
+              yield* holds.acknowledgeFailures(threadId);
             }
             if (input.worktreeBlockToken !== undefined) {
               yield* sql`
@@ -918,11 +1004,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             yield* sql`
               INSERT INTO next_turn_queue (
                 item_id, thread_id, submission_id, command_id, message_id, position,
-                status, attempt_count, command_json, created_at, updated_at, not_before, schedule_reason, schedule_limit_key, schedule_provider_instance_id
+                status, attempt_count, command_json, created_at, updated_at, not_before, send_condition_json, schedule_reason, schedule_limit_key, schedule_provider_instance_id
               ) VALUES (
                 ${input.itemId}, ${input.command.threadId}, ${input.submissionId},
                 ${input.command.commandId}, ${input.command.message.messageId}, ${position},
-                'queued', 0, ${JSON.stringify(input.command)}, ${at}, ${at}, ${input.notBefore ?? null}, ${input.scheduleReason ?? null}, ${input.scheduleLimitKey ?? null}, ${input.scheduleProviderInstanceId ?? null}
+                'queued', 0, ${JSON.stringify(input.command)}, ${at}, ${at}, ${input.notBefore ?? null},
+                ${input.sendCondition ? JSON.stringify(input.sendCondition) : null}, ${input.scheduleReason ?? null}, ${input.scheduleLimitKey ?? null}, ${input.scheduleProviderInstanceId ?? null}
               )
             `;
             yield* Effect.forEach(
@@ -954,6 +1041,10 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           Effect.gen(function* () {
             const item = yield* requireItem(itemId);
             yield* rejectAcceptedMutation(item);
+            if (item.sendCondition)
+              return yield* new NextTurnQueueConflictError({
+                message: "Remove the send condition before steering this turn.",
+              });
             const state = yield* readState(item.threadId);
             if (state.revision !== expectedRevision || item.status !== "queued")
               return yield* new NextTurnQueueConflictError({
@@ -1110,6 +1201,13 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                   last_error_code = NULL, last_error_detail = NULL, updated_at = ${at}
               WHERE item_id = ${input.itemId} AND deleted_at IS NULL AND status != 'dispatching'
             `;
+            yield* holds.releaseHold({
+              threadId: item.threadId,
+              kind: "delivery",
+              onlyIfReason: "dispatch_rejected",
+              onlyIfToken: item.itemId,
+              actor: "user",
+            });
             yield* bumpRevision(item.threadId, at);
             return yield* requireItem(input.itemId);
           }),
@@ -1162,6 +1260,55 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(normalizeError)),
 
+    promote: (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const item = yield* requireItem(input.itemId);
+            const { threadId } = item;
+            const state = yield* readState(threadId);
+            if (state.revision !== input.expectedRevision)
+              return yield* new NextTurnQueueConflictError({
+                message: "The queue changed in another client. Refresh and try again.",
+              });
+            if (item.sendCondition)
+              return yield* new NextTurnQueueConflictError({
+                message: "Remove the send condition before running this turn now.",
+              });
+            if (item.status === "failed" && isAdmittedDeliveryQueueItem(item))
+              return yield* new NextTurnQueueConflictError({
+                message:
+                  "Resolve this provider delivery with Recheck, Retry, or Discard before running it.",
+              });
+            if (item.status === "failed")
+              yield* store.retry({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
+            const items = yield* readItems(threadId);
+            yield* store.replacePositions({
+              threadId,
+              orderedItemIds: [
+                item.itemId,
+                ...items
+                  .filter((entry) => entry.itemId !== item.itemId)
+                  .map((entry) => entry.itemId),
+              ],
+              expectedRevision: (yield* readState(threadId)).revision,
+              ...(item.scheduleReason === "usage_limit_reset"
+                ? { clearScheduleItemId: item.itemId }
+                : {}),
+            });
+            const remaining = yield* holds.resume({
+              threadId,
+              actor: "user",
+              expectedRevision: (yield* readState(threadId)).revision,
+            });
+            const interruptCommandId = remaining.length === 0 ? input.interruptCommandId : null;
+            if (interruptCommandId !== null)
+              yield* store.setInterruptSuppression({ threadId, commandId: interruptCommandId });
+            return { threadId, interruptCommandId };
+          }),
+        )
+        .pipe(Effect.mapError(normalizeError)),
+
     setWorktreeBlockToken: (input) =>
       sql
         .withTransaction(
@@ -1194,39 +1341,6 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(normalizeError)),
 
-    setPaused: (input) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const state = yield* readState(input.threadId);
-            if (input.expectedRevision !== undefined && state.revision !== input.expectedRevision) {
-              return yield* new NextTurnQueueConflictError({
-                message: "The queue changed in another client. Refresh and try again.",
-              });
-            }
-            if (input.paused && input.interruptRequestedSequence !== undefined) {
-              const newerSend = yield* sql`
-                SELECT 1 FROM next_turn_queue_state
-                WHERE thread_id = ${input.threadId}
-                  AND last_human_send_sequence >= ${input.interruptRequestedSequence}
-              `;
-              if (newerSend.length > 0) return;
-            }
-            const at = now();
-            yield* sql`
-              UPDATE next_turn_queue_state
-              SET paused = ${input.paused ? 1 : 0},
-                  pause_reason_code = ${input.paused ? (input.reasonCode ?? "manual_pause") : null},
-                  pause_detail = ${input.paused ? (input.detail ?? null) : null},
-                  resumed_at = ${input.paused ? state.resumedAt : at},
-                  revision = revision + 1,
-                  updated_at = ${at}
-              WHERE thread_id = ${input.threadId}
-            `;
-          }),
-        )
-        .pipe(Effect.mapError(normalizeError)),
-
     setInterruptSuppression: (input) =>
       Effect.gen(function* () {
         yield* ensureState(input.threadId);
@@ -1250,6 +1364,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                   updated_at = ${input.now}
               WHERE item_id = ${input.itemId} AND deleted_at IS NULL AND status = 'queued'
                 AND (not_before IS NULL OR not_before <= ${input.now})
+                AND (${input.expectedRevision ?? null} IS NULL OR ${input.expectedRevision ?? null} = (
+                  SELECT revision FROM next_turn_queue_state WHERE thread_id = next_turn_queue.thread_id
+                ))
+                AND NOT EXISTS (
+                  SELECT 1 FROM next_turn_queue_holds WHERE thread_id = next_turn_queue.thread_id
+                )
                 AND NOT EXISTS (
                   SELECT 1
                   FROM attachment_owners AS owner
@@ -1262,7 +1382,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               RETURNING
                 item_id AS "itemId", thread_id AS "threadId",
                 submission_id AS "submissionId", position, status,
-                attempt_count AS "attemptCount", not_before AS "notBefore",
+                attempt_count AS "attemptCount", not_before AS "notBefore", send_condition_json AS "sendConditionJson",
                 dispatch_started_at AS "dispatchStartedAt", command_json AS "commandJson",
                 last_error_code AS "lastErrorCode", last_error_detail AS "lastErrorDetail",
                 created_at AS "createdAt", updated_at AS "updatedAt"
@@ -1320,6 +1440,15 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               values,
             );
             if (rows.length !== 1) return;
+            if (input.holdOnFailure)
+              yield* holds.placeHold({
+                threadId: item.threadId,
+                kind: "delivery",
+                reasonCode: "dispatch_rejected",
+                detail: input.errorDetail,
+                actor: "dispatcher",
+                token: item.itemId,
+              });
             if (input.rejectSubmission)
               yield* sql`
                 UPDATE turn_submissions
@@ -1734,6 +1863,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             itemId: duplicateId,
             command,
             atHead: false,
+            sendCondition: item.sendCondition,
           })
           .pipe(
             Effect.flatMap((result) =>
@@ -1811,6 +1941,9 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           Effect.gen(function* () {
             const items = yield* readItems(threadId, true);
             yield* sql`DELETE FROM next_turn_queue WHERE thread_id = ${threadId}`;
+            for (const hold of yield* holds.listHolds(threadId)) {
+              yield* holds.releaseHold({ threadId, kind: hold.kind, actor: "thread-deleted" });
+            }
             yield* removeAttachments(items);
             return items;
           }),
@@ -1962,7 +2095,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           SELECT 1 FROM next_turn_queue
           WHERE next_turn_queue.item_id = turn_submissions.item_id AND deleted_at IS NULL
         )
-    `.pipe(Effect.asVoid, Effect.mapError(normalizeError)),
+    `.pipe(Effect.andThen(holds.pruneHoldEvents), Effect.asVoid, Effect.mapError(normalizeError)),
     ),
 
     summary: sql<{
@@ -1970,32 +2103,41 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
       readonly queuedCount: number;
       readonly dispatchingCount: number;
       readonly failedCount: number;
-      readonly paused: number;
+      readonly holdReasonsJson: string;
       readonly scheduledResumeAt: string | null;
     }>`
+      WITH visible_threads AS (
+        SELECT thread_id FROM next_turn_queue WHERE deleted_at IS NULL
+        UNION SELECT thread_id FROM next_turn_queue_holds
+      )
       SELECT
-        queue.thread_id AS "threadId",
+        visible.thread_id AS "threadId",
         SUM(CASE WHEN queue.status = 'queued' THEN 1 ELSE 0 END) AS "queuedCount",
         SUM(CASE WHEN queue.status = 'dispatching' THEN 1 ELSE 0 END) AS "dispatchingCount",
         SUM(CASE WHEN queue.status = 'failed' THEN 1 ELSE 0 END) AS "failedCount",
-        COALESCE(state.paused, 0) AS paused,
+        (SELECT json_group_array(reason_code ORDER BY
+          CASE kind WHEN 'workspace' THEN 0 WHEN 'delivery' THEN 1 ELSE 2 END, placed_at, kind)
+          FROM next_turn_queue_holds WHERE thread_id = visible.thread_id) AS "holdReasonsJson",
         MIN(CASE WHEN queue.status='queued' AND queue.schedule_reason='usage_limit_reset' THEN queue.not_before END) AS "scheduledResumeAt"
-      FROM next_turn_queue AS queue
-      LEFT JOIN next_turn_queue_state AS state ON state.thread_id = queue.thread_id
-      WHERE queue.deleted_at IS NULL
-      GROUP BY queue.thread_id, state.paused
-      ORDER BY queue.thread_id
+      FROM visible_threads AS visible
+      LEFT JOIN next_turn_queue AS queue ON queue.thread_id = visible.thread_id AND queue.deleted_at IS NULL
+      GROUP BY visible.thread_id
+      ORDER BY visible.thread_id
     `.pipe(
       Effect.map(
         (rows): NextTurnQueueSummary => ({
-          threads: rows.map((row) => ({
-            threadId: ThreadId.makeUnsafe(row.threadId),
-            queuedCount: row.queuedCount,
-            dispatchingCount: row.dispatchingCount,
-            failedCount: row.failedCount,
-            paused: row.paused === 1,
-            scheduledResumeAt: row.paused === 1 ? null : row.scheduledResumeAt,
-          })),
+          threads: rows.map((row) => {
+            const holdReasons = JSON.parse(row.holdReasonsJson) as Array<QueueHoldReason>;
+            return {
+              threadId: ThreadId.makeUnsafe(row.threadId),
+              queuedCount: row.queuedCount,
+              dispatchingCount: row.dispatchingCount,
+              failedCount: row.failedCount,
+              paused: holdReasons.length > 0,
+              holdReasons,
+              scheduledResumeAt: holdReasons.length > 0 ? null : row.scheduledResumeAt,
+            };
+          }),
         }),
       ),
       Effect.mapError(normalizeError),

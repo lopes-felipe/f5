@@ -172,7 +172,12 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
     );
     await fs.rm(target, { recursive: true });
     await f.runtime.runPromise(
-      f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "worktree_missing" }),
+      f.queue.placeHold({
+        threadId: f.threadId,
+        kind: "workspace",
+        actor: "test",
+        reasonCode: "worktree_missing",
+      }),
     );
     expect(await f.runtime.runPromise(f.manager.threadState({ threadId: f.threadId }))).toEqual({
       kind: "attention",
@@ -198,7 +203,12 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
     expect((await f.runtime.runPromise(f.queue.listByThread(f.threadId))).state.paused).toBe(false);
     await fs.rm(target, { recursive: true });
     await f.runtime.runPromise(
-      f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "manual_pause" }),
+      f.queue.placeHold({
+        threadId: f.threadId,
+        kind: "user",
+        actor: "test",
+        reasonCode: "manual_pause",
+      }),
     );
     const result = await f.runtime.runPromise(
       f.transition.switchWorkspace(await f.request("recreate_from_base")),
@@ -309,7 +319,12 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
         );
         await fs.rm(target, { recursive: true });
         await f.runtime.runPromise(
-          f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "worktree_missing" }),
+          f.queue.placeHold({
+            threadId: f.threadId,
+            kind: "workspace",
+            actor: "test",
+            reasonCode: "worktree_missing",
+          }),
         );
         f.mutationControl.fail = outcome === "failure";
         f.mutationControl.block = outcome === "cancel";
@@ -437,9 +452,10 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
       }),
     );
     await f.runtime.runPromise(
-      f.queue.setPaused({
+      f.queue.placeHold({
         threadId: f.threadId,
-        paused: true,
+        kind: "workspace",
+        actor: "test",
         reasonCode: "worktree_setup_failed",
       }),
     );
@@ -494,9 +510,10 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
       f.transition.switchWorkspace(await f.request("attach_existing", { targetPath: target })),
     );
     await f.runtime.runPromise(
-      f.queue.setPaused({
+      f.queue.placeHold({
         threadId: f.threadId,
-        paused: true,
+        kind: "workspace",
+        actor: "test",
         reasonCode: "worktree_setup_failed",
       }),
     );

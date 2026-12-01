@@ -1,7 +1,7 @@
-import { OrchestrationEvent } from "@t3tools/contracts";
+import { OrchestrationEvent, ThreadId } from "@t3tools/contracts";
 import { Effect, Schema } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeMobilePushReactor } from "./pushReactor.ts";
+import { defaultNotificationPrefs, makeMobilePushReactor } from "./pushReactor.ts";
 import type { MobileDevice } from "./deviceStore.ts";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 
@@ -35,6 +35,7 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
   }));
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
+    isQueueHoldCurrent: async () => true,
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
       threads: [thread()],
@@ -93,6 +94,91 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
     approvalIds = [];
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toHaveBeenCalledTimes(2);
+  } finally {
+    reactor.enabled(false);
+  }
+});
+
+it("honors queue preferences and cancels retries when a hold is released", async () => {
+  vi.useFakeTimers();
+  const original = fixtures.methods.getThreadShells.response.threads[0]!;
+  const device = (id: string, queue: boolean, failed: boolean): MobileDevice => ({
+    device_id: id,
+    name: id,
+    bundle_id: "io.github.lopesfelipe.f5.mobile",
+    platform: "ios",
+    app_version: "0.1.0",
+    token_hash: id,
+    created_at: original.createdAt,
+    last_seen_at: original.createdAt,
+    push_token: id,
+    push_environment: "production",
+    notify_json: JSON.stringify({ ...defaultNotificationPrefs, queue, failed }),
+  });
+  const both = device("both", true, true);
+  const queueOnly = device("queue-only", true, false);
+  const queueDisabled = device("queue-disabled", false, false);
+  let current = true;
+  let latestFailedTurnId = "old-failure";
+  const sent = vi.fn(async (_input: { token: string }) => ({ status: 429 }));
+  const reactor = makeMobilePushReactor({
+    serverId: () => "fixture",
+    isQueueHoldCurrent: async () => current,
+    readShell: async () => ({
+      ...fixtures.methods.getThreadShells.response,
+      threads: [{ ...original, attention: { ...original.attention, latestFailedTurnId } }],
+    }),
+    store: {
+      active: () => true,
+      devices: () => [both, queueOnly, queueDisabled].values(),
+      clearPush: () => Effect.void,
+    },
+    client: () => ({ client: { send: sent, close() {} }, baseBundleId: both.bundle_id }),
+  });
+  try {
+    reactor.enabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const placement = {
+      id: 1,
+      threadId: ThreadId.makeUnsafe(original.id),
+      at: original.createdAt,
+      reasonCode: "turn_failed" as const,
+      detail: null,
+    };
+    await reactor.queueHold(placement);
+    await vi.advanceTimersByTimeAsync(0);
+    // The failure was already present when the phone connected, so the new
+    // hold is the first notification for it.
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["both", "queue-only"]);
+    current = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent).toHaveBeenCalledTimes(2);
+
+    sent.mockClear();
+    current = true;
+    latestFailedTurnId = "new-failure";
+    await reactor.queueHold({ ...placement, id: 2 });
+    reactor.event(
+      Schema.decodeUnknownSync(OrchestrationEvent)({
+        type: "thread.turn-processing-quiesced",
+        sequence: 12,
+        eventId: "quiesced",
+        aggregateKind: "thread",
+        aggregateId: original.id,
+        occurredAt: original.createdAt,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId: original.id,
+          turnId: latestFailedTurnId,
+          processingQuiescedAt: original.createdAt,
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["both", "queue-only"]);
   } finally {
     reactor.enabled(false);
   }

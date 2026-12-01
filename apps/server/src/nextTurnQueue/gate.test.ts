@@ -23,7 +23,9 @@ const state = {
   paused: false,
   pauseReasonCode: null,
   pauseDetail: null,
-  resumedAt: null,
+  holds: [],
+  acknowledgedFailedTurnId: null,
+  acknowledgedSessionFailureKey: null,
   interruptSuppressionCommandId: null,
   worktreeBlockToken: null,
   revision: 1,
@@ -54,6 +56,35 @@ function gate(overrides: Record<string, unknown> = {}) {
 }
 
 describe("resolveNextTurnQueueGate", () => {
+  it("holds the head until its send condition is met", () => {
+    const at = "2026-01-01T00:12:00.000Z";
+    expect(gate({ item: { ...item, sendCondition: { kind: "at", at } } })).toEqual({
+      kind: "wait",
+      reasonCode: "scheduled_send",
+      retryAfterMs: 120_000,
+    });
+    expect(gate({ item: { ...item, sendCondition: { kind: "at", at: now } } })).toEqual({
+      kind: "ready",
+    });
+    expect(gate({ item: { ...item, sendCondition: { kind: "manual_release" } } })).toEqual({
+      kind: "wait",
+      reasonCode: "item_held",
+    });
+    const conditional = { ...item, sendCondition: { kind: "if_previous_succeeded" } };
+    expect(gate({ item: conditional, terminalTurn: { state: "error", turnId: "failed" } })).toEqual(
+      {
+        kind: "hold",
+        holdKind: "item",
+        reasonCode: "condition_unmet",
+        turnId: "failed",
+      },
+    );
+    expect(
+      gate({ item: conditional, terminalTurn: { state: "completed", turnId: "succeeded" } }),
+    ).toEqual({
+      kind: "ready",
+    });
+  });
   it("allows only the recovery that owns the current failed turn", () => {
     const usageLimit = {
       providerInstanceId: "codex",
@@ -130,16 +161,17 @@ describe("resolveNextTurnQueueGate", () => {
   it("pauses when the provider changes while preserving manual pauses", () => {
     const recovery = { ...item, scheduleReason: "usage_limit_reset" };
     expect(gate({ item: recovery, providerContextChanged: true })).toEqual({
-      kind: "autoPause",
+      kind: "hold",
+      holdKind: "usage",
       reasonCode: "usage_limit_context_changed",
     });
     expect(
       gate({
         item: recovery,
         providerContextChanged: true,
-        state: { ...state, paused: true, pauseReasonCode: "manual_pause" },
+        state: { ...state, holds: [{ reasonCode: "manual_pause" }] },
       }),
-    ).toEqual({ kind: "wait", reasonCode: "manual_pause" });
+    ).toEqual({ kind: "held" });
   });
 
   it("is ready without a session row", () => {
@@ -155,7 +187,7 @@ describe("resolveNextTurnQueueGate", () => {
 
   it("pauses a first turn whose worktree setup was interrupted", () => {
     expect(gate({ worktreeSetup: "orphaned" })).toEqual(
-      expect.objectContaining({ kind: "autoPause", reasonCode: "worktree_setup_failed" }),
+      expect.objectContaining({ kind: "hold", reasonCode: "worktree_setup_failed" }),
     );
   });
 
@@ -163,9 +195,9 @@ describe("resolveNextTurnQueueGate", () => {
     expect(
       gate({
         worktreeSetup: "gating",
-        state: { ...state, paused: true, pauseReasonCode: "worktree_setup_failed" },
+        state: { ...state, holds: [{ reasonCode: "worktree_setup_failed" }] },
       }),
-    ).toEqual({ kind: "wait", reasonCode: "worktree_setup_failed" });
+    ).toEqual({ kind: "held" });
   });
 
   it("waits for a pending turn-start barrier", () => {
@@ -175,7 +207,7 @@ describe("resolveNextTurnQueueGate", () => {
     });
   });
 
-  it("prioritizes a newer terminal session error over busy markers", () => {
+  it("prioritizes an unacknowledged terminal turn error over busy markers", () => {
     expect(
       gate({
         session: {
@@ -184,28 +216,78 @@ describe("resolveNextTurnQueueGate", () => {
           lastError: "adapter failed",
           updatedAt: now,
         },
+        terminalTurn: { state: "error", turnId: "turn-1" },
         pendingTurnStart: { requestedAt: now },
       }),
-    ).toEqual({ kind: "autoPause", reasonCode: "turn_failed", detail: "adapter failed" });
+    ).toEqual({
+      kind: "hold",
+      holdKind: "turn",
+      reasonCode: "turn_failed",
+      turnId: "turn-1",
+      detail: "adapter failed",
+    });
   });
 
   it("does not re-pause for an acknowledged error", () => {
     expect(
       gate({
-        state: { ...state, resumedAt: "2026-01-01T00:11:00.000Z" },
+        state: {
+          ...state,
+          acknowledgedFailedTurnId: "turn-1",
+          acknowledgedSessionFailureKey: "legacy:old error",
+        },
+        terminalTurn: { state: "error", turnId: "turn-1" },
         session: {
           status: "error",
           activeTurnId: null,
           lastError: "old error",
-          updatedAt: now,
+          updatedAt: "2026-01-01T00:11:00.000Z",
         },
       }),
     ).toEqual({ kind: "ready" });
   });
 
-  it("turns stale pending starts and stalled post-processing into visible pauses", () => {
+  it.each([null, { state: "completed", turnId: "older-success" }])(
+    "holds a turnless provider failure with previous turn %j",
+    (terminalTurn) => {
+      const session = {
+        status: "error",
+        activeTurnId: null,
+        lastErrorId: "new-failure",
+        lastError: "Provider stopped",
+      };
+      expect(gate({ session, terminalTurn })).toEqual({
+        kind: "hold",
+        holdKind: "turn",
+        reasonCode: "turn_failed",
+        detail: "Provider stopped",
+      });
+      const acknowledged = { ...state, acknowledgedSessionFailureKey: "event:new-failure" };
+      expect(
+        gate({ session: { ...session, updatedAt: now }, terminalTurn, state: acknowledged }),
+      ).toEqual({ kind: "ready" });
+      expect(
+        gate({
+          session: { ...session, lastErrorId: "second-failure" },
+          terminalTurn,
+          state: acknowledged,
+        }),
+      ).toMatchObject({ kind: "hold", reasonCode: "turn_failed" });
+      expect(
+        gate({
+          session,
+          terminalTurn,
+          state: acknowledged,
+          item: { ...item, sendCondition: { kind: "if_previous_succeeded" } },
+        }),
+      ).toMatchObject({ kind: "hold", reasonCode: "condition_unmet" });
+    },
+  );
+
+  it("pauses for stale pending starts and sends during slow checkpoint capture", () => {
     expect(gate({ pendingTurnStart: { requestedAt: "2026-01-01T00:04:00.000Z" } })).toEqual({
-      kind: "autoPause",
+      kind: "hold",
+      holdKind: "turn",
       reasonCode: "turn_never_started",
     });
     expect(
@@ -217,10 +299,10 @@ describe("resolveNextTurnQueueGate", () => {
           requestedAt: "2026-01-01T00:07:00.000Z",
         },
       }),
-    ).toEqual({ kind: "autoPause", reasonCode: "post_processing_stalled" });
+    ).toEqual({ kind: "ready" });
   });
 
-  it("releases queued work after a repaired terminal turn reaches quiescence", () => {
+  it("sends before and after checkpoint capture completes", () => {
     const repairedSession = {
       status: "ready",
       activeTurnId: null,
@@ -234,10 +316,7 @@ describe("resolveNextTurnQueueGate", () => {
       requestedAt: "2026-01-01T00:00:00.000Z",
     };
 
-    expect(gate({ session: repairedSession, terminalTurn })).toEqual({
-      kind: "wait",
-      reasonCode: "turn_post_processing",
-    });
+    expect(gate({ session: repairedSession, terminalTurn })).toEqual({ kind: "ready" });
     expect(
       gate({
         session: repairedSession,

@@ -486,9 +486,11 @@ export const makeWorktreePreparationService = Effect.gen(function* () {
         yield* prepare(input).pipe(
           Effect.catch((error) =>
             queue
-              .setPaused({
+              .placeHold({
                 threadId: input.threadId,
-                paused: true,
+                kind: "workspace",
+                actor: "worktree-preparation",
+                token,
                 reasonCode: "worktree_setup_failed",
                 detail: error.message,
               })

@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 import { CommandId, EventId, MessageId } from "@t3tools/contracts";
+import { planImportedSessionHistory } from "./importedSessionHistory";
+import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import { answerMessageIdFor } from "@t3tools/shared/answerDelivery";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import { mobilePlanAction } from "./mobilePlanAction.ts";
@@ -281,39 +283,121 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           commandType: command.type,
           detail: "Imported history cannot create a worktree or change branches.",
         });
-      const created = yield* decideCommand({
-        command: { ...command, type: "thread.create" },
-        readModel,
-        providerInstances,
-        nativeRemovedMessageIds,
-      });
-      return [
-        ...(Array.isArray(created) ? created : [created]).map((event) =>
-          event.type === "thread.created" && command.modelSelection
-            ? { ...event, payload: { ...event.payload, modelSelection: command.modelSelection } }
-            : event,
-        ),
-        ...command.messages.map((message, index) => ({
+      const existing = readModel.threads.find((thread) => thread.id === command.threadId);
+      const { changed, removed, hasExtraMessages, noticeId, needsNotice } =
+        planImportedSessionHistory(
+          command.threadId,
+          existing,
+          command.messages,
+          command.truncated ?? false,
+        );
+      const estimatedContextTokens = roughTokenEstimateFromCharacters(
+        command.messages.reduce((total, message) => total + message.text.length, 0),
+      );
+      const occurredAt = command.messages.reduce(
+        (latest, message) =>
+          Date.parse(message.createdAt) > Date.parse(latest) ? message.createdAt : latest,
+        existing?.lastInteractionAt ?? command.createdAt,
+      );
+      const messageEvents = changed.map(({ messageId, message, replace }, index) => ({
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt,
+          commandId: command.commandId,
+          metadata: {
+            source: "agent-history-import",
+            ...(index === changed.length - 1 && removed.length === 0
+              ? { importedHistoryEstimatedTokens: estimatedContextTokens }
+              : {}),
+          },
+        }),
+        type: "thread.message-sent" as const,
+        payload: {
+          threadId: command.threadId,
+          messageId,
+          role: message.role,
+          text: message.text,
+          turnId: null,
+          streaming: false,
+          createdAt: message.createdAt,
+          updatedAt: message.createdAt,
+          ...(replace ? { replace: true as const } : {}),
+        },
+      }));
+      if (existing) {
+        // Decide in the orchestration queue so a concurrent first turn protects its history.
+        if (
+          existing.deletedAt ||
+          existing.projectId !== project.id ||
+          !existing.id.startsWith("import:") ||
+          hasExtraMessages ||
+          ((changed.length > 0 || removed.length > 0 || needsNotice) &&
+            (existing.latestTurn !== null || existing.session !== null))
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The imported thread has changed in F5 or contains more history.",
+          });
+        }
+      }
+      const created = existing
+        ? []
+        : yield* decideCommand({
+            command: { ...command, type: "thread.create" },
+            readModel,
+            providerInstances,
+            nativeRemovedMessageIds,
+          });
+      const events: Array<Omit<OrchestrationEvent, "sequence">> = (
+        Array.isArray(created) ? created : [created]
+      ).map((event) =>
+        event.type === "thread.created" && command.modelSelection
+          ? { ...event, payload: { ...event.payload, modelSelection: command.modelSelection } }
+          : event,
+      );
+      events.push(...messageEvents);
+      if (removed.length > 0) {
+        events.push({
           ...withEventBase({
             aggregateKind: "thread",
             aggregateId: command.threadId,
-            occurredAt: message.createdAt,
+            occurredAt,
             commandId: command.commandId,
-            metadata: { source: "agent-history-import" },
           }),
-          type: "thread.message-sent" as const,
+          type: "thread.imported-messages-removed",
           payload: {
             threadId: command.threadId,
-            messageId: MessageId.make("import:" + command.threadId + ":" + index),
-            role: message.role,
-            text: message.text,
-            turnId: null,
-            streaming: false,
-            createdAt: message.createdAt,
-            updatedAt: message.createdAt,
+            messageIds: removed,
+            estimatedContextTokens,
           },
-        })),
-      ];
+        });
+      }
+      if (needsNotice) {
+        events.push({
+          ...withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt,
+            commandId: command.commandId,
+          }),
+          type: "thread.activity-appended",
+          payload: {
+            threadId: command.threadId,
+            activity: {
+              id: noticeId,
+              tone: "info",
+              kind: "history-truncated",
+              summary:
+                "Imported history was truncated. The original session transcript is unchanged.",
+              payload: null,
+              turnId: null,
+              createdAt: existing?.createdAt ?? command.createdAt,
+            },
+          },
+        });
+      }
+      return events;
     }
     case "project.create": {
       yield* requireProjectAbsent({
@@ -2678,6 +2762,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           files: command.files,
           assistantMessageId: command.assistantMessageId ?? null,
           completedAt: command.completedAt,
+          ...(command.checkpointOverlappedAt
+            ? { checkpointOverlappedAt: command.checkpointOverlappedAt }
+            : {}),
         },
       };
     }

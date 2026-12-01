@@ -1,0 +1,1 @@
+- F5 can notify you when queued turns need attention in another conversation. Queue notifications are enabled by default and have their own notification preferences.

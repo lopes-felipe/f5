@@ -1005,13 +1005,12 @@ export const makeWorkspaceTransition = Effect.gen(function* () {
         )
       )
         return;
-      const state = (yield* queue.listByThread(record.threadId)).state;
-      if (state.paused && state.pauseReasonCode === "worktree_missing")
-        yield* queue.setPaused({
-          threadId: record.threadId,
-          paused: false,
-          expectedRevision: state.revision,
-        });
+      yield* queue.releaseHold({
+        threadId: record.threadId,
+        kind: "workspace",
+        actor: "workspace-transition",
+        onlyIfReason: "worktree_missing",
+      });
     }).pipe(Effect.catch(() => Effect.void));
   const start = (record: WorkspaceTransitionRecord) =>
     Effect.gen(function* () {
