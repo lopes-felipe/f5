@@ -239,10 +239,16 @@ export const AntigravitySettings = Schema.Struct({
   customModels: Schema.Array(CustomModelSetting).pipe(Schema.withDecodingDefault(() => [])),
   nativeCompaction: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /**
-   * Read subscription limits by running the CLI's own `/usage` command. Off by default: F5 never
-   * calls Google's quota APIs itself, and this still asks Google through the CLI.
+   * Read subscription limits and the AI credits balance by running the CLI's own `/usage` and
+   * `/credits` commands. On by default: Antigravity's terms permit running the unmodified CLI in
+   * headless mode. F5 never calls Google's quota APIs or uses the sign-in token itself.
    */
-  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Let Antigravity spend Google AI credits once a quota runs out (the CLI's `useG1Credits`).
+   * Off by default because credits cost money.
+   */
+  useAiCredits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   authMethod: AntigravityAuthMethod.pipe(
     Schema.withDecodingDefault(() => "oauth-personal" as const),
   ),
@@ -661,7 +667,21 @@ const EnvironmentThemes = Schema.Array(EnvironmentThemeDefinition).check(
   ),
 );
 
+const AgentProcessPriority = Schema.Literals(["normal", "below-normal"]);
+const AgentIdleStopMinutes = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 1440 })),
+);
+const AgentMemoryStopGiB = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+);
+
 export const ServerSettings = Schema.Struct({
+  resourceHistoryLogging: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  agentProcessPriority: AgentProcessPriority.pipe(
+    Schema.withDecodingDefault(() => "below-normal" as const),
+  ),
+  agentIdleStopMinutes: AgentIdleStopMinutes.pipe(Schema.withDecodingDefault(() => 30)),
+  agentMemoryStopGiB: AgentMemoryStopGiB.pipe(Schema.withDecodingDefault(() => null)),
   environmentThemes: EnvironmentThemes.pipe(Schema.withDecodingDefault(() => [])),
   environmentThemeSelection: EnvironmentThemeSelection.pipe(Schema.withDecodingDefault(() => ({}))),
   mobileAccess: MobileAccessSettings.pipe(
@@ -707,6 +727,8 @@ export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableRemoteModelManifest: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** HTML pages agents show may send a confirmed message and tell the agent their state. */
+  htmlRenderInteractivity: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(() => "local" as const satisfies ThreadEnvModeType),
   ),
@@ -921,6 +943,10 @@ const PrHubSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  resourceHistoryLogging: Schema.optionalKey(Schema.Boolean),
+  agentProcessPriority: Schema.optionalKey(AgentProcessPriority),
+  agentIdleStopMinutes: Schema.optionalKey(AgentIdleStopMinutes),
+  agentMemoryStopGiB: Schema.optionalKey(AgentMemoryStopGiB),
   environmentThemes: Schema.optionalKey(EnvironmentThemes),
   environmentThemeSelection: Schema.optionalKey(EnvironmentThemeSelection),
   mobileAccess: Schema.optionalKey(
@@ -933,6 +959,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  htmlRenderInteractivity: Schema.optionalKey(Schema.Boolean),
   textGenerators: Schema.optionalKey(Schema.Record(TextGeneratorId, TextGeneratorConfig)),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleOnPullRequestMerge: Schema.optionalKey(Schema.Boolean),

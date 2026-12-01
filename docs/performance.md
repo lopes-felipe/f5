@@ -11,6 +11,117 @@ baseline is `290d261c9c9daa0c469b312d7f62dfd4ea9b9698`; use its runtime code and
 when reproducing it (see [Reproducing the pinned baseline](#reproducing-the-pinned-baseline)).
 Existing baseline failures remain failures until their approved Phase 2 fixes meet the gates.
 
+## Workload resource audit
+
+Run `bun run perf:audit --workload=test-full`, `--workload=git-extended`, or
+`--workload=web-build`. For another workload, pass the command after `--`.
+Use `--label` to name a run and `--output` to select a new report file. By default
+reports go under `.performance`. The test-full preset records the built-in stage
+boundaries and exit codes. Audit files contain the supplied command, so avoid
+putting credentials in its arguments.
+
+The sampler observes the workload tree once per second and matches CPU deltas by
+process identity across consecutive successful samples. Peak resident memory is
+an estimate that includes shared pages in each process. Processes that start and
+exit between samples can be missed. On POSIX, `--accounting` runs the workload a
+second time under `/usr/bin/time -p` to measure the workload plus waited-for
+descendants. That figure cannot validate the individual process rankings.
+After the launcher exits, the audit tracks observed identities for up to three
+seconds. A failed final measurement leaves the survivor count unknown.
+The report caps raw retention at 3,600 samples or 50,000 process rows and lists
+how many raw samples were omitted. Aggregate measurements continue after the cap.
+CPU observed across an executable-class change is listed as unattributed.
+
+The first audit started on a Mac16,7 (14 logical CPUs, 48 GiB, Bun 1.3.11,
+Node 26.13.1) at commit `2789c94b353a5f39de5d4286795a92ebea7302b2`. Test-full
+passed in 276.0 s. The workspace stage took 253.9 s and extended Git took
+22.0 s (218 tests). The execution environment denied `ps`, so all 276
+resource probes failed. A two-second accounting fixture preserved exit 7
+in both runs. The timings cover stage duration only.
+
+| Finding                                             | Measurement status                                                                                                                                     |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Agent trees and idle sessions                       | Candidate. Per-agent CPU and resident attribution need a host with process-table access.                                                               |
+| Detached Claude background jobs                     | Confirmed in the process-group lifecycle. Residual usage remains unmeasured.                                                                           |
+| Duplicate Git scans and sidebar polling             | Confirmed by the call sites and the concurrent status regression tests. The 30-worktree paired run remains open.                                       |
+| Terminal process-table probes                       | Confirmed by the activity poller and cleanup paths. The paired overhead run remains open.                                                              |
+| Test-worker contention                              | Candidate. Both workspace stages passed at their existing settings. Concurrent composer and process-tree measurements are required to change defaults. |
+| Workspace reconciliation and native-runtime polling | Confirmed mechanisms. Resource impact remains a candidate for follow-up.                                                                               |
+| Thread lookup cost                                  | Unverified. Reducer CPU profiles in the scaled browser fixture are required before indexing.                                                           |
+| Observability heap accounting                       | Candidate. Needs observability-on paired measurements.                                                                                                 |
+| APFS stalls and Bun SQL timing                      | Confirmed. See the existing storage notes and runtime-specific health data.                                                                            |
+
+The test-worker defaults and reducer path have no qualifying gate results from
+this host. Use `VITEST_MAX_WORKERS=2 bun run test` to explicitly reduce file
+worker contention in an agent's worktree. Run the three-repetition toolchain,
+provider, Git and browser comparisons on a host that allows process enumeration.
+
+After building the web app, run `bun run perf:interactive --sidebar-batch=replay`
+or `--sidebar-batch=churn` for the 1,000-thread variants. Each keeps ten active
+streams and records event batch apply p95, React commits, and a separate Chromium
+CPU profile after measuring composer input. Batch timings include cache and
+cleanup work and are available only on builds with the instrumentation.
+Benchmark reports continue to validate their
+fixture and harness digests when compared.
+Both historical smoke runs recorded composer input with profiling enabled and
+exceeded the 500 ms warm-switch bound.
+The smoke runs had two repetitions under concurrent workspace testing.
+Qualification requires full paired runs.
+
+| 1,000-thread smoke variant | Reducer apply p95 | React commits | Streaming composer p95 | Warm switch p95 |
+| -------------------------- | ----------------: | ------------: | ---------------------: | --------------: |
+| Replay                     |           11.9 ms |           178 |                65.9 ms |        586.7 ms |
+| Create/delete              |            5.3 ms |           116 |                59.1 ms |        564.7 ms |
+
+Run `bun run perf:server resources` for the 1,000-process attribution benchmark
+and its 20 ms p95 bound. The Mac16,7 fixture run measured 2.19 ms wall p95 over
+30 repetitions. The review follow-up measured 2.74 ms p95. Both runs measured
+attribution in isolation from process acquisition.
+
+## Resource monitor
+
+The resource API reports the authenticated profile's server process tree.
+CPU is percent of one
+logical core. Resident memory includes shared pages in each process and is an
+estimate. Processes shorter than the interval can be missed. Compare Git
+launches and RPC traffic through activity counters.
+
+Resource collection starts on demand with a ten-second watch lease for
+two-second fine samples and 15-second coarse samples. Turning on history
+or memory-based stopping enables background coarse collection. A terminal can
+reuse a recent complete table from the monitor and otherwise uses its existing
+activity read. Idle terminal cleanup retains its own conservative read.
+An incomplete observation breaks CPU deltas and can briefly show the last known
+descendant totals with a stale label. The server still measures itself.
+
+PID and process start identity match consecutive samples. An explicitly
+registered agent or terminal owns its descendants. F5 remembers observed
+descendants that later leave the server tree and labels them “Parent exited”.
+F5 can miss a detached job if the parent exits between observations.
+With history enabled, a bounded ledger of long-lived identities is saved to
+`<stateDir>/resources/owned-processes.json`.
+
+Pressure becomes high after two consecutive minutes above a limit and clears
+after two minutes below 80% of that limit. The limits are the larger of 8 GiB
+and half of host memory, CPU at the larger of two cores and half of the
+logical cores, and 500 ms interval event-loop p99. Windows currently uses the self-only
+backend view at 60 seconds coarse and five seconds fine. Windows background
+process enumeration still needs overhead qualification, and Windows Claude
+starts through its SDK, outside F5's priority and ownership hooks.
+
+Resource history logging is off by default pending live-overhead qualification.
+Enabling it writes owner-only per-minute summaries under
+`<logsDir>/observability/resources.ndjson` with two rotated files, up to 5 MiB
+each. The report separates server and tree CPU coverage, and tree memory
+averages use complete observations only. Run `f5 perf report --since 24h` for the active profile or pass
+`--file /path/to/resources.ndjson`. The report lists covered intervals, CPU
+time by group, peak resident bytes, activity and recorded stalls. The history
+setting is independent of trace and metric export.
+
+The Node backend supports 10-, 30-, and 60-second CPU profiles.
+F5 keeps the ten newest captures under `<logsDir>/observability/profiles`.
+For heap snapshots, see the local diagnostics instructions below.
+
 ## Run server measurements
 
 From the repository root, with dependencies installed and the same Node version in both checkouts:
@@ -154,12 +265,17 @@ git worktree add --detach /tmp/f5-phase0-baseline 290d261c9c9daa0c469b312d7f62df
 Copy only the harness directories `scripts/lib/performance`,
 `apps/server/scripts/performance`, the files `scripts/performance.ts`,
 `apps/server/vitest.performance.config.ts`, and
-`apps/web/scripts/performance-browser.mjs` into that checkout. Run
+`apps/web/scripts/performance-browser.mjs` and
+`apps/web/scripts/browserPerformanceCollector.ts` into that checkout. Run
 `bun install --frozen-lockfile` and build its web app there. Verify that `git diff`
 contains no production-source changes (installation may regenerate the MSW public
 worker; preserve the checked-in baseline version). Invoke the copied runner using
 `bun scripts/performance.ts` and `bun scripts/performance.ts interactive`, since
-the baseline's package manifest has no performance commands. Keep its original
+the baseline's package manifest has no performance commands. The historical pin
+predates production modules now used by the server benchmark, including
+`attachmentUploads.ts`. If the copied suite fails on a missing runtime module,
+use a compatible pre-change revision with both reports collected using the same
+harness. Keep its original
 lockfile and dependencies; never substitute the candidate's node_modules.
 
 Run baseline and candidate sequentially on the same machine and runtime. Reports
@@ -436,8 +552,12 @@ in the profile secret store, and reads expose only their names and redaction
 markers. F5 exports only to the collectors set in this card: it ignores
 `OTEL_EXPORTER_OTLP_*_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` and the `*_HEADERS`
 variables, which usually configure other tools on the machine, and logs a warning
-at startup when they are set. `OTEL_RESOURCE_ATTRIBUTES` still labels exported
-data, for example to replace `host.name`. `OTEL_EXPORTER_OTLP_PROTOCOL` (or its per-signal form) still picks
+at startup when they are set. Traces and metrics use the fixed service name
+`f5-server` in the `f5` namespace. F5 ignores `OTEL_SERVICE_NAME` and the
+`service.name` and `service.namespace` entries in `OTEL_RESOURCE_ATTRIBUTES`.
+`OTEL_RESOURCE_ATTRIBUTES` can still replace
+`host.name` or add labels such as `deployment.environment.name`.
+`OTEL_EXPORTER_OTLP_PROTOCOL` (or its per-signal form) still picks
 JSON or protobuf over HTTP. `OTEL_SDK_DISABLED=true` disables observability, and
 `OTEL_TRACES_EXPORTER=none` / `OTEL_METRICS_EXPORTER=none` disable external export
 per signal. Export is inactive without a destination.

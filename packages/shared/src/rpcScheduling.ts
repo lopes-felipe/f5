@@ -101,6 +101,16 @@ export const RPC_METHOD_POLICY = {
 
   "elicitation.submit": ANSWER_RT,
 
+  "environments.list": READ,
+  "environments.add": MUTATION,
+  "environments.update": long(false, null),
+  "environments.remove": long(false, null),
+  "environments.connect": long(false, null),
+  "environments.disconnect": STOP,
+  "environments.stopServer": long(false, null),
+  "environments.updateRuntime": long(false, null),
+  "environments.uninstall": long(false, null),
+
   "filesystem.browse": READ,
 
   "git.checkout": MUTATION_RT,
@@ -129,6 +139,7 @@ export const RPC_METHOD_POLICY = {
 
   "htmlRender.host": MUTATION,
   "htmlRender.respond": MUTATION,
+  "htmlRender.updateModelContext": MUTATION_RT,
 
   "mcp.applyToLiveSessions": MUTATION_RT,
   "mcp.getCommonConfig": READ,
@@ -169,6 +180,8 @@ export const RPC_METHOD_POLICY = {
   "mcpApps.readResource": MUTATION_RT,
   "mcpApps.toolInfo": MUTATION_RT,
   "mcpApps.updateModelContext": MUTATION_RT,
+  "mcpApps.ensureSession": MUTATION_RT,
+  "mcpApps.approveToolCall": MUTATION_RT,
 
   "nativeOperation.execute": MUTATION_RT,
   "nativeOperation.fork": MUTATION_RT,
@@ -394,6 +407,9 @@ export const RPC_METHOD_POLICY = {
   "mobileAccess.sendTestNotification": MUTATION,
   "server.getDoctorReport": READ,
   "server.getHealth": READ,
+  "server.getResourceUsage": READ,
+  "server.captureCpuProfile": long(false, 75_000),
+  "server.listProfileArtifacts": READ,
   "server.getProjectSettings": READ,
   "server.getProviderInventory": READ,
   // Native calls are individually bounded. A cold connection plus queued work

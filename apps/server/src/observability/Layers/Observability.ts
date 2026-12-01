@@ -25,7 +25,7 @@ export const ObservabilityLive = Layer.unwrap(
       ? yield* settings.value.getSettings.pipe(Effect.result)
       : undefined;
     const remote =
-      saved?._tag === "Failure"
+      config.quietNetwork || saved?._tag === "Failure"
         ? resolveOtlpConfiguration({}, { OTEL_SDK_DISABLED: "true" })
         : resolveOtlpConfiguration(saved?.success.observability, process.env);
     const ignored = ignoredOtlpEnvironment(process.env);

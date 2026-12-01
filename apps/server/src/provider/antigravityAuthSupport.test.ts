@@ -143,10 +143,18 @@ describe("Antigravity launch environment", () => {
       );
     }
   });
-  it("names the method in settings.json without any credential", () => {
+  it("names the method and the AI credits choice in settings.json without any credential", () => {
     const text = antigravityProfileSettings({ authMethod: "gemini-api-key", apiKey: KEY });
-    expect(JSON.parse(text)).toEqual({ auth: { type: "gemini-api-key" } });
+    expect(JSON.parse(text)).toEqual({ auth: { type: "gemini-api-key" }, useG1Credits: false });
     expect(text).not.toContain(KEY);
+    expect(
+      JSON.parse(
+        antigravityProfileSettings(
+          { authMethod: "oauth-personal", apiKey: "" },
+          { useAiCredits: true },
+        ),
+      ),
+    ).toEqual({ auth: { type: "oauth-personal" }, useG1Credits: true });
   });
   it("redacts the key from diagnostics", () => {
     expect(redactAntigravityKey(`failed with ${KEY}`, KEY)).toBe("failed with [API key redacted]");
@@ -381,6 +389,31 @@ describe("Antigravity /usage state", () => {
       JSON.stringify({ version: 1, revision: 2, usageCommandRefused: { version: "1.6.0" } }),
     );
     expect((await readAntigravityAuthState(directory)).usageCommandRefused).toBeUndefined();
+  });
+
+  it("keeps the /credits refusal and verification, and drops malformed ones", async () => {
+    const directory = await profile();
+    await updateAntigravityAuthState(directory, (state) => ({
+      ...state,
+      creditsCommandRefused: "1.6.0",
+      creditsCommandVerifiedVersion: "1.5.15",
+    }));
+    await advanceAntigravityRevision(directory);
+    const state = await readAntigravityAuthState(directory);
+    expect(state.creditsCommandRefused).toBe("1.6.0");
+    expect(state.creditsCommandVerifiedVersion).toBe("1.5.15");
+    await fs.writeFile(
+      path.join(directory, "f5-auth-state.json"),
+      JSON.stringify({
+        version: 1,
+        revision: 2,
+        creditsCommandRefused: { version: "1.6.0" },
+        creditsCommandVerifiedVersion: "",
+      }),
+    );
+    const malformed = await readAntigravityAuthState(directory);
+    expect(malformed.creditsCommandRefused).toBeUndefined();
+    expect(malformed.creditsCommandVerifiedVersion).toBeUndefined();
   });
 
   it("keys the account by the sign-in's identity, falling back to the revision", async () => {

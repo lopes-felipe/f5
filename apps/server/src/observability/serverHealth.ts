@@ -1,7 +1,7 @@
-import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
-
 import type { ServerHealth, ServerHealthSlowOperation } from "@t3tools/contracts";
 import type { RpcLane } from "@t3tools/shared/rpcScheduling";
+import { readEventLoopDelay } from "./eventLoopDelay.ts";
+export { eventLoopBaselineMs, startEventLoopDelayMonitor } from "./eventLoopDelay.ts";
 
 /**
  * In-memory record of what was slow since this server process started: RPC
@@ -19,7 +19,6 @@ export const SLOW_SQL_STATEMENT_MS = 100;
 const MAX_OPERATIONS = 200;
 const REPORTED_OPERATIONS = 20;
 const MAX_STATEMENT_LENGTH = 240;
-const EVENT_LOOP_RESOLUTION_MS = 20;
 
 interface Totals {
   name: string;
@@ -87,7 +86,6 @@ export class SlowOperationRecorder {
 
 const slowRoutes = new SlowOperationRecorder();
 const slowStatements = new SlowOperationRecorder();
-let eventLoopDelay: IntervalHistogram | undefined;
 
 /**
  * Requests on the long lane are slow by design: they wait for a sign-in in the
@@ -135,43 +133,14 @@ const slowStatementsCollected = process.versions.bun === undefined;
  * interval, so that is subtracted and what is left is how late the loop ran.
  * Bun already reports only the lateness.
  */
-export const eventLoopBaselineMs = (bun = process.versions.bun !== undefined) =>
-  bun ? 0 : EVENT_LOOP_RESOLUTION_MS;
-
-/**
- * Starts sampling event-loop delay; the returned function stops it. Sampling
- * starts when the server is created, so time blocked before that (opening the
- * database, migrations) is not in the numbers although uptime includes it.
- */
-export function startEventLoopDelayMonitor(): () => void {
-  if (eventLoopDelay) return () => undefined;
-  const histogram = monitorEventLoopDelay({ resolution: EVENT_LOOP_RESOLUTION_MS });
-  histogram.enable();
-  eventLoopDelay = histogram;
-  return () => {
-    histogram.disable();
-    if (eventLoopDelay === histogram) eventLoopDelay = undefined;
-  };
-}
-
-const nanosToMs = (nanos: number) => (Number.isFinite(nanos) ? Math.round(nanos / 1e6) : 0);
-
-export function readServerHealth(nowMs = Date.now()): ServerHealth {
-  const memory = process.memoryUsage();
+export function readServerHealth(nowMs = Date.now(), memory = process.memoryUsage()): ServerHealth {
   const uptimeMs = Math.round(process.uptime() * 1_000);
-  const lateBy = (nanos: number) => Math.max(0, nanosToMs(nanos) - eventLoopBaselineMs());
   return {
     startedAt: new Date(nowMs - uptimeMs).toISOString(),
     uptimeMs,
     rssBytes: memory.rss,
     heapUsedBytes: memory.heapUsed,
-    eventLoopDelay: eventLoopDelay
-      ? {
-          p50Ms: lateBy(eventLoopDelay.percentile(50)),
-          p99Ms: lateBy(eventLoopDelay.percentile(99)),
-          maxMs: lateBy(eventLoopDelay.max),
-        }
-      : null,
+    eventLoopDelay: readEventLoopDelay(),
     slowRouteThresholdMs: SLOW_RPC_ROUTE_MS,
     slowStatementThresholdMs: SLOW_SQL_STATEMENT_MS,
     slowRoutes: slowRoutes.top(),

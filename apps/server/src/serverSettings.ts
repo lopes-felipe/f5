@@ -101,6 +101,45 @@ function migrateComputerDefaults(document: Record<string, unknown>): Record<stri
     ...document,
   };
 }
+export const ANTIGRAVITY_CLI_LIMITS_MIGRATION = "antigravityCliLimitsDefaultOnV1";
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const withoutLimitReadsOff = (config: Record<string, unknown>) => {
+  const { readLimitsWithCli: _off, ...rest } = config;
+  return rest;
+};
+/**
+ * Antigravity limit reads became on by default. Editing the default instance copied the old
+ * decoded default (`readLimitsWithCli: false`) into its config, so a stored false there can't be
+ * told apart from a choice: unmarked documents drop it once, and later choices stick. Named
+ * instances only store fields the user set, and sparse saves always stripped the old default from
+ * the legacy `providers.antigravity` block, so a false in either is deliberate and kept.
+ */
+export function migrateAntigravityCliLimits(
+  document: Record<string, unknown>,
+): Record<string, unknown> {
+  const migrations = document.clientSettingMigrations;
+  if (migrations !== undefined && !isPlainRecord(migrations)) return document;
+  if (isPlainRecord(migrations) && migrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION]) return document;
+  const instances = isPlainRecord(document.providerInstances)
+    ? document.providerInstances
+    : undefined;
+  const instance = instances?.antigravity;
+  if (
+    !isPlainRecord(instance) ||
+    instance.driver !== "antigravity" ||
+    !isPlainRecord(instance.config) ||
+    instance.config.readLimitsWithCli !== false
+  )
+    return document;
+  return {
+    ...document,
+    providerInstances: {
+      ...instances,
+      antigravity: { ...instance, config: withoutLimitReadsOff(instance.config) },
+    },
+  };
+}
 function providerEnvironmentSecretName(input: {
   readonly instanceId: string;
   readonly name: string;
@@ -508,8 +547,10 @@ const makeServerSettings = Effect.gen(function* () {
       parsed.value &&
       typeof parsed.value === "object" &&
       !Array.isArray(parsed.value)
-        ? pinCursorHarnessInDocument(
-            migrateComputerDefaults(parsed.value as Record<string, unknown>),
+        ? migrateAntigravityCliLimits(
+            pinCursorHarnessInDocument(
+              migrateComputerDefaults(parsed.value as Record<string, unknown>),
+            ),
           )
         : undefined;
     const decoded = document
@@ -753,6 +794,9 @@ const makeServerSettings = Effect.gen(function* () {
                 new Date().toISOString(),
               [CURSOR_HARNESS_PINNED_MIGRATION]:
                 settings.clientSettingMigrations[CURSOR_HARNESS_PINNED_MIGRATION] ??
+                new Date().toISOString(),
+              [ANTIGRAVITY_CLI_LIMITS_MIGRATION]:
+                settings.clientSettingMigrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION] ??
                 new Date().toISOString(),
             },
           },

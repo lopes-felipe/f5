@@ -1,10 +1,93 @@
 import "../../index.css";
 
 import { useState } from "react";
-import { expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { UserInputQuestionStep } from "./UserInputQuestionStep";
+
+it.each<{
+  control: string;
+  html: string;
+  shadowDepth: number;
+  hasComposerCustomAnswer?: boolean;
+  selectsOption?: boolean;
+  expectedText?: string;
+}>([
+  { control: "contenteditable editor", html: "<div contenteditable></div>", shadowDepth: 0 },
+  {
+    control: "empty composer",
+    html: '<div contenteditable data-testid="composer-editor"></div>',
+    shadowDepth: 0,
+    selectsOption: true,
+    expectedText: "",
+  },
+  {
+    control: "composer with a custom answer",
+    html: '<div contenteditable data-testid="composer-editor">Answer</div>',
+    shadowDepth: 0,
+    hasComposerCustomAnswer: true,
+    expectedText: "Answer1",
+  },
+  { control: "file editor", html: "<div contenteditable></div>", shadowDepth: 1 },
+  { control: "file find input", html: "<input />", shadowDepth: 2 },
+  { control: "select", html: "<select><option>One</option></select>", shadowDepth: 0 },
+  { control: "button", html: "<button>Focus</button>", shadowDepth: 1, selectsOption: true },
+])(
+  "routes digit keys correctly with focus on a $control",
+  async ({ html, shadowDepth, hasComposerCustomAnswer = false, selectsOption, expectedText }) => {
+    const onSelectOption = vi.fn();
+    const screen = await render(
+      <>
+        <div data-testid="focus-host" />
+        <UserInputQuestionStep
+          question={{
+            id: "choice",
+            header: "Question",
+            question: "Choose an option",
+            options: [{ label: "First option", description: "Select this" }],
+          }}
+          questionIndex={0}
+          questionCount={1}
+          selectedOptionLabels={[]}
+          disabled={false}
+          customMode="composer"
+          shortcutScope="document"
+          hasComposerCustomAnswer={hasComposerCustomAnswer}
+          onSelectOption={onSelectOption}
+          onToggleOption={vi.fn()}
+          onAdvance={vi.fn()}
+        />
+      </>,
+    );
+    try {
+      await expect.element(screen.getByText("First option", { exact: true })).toBeVisible();
+      let root: Element | ShadowRoot = screen.getByTestId("focus-host").element();
+      for (let depth = 0; depth < shadowDepth; depth++) {
+        const host: HTMLDivElement = root.appendChild(document.createElement("div"));
+        root = host.attachShadow({ mode: "open" });
+      }
+      root.innerHTML = html;
+      const focused = root.firstElementChild as HTMLElement;
+      focused.focus();
+      if (hasComposerCustomAnswer) {
+        window.getSelection()?.collapse(focused, focused.childNodes.length);
+      }
+
+      await userEvent.keyboard("1");
+
+      if (selectsOption) {
+        expect(onSelectOption).toHaveBeenCalledExactlyOnceWith("First option");
+      } else {
+        expect(onSelectOption).not.toHaveBeenCalled();
+      }
+      if (focused instanceof HTMLInputElement) expect(focused.value).toBe("1");
+      if (focused.isContentEditable) expect(focused.textContent).toBe(expectedText ?? "1");
+    } finally {
+      await screen.unmount();
+    }
+  },
+);
 
 it("wraps a long header when expanded and truncates it when collapsed", async () => {
   const header = "LongQuestionHeader".repeat(6);

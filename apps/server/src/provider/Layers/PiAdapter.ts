@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import type { NativeHistoryReconciliation } from "../ProviderNativeHistory.ts";
 import { randomUUID } from "node:crypto";
@@ -156,6 +157,7 @@ type EventBody<E = ProviderRuntimeEvent> = E extends ProviderRuntimeEvent
 /** One owned RPC process per session, including native continuation admission. */
 export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =>
   Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const rootScope = yield* Effect.scope;
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1077,6 +1079,8 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                       input.workflowExecutionProfile !== undefined,
                   });
                   const rpc = yield* makePiRpcConnection({
+                    processPriority,
+                    owner: { kind: "agent", threadId: input.threadId, label: "Pi" },
                     command: settings.binaryPath || "pi",
                     args: launch.args,
                     cwd,

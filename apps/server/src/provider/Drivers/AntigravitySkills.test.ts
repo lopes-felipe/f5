@@ -54,6 +54,12 @@ describe("Antigravity skill discovery", () => {
       NodePath.join(profileDirectory, "config", "plugins", "off", "skills", "hidden"),
       "hidden",
     );
+    for (const plugin of ["on", "off"]) {
+      await fs.writeFile(
+        NodePath.join(profileDirectory, "config", "plugins", plugin, "plugin.json"),
+        "{}",
+      );
+    }
     await fs.writeFile(
       NodePath.join(profileDirectory, "config", "config.json"),
       JSON.stringify({ plugins: { off: { enabled: false } } }),
@@ -66,6 +72,72 @@ describe("Antigravity skill discovery", () => {
       { name: "plug", scope: "user", description: "plug skill" },
       { name: "review", scope: "user", description: "user" },
     ]);
+  });
+
+  it("scans manifest skill paths using Antigravity's manifest precedence and path containment", async () => {
+    const { userHome, profileDirectory, cwd, outside } = await layout();
+    const plugins = NodePath.join(profileDirectory, "config", "plugins");
+    const plugin = NodePath.join(plugins, "demo");
+    for (const [directory, name] of [
+      ["skills/default", "default"],
+      ["custom/collection/collected", "collected"],
+      ["skills/category/listed", "listed"],
+      ["skills/category/unlisted", "unlisted"],
+      ["custom/file", "by-file"],
+      ["shadowed/ignored", "shadowed"],
+    ] as const) {
+      await skill(NodePath.join(plugin, directory), name);
+    }
+    await skill(NodePath.join(outside, "escape"), "escape");
+    await linkDirectory(outside, NodePath.join(plugin, "linked"));
+    await fs.mkdir(NodePath.join(plugin, ".antigravity-plugin"));
+    await fs.writeFile(
+      NodePath.join(plugin, ".antigravity-plugin", "plugin.json"),
+      JSON.stringify({
+        skills: ["./custom/collection", "skills/category/listed", "custom/file/SKILL.md", "linked"],
+      }),
+    );
+    await fs.writeFile(
+      NodePath.join(plugin, "plugin.json"),
+      JSON.stringify({ skills: "shadowed" }),
+    );
+
+    const solo = NodePath.join(plugins, "solo");
+    await skill(NodePath.join(solo, "elsewhere/one"), "one");
+    await fs.mkdir(NodePath.join(solo, ".gemini-plugin"));
+    await fs.writeFile(
+      NodePath.join(solo, ".gemini-plugin", "plugin.json"),
+      "\uFEFF" + JSON.stringify({ skills: "elsewhere" }),
+    );
+    const skills = await discoverAntigravitySkills({ cwd, userHome, profileDirectory });
+    expect(skills.map(({ name }) => name)).toEqual([
+      "by-file",
+      "collected",
+      "default",
+      "listed",
+      "one",
+    ]);
+  });
+
+  it("skips missing and malformed manifests and ignores paths from Agent Plugins manifests", async () => {
+    const { userHome, profileDirectory } = await layout();
+    const plugins = NodePath.join(profileDirectory, "config", "plugins");
+    for (const name of ["bare", "broken", "spec"]) {
+      await skill(NodePath.join(plugins, name, "skills", name), name);
+    }
+    await fs.mkdir(NodePath.join(plugins, "broken", ".antigravity-plugin"));
+    await fs.writeFile(NodePath.join(plugins, "broken", ".antigravity-plugin", "plugin.json"), "{");
+    await fs.writeFile(NodePath.join(plugins, "broken", "plugin.json"), "{}");
+    await skill(NodePath.join(plugins, "spec", "custom", "ignored"), "ignored");
+    await fs.writeFile(
+      NodePath.join(plugins, "spec", "plugin.json"),
+      JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        skills: ["custom"],
+      }),
+    );
+    const skills = await discoverAntigravitySkills({ userHome, profileDirectory });
+    expect(skills.map(({ name }) => name)).toEqual(["spec"]);
   });
 
   it("omits project roots for instance-level discovery", async () => {

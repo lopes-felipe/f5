@@ -4,6 +4,7 @@ import {
   WORK_LOG_FILTER_OPTIONS,
   WORK_LOG_MODE_OPTIONS,
   SCREEN_READER_ANNOUNCEMENT_OPTIONS,
+  TIMELINE_FOLLOW_MOTION_OPTIONS,
   type AppSettings,
   buildAppSettingsPatch,
   parsePersistedAppSettings,
@@ -52,8 +53,14 @@ const COMPOSER_KEYS = [
   "composerCollapseOnScroll",
   "compactChatLayout",
 ] as const;
+const TIMELINE_FOLLOW_MOTION_LABELS = {
+  smooth: "Smooth",
+  instant: "Instant",
+} as const;
+
 const MESSAGE_KEYS = [
   "enableAssistantStreaming",
+  "timelineFollowMotion",
   "loadRemoteImagesInChat",
   "diffWordWrap",
   "diffFileDefaultState",
@@ -192,6 +199,7 @@ export function ConversationSettings() {
               onClick={() =>
                 updateSettings({
                   enableAssistantStreaming: defaults.enableAssistantStreaming,
+                  timelineFollowMotion: defaults.timelineFollowMotion,
                   loadRemoteImagesInChat: defaults.loadRemoteImagesInChat,
                   diffWordWrap: defaults.diffWordWrap,
                   diffFileDefaultState: defaults.diffFileDefaultState,
@@ -215,6 +223,32 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          title="Scroll to new messages"
+          description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
+          control={
+            <Select
+              value={settings.timelineFollowMotion}
+              onValueChange={(value) => {
+                if (value === "smooth" || value === "instant")
+                  updateSettings({ timelineFollowMotion: value });
+              }}
+            >
+              <SelectTrigger className="w-36" aria-label="Scroll to new messages">
+                <SelectValue>
+                  {TIMELINE_FOLLOW_MOTION_LABELS[settings.timelineFollowMotion]}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end">
+                {TIMELINE_FOLLOW_MOTION_OPTIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {TIMELINE_FOLLOW_MOTION_LABELS[option]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
           title="Load remote images in chat"
           description="Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it."
           control={
@@ -222,6 +256,19 @@ export function ConversationSettings() {
               aria-label="Load remote images in chat"
               checked={settings.loadRemoteImagesInChat}
               onCheckedChange={(checked) => updateSettings({ loadRemoteImagesInChat: checked })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Interactive HTML pages"
+          description="Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display."
+          control={
+            <Switch
+              aria-label="Interactive HTML pages"
+              checked={settings.htmlRenderInteractivity === true}
+              onCheckedChange={(checked) =>
+                updateSettings({ htmlRenderInteractivity: Boolean(checked) })
+              }
             />
           }
         />

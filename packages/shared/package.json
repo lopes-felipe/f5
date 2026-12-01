@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./ssh/command": "./src/ssh/command.ts",
+    "./ssh/socketPaths": "./src/ssh/socketPaths.ts",
     "./themeCss": {
       "types": "./src/themeCss.ts",
       "import": "./src/themeCss.ts"
@@ -348,6 +350,8 @@
       "types": "./src/processTree.ts",
       "import": "./src/processTree.ts"
     },
+    "./processResources": "./src/processResources.ts",
+    "./windowsProcessProbe": "./src/windowsProcessProbe.ts",
     "./windowsPath": {
       "types": "./src/windowsPath.ts",
       "import": "./src/windowsPath.ts"

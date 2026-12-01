@@ -468,7 +468,7 @@ const make = Effect.gen(function* () {
       return [...current, ...shadows];
     }),
     enabled: settingsService.getSettings.pipe(
-      Effect.map((settings) => settings.usageBackgroundSampling),
+      Effect.map((settings) => !serverConfig?.quietNetwork && settings.usageBackgroundSampling),
       // Unreadable settings must not start background probing.
       Effect.orElseSucceed(() => false),
     ),

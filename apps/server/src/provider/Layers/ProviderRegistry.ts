@@ -304,7 +304,9 @@ export const ProviderRegistryLive = Layer.effect(
         ? settingsService.value.getSettings.pipe(
             Effect.map((settings) => {
               manifest.refreshInBackground(
-                settings.enableRemoteModelManifest && !isDoNotTrackSet(process.env),
+                !config.quietNetwork &&
+                  settings.enableRemoteModelManifest &&
+                  !isDoNotTrackSet(process.env),
               );
               return projectProviderSnapshots(
                 snapshots.map((provider) =>

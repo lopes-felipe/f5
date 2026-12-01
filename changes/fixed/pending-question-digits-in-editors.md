@@ -1,0 +1,1 @@
+- Typing digits in the file editor or its find field no longer selects an answer to a waiting question.

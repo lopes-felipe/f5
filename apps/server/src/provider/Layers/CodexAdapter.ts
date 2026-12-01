@@ -1,4 +1,5 @@
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { resolveCodexCommand } from "../codexExecutable.ts";
 import { CodexGeneratedImages } from "../codexGeneratedImages.ts";
 import { CodexTurnUsage } from "../codexTurnUsage.ts";
@@ -164,6 +165,7 @@ export {
 
 export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
   Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const serverConfig = yield* Effect.service(ServerConfig);
     const shutdown = yield* Effect.serviceOption(ServerShutdown);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
@@ -183,7 +185,9 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           return options.manager;
         }
         const services = yield* Effect.services<never>();
-        return options?.makeManager?.(services) ?? new CodexAppServerManager(services);
+        return (
+          options?.makeManager?.(services) ?? new CodexAppServerManager(services, processPriority)
+        );
       }),
       (manager) =>
         Effect.sync(() => {
@@ -1525,16 +1529,24 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           const appUri =
             asString(asObject(nativeItem?.mcpAppUi)?.resourceUri) ??
             asString(nativeItem?.mcpAppResourceUri);
+          // A failed call that still returned structured content keeps its app: a write that
+          // defers to a form fails until the user completes it there. A plain-text error carries
+          // none and opens nothing, the same rule as Claude.
+          const failedWithResult =
+            nativeItem?.status === "failed" &&
+            asObject(nativeItem.result)?.structuredContent !== undefined;
           const eligibleApp =
             nativeItem?.type === "mcpToolCall" &&
-            nativeItem.status === "completed" &&
+            (nativeItem.status === "completed" || failedWithResult) &&
             nativeItem.error == null &&
             captureCount < 8 &&
             (appCaptures.get(event.threadId) ?? 0) < 4;
-          const initialResult =
+          const readResult =
             eligibleApp && appUri?.startsWith("ui://") && appUri.length <= 4096
               ? readMcpAppToolResult(nativeItem?.result)
               : undefined;
+          const initialResult =
+            readResult && failedWithResult ? { ...readResult, isError: true as const } : readResult;
           const initialJson =
             nativeItem && initialResult
               ? stringifyWithinBytes(

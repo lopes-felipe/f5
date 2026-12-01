@@ -10,6 +10,7 @@ import {
 } from "react";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
+import { isEditableFocused } from "~/lib/keyboardFocus";
 import { cn } from "~/lib/utils";
 import { fieldSurfaceClassName } from "~/components/ui/input";
 import ChatMarkdown from "../ChatMarkdown";
@@ -57,7 +58,6 @@ interface UserInputQuestionStepProps {
   /** Keep a single-select pick on the last question from auto-advancing. */
   suppressAutoSubmit?: boolean;
   shortcutScope: UserInputShortcutScope;
-  /** Document scope: let digits through once the composer holds custom text. */
   hasComposerCustomAnswer?: boolean;
   footer?: ReactNode;
 }
@@ -177,16 +177,15 @@ export function UserInputQuestionStep({
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        return;
-      }
+      // An empty composer lets digits pick an option before a custom answer starts.
+      const isEmptyComposer =
+        !hasComposerCustomAnswer &&
+        target instanceof HTMLElement &&
+        target.isContentEditable &&
+        target.closest('[data-testid="composer-editor"]') !== null;
+      if (!isEmptyComposer && isEditableFocused(target)) return;
       // Digits typed inside a panel-scoped step belong to that step only.
       if (target instanceof Element && target.closest(PANEL_SCOPE_SELECTOR)) return;
-      // If the user has started typing a custom answer in the contenteditable
-      // composer, let digit keys pass through so they can type numbers.
-      if (target instanceof HTMLElement && target.isContentEditable && hasComposerCustomAnswer) {
-        return;
-      }
       if (applyDigitShortcutRef.current(event.key)) event.preventDefault();
     };
     document.addEventListener("keydown", handler);
@@ -196,14 +195,7 @@ export function UserInputQuestionStep({
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (shortcutScope !== "panel" || disabled || collapsed) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.target;
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      (target instanceof HTMLElement && target.isContentEditable)
-    ) {
-      return;
-    }
+    if (isEditableFocused(event.target)) return;
     if (applyDigitShortcut(event.key)) {
       event.preventDefault();
       event.stopPropagation();

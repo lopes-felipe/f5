@@ -1,0 +1,1 @@
+- Imported Codex threads keep their saved names, including names at the start of a large session index’s recent entries.

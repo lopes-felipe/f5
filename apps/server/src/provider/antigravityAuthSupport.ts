@@ -104,9 +104,19 @@ export function antigravityLaunchEnvironment(input: {
   };
 }
 
-/** `settings.json` names the selected method; it never holds a credential. */
-export function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
-  return JSON.stringify({ auth: { type: auth.authMethod } });
+/**
+ * `settings.json` names the selected method and whether AI credits may cover an exhausted quota
+ * (`useG1Credits`, the key the CLI's `/config` reports). It never holds a credential. It is
+ * rewritten on every spawn, so the explicit boolean keeps F5's setting authoritative.
+ */
+export function antigravityProfileSettings(
+  auth: AntigravityAuthConfig,
+  options: { readonly useAiCredits?: boolean } = {},
+): string {
+  return JSON.stringify({
+    auth: { type: auth.authMethod },
+    useG1Credits: options.useAiCredits === true,
+  });
 }
 
 /** Removes the API key from native logs, diagnostics and account output. */
@@ -286,6 +296,13 @@ export interface AntigravityAuthState {
   };
   /** A runtime version whose `/usage` command answered with a recognised report. */
   readonly usageCommandVerifiedVersion?: string;
+  /**
+   * A runtime version whose `/credits` command spent a model turn or ran past its timeout. F5
+   * stops reading the balance on that version until limit reads are turned off and on.
+   */
+  readonly creditsCommandRefused?: string;
+  /** A runtime version whose `/credits` command reported a balance. */
+  readonly creditsCommandVerifiedVersion?: string;
 }
 
 const EMPTY_STATE: AntigravityAuthState = { version: 1, revision: 0, verified: false };
@@ -303,15 +320,23 @@ export const antigravityOAuthTokenPaths = (profileDirectory: string) =>
 
 /** F5 launches the native CLI. Its store is distinct from the retired ACP server's. */
 export async function observeAntigravityCredential(profileDirectory: string) {
-  const file = path.join(profileDirectory, "antigravity-acp", ANTIGRAVITY_OAUTH_TOKEN_FILES[0]);
+  const store = path.join(profileDirectory, "antigravity-acp");
+  const file = path.join(store, ANTIGRAVITY_OAUTH_TOKEN_FILES[0]);
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || !stat.size || stat.size > 1024 * 1024) return undefined;
     return parseAntigravityOAuthToken(await fs.readFile(file, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new AntigravityCredentialReadError();
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new AntigravityCredentialReadError();
   }
+  // Windows can report ENOENT for a child of a regular file.
+  const stat = await fs.stat(store).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw new AntigravityCredentialReadError();
+  });
+  if (stat && !stat.isDirectory()) throw new AntigravityCredentialReadError();
+  return undefined;
 }
 
 function decodeCatalog(value: unknown): Pick<AntigravityAuthState, "catalog"> {
@@ -437,6 +462,14 @@ function decodeStateOrUndefined(
       ...(typeof fields.usageCommandVerifiedVersion === "string" &&
       fields.usageCommandVerifiedVersion.length > 0
         ? { usageCommandVerifiedVersion: fields.usageCommandVerifiedVersion }
+        : {}),
+      ...(typeof fields.creditsCommandRefused === "string" &&
+      fields.creditsCommandRefused.length > 0
+        ? { creditsCommandRefused: fields.creditsCommandRefused }
+        : {}),
+      ...(typeof fields.creditsCommandVerifiedVersion === "string" &&
+      fields.creditsCommandVerifiedVersion.length > 0
+        ? { creditsCommandVerifiedVersion: fields.creditsCommandVerifiedVersion }
         : {}),
     };
   } catch {

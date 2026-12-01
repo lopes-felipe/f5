@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  CheckpointDiffQuery,
+  type CheckpointDiffQueryShape,
+} from "../../checkpointing/Services/CheckpointDiffQuery.ts";
+import { CheckpointInvariantError } from "../../checkpointing/Errors.ts";
+import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
@@ -43,7 +49,7 @@ import {
 } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 
 import { ServerConfig, type ServerConfigShape } from "../../config.ts";
-import { TextGenerationError } from "../../git/Errors.ts";
+import { GitCommandError, TextGenerationError } from "../../git/Errors.ts";
 import { GitCore, type GitCoreShape } from "../../git/Services/GitCore.ts";
 import { TextGeneration, type TextGenerationShape } from "../../git/Services/TextGeneration.ts";
 import {
@@ -606,10 +612,13 @@ async function createHarness(
     readonly getProjectedTurn?: ProjectionTurnRepositoryShape["getByTurnId"];
     readonly latestDelivery?: ProviderTurnDelivery;
     readonly getLatestDelivery?: ProviderTurnDeliveryRepositoryShape["getLatestByThread"];
+    readonly reviewPatch?: CheckpointDiffQueryShape["getImplementationReviewPatch"];
     readonly getCommandReceipt?: OrchestrationCommandReceiptRepositoryShape["getByCommandId"];
     readonly requestSummary?: CompactionServiceShape["requestSummary"];
     readonly readEvents?: OrchestrationEngineShape["readEvents"];
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
+    readonly checkoutBranch?: string | null;
+    readonly checkoutError?: string;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -686,6 +695,15 @@ async function createHarness(
 
   const runtime = ManagedRuntime.make(
     WorkflowServiceLive.pipe(
+      Layer.provideMerge(
+        options?.reviewPatch
+          ? Layer.succeed(CheckpointDiffQuery, {
+              getImplementationReviewPatch: options.reviewPatch,
+              getTurnDiff: () => Effect.die("unexpected turn diff"),
+              getFullThreadDiff: () => Effect.die("unexpected buffered capture"),
+            })
+          : Layer.empty,
+      ),
       Layer.provideMerge(
         options?.getCommandReceipt
           ? Layer.succeed(OrchestrationCommandReceiptRepository, {
@@ -797,6 +815,23 @@ async function createHarness(
           branchExists: () => Effect.succeed(false),
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
+          inspectCheckoutIdentity: (path: string) =>
+            options?.checkoutBranch === undefined || options.checkoutError
+              ? Effect.fail(
+                  new GitCommandError({
+                    cwd: path,
+                    operation: "GitCore.inspectCheckoutIdentity",
+                    command: "git rev-parse",
+                    detail:
+                      options?.checkoutError ??
+                      "fatal: not a git repository (or any of the parent directories): .git",
+                  }),
+                )
+              : Effect.succeed({
+                  canonicalRoot: path,
+                  commonDir: `${path}/.git`,
+                  branch: options?.checkoutBranch ?? null,
+                }),
         } as unknown as GitCoreShape),
       ),
       Layer.provideMerge(Layer.succeed(ServerConfig, serverConfig)),
@@ -2717,6 +2752,116 @@ describe("WorkflowService", () => {
     },
   );
 
+  it.each(["startup", "retry", "capture failure"])(
+    "captures a completed checkpoint on %s before dispatch",
+    async (mode) => {
+      const base = oversizedReviewSnapshot({ retry: mode === "retry", planSize: 42 });
+      const workflow = base.planningWorkflows[0]!;
+      const implementation = workflow.implementation!;
+      const id = implementation.threadId!;
+      const snapshot = {
+        ...base,
+        planningWorkflows: [
+          { ...workflow, implementation: { ...implementation, reviewArtifact: null } },
+        ],
+        threads: base.threads.map((thread) =>
+          thread.id !== id
+            ? thread
+            : {
+                ...thread,
+                checkpoints: [
+                  {
+                    turnId: TurnId.makeUnsafe(implementation.implementationTurnId!),
+                    checkpointTurnCount: 1,
+                    checkpointRef: CheckpointRef.makeUnsafe("refs/checkpoints/completed"),
+                    status: "ready" as const,
+                    files: [],
+                    assistantMessageId: null,
+                    completedAt: NOW,
+                  },
+                ],
+              },
+        ),
+      };
+      const patch =
+        "diff --git a/diagrams.generated.json b/diagrams.generated.json\n+" +
+        "g".repeat(921_000) +
+        "\n" +
+        ["menu", "theme", "router"]
+          .map(
+            (name) =>
+              "diff --git a/" +
+              name +
+              " b/" +
+              name +
+              "\n+" +
+              name +
+              "-marker" +
+              "x".repeat(31_500) +
+              "\n",
+          )
+          .join("");
+      const bounded = truncatePatchAtFileBoundary(patch, false);
+      const artifact = {
+        patchText: bounded.patch,
+        fullPatchHash: createHash("sha256").update(patch).digest("hex"),
+        truncated: bounded.truncated,
+        truncationReason: bounded.reason,
+      };
+      const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+        mode === "capture failure"
+          ? Effect.fail(
+              new CheckpointInvariantError({ operation: "test", detail: "capture failed" }),
+            )
+          : Effect.succeed(artifact),
+      );
+      harness = await createHarness(snapshot, { reviewPatch });
+      if (mode === "retry")
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      else await harness.start();
+      await waitFor(() =>
+        mode === "capture failure"
+          ? harness!.getSnapshot().planningWorkflows[0]!.implementation!.status === "error"
+          : turnStartsForThread(harness!.dispatched, ThreadId.makeUnsafe("code-review-b"))
+              .length === 1,
+      );
+      expect(reviewPatch.mock.calls).toEqual([[{ threadId: id, toTurnCount: 1 }]]);
+      expect(turnStartsForThread(harness.dispatched, id)).toHaveLength(0);
+      if (mode === "capture failure") {
+        expect(harness.getSnapshot().planningWorkflows[0]!.implementation).toMatchObject({
+          errorStage: "review-setup",
+          reviewArtifact: null,
+        });
+        expect(harness.dispatched.filter((c) => c.type === "thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      const persisted = harness.dispatched.findIndex(
+        (c) =>
+          c.type === "project.workflow.upsert" &&
+          c.workflow.implementation?.reviewArtifact?.fullPatchHash === artifact.fullPatchHash,
+      );
+      expect(persisted).toBeGreaterThanOrEqual(0);
+      expect(persisted).toBeLessThan(
+        harness.dispatched.findIndex((c) => c.type === "thread.turn.start"),
+      );
+      for (const branch of ["a", "b"]) {
+        const starts = turnStartsForThread(
+          harness.dispatched,
+          ThreadId.makeUnsafe("code-review-" + branch),
+        );
+        expect(starts).toHaveLength(1);
+        for (const value of [
+          "menu-marker",
+          "theme-marker",
+          "router-marker",
+          "diagrams.generated.json",
+          artifact.fullPatchHash,
+        ])
+          expect(starts[0]!.message.text).toContain(value);
+      }
+    },
+  );
+
   it("retries review setup without duplicating a review with accepted delivery", async () => {
     const snapshot = oversizedReviewSnapshot({ retry: true, acceptedFirst: true });
     const recheckDelivery = vi.fn<ProviderTurnDeliveryWorkerShape["recheck"]>((threadId) =>
@@ -3509,6 +3654,7 @@ describe("WorkflowService", () => {
           }),
         ],
       }),
+      { checkoutBranch: "main" },
     );
 
     await Effect.runPromise(
@@ -3531,6 +3677,14 @@ describe("WorkflowService", () => {
     const workflowUpsert = lastWorkflowUpsert(harness.dispatched);
 
     expect(threadCreate).toBeDefined();
+    expect(threadCreate?.branch).toBe("main");
+    expect(turnStart?.expectedLocalCheckout).toEqual({ cwd: "/tmp/project", branch: "main" });
+    expect(workflowUpsert?.workflow.implementation?.branch).toBe("main");
+    expect(workflowUpsert?.workflow.implementation?.localWorkspaceRoot).toBe("/tmp/project");
+    expect(workflowUpsert?.workflow.implementation?.implementationDispatchCommandId).toBe(
+      turnStart?.commandId,
+    );
+    expect(turnStart?.message.text).toContain("checkout assigned to this thread");
     if (!threadCreate) {
       throw new Error("Expected implementation thread.create command.");
     }
@@ -3619,47 +3773,63 @@ describe("WorkflowService", () => {
     expect(workflowUpsert?.workflow.implementation?.status).toBe("implementing");
   });
 
-  it("starts implementation with envMode=local and does not invoke createWorktree", async () => {
-    const workflow = makeWorkflow();
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("merge-thread"),
-            proposedPlans: [
-              {
-                id: "approved-plan",
-                turnId: TurnId.makeUnsafe("merge-turn"),
-                planMarkdown: "# Approved plan",
-                implementedAt: null,
-                implementationThreadId: null,
-                createdAt: NOW,
-                updatedAt: NOW,
-              },
-            ],
-          }),
-        ],
-      }),
-    );
+  it.each(["outside Git", "unreadable", "detached", "placeholder"])(
+    "checks the Local implementation checkout at setup: %s",
+    async (scenario) => {
+      const workflow = makeWorkflow();
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: ThreadId.makeUnsafe("merge-thread"),
+              proposedPlans: [
+                {
+                  id: "approved-plan",
+                  turnId: TurnId.makeUnsafe("merge-turn"),
+                  planMarkdown: "# Approved plan",
+                  implementedAt: null,
+                  implementationThreadId: null,
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                },
+              ],
+            }),
+          ],
+        }),
+        scenario === "detached"
+          ? { checkoutBranch: null }
+          : scenario === "placeholder"
+            ? { checkoutBranch: buildPlaceholderBranchName({ sourceText: "draft" }) }
+            : scenario === "unreadable"
+              ? { checkoutError: "timed out" }
+              : {},
+      );
 
-    await Effect.runPromise(
-      harness.service.startImplementation({
+      const start = harness.service.startImplementation({
         workflowId: workflow.id,
         provider: "codex",
         model: "gpt-5-codex",
         envMode: "local",
-      }),
-    );
+      });
+      if (scenario !== "outside Git") {
+        await expect(Effect.runPromise(start)).rejects.toThrow(
+          scenario === "unreadable" ? "Could not read" : "non-placeholder branch",
+        );
+        expect(harness.dispatched.some((command) => command.type === "thread.create")).toBe(false);
+        return;
+      }
+      await Effect.runPromise(start);
 
-    const threadCreate = harness.dispatched.find(
-      (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
-        command.type === "thread.create",
-    );
-    expect(threadCreate?.branch).toBeNull();
-    expect(threadCreate?.worktreePath).toBeNull();
-    expect(harness.createWorktree).not.toHaveBeenCalled();
-  });
+      const threadCreate = harness.dispatched.find(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+          command.type === "thread.create",
+      );
+      expect(threadCreate?.branch).toBeNull();
+      expect(threadCreate?.worktreePath).toBeNull();
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    },
+  );
 
   it("creates a worktree and links branch/path on thread.create when envMode=worktree", async () => {
     const workflow = makeWorkflow();
@@ -5126,6 +5296,17 @@ describe("WorkflowService", () => {
     "recovered",
     "already fits",
     "verified rename",
+    "recorded local branch",
+    "moved local project with same branch",
+    "moved legacy local project",
+    "late local branch discovery",
+    "unobserved local branch switch",
+    "unknown local branch in Git",
+    "unreadable local branch",
+    "unreadable unknown local branch",
+    "restored local branch with stale metadata",
+    "implementation created local branch",
+    "changed local worktree",
     "unverified checkout",
     "intrinsically oversized",
     "missing report",
@@ -5191,14 +5372,30 @@ describe("WorkflowService", () => {
         branch:
           scenario === "verified rename" || scenario === "unverified checkout"
             ? buildPlaceholderBranchName({ sourceText: "implement plan" })
-            : "implementation-branch",
-        worktreePath: "/tmp/project/worktrees/implementation",
+            : scenario === "late local branch discovery" ||
+                scenario === "unknown local branch in Git" ||
+                scenario === "unreadable unknown local branch"
+              ? null
+              : "implementation-branch",
+        worktreePath: scenario.includes("local") ? null : "/tmp/project/worktrees/implementation",
+        ...(scenario === "moved local project with same branch"
+          ? { localWorkspaceRoot: "/tmp/original-project" }
+          : {}),
       }),
     });
     const implementationThread = makeThread({
       id: threadId,
-      branch: "implementation-branch",
-      worktreePath: "/tmp/project/worktrees/implementation",
+      branch:
+        scenario === "restored local branch with stale metadata" ||
+        scenario === "implementation created local branch"
+          ? "other-branch"
+          : scenario === "unknown local branch in Git"
+            ? null
+            : "implementation-branch",
+      worktreePath:
+        scenario.includes("local") && scenario !== "changed local worktree"
+          ? null
+          : "/tmp/project/worktrees/implementation",
       latestTurn: {
         turnId: implementationTurnId,
         state: "completed",
@@ -5219,7 +5416,11 @@ describe("WorkflowService", () => {
         updatedAt: NOW,
         modelContextWindowTokens: 200_000,
         estimatedContextTokens:
-          scenario === "already fits" || scenario === "verified rename" ? 11_567 : 195_238,
+          scenario === "already fits" ||
+          scenario === "verified rename" ||
+          scenario.includes("local")
+            ? 11_567
+            : 195_238,
         tokenUsageSource: "provider",
       },
     });
@@ -5231,18 +5432,38 @@ describe("WorkflowService", () => {
         threads: [implementationThread, ...reviews.map((review) => review.thread)],
       }),
       {
+        checkoutBranch:
+          scenario === "unobserved local branch switch" ||
+          scenario === "implementation created local branch"
+            ? "other-branch"
+            : "implementation-branch",
+        ...(scenario.startsWith("unreadable") ? { checkoutError: "timed out" } : {}),
         readEvents: () =>
-          scenario === "verified rename"
-            ? Stream.succeed({
-                ...makeEvent("thread.meta-updated", {
-                  threadId,
-                  branch: implementationThread.branch,
-                  worktreePath: implementationThread.worktreePath,
+          scenario === "moved legacy local project"
+            ? Stream.succeed(
+                makeEvent("project.meta-updated", {
+                  projectId: workflow.projectId,
+                  workspaceRoot: "/tmp/project",
                   updatedAt: NOW,
                 }),
-                commandId: CommandId.makeUnsafe("server:worktree-branch-rename:test"),
-              } as OrchestrationEvent)
-            : Stream.empty,
+              )
+            : scenario === "verified rename" || scenario === "late local branch discovery"
+              ? Stream.succeed({
+                  ...makeEvent("thread.meta-updated", {
+                    threadId,
+                    branch: implementationThread.branch,
+                    ...(scenario === "verified rename"
+                      ? { worktreePath: implementationThread.worktreePath }
+                      : {}),
+                    updatedAt: NOW,
+                  }),
+                  commandId: CommandId.makeUnsafe(
+                    scenario === "verified rename"
+                      ? "server:worktree-branch-rename:test"
+                      : "server:workspace-branch:test",
+                  ),
+                } as OrchestrationEvent)
+              : Stream.empty,
         requestSummary: (input) =>
           Effect.sync(() => {
             request = input;
@@ -5355,16 +5576,32 @@ describe("WorkflowService", () => {
     } else {
       expect(request).toBeUndefined();
     }
-    if (scenario === "recovered" || scenario === "already fits" || scenario === "verified rename") {
+    if (
+      scenario === "recovered" ||
+      scenario === "already fits" ||
+      scenario === "verified rename" ||
+      scenario === "recorded local branch" ||
+      scenario === "restored local branch with stale metadata"
+    ) {
       await waitFor(() => starts().length === 1);
       expect(starts()[0]?.message.text).toContain(reportA);
+      if (scenario === "restored local branch with stale metadata")
+        expect(harness.dispatched).toContainEqual(
+          expect.objectContaining({
+            type: "thread.meta.update",
+            threadId,
+            branch: "implementation-branch",
+          }),
+        );
       expect(starts()[0]?.message.text).toContain(reportB);
       expect(current()?.status).toBe("applying_reviews");
       expect(current()?.revisionTurnId).toBeNull();
       expect(current()?.branch).toBe("implementation-branch");
       expect(
         harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
-      ).toBe("/tmp/project/worktrees/implementation");
+      ).toBe(scenario.includes("local") ? null : "/tmp/project/worktrees/implementation");
+      if (scenario.includes("local"))
+        expect(starts()[0]?.expectedLocalCheckout?.branch).toBe("implementation-branch");
       const summary = summarizePlanningWorkflow(harness.getSnapshot().planningWorkflows[0]!);
       expect(summary.implementation).not.toHaveProperty("revisionCompaction");
       expect(summary.implementation).not.toHaveProperty("revisionDispatchCommandId");
@@ -5573,6 +5810,15 @@ describe("WorkflowService", () => {
       );
       const details = {
         "unverified checkout": "checkout changed",
+        "unreadable local branch": "Could not read",
+        "unreadable unknown local branch": "Could not read",
+        "late local branch discovery": "Apply the saved feedback manually",
+        "unobserved local branch switch": "checkout changed",
+        "moved local project with same branch": "Restore /tmp/original-project",
+        "moved legacy local project": "original implementation folder was not recorded",
+        "implementation created local branch": "Restore branch implementation-branch",
+        "unknown local branch in Git": "Apply the saved feedback manually",
+        "changed local worktree": "checkout changed",
         "intrinsically oversized": "maximum",
         "missing report": "Reviewer 2",
         "cost limit": "cost limit",
@@ -11508,10 +11754,81 @@ describe("WorkflowService", () => {
     );
   });
 
+  it.each(["live", "restart"])(
+    "exposes Retry for a rejected implementation delivery (%s)",
+    async (mode) => {
+      const threadId = ThreadId.makeUnsafe("implementation-thread");
+      const commandId = CommandId.makeUnsafe("original-start");
+      const workflow = makeWorkflow({
+        implementation: makeImplementation({
+          threadId,
+          implementationDispatchCommandId: commandId,
+          localWorkspaceRoot: "/tmp/project",
+          branch: "main",
+          worktreePath: null,
+          status: "implementing",
+        }),
+      });
+      const rejected: ProviderTurnDelivery = {
+        ...makeProviderTurnDelivery(threadId, "rejected"),
+        commandId,
+        deliveryId: commandId,
+        certainty: "not_sent",
+        errorDetail: "Restore branch main.",
+      };
+      let delivery: ProviderTurnDelivery = {
+        ...rejected,
+        state: mode === "restart" ? "rejected" : "pending",
+      };
+      const retry = vi.fn<ProviderTurnDeliveryWorkerShape["retry"]>(() => {
+        delivery = { ...delivery, state: "pending" };
+        return Effect.succeed(delivery);
+      });
+      harness = await createHarness(
+        makeReadModel({ workflow, threads: [makeThread({ id: threadId })] }),
+        {
+          getRevisionDelivery: (id) => Effect.succeed(id === commandId ? delivery : null),
+          recheckDelivery: (thread, id) =>
+            Effect.succeed(thread === threadId && id === commandId ? delivery : null),
+          retryDelivery: retry,
+        },
+      );
+      await harness.start();
+      const current = () => harness!.getSnapshot().planningWorkflows[0]?.implementation;
+      if (mode === "live") {
+        expect(current()?.status).toBe("implementing");
+        delivery = rejected;
+        await harness.emitOutcome({
+          threadId,
+          deliveryId: commandId,
+          commandId,
+          state: "rejected",
+          detail: rejected.errorDetail,
+        });
+      }
+      await waitFor(() => current()?.errorStage === "implementation-start");
+      expect(current()).toMatchObject({ status: "error", error: "Restore branch main." });
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      expect(retry).toHaveBeenCalledExactlyOnceWith({
+        threadId,
+        deliveryId: commandId,
+        allowPossibleDuplicate: false,
+      });
+      expect(current()).toMatchObject({
+        status: "implementing",
+        error: null,
+        implementationDispatchCommandId: commandId,
+      });
+      expect(turnStartsForThread(harness.dispatched, threadId)).toHaveLength(0);
+    },
+  );
+
   it("auto-retries implementation turns on retryable session errors", async () => {
     vi.useFakeTimers();
     const workflow = makeWorkflow({
       implementation: {
+        branch: "implementation",
+        worktreePath: null,
         implementationSlot: { provider: "codex", model: "gpt-5-codex" },
         threadId: ThreadId.makeUnsafe("implementation-thread"),
         implementationTurnId: null,
@@ -11588,6 +11905,10 @@ describe("WorkflowService", () => {
       turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
         ?.message.text,
     ).toBe("Apply the implementation plan");
+    expect(
+      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
+        ?.expectedLocalCheckout,
+    ).toEqual({ cwd: "/tmp/project", branch: "implementation" });
   });
 
   it("auto-retries code review turns on retryable session errors", async () => {

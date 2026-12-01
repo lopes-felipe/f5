@@ -76,6 +76,9 @@ export type ScreenReaderAnnouncements = (typeof SCREEN_READER_ANNOUNCEMENT_OPTIO
 export type WorkLogMode = (typeof WORK_LOG_MODE_OPTIONS)[number];
 export const WORK_LOG_FILTER_OPTIONS = ["all", "tools", "hooks", "issues"] as const;
 export type WorkLogFilter = (typeof WORK_LOG_FILTER_OPTIONS)[number];
+/** How the timeline follows new content at the end. Reduced motion always jumps. */
+export const TIMELINE_FOLLOW_MOTION_OPTIONS = ["smooth", "instant"] as const;
+export type TimelineFollowMotion = (typeof TIMELINE_FOLLOW_MOTION_OPTIONS)[number];
 export const ONBOARDING_LITE_STATUS_OPTIONS = [
   "eligible",
   "dismissed",
@@ -544,6 +547,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("top-right" as const)),
     Schema.withDecodingDefault(() => "top-right" as const),
   ),
+  timelineFollowMotion: Schema.Literals(TIMELINE_FOLLOW_MOTION_OPTIONS).pipe(
+    Schema.withConstructorDefault(() => Option.some("smooth" as const)),
+    Schema.withDecodingDefault(() => "smooth" as const),
+  ),
   showAgentCommandTranscripts: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
   ),
@@ -956,6 +963,13 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
       )
         ? runtimeMetadataMigrated.toastPosition
         : "top-right",
+      // An unknown value (say, from a newer build) falls back on its own
+      // instead of failing the whole decode and resetting every setting.
+      timelineFollowMotion: TIMELINE_FOLLOW_MOTION_OPTIONS.includes(
+        runtimeMetadataMigrated.timelineFollowMotion as TimelineFollowMotion,
+      )
+        ? runtimeMetadataMigrated.timelineFollowMotion
+        : "smooth",
       composerRichTextEnabled: runtimeMetadataMigrated.composerRichTextEnabled ?? false,
       // The first palette release used `f5-default` for the blue palette.
       // Move that implicit default to the restored black palette exactly once;

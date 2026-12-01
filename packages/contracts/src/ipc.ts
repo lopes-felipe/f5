@@ -1,3 +1,9 @@
+import type {
+  CaptureCpuProfileInput,
+  CpuProfileArtifact,
+  ResourceUsage,
+  ResourceUsageInput,
+} from "./resources";
 import type { ThreadSearchInput, ThreadSearchResult } from "./threadSearch";
 import type {
   AgentSessionImportInput,
@@ -8,6 +14,9 @@ import type {
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
+  McpAppApproveToolCallInput,
+  McpAppToolCallApproval,
   McpAppToolInfo,
   McpAppToolResult,
   McpAppUpdateModelContextInput,
@@ -22,6 +31,7 @@ import type {
   HtmlPreviewHostRequest,
   HtmlPreviewResult,
   HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
 } from "./threadTools";
 import type { ReportClientDiagnosticsInput } from "./server";
 import type {
@@ -173,6 +183,7 @@ import type {
   GitRunStackedActionResult,
   GitStatusInvalidatedPayload,
   GitStatusInput,
+  GitStatusProgressPayload,
   GitStatusResult,
 } from "./git";
 import type {
@@ -875,6 +886,7 @@ export interface DesktopNotificationsBridge {
 }
 
 export interface DesktopBridge {
+  getProcessMetrics?: () => Promise<import("./resources").DesktopProcessMetrics>;
   takeAppActivations?: () => Promise<
     readonly import("./desktopAppActivation").DesktopAppActivationRequest[]
   >;
@@ -1028,6 +1040,8 @@ export interface DesktopPreviewBridge {
 
 import type * as Scheduled from "./scheduledTasks";
 
+type EnvironmentPathInput<Input> = Input & { readonly environmentId: string };
+
 export interface NativeApi {
   scheduledTasks: {
     list: (
@@ -1074,6 +1088,8 @@ export interface NativeApi {
     callTool: (input: McpAppCallToolInput) => Promise<McpAppToolResult>;
     readResource: (input: McpAppReadResourceInput) => Promise<unknown>;
     updateModelContext: (input: McpAppUpdateModelContextInput) => Promise<void>;
+    ensureSession: (input: McpAppEnsureSessionInput) => Promise<void>;
+    approveToolCall: (input: McpAppApproveToolCallInput) => Promise<McpAppToolCallApproval>;
   };
   threadSettlement: {
     settleProjectIdle: (input: { projectId: ProjectId }) => Promise<{ settled: number }>;
@@ -1087,6 +1103,8 @@ export interface NativeApi {
   htmlRender: {
     setHost: (input: { available: boolean }) => Promise<void>;
     respond: (input: HtmlPreviewResponse) => Promise<void>;
+    /** What an interactive page tells the agent; absent content clears it. */
+    updateModelContext: (input: HtmlRenderUpdateModelContextInput) => Promise<void>;
     onRequest: (callback: (input: HtmlPreviewHostRequest) => void) => () => void;
   };
   chrome?: {
@@ -1125,9 +1143,13 @@ export interface NativeApi {
   };
 
   attachments: {
-    getUploads: (input: AttachmentUploadsInput) => Promise<Array<AttachmentUpload | null>>;
+    getUploads: (
+      input: AttachmentUploadsInput & { environmentId?: string },
+    ) => Promise<Array<AttachmentUpload | null>>;
     releaseUploads: (input: AttachmentUploadsInput) => Promise<{}>;
-    cloneToUpload: (input: AttachmentCloneToUploadInput) => Promise<AttachmentUpload>;
+    cloneToUpload: (
+      input: AttachmentCloneToUploadInput & { environmentId?: string },
+    ) => Promise<AttachmentUpload>;
     /** Copies draft uploads to durable server storage and returns their absolute paths. */
     materializeUploads: (
       input: AttachmentUploadsInput,
@@ -1178,7 +1200,7 @@ export interface NativeApi {
     clear: (input: TerminalClearInput) => Promise<void>;
     restart: (input: TerminalRestartInput) => Promise<TerminalSessionSnapshot>;
     close: (input: TerminalCloseInput) => Promise<void>;
-    onEvent: (callback: (event: TerminalEvent) => void) => () => void;
+    onEvent: (callback: (event: TerminalEvent) => void, environmentId?: string) => () => void;
   };
   preview: {
     open: (input: PreviewOpenInput) => Promise<PreviewSessionSnapshot>;
@@ -1226,25 +1248,35 @@ export interface NativeApi {
       input: ProjectFindByRepositoryInput,
     ) => Promise<ProjectFindByRepositoryResult>;
     cloneCancel: (input: ProjectCloneCancelInput) => Promise<void>;
-    listDirectory: (input: ProjectListDirectoryInput) => Promise<ProjectListEntriesResult>;
-    listEntries: (input: ProjectListEntriesInput) => Promise<ProjectListEntriesResult>;
-    searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
+    listDirectory: (
+      input: EnvironmentPathInput<ProjectListDirectoryInput>,
+    ) => Promise<ProjectListEntriesResult>;
+    listEntries: (
+      input: EnvironmentPathInput<ProjectListEntriesInput>,
+    ) => Promise<ProjectListEntriesResult>;
+    searchEntries: (
+      input: EnvironmentPathInput<ProjectSearchEntriesInput>,
+    ) => Promise<ProjectSearchEntriesResult>;
     searchContents: (input: ProjectSearchContentsInput) => Promise<ProjectSearchContentsResult>;
     cancelContentSearch: (
       input: ProjectCancelContentSearchInput,
     ) => Promise<ProjectCancelContentSearchResult>;
-    writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
+    writeFile: (
+      input: EnvironmentPathInput<ProjectWriteFileInput>,
+    ) => Promise<ProjectWriteFileResult>;
     openHtmlPreview: (input: ProjectOpenHtmlPreviewInput) => Promise<{ url: string }>;
     issueAssetUrl: (input: ProjectIssueAssetUrlInput) => Promise<ProjectIssueAssetUrlResult>;
-    readFile: (input: ProjectReadFileInput) => Promise<ProjectReadFileResult>;
+    readFile: (input: EnvironmentPathInput<ProjectReadFileInput>) => Promise<ProjectReadFileResult>;
     /** Replaces this client's watched files and directories for `cwd`. */
-    setWatchedPaths: (input: ProjectSetWatchedPathsInput) => Promise<ProjectSetWatchedPathsResult>;
+    setWatchedPaths: (
+      input: ProjectSetWatchedPathsInput & { environmentId?: string },
+    ) => Promise<ProjectSetWatchedPathsResult>;
     onWatchedPathsChanged: (
       callback: (payload: ProjectWatchedPathsChangedPayload) => void,
     ) => () => void;
   };
   filesystem: {
-    browse: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>;
+    browse: (input: EnvironmentPathInput<FilesystemBrowseInput>) => Promise<FilesystemBrowseResult>;
   };
   shell: {
     openInEditor: (cwd: string, editor: EditorId, authorization?: string) => Promise<void>;
@@ -1253,13 +1285,15 @@ export interface NativeApi {
   };
   git: {
     // Existing branch/worktree API
-    listBranches: (input: GitListBranchesInput) => Promise<GitListBranchesResult>;
+    listBranches: (
+      input: EnvironmentPathInput<GitListBranchesInput>,
+    ) => Promise<GitListBranchesResult>;
     createWorktree: (input: GitCreateWorktreeInput) => Promise<GitCreateWorktreeResult>;
     prepareWorktree: (input: GitPrepareWorktreeInput) => Promise<GitCreateWorktreeResult>;
     removeWorktree: (input: GitRemoveWorktreeInput) => Promise<void>;
     createBranch: (input: GitCreateBranchInput) => Promise<void>;
-    checkout: (input: GitCheckoutInput) => Promise<void>;
-    init: (input: GitInitInput) => Promise<void>;
+    checkout: (input: EnvironmentPathInput<GitCheckoutInput>) => Promise<void>;
+    init: (input: EnvironmentPathInput<GitInitInput>) => Promise<void>;
     resolvePullRequest: (
       input: GitPullRequestRefInput,
       context?: NativeRequestContext,
@@ -1268,11 +1302,23 @@ export interface NativeApi {
       input: GitPreparePullRequestThreadInput,
     ) => Promise<GitPreparePullRequestThreadResult>;
     // Stacked action API
-    pull: (input: GitPullInput) => Promise<GitPullResult>;
-    status: (input: GitStatusInput, context?: NativeRequestContext) => Promise<GitStatusResult>;
-    runStackedAction: (input: GitRunStackedActionInput) => Promise<GitRunStackedActionResult>;
-    onActionProgress: (callback: (event: GitActionProgressEvent) => void) => () => void;
-    onStatusInvalidated: (callback: (event: GitStatusInvalidatedPayload) => void) => () => void;
+    pull: (input: EnvironmentPathInput<GitPullInput>) => Promise<GitPullResult>;
+    status: (
+      input: EnvironmentPathInput<GitStatusInput>,
+      context?: NativeRequestContext,
+    ) => Promise<GitStatusResult>;
+    runStackedAction: (
+      input: EnvironmentPathInput<GitRunStackedActionInput>,
+    ) => Promise<GitRunStackedActionResult>;
+    onActionProgress: (
+      callback: (event: GitActionProgressEvent) => void,
+      environmentId?: string,
+    ) => () => void;
+    onStatusProgress?: (callback: (event: GitStatusProgressPayload) => void) => () => void;
+    onStatusInvalidated: (
+      callback: (event: GitStatusInvalidatedPayload) => void,
+      environmentId?: string,
+    ) => () => void;
   };
   review: {
     previewDiff: (
@@ -1303,6 +1349,12 @@ export interface NativeApi {
     getConfig: () => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
+    getResourceUsage?: (
+      input: ResourceUsageInput,
+      context?: NativeRequestContext,
+    ) => Promise<ResourceUsage>;
+    captureCpuProfile?: (input: CaptureCpuProfileInput) => Promise<CpuProfileArtifact>;
+    listProfileArtifacts?: () => Promise<ReadonlyArray<CpuProfileArtifact>>;
     /** Point-in-time redacted diagnostic report across environment, database, providers, and storage. */
     getDoctorReport: () => Promise<ServerDoctorReport>;
     updateSettings: (input: ServerSettingsPatch) => Promise<ServerSettings>;
@@ -1459,7 +1511,9 @@ export interface NativeApi {
     cancel: (input: NextTurnQueueCancelInput) => Promise<NextTurnQueueMutationResult>;
     reorder: (input: NextTurnQueueReorderInput) => Promise<NextTurnQueueSnapshot>;
     retry: (input: NextTurnQueueRetryInput) => Promise<NextTurnQueueSnapshot>;
-    promote: (input: NextTurnQueuePromoteInput) => Promise<NextTurnQueueSnapshot>;
+    promote: (
+      input: NextTurnQueuePromoteInput & { environmentId?: string },
+    ) => Promise<NextTurnQueueSnapshot>;
     steer: (input: NextTurnQueueSteerInput) => Promise<NextTurnQueueSnapshot>;
     setPaused: (input: NextTurnQueueSetPausedInput) => Promise<NextTurnQueueSnapshot>;
     scheduleUsageLimitResume: (
@@ -1513,7 +1567,10 @@ export interface NativeApi {
     workLocally: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
     /** Runs the setup script again after it failed or a restart cut it off. */
     rerunScript: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
-    onUpdated: (callback: (payload: WorktreeSetupUpdatedPayload) => void) => () => void;
+    onUpdated: (
+      callback: (payload: WorktreeSetupUpdatedPayload) => void,
+      environmentId?: string,
+    ) => () => void;
   };
   globalSearch: {
     query: (input: GlobalSearchQueryInput) => Promise<GlobalSearchQueryResult>;

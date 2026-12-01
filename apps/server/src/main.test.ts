@@ -230,6 +230,55 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
+  it.effect("starts from a private token file without passing its value to a browser", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return;
+      const directory = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-cli-token-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => FS.rmSync(directory, { recursive: true })),
+      );
+      const file = Path.join(directory, "token");
+      const token = "0123456789abcdef".repeat(2);
+      FS.writeFileSync(file, token, { mode: 0o600 });
+      yield* runCli(
+        ["--auth-token-file", file, "--local-socket", Path.join(directory, "server.sock")],
+        {},
+      );
+      assert.equal(resolvedConfig?.authToken, token);
+      assert.equal(resolvedConfig?.noBrowser, true);
+      assert.equal(resolvedConfig?.localSocket, Path.join(directory, "server.sock"));
+      assert.isString(resolvedConfig?.environmentId);
+      assert.notInclude(Object.values(process.env), token);
+    }),
+  );
+
+  it.effect("refuses conflicting auth token sources before startup", () =>
+    Effect.gen(function* () {
+      const file = "/unused";
+      for (const [args, env] of [
+        [["--auth-token-file", file, "--token", "value"], {}],
+        [["--auth-token-file", file], { F5_AUTH_TOKEN: "value" }],
+        [["--auth-token-file", file], { T3CODE_AUTH_TOKEN: "value" }],
+      ] as const) {
+        const error = yield* runCli(args, env).pipe(Effect.flip);
+        assert.include(String(error), "conflicts");
+      }
+      assert.equal(start.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("resolves quiet networking without changing the agent opt-out environment", () =>
+    Effect.gen(function* () {
+      const doNotTrack = process.env.DO_NOT_TRACK;
+      yield* runCli(["--quiet-network"], {});
+      assert.equal(resolvedConfig?.quietNetwork, true);
+      assert.equal(resolvedConfig?.noBrowser, true);
+      yield* runCli([], { F5_QUIET_NETWORK: "1" });
+      assert.equal(resolvedConfig?.quietNetwork, true);
+      assert.equal(process.env.DO_NOT_TRACK, doNotTrack);
+    }),
+  );
+
   it.effect("uses env fallbacks when flags are not provided", () =>
     Effect.gen(function* () {
       yield* runCli([], {

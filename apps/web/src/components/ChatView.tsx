@@ -14,6 +14,8 @@ import { withTimelineApprovals, createTimelineApprovalCache } from "./chat/timel
 import { usePublishComposerSelection } from "../activeComposerSelection";
 import { useComposerTypingGuard } from "./chat/useComposerTypingGuard";
 import { settleListScroll } from "./chat/settleListScroll";
+import { jumpNearTimelineEnd } from "./chat/timelineFollow";
+import { useReducedMotion } from "../hooks/useReducedMotion";
 import { ThreadFindContext } from "./chat/threadFindContext";
 import { queuedTurnLabel } from "./chat/NextTurnQueuePanel.logic";
 import {
@@ -175,6 +177,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
+  observeChatGitCwd,
   selectChatRepositoryStatus,
   selectGitWorkingTree,
 } from "~/lib/gitReactQuery";
@@ -366,6 +369,8 @@ import { resolveThreadStatusPillForThread } from "../threadStatus";
 import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { wasBootstrapThreadRolledBack } from "~/lib/bootstrapErrors";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
+import { normalizeLocalPath } from "~/localPathBridge";
+import { useThreadEnvironmentId } from "~/environmentCapabilities";
 import { useAppSettingsSelector } from "../appSettings";
 import {
   type ComposerImageAttachment,
@@ -545,7 +550,6 @@ import {
   collectUserMessageBlobPreviewUrls,
   createCachedAbsolutePathComparisonNormalizer,
   deriveComposerSendState,
-  identityAbsolutePathNormalizer,
   DISMISSED_PROVIDER_STATUS_KEY,
   DismissedProviderStatusSchema,
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
@@ -704,13 +708,19 @@ export default memo(function ChatView({
   );
   const changedFilesExpandedByThreadId = useStore((store) => store.changedFilesExpandedByThreadId);
   const settings = useAppSettingsSelector(selectChatViewSettings);
+  const reducedMotion = useReducedMotion();
+  // Jump to latest glides like tail-following unless motion is reduced or off.
+  const smoothFollow = !reducedMotion && settings.timelineFollowMotion !== "instant";
+  const smoothFollowRef = useRef(smoothFollow);
+  smoothFollowRef.current = smoothFollow;
   const unifiedSettings = useSettings(selectModelCatalogSettings);
   const favoritePresets = useSettings(selectFavoritePresets);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
   const saveFavoritePresets = useStableCallback(
     (favorites: ReadonlyArray<FavoritePreset>) => void updateUnifiedSettings({ favorites }),
   );
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const environmentId = useThreadEnvironmentId(threadId);
+  const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   const diskSpaceStatus = useDiskSpaceStatus();
   const timestampFormat = settings.timestampFormat;
   const tasksPanelAutoOpen = settings.tasksPanelAutoOpen;
@@ -992,6 +1002,10 @@ export default memo(function ChatView({
     isAtEndRef.current = true;
     showScrollDebouncer.current?.cancel();
     setShowScrollToBottom(false);
+    // With smooth following the timeline's follow request decides: it glides
+    // when the end is near and jumps exactly when it is far. An instant jump
+    // here would land first and leave nothing to glide.
+    if (smoothFollowRef.current) return;
     list.scrollToEnd?.({ animated: false });
   }, []);
   const [followNextTailNonce, setFollowNextTailNonce] = useState(0);
@@ -1091,7 +1105,26 @@ export default memo(function ChatView({
           generation !== endScrollGenerationRef.current
         )
           return;
-        await scrollToEnd(false);
+        const list = legendListRef.current;
+        if (smoothFollow && list) {
+          // Land half a viewport short of a far end; the timeline's follow glide,
+          // resumed by the nonce below, covers the rest (and a near end entirely).
+          await jumpNearTimelineEnd(
+            list,
+            () =>
+              controller.signal.aborted ||
+              !isMountedRef.current ||
+              generation !== endScrollGenerationRef.current,
+          );
+          if (
+            controller.signal.aborted ||
+            !isMountedRef.current ||
+            generation !== endScrollGenerationRef.current
+          )
+            return;
+        } else {
+          await scrollToEnd(false);
+        }
         // Resume following explicitly: a list already at the end emits no
         // scroll event that would resume it.
         if (!controller.signal.aborted && isMountedRef.current) {
@@ -1119,6 +1152,7 @@ export default memo(function ChatView({
     clearFindMatch,
     queryClient,
     scrollToEnd,
+    smoothFollow,
     threadId,
   ]);
   const [navigationHost, setNavigationHost] = useState<HTMLElement | null>(null);
@@ -2051,7 +2085,9 @@ export default memo(function ChatView({
     hasActionableProposedPlan(activeProposedPlan);
   const activePendingApproval =
     pendingApprovals.find((request) => !typingGuard.heldRequestIds.has(request.requestId)) ?? null;
-  const recoveryEpoch = useRecoveryStateStore((store) => store.recoveryEpoch);
+  const localRecoveryEpoch = useRecoveryStateStore((store) => store.recoveryEpoch);
+  const remoteRecoveryEpoch = useStore((state) => state.environmentSnapshots?.[environmentId] ?? 0);
+  const recoveryEpoch = environmentId === "local" ? localRecoveryEpoch : remoteRecoveryEpoch;
   const serverAcknowledgedPendingTurnDispatch = useMemo(
     () =>
       hasServerAcknowledgedLocalDispatch({
@@ -2674,11 +2710,20 @@ export default memo(function ChatView({
   const effectivePathQuery = pathTriggerQuery.length > 0 ? debouncedPathQuery : "";
   const gitAutoRefreshIntervalMs = settings.gitStatusAutoRefreshIntervalSeconds * 1000;
   const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
-  const repositoryQueryOptions = gitStatusQueryOptions({
-    cwd: gitCwd ?? null,
-    autoRefresh: gitAutoRefreshEnabled,
-    refetchIntervalMs: gitAutoRefreshIntervalMs,
-  });
+  const repositoryQueryOptions = useMemo(
+    () =>
+      gitStatusQueryOptions({
+        cwd: gitCwd ?? null,
+        environmentId,
+        autoRefresh: gitAutoRefreshEnabled,
+        refetchIntervalMs: gitAutoRefreshIntervalMs,
+      }),
+    [environmentId, gitCwd, gitAutoRefreshEnabled, gitAutoRefreshIntervalMs],
+  );
+  useEffect(() => {
+    if (gitCwd && !embedded && (!environmentId || environmentId === "local"))
+      return observeChatGitCwd(threadId, gitCwd, repositoryQueryOptions.queryKey);
+  }, [embedded, environmentId, gitCwd, repositoryQueryOptions.queryKey, threadId]);
   const repositoryStatus = useQuery({
     ...repositoryQueryOptions,
     select: selectChatRepositoryStatus,
@@ -2704,12 +2749,14 @@ export default memo(function ChatView({
   const branchesQuery = useQuery(
     gitBranchesQueryOptions({
       cwd: gitCwd,
+      environmentId,
       autoRefresh: gitAutoRefreshEnabled,
     }),
   );
   const workspaceEntriesQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd: workspaceCwd,
+      environmentId,
       query: effectivePathQuery,
       enabled: isPathTrigger,
       limit: 80,
@@ -3574,9 +3621,7 @@ export default memo(function ChatView({
       return;
     }
     setComposerHighlightedItemId((existing) =>
-      existing && composerMenuItems.some((item) => item.id === existing)
-        ? existing
-        : (composerMenuItems[0]?.id ?? null),
+      existing && composerMenuItems.some((item) => item.id === existing) ? existing : null,
     );
   }, [composerMenuItems, composerMenuOpen]);
 
@@ -4056,6 +4101,7 @@ export default memo(function ChatView({
                 input.intent === "send-now"
                   ? await input.api.nextTurnQueue.promote({
                       itemId: submission.itemId,
+                      ...(environmentId && environmentId !== "local" ? { environmentId } : {}),
                       interruptActive: input.interruptActiveForSendNow ?? false,
                       expectedRevision: submission.snapshot.revision,
                     })
@@ -4368,7 +4414,11 @@ export default memo(function ChatView({
           void (async () => {
             const api = readNativeApi();
             const status =
-              gitCwd && api ? await api.git.status({ cwd: gitCwd }).catch(() => null) : null;
+              gitCwd && api
+                ? await api.git
+                    .status({ cwd: gitCwd, environmentId: environmentId ?? "local" })
+                    .catch(() => null)
+                : null;
             await writeTextToClipboard(status?.pr?.url ?? threadLinkFor(activeThreadId));
             toastManager.add({
               type: "success",
@@ -4829,7 +4879,7 @@ export default memo(function ChatView({
 
     const workspaceRoots = threadAttachmentWorkspaceRoots(activeThread, activeProject);
     const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+      normalizeLocalPath(environmentId),
     );
     const {
       filePaths: paths,
@@ -5784,7 +5834,7 @@ export default memo(function ChatView({
     const preparingWorktree = Boolean(baseBranchForWorktree);
 
     const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+      normalizeLocalPath(environmentId),
     );
     const { filePaths: composerFilePathsSnapshot, invalidPathCount: invalidComposerFilePathCount } =
       sanitizeAttachedFileReferencePaths({
@@ -7007,7 +7057,7 @@ export default memo(function ChatView({
         const attachments = await Promise.all(
           input.images.map(async (image) => ({
             type: "upload" as const,
-            uploadId: await ensureComposerUpload(childThreadId, image),
+            uploadId: await ensureComposerUpload(childThreadId, image, environmentId),
           })),
         );
         const modelSelection = createModelSelection(target.instanceId, target.model);
@@ -7437,7 +7487,7 @@ export default memo(function ChatView({
         return;
       }
       const highlightedIndex = composerMenuItems.findIndex(
-        (item) => item.id === composerHighlightedItemId,
+        (item) => item.id === activeComposerMenuItem?.id,
       );
       const normalizedIndex =
         highlightedIndex >= 0 ? highlightedIndex : key === "ArrowDown" ? -1 : 0;
@@ -7447,7 +7497,7 @@ export default memo(function ChatView({
       const nextItem = composerMenuItems[nextIndex];
       setComposerHighlightedItemId(nextItem?.id ?? null);
     },
-    [composerHighlightedItemId, composerMenuItems],
+    [activeComposerMenuItem, composerMenuItems],
   );
   const isComposerMenuLoading =
     composerTriggerKind === "path" &&
@@ -7744,7 +7794,7 @@ export default memo(function ChatView({
 
       const api = readNativeApi();
       if (workspaceRoot && api && isWorkspaceBasenameLookup(parsed.path)) {
-        void findWorkspaceBasenameFile(api, workspaceRoot, parsed.path)
+        void findWorkspaceBasenameFile(api, workspaceRoot, parsed.path, environmentId)
           .then((match) => openFile(match ?? parsed.path))
           .catch(() => openFile(parsed.path));
       } else openFile(parsed.path);
@@ -8536,7 +8586,10 @@ export default memo(function ChatView({
               terminalAvailable={workspaceRoot !== undefined}
               terminalOpen={terminalState.terminalOpen}
               workspaceFilesAvailable={workspaceRoot !== undefined}
-              previewAvailable={Boolean(window.desktopBridge?.preview)}
+              previewAvailable={
+                (!environmentId || environmentId === "local") &&
+                Boolean(window.desktopBridge?.preview)
+              }
               liveAgentCount={liveAgentCount}
               terminalToggleShortcutLabel={terminalToggleShortcutLabel}
               diffToggleShortcutLabel={diffPanelShortcutLabel}
@@ -8595,7 +8648,10 @@ export default memo(function ChatView({
                   previewEnabled: agentBrowserPolicyFromSettings(projectSettings, undefined)
                     .previewAutomation,
                   // Only the desktop app can host the preview agents drive.
-                  previewHostAvailable: isElectron && Boolean(window.desktopBridge?.preview),
+                  previewHostAvailable:
+                    (!environmentId || environmentId === "local") &&
+                    isElectron &&
+                    Boolean(window.desktopBridge?.preview),
                 }}
               />
             </div>

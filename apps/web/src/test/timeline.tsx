@@ -16,6 +16,9 @@ import { ComposerDock } from "../components/chat/composer/ComposerDock";
 import type { ImageAttachmentActionItem } from "../components/chat/imageAttachmentActions";
 import { WORK_LOG_PAGE_SIZE } from "../components/chat/workLogConstants";
 import { ThreadFindContext } from "../components/chat/threadFindContext";
+import { jumpNearTimelineEnd } from "../components/chat/timelineFollow";
+import { useAppSettingsSelector } from "../appSettings";
+import { useReducedMotion } from "../hooks/useReducedMotion";
 import {
   useTimelineNavigation,
   type TimelineNavigateOptions,
@@ -231,6 +234,10 @@ export function TimelineHarness(
     {},
   );
   const [followNextTailNonce, setFollowNextTailNonce] = useState(0);
+  // Mirrors ChatView: Jump to latest glides unless motion is reduced or set to instant.
+  const reducedMotion = useReducedMotion();
+  const followMotion = useAppSettingsSelector((settings) => settings.timelineFollowMotion);
+  const smoothFollow = !reducedMotion && followMotion !== "instant";
   const [find, setFind] = useState<TimelineHarnessFind>(null);
   const listRef = useRef<LegendListRef | null>(null);
   const queryClientRef = useRef<QueryClient>(props.queryClient ?? makeQueryClient());
@@ -311,7 +318,24 @@ export function TimelineHarness(
       jumpToLatest: () => {
         navigation.cancel();
         setFind(null);
-        void listRef.current?.scrollToEnd?.({ animated: false });
+        const list = listRef.current;
+        if (smoothFollow && list) {
+          // Mirrors ChatView's cancellation: reader input during the jump wins.
+          const controller = new AbortController();
+          const node = list.getScrollableNode?.();
+          for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+            node?.addEventListener(type, () => controller.abort(), {
+              passive: true,
+              signal: controller.signal,
+            });
+          }
+          void jumpNearTimelineEnd(list, () => controller.signal.aborted).then(() => {
+            if (!controller.signal.aborted) setFollowNextTailNonce((nonce) => nonce + 1);
+            controller.abort();
+          });
+          return;
+        }
+        void list?.scrollToEnd?.({ animated: false });
         setFollowNextTailNonce((nonce) => nonce + 1);
       },
     });

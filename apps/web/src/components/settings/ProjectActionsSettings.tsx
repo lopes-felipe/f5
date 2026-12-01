@@ -29,11 +29,12 @@ export function ProjectActionsSettings() {
     queryFn: async () => {
       const api = ensureNativeApi();
       const cwd = selectedProject!.cwd;
+      const environmentId = selectedProject!.environmentId ?? "local";
       const file = await api.projects
-        .readFile({ cwd, relativePath: "f5.json" })
+        .readFile({ cwd, relativePath: "f5.json", environmentId })
         .catch((error: unknown) => {
           if (!/\bENOENT\b|file not found|no such file/i.test(String(error))) throw error;
-          return api.projects.readFile({ cwd, relativePath: "t3.json" });
+          return api.projects.readFile({ cwd, relativePath: "t3.json", environmentId });
         });
       if (file.truncated) throw new Error("Project configuration is too large to inspect.");
       return { name: file.relativePath, scripts: parseProjectFileScripts(file.contents) };

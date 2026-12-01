@@ -49,6 +49,8 @@ import { ProjectionThreadProposedPlanRepository } from "./persistence/Services/P
 import { PrHubFederation } from "./prHub/Layers/PrHubFederation.ts";
 import { PrHubReviewGuideService } from "./prHub/Layers/PrHubReviewGuideService.ts";
 import { registerShutdown, ServerShutdown } from "./shutdown.ts";
+import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
+import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
 import { makeClientDiagnosticsReporter } from "./observability/clientDiagnostics.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
@@ -347,6 +349,7 @@ import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuer
 import { CheckpointStore } from "./checkpointing/Services/CheckpointStore";
 import { Open, OpenError, resolveAvailableEditorsForConfig } from "./open";
 import { ServerConfig } from "./config";
+import { startLocalSocketRelay } from "./localSocketRelay.ts";
 import { GitCore } from "./git/Services/GitCore.ts";
 import { makeWorkspaceAssetAuthorizer } from "./WorkspaceAssetAuthorizer";
 import { makeCheckedInProjectFileService } from "./project/CheckedInProjectFileService";
@@ -402,6 +405,7 @@ import { profileRoutes } from "./wsServer/routes/profileRoutes.ts";
 import { providerAccountRoutes } from "./wsServer/routes/providerAccountRoutes.ts";
 import { scheduledTaskRoutes } from "./wsServer/routes/scheduledTaskRoutes.ts";
 import { serverMetaRoutes } from "./wsServer/routes/serverMetaRoutes.ts";
+import { ResourceMonitor } from "./resources/ResourceMonitor.ts";
 import { storageRoutes } from "./wsServer/routes/storageRoutes.ts";
 import { gitRoutes } from "./wsServer/routes/gitRoutes.ts";
 import { terminalRoutes } from "./wsServer/routes/terminalRoutes.ts";
@@ -949,6 +953,7 @@ export type ServerRuntimeServices =
   | GitManager
   | GitCore
   | TerminalManager
+  | ResourceMonitor
   | Keybindings
   | Open
   | NextTurnQueueStore;
@@ -1142,6 +1147,7 @@ export const createServer = Effect.fn(function* (
   const providerAdvisoryProjection = yield* ProviderAdvisoryProjection;
   const harnessValidation = yield* HarnessValidation;
   const serverSettings = yield* ServerSettingsService;
+  const resourceMonitor = yield* ResourceMonitor;
   const codexMcpEventBus = yield* CodexMcpEventBus;
   const mcpRuntimeService = yield* McpRuntimeService;
   const mcpHub = Option.getOrUndefined(yield* Effect.serviceOption(McpHub));
@@ -1310,6 +1316,33 @@ export const createServer = Effect.fn(function* (
     launcherDir: githubLauncherDir(serverConfig.stateDir),
   });
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
+  const remoteEnvironments =
+    process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
+    (process.platform === "darwin" || process.platform === "linux")
+      ? new RemoteEnvironments({
+          stateDir: serverConfig.stateDir,
+          installationRoot: defaultProfileStateDir,
+          profileId: activeProfile.id,
+          publish: (view) => {
+            void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+          },
+        })
+      : undefined;
+  if (remoteEnvironments) {
+    yield* Effect.tryPromise({
+      try: () => remoteEnvironments.load(),
+      catch: (cause) => new ServerLifecycleError({ operation: "remoteEnvironments.load", cause }),
+    });
+    yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
+    yield* registerShutdown("remote-environments", "admission", () =>
+      Effect.promise(() => remoteEnvironments.close()),
+    );
+  }
+  const remoteCall = <A>(call: (service: RemoteEnvironments) => Promise<A>) =>
+    routePromise(() => {
+      if (!remoteEnvironments) throw new Error("Remote environments are disabled.");
+      return call(remoteEnvironments);
+    });
   const profileCall = routePromise;
   const computeProfiles = async () => {
     const snapshot = await profilesStore.list(activeProfile.id);
@@ -2223,6 +2256,7 @@ export const createServer = Effect.fn(function* (
   // HTTP server — serves static files or redirects to Vite dev server
   const httpServer = http.createServer(
     createHttpRequestListener({
+      remoteEnvironments,
       port,
       mode,
       devUrl,
@@ -2498,7 +2532,11 @@ export const createServer = Effect.fn(function* (
     });
   if (git.subscribeStatusRefresh) {
     const unsubscribe = yield* git.subscribeStatusRefresh((cwd) => {
-      Effect.runFork(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }));
+      Effect.runFork(
+        gitManager
+          .invalidateStatus(cwd)
+          .pipe(Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }))),
+      );
     });
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
   }
@@ -2778,6 +2816,27 @@ export const createServer = Effect.fn(function* (
           return grouped;
         }),
       ),
+    htmlRenders: (threadId) =>
+      sql<{ id: string; createdAt: string; payloadJson: string }>`
+        SELECT "id", "createdAt", "payloadJson" FROM (
+          SELECT activity_id AS "id", created_at AS "createdAt", payload_json AS "payloadJson",
+            rowid AS "position"
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId} AND kind = 'htmlRender'
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 200
+        ) ORDER BY "createdAt", "position"
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map(({ id, createdAt, payloadJson }) => {
+            let payload: unknown = null;
+            try {
+              payload = JSON.parse(payloadJson);
+            } catch {}
+            return { id, createdAt, payload };
+          }),
+        ),
+      ),
     dispatch: (engine, command, guard) =>
       runPromise(
         Effect.gen(function* () {
@@ -2991,13 +3050,19 @@ export const createServer = Effect.fn(function* (
             return thread ? threadWorkspaceCwd(thread, project) : null;
           }),
         read: (cwd) =>
-          gitManager
-            .status({ cwd, includeRemote: false, includePullRequest: false })
-            .pipe(Effect.orElseSucceed(() => null)),
+          gitManager.invalidateStatus(cwd).pipe(
+            Effect.andThen(
+              gitManager.status({ cwd, includeRemote: false, includePullRequest: false }),
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
         publish: (cwd, status) =>
-          pushBus
-            .publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status })
-            .pipe(Effect.andThen(observeWorktreeBranch(orchestrationEngine, cwd, status.branch))),
+          gitManager
+            .invalidateStatus(cwd)
+            .pipe(
+              Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status })),
+              Effect.andThen(observeWorktreeBranch(orchestrationEngine, cwd, status.branch)),
+            ),
       });
       yield* Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) =>
         Effect.gen(function* () {
@@ -3026,6 +3091,7 @@ export const createServer = Effect.fn(function* (
             yield* wakeUpstreamPorts(event.aggregateId);
           const gitStatusInvalidation = resolveGitStatusInvalidation(event);
           if (gitStatusInvalidation.publish) {
+            yield* gitManager.invalidateStatus(gitStatusInvalidation.cwd);
             yield* pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, {
               cwd: gitStatusInvalidation.cwd,
             });
@@ -3152,9 +3218,11 @@ export const createServer = Effect.fn(function* (
       yield* Stream.runForEach(pullRequestWatches.changes, (threadId) =>
         pushBus.publishAll(PR_WATCH_CHANGED_CHANNEL, { threadId }),
       ).pipe(Effect.forkIn(subscriptionsScope));
-      yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+      if (!serverConfig.quietNetwork) {
+        yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+        yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
+      }
       yield* Scope.provide(threadSettlement.start, subscriptionsScope);
-      yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
       yield* Scope.provide(
         startKeepAwake(orchestrationEngine, serverSettings, { desktop: mode === "desktop" }),
         subscriptionsScope,
@@ -3832,8 +3900,18 @@ export const createServer = Effect.fn(function* (
     }),
     Effect.mapError((cause) => new ServerLifecycleError({ operation: "httpServerListen", cause })),
   );
+  if (serverConfig.localSocket !== undefined) {
+    const socketPath = serverConfig.localSocket;
+    yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () => startLocalSocketRelay(socketPath, httpServer),
+        catch: (cause) => new ServerLifecycleError({ operation: "localSocketListen", cause }),
+      }),
+      (close) => Effect.tryPromise(close).pipe(Effect.ignoreCause({ log: true })),
+    );
+  }
   yield* readiness.markHttpListening;
-  yield* prHub.startMonitoring;
+  if (!serverConfig.quietNetwork) yield* prHub.startMonitoring;
   yield* Effect.sync(reportActive);
 
   yield* Effect.addFinalizer(() =>
@@ -4240,6 +4318,8 @@ export const createServer = Effect.fn(function* (
         readBranchNamePrefix: makeBranchNamePrefixReader(serverSettings.getSettings),
         publishActionProgress: (ws, event) =>
           pushBus.publishClient(ws, WS_CHANNELS.gitActionProgress, event).pipe(Effect.asVoid),
+        publishStatusProgress: (ws, event) =>
+          pushBus.publishClient(ws, WS_CHANNELS.gitStatusProgress, event).pipe(Effect.asVoid),
         createWorktree: createConfiguredWorktree,
         prepareWorktree,
         runtime: Effect.map(
@@ -4325,6 +4405,7 @@ export const createServer = Effect.fn(function* (
     .and(
       serverMetaRoutes({
         serverConfig,
+        resourceMonitor,
         cwd,
         keybindingsConfigPath,
         availableEditors,
@@ -4365,6 +4446,42 @@ export const createServer = Effect.fn(function* (
       return yield* answerFromTable(routeTable, request.body, ws);
     }
     switch (request.body._tag) {
+      case WS_METHODS.environmentsList:
+        return remoteEnvironments?.list() ?? [];
+      case WS_METHODS.environmentsAdd: {
+        const { _tag, ...settings } = request.body;
+        return yield* remoteCall((service) => service.add(settings));
+      }
+      case WS_METHODS.environmentsUpdate: {
+        const { id, settings, forgetIdentity } = request.body;
+        return yield* remoteCall((service) => service.update(id, settings, forgetIdentity));
+      }
+      case WS_METHODS.environmentsRemove: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.remove(id));
+      }
+      case WS_METHODS.environmentsConnect:
+      case WS_METHODS.environmentsUpdateRuntime:
+      case WS_METHODS.environmentsStopServer: {
+        const { id, _tag } = request.body;
+        const action =
+          _tag === WS_METHODS.environmentsUpdateRuntime
+            ? "update"
+            : _tag === WS_METHODS.environmentsStopServer
+              ? "stop"
+              : "connect";
+        yield* remoteCall((service) => service.connect(id, action));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsUninstall: {
+        const { id, confirmation } = request.body;
+        yield* remoteCall((service) => service.uninstall(id, confirmation));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsDisconnect: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.disconnect(id));
+      }
       case WS_METHODS.mobileAccessGetStatus:
         return yield* Effect.promise(mobileAccess.getStatus);
       case WS_METHODS.mobileAccessListDevices:
@@ -6562,6 +6679,11 @@ export const createServer = Effect.fn(function* (
       if (retryAfter === null) rejectUpgrade(socket, 401, "Unauthorized WebSocket connection");
       else
         rejectUpgrade(socket, 429, AUTH_RATE_LIMITED_MESSAGE, { "Retry-After": `${retryAfter}` });
+      return;
+    }
+
+    if (url.pathname.startsWith("/env/")) {
+      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url);
       return;
     }
 

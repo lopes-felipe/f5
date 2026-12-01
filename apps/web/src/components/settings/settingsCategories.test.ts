@@ -99,6 +99,9 @@ describe("settings item descriptors", () => {
       "storage.backup-credentials",
     );
     expect(filterSettingsItems("merge method")[0]?.id).toBe("git.merge-method");
+    expect(filterSettingsItems("scroll to new messages")[0]?.id).toBe("conversation.follow-motion");
+    expect(filterSettingsItems("follow new messages")[0]?.id).toBe("conversation.follow-motion");
+    expect(filterSettingsItems("smooth scroll")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("manage worktrees")[0]?.id).toBe("git.manage-worktrees");
     expect(filterSettingsItems("doctor support bundle")[0]?.id).toBe("general.doctor");
     expect(filterSettingsItems("sqlite quick_check")[0]?.id).toBe("general.doctor");
@@ -193,6 +196,13 @@ describe("resolveSettingsCategoryFromSearch", () => {
 });
 
 describe("resolveSettingsSearch", () => {
+  it("routes the old server health link to Performance", () => {
+    expect(resolveSettingsSearch({ category: "general", item: "general.server-health" })).toEqual({
+      category: "performance",
+      item: "performance.server-health",
+    });
+  });
+
   it("keeps a provider instance focus only on the instances item", () => {
     expect(
       resolveSettingsSearch({

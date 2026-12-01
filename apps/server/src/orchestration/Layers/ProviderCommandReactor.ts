@@ -1,7 +1,12 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { readThreadAfterContextBoundary } from "../contextBoundary.ts";
 import { assertScheduledDeliveryAllowed } from "../../scheduledTasks/deliveryGate.ts";
-import { readMcpAppModelContext } from "../../mcpApps/McpAppContext.ts";
+import {
+  appContextSessionKey,
+  readPendingAppContext,
+  recordAppContextDelivered,
+  turnCarriesAppContext,
+} from "../../mcpApps/McpAppContext.ts";
 import { MCP_APP_PROVIDERS } from "@t3tools/shared/mcpApp";
 import { registerShutdown } from "../../shutdown.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -28,6 +33,10 @@ import { readSubmissionSource } from "../../provider/submissionProvenance.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { readProjectSettings } from "../../project/projectSettings";
 import { isPlaceholderBranch } from "../../git/worktreePaths.ts";
+import {
+  implementationWorkspaceRoot,
+  verifyLocalWorkflowCheckout,
+} from "../localWorkflowCheckout.ts";
 import { ensureWorkspaceDirectory } from "../../provider/workspaceDirectory.ts";
 import {
   PROVIDER_CONTEXT_HANDOFF_ACTIVITY_KIND,
@@ -38,6 +47,7 @@ import {
   DEFAULT_NEW_THREAD_TITLE,
   defaultInstanceIdForDriver,
   EventId,
+  type ExpectedLocalCheckout,
   type ModelSelection,
   type McpApplyToLiveSessionsResult,
   type McpLiveSessionReloadFailure,
@@ -59,7 +69,7 @@ import {
   type TurnId,
   type WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
-import { Cause, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
+import { Cause, Data, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
 import { makeBackgroundWorker } from "../../backgroundWorker.ts";
 import { estimateMessageContextCharacters, inferProviderForModel } from "@t3tools/shared/model";
 import { getProviderTurnInputLengthIssue } from "@t3tools/shared/providerInput";
@@ -191,6 +201,16 @@ type ProviderIntentEvent = Extract<
       | "thread.archived";
   }
 >;
+
+/** Fixed messages for an MCP app reconnect; they reach the untrusted app document. */
+const APP_SESSION_UNAVAILABLE = "This thread is unavailable.";
+const APP_SESSION_OTHER_PROVIDER =
+  "This app belongs to an earlier provider session in this thread.";
+const APP_SESSION_RESUME_FAILED =
+  "The app's session could not be resumed. Send a message to reconnect.";
+class AppSessionResumeError extends Data.TaggedError("AppSessionResumeError")<{
+  readonly message: string;
+}> {}
 
 function toNonEmptyProviderInput(value: string | undefined): string | undefined {
   const normalized = value?.trim();
@@ -365,6 +385,18 @@ export function toPreSendDeliveryError(error: unknown): ProviderTurnDeliveryErro
 /** Room the adapters' own per-turn runtime context takes next to the request. */
 const HANDOFF_RUNTIME_CONTEXT_CHARS = 2_000;
 
+interface AppContextForTurn {
+  readonly text: string;
+  /** Records the delivery; run only after the provider accepted the turn. */
+  readonly commit: Effect.Effect<void>;
+}
+const NO_APP_CONTEXT: AppContextForTurn = { text: "", commit: Effect.void };
+/**
+ * Providers whose turns carry app state. Pi has no MCP Apps, but it reads interactive page
+ * state; ACP providers have nowhere to put it yet.
+ */
+const APP_CONTEXT_PROVIDERS: ReadonlySet<string> = new Set([...MCP_APP_PROVIDERS, "pi"]);
+
 function providerSwitchRefused(detail: string, retryable = true): ProviderTurnDeliveryError {
   return new ProviderTurnDeliveryError({ certainty: "not_sent", retryable, detail });
 }
@@ -454,13 +486,63 @@ const make = Effect.gen(function* () {
   const deliveryRepository = yield* Effect.serviceOption(ProviderTurnDeliveryRepository);
   const instanceRegistry = yield* Effect.serviceOption(ProviderInstanceRegistry);
   const backgroundWork = yield* Effect.serviceOption(ThreadBackgroundWork);
-  const appContextForTurn = (threadId: ThreadId, provider: ProviderKind | undefined) =>
-    provider !== undefined && MCP_APP_PROVIDERS.has(provider) && Option.isSome(sqlOption)
-      ? readMcpAppModelContext(threadId, provider).pipe(
-          Effect.provideService(SqlClient.SqlClient, sqlOption.value),
-        )
-      : Effect.succeed("");
   const providerSessionDirectory = yield* ProviderSessionDirectory;
+  const appSessionKey = (threadId: ThreadId, provider: ProviderKind) =>
+    providerSessionDirectory.getBinding(threadId).pipe(
+      Effect.map((binding) =>
+        appContextSessionKey(provider, Option.getOrUndefined(binding)?.resumeCursor),
+      ),
+      Effect.orElseSucceed(() => appContextSessionKey(provider, null)),
+    );
+  /**
+   * The app state this turn carries: only what the provider session has not received. `commit`
+   * records it once the turn reached the provider; a turn that never did sends it again.
+   */
+  const appContextForTurn = (
+    threadId: ThreadId,
+    provider: ProviderKind | undefined,
+    text: string | undefined,
+  ) => {
+    if (
+      provider === undefined ||
+      !APP_CONTEXT_PROVIDERS.has(provider) ||
+      Option.isNone(sqlOption) ||
+      // A turn that drops the state must not record it as delivered.
+      !turnCarriesAppContext(provider, text)
+    )
+      return Effect.succeed<AppContextForTurn>(NO_APP_CONTEXT);
+    const sql = sqlOption.value;
+    return Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      const pending = yield* readPendingAppContext({
+        threadId,
+        provider,
+        sessionKey: yield* appSessionKey(threadId, provider),
+        resetAfter: thread?.compaction?.createdAt,
+        includePages: yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.htmlRenderInteractivity === true),
+          Effect.orElseSucceed(() => false),
+        ),
+      });
+      // The session's resume id can first appear once the turn starts, so it is read again.
+      const commit =
+        pending.entries.length === 0
+          ? Effect.void
+          : appSessionKey(threadId, provider).pipe(
+              Effect.flatMap((sessionKey) =>
+                recordAppContextDelivered({ threadId, sessionKey, entries: pending.entries }),
+              ),
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to record app context delivery", {
+                  threadId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+      return { text: pending.text, commit } satisfies AppContextForTurn;
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+  };
   const projectMcpConfigService = yield* ProjectMcpConfigService;
   const git = yield* GitCore;
   const workspaceConfig = yield* ServerConfig;
@@ -2176,6 +2258,7 @@ const make = Effect.gen(function* () {
   });
 
   interface SendTurnForThreadInput {
+    readonly expectedLocalCheckout?: ExpectedLocalCheckout;
     readonly freshContext?: boolean;
     readonly threadId: ThreadId;
     /** The user message being delivered; required for a context handoff. */
@@ -2234,10 +2317,46 @@ const make = Effect.gen(function* () {
     }
     // Nothing reaches the provider before sendTurn, so an earlier failure,
     // such as a session that cannot resume, is certainly not sent.
-    const { request, handoff, consumedWithReceipt } = yield* prepareTurnForThread(
-      input,
-      thread,
-    ).pipe(Effect.mapError(toPreSendDeliveryError));
+    const { request, handoff, consumedWithReceipt, workspace, appContextCommit } =
+      yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
+    let expectedCheckout = input.expectedLocalCheckout;
+    // Deliveries persisted before checkout guards carried only the workflow command ID.
+    if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
+      const model = yield* orchestrationEngine.getReadModel();
+      const workflow = model.planningWorkflows.find(
+        (workflow) =>
+          workflow.implementation?.threadId === thread.id &&
+          workflow.implementation.revisionDispatchCommandId === input.deliveryId,
+      );
+      const implementation = workflow?.implementation;
+      if (!implementation || (implementation.worktreePath ?? null) !== thread.worktreePath)
+        return yield* providerSwitchRefused(
+          "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
+        );
+      if (!thread.worktreePath) {
+        const cwd = yield* implementationWorkspaceRoot(workflow, model, orchestrationEngine).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
+        );
+        expectedCheckout = { cwd, branch: implementation.branch ?? null };
+      }
+    }
+    if (expectedCheckout) {
+      const current = yield* resolveThreadWorkspaceContext(input.threadId);
+      if (
+        !workspace ||
+        workspace !== expectedCheckout.cwd ||
+        !current.project ||
+        current.effectiveCwd !== workspace ||
+        current.thread.worktreePath !== null
+      )
+        return yield* providerSwitchRefused(
+          "The Local implementation folder changed. Restore it before retrying this workflow step.",
+        );
+      if (expectedCheckout.branch !== undefined)
+        yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
+        );
+    }
     const result = yield* providerService
       .sendTurn(request)
       .pipe(
@@ -2247,6 +2366,7 @@ const make = Effect.gen(function* () {
             : Effect.fail(error),
         ),
       );
+    yield* appContextCommit;
     if (handoff?.disposition === "consumed")
       yield* recordHandoffDelivered({
         threadId: input.threadId,
@@ -2589,10 +2709,12 @@ const make = Effect.gen(function* () {
       input.provider ??
       inferProviderForModel(thread.model, "codex");
 
-    const mcpAppContext = yield* appContextForTurn(
+    const appContext = yield* appContextForTurn(
       input.threadId,
       input.submissionSource !== "automation" ? recoveryProvider : undefined,
+      normalizedInput,
     );
+    const mcpAppContext = appContext.text;
     yield* providerSessionDirectory.upsert({
       threadId: input.threadId,
       provider: recoveryProvider,
@@ -2669,6 +2791,8 @@ const make = Effect.gen(function* () {
       request,
       handoff: prepared?.handoff,
       consumedWithReceipt: prepared?.durable !== undefined,
+      workspace,
+      appContextCommit: appContext.commit,
     };
   });
 
@@ -3081,14 +3205,16 @@ const make = Effect.gen(function* () {
           },
           false,
         ).pipe(Effect.mapError(toProviderTurnDeliveryError));
-      const mcpAppContext = yield* appContextForTurn(
+      const appContext = yield* appContextForTurn(
         thread.id,
         submissionSource !== "automation"
           ? providerFromSessionName(thread.session?.providerName)
           : undefined,
+        providerInput,
       );
+      const mcpAppContext = appContext.text;
       yield* requireDeliverableThread(thread.id);
-      return yield* providerService.sendTurn({
+      const steered = yield* providerService.sendTurn({
         threadId: thread.id,
         ...(mcpAppContext ? { mcpAppContext } : {}),
         ...(event.commandId ? { deliveryId: event.commandId } : {}),
@@ -3101,6 +3227,8 @@ const make = Effect.gen(function* () {
         attachments: message.attachments ?? [],
         interactionMode: event.payload.interactionMode,
       });
+      yield* appContext.commit;
+      return steered;
     }
 
     // The reference reserve is enforced where people send; here only the final input counts.
@@ -3159,6 +3287,9 @@ const make = Effect.gen(function* () {
     );
 
     return yield* sendTurnForThread({
+      ...(event.payload.expectedLocalCheckout
+        ? { expectedLocalCheckout: event.payload.expectedLocalCheckout }
+        : {}),
       ...(event.payload.freshContext ? { freshContext: true } : {}),
       ...(event.payload.continuationRequestId
         ? { continuationRequestId: event.payload.continuationRequestId }
@@ -3564,6 +3695,57 @@ const make = Effect.gen(function* () {
 
     return true;
   });
+
+  const resumeSessionForApps: ProviderCommandReactorShape["resumeSessionForApps"] = ({
+    threadId,
+    provider,
+  }) => {
+    // Checked again inside the gate: an archive, delete or handoff that wins the gate first
+    // must not be undone by a queued reconnect.
+    const requireEligible = Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      if (!thread || thread.deletedAt !== null || thread.archivedAt !== null)
+        return yield* new AppSessionResumeError({ message: APP_SESSION_UNAVAILABLE });
+      if (!MCP_APP_PROVIDERS.has(provider) || thread.session?.providerName !== provider)
+        return yield* new AppSessionResumeError({ message: APP_SESSION_OTHER_PROVIDER });
+    });
+    // The live registry decides, not the projected status: a saved `ready` session whose
+    // provider process is gone after a restart must still be resumed.
+    const isLive = providerService
+      .listSessions()
+      .pipe(
+        Effect.map((sessions) =>
+          sessions.some((session) => session.threadId === threadId && session.status !== "closed"),
+        ),
+      );
+    return Effect.gen(function* () {
+      yield* requireEligible;
+      if (yield* isLive) return;
+      // Same session start as turn delivery: the thread's own workspace and worktree, with the
+      // binding's resume cursor, and no turn.
+      yield* withThreadTurnGate(
+        threadId,
+        Effect.gen(function* () {
+          yield* requireEligible;
+          if (yield* isLive) return;
+          yield* ensureSessionForThread(threadId, new Date().toISOString(), {
+            keepWorkflowExecutionProfile: true,
+            reportWorkspaceFailure: false,
+          });
+        }),
+      );
+    }).pipe(
+      // The message reaches an untrusted app document: details stay in the server log.
+      Effect.catch((cause) =>
+        cause instanceof AppSessionResumeError
+          ? Effect.fail(new Error(cause.message))
+          : Effect.logWarning("could not resume a provider session for MCP apps", {
+              threadId,
+              cause,
+            }).pipe(Effect.andThen(Effect.fail(new Error(APP_SESSION_RESUME_FAILED)))),
+      ),
+    );
+  };
 
   const applyMcpConfigToLiveSessions: ProviderCommandReactorShape["applyMcpConfigToLiveSessions"] =
     (input) =>
@@ -4421,6 +4603,7 @@ const make = Effect.gen(function* () {
     deliverTurnStart,
     recordTurnStartFailure,
     applyMcpConfigToLiveSessions,
+    resumeSessionForApps,
   } satisfies ProviderCommandReactorShape;
 });
 

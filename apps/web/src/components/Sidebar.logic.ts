@@ -387,12 +387,14 @@ export interface SidebarGitTarget {
 export function polledSidebarGitStatusCwds(
   targets: ReadonlyArray<SidebarGitTarget>,
   routeThreadId: ThreadId | null | undefined,
+  activeChatCwd?: string | null,
 ): ReadonlySet<string> {
   const cwds = new Set<string>();
   for (const target of targets)
     if (
       target.branch !== null &&
       target.cwd !== null &&
+      target.cwd !== activeChatCwd &&
       (!target.archived || target.threadId === routeThreadId)
     )
       cwds.add(target.cwd);

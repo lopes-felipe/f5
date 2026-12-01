@@ -32,13 +32,13 @@ import { partitionDroppedAttachments } from "../../lib/droppedAttachments";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { isMacPlatform } from "../../lib/utils";
 import { readNativeApi } from "../../nativeApi";
+import { normalizeLocalPath } from "../../localPathBridge";
 import { useStore } from "../../store";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { Project, ThreadListItem } from "../../types";
 import {
   attachedFileReferenceWarnings,
   createCachedAbsolutePathComparisonNormalizer,
-  identityAbsolutePathNormalizer,
   resolveAttachedFileReferencePaths,
 } from "../ChatView.logic";
 import {
@@ -108,7 +108,7 @@ export function useSidebarThreadActions(input: {
           projects.find((project) => project.id === thread.projectId),
         ),
         normalizeAbsolutePathForComparison: createCachedAbsolutePathComparisonNormalizer(
-          window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+          normalizeLocalPath(thread.environmentId),
         ),
       });
       store.addFilePaths(thread.id, result.filePaths);

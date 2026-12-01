@@ -3292,6 +3292,9 @@ describe("ChatView timeline (full app)", () => {
         const text = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode()!;
         selection.setBaseAndExtent(text, 2, text, 8);
         await waitForLayout();
+        // Mark the reader's upward intent before positioning the virtual list.
+        // A bare scrollTop assignment can race with the pending tail pin.
+        timeline.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
         timeline.scrollTop = (timeline.scrollHeight - timeline.clientHeight) / 2;
         timeline.dispatchEvent(new Event("scroll"));
         await waitForLayout();
@@ -8727,6 +8730,103 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it("queues the exact Claude /compact command during a running turn", async () => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const model = "claude-sonnet-4-6";
+    const idle = createSnapshotForTargetUser({
+      targetMessageId: "compact-while-running" as MessageId,
+      targetText: "Existing conversation",
+      fillerPairCount: 1,
+      targetPairIndex: 0,
+    });
+    const snapshot = {
+      ...idle,
+      threads: idle.threads.map((thread) => ({
+        ...thread,
+        model,
+        modelSelection: { instanceId, model },
+        session: {
+          ...thread.session!,
+          providerName: "claudeAgent" as const,
+          providerInstanceId: instanceId,
+        },
+      })),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (fixture) => {
+        fixture.serverConfig = {
+          ...fixture.serverConfig,
+          providers: [
+            createTestServerProvider("claudeAgent", {
+              checkedAt: NOW_ISO,
+              models: [
+                { slug: model, name: "Claude Sonnet 4.6", isCustom: false, capabilities: null },
+              ],
+              slashCommands: [
+                { name: "autocompact", description: "Configure automatic compaction" },
+                { name: "compact", description: "Compact this conversation" },
+              ],
+            }),
+          ],
+        };
+      },
+    });
+    try {
+      const editor = page.getByTestId("composer-editor");
+      const compact = page.getByRole("option", { name: /^\/compact\b/ });
+      const autoCompact = page.getByRole("option", { name: /^\/autocompact\b/ });
+      await editor.fill("/compa");
+      await expect.element(autoCompact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("c");
+      await expect.element(editor).toHaveTextContent(/^\/compac$/);
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await editor.fill("");
+      await expect.element(compact).not.toBeInTheDocument();
+      await editor.fill("/compa");
+      await expect.element(compact).toBeVisible();
+
+      useStore.getState().syncServerReadModel({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          session: {
+            ...thread.session,
+            status: "running",
+            activeTurnId: TurnId.makeUnsafe("compact-running-turn"),
+          },
+        })),
+      });
+      await expect
+        .element(page.getByRole("button", { name: "Stop generation", exact: true }))
+        .toBeVisible();
+      await expect.element(compact).toBeVisible();
+      await userEvent.keyboard("ct");
+      await expect.element(editor).toHaveTextContent(/^\/compact$/);
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(editor).toHaveTextContent(/^\/compact\s*$/);
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(getDispatchCommandRequests("thread.turn.start")).toContainEqual(
+          expect.objectContaining({
+            _tag: WS_METHODS.nextTurnQueueSubmit,
+            intent: "auto",
+            command: expect.objectContaining({
+              message: expect.objectContaining({ text: "/compact" }),
+            }),
+          }),
+        );
+      });
+      expect(getDispatchCommandRequests("thread.compact.request")).toHaveLength(0);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("inserts a Codex skill mid-prompt with dollar syntax", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -9687,6 +9787,124 @@ describe("ChatView timeline (full app)", () => {
       }
     },
   );
+
+  it("glides a started send near the end instead of jumping", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-glide-send" as MessageId,
+        targetText: "glide send target",
+        fillerPairCount: 40,
+        targetPairIndex: 34,
+      }),
+      configureFixture: (nextFixture) => {
+        nextFixture.resolveWsRequest = (body) =>
+          body._tag === WS_METHODS.nextTurnQueueSubmit && getSubmittedTurnCommand(body)
+            ? {
+                type: "result",
+                result: { disposition: "started", submissionId: body.submissionId, sequence: 1 },
+              }
+            : null;
+      },
+    });
+
+    let recording = true;
+    try {
+      await waitForTimelineScrollToSettle();
+      const scrollContainer = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Messages scroll container should render before sending.",
+      );
+      useComposerDraftStore
+        .getState()
+        .setPrompt(THREAD_ID, "a send near the end ".repeat(40).trim());
+      const sendButton = await waitForSendButton();
+      await vi.waitFor(() => expect(sendButton.disabled).toBe(false), {
+        timeout: 8_000,
+        interval: 16,
+      });
+      const tops: number[] = [];
+      const sample = () => {
+        if (!recording) return;
+        tops.push(scrollContainer.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      sendButton.click();
+      await vi.waitFor(
+        () => expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(1),
+        { timeout: 8_000, interval: 16 },
+      );
+      const messageId = getSubmittedTurnCommand(getDispatchCommandRequests("thread.turn.start")[0]!)
+        ?.message?.messageId;
+      await waitForTimelineRowVisible(
+        `[data-message-id="${messageId}"]`,
+        "The started send should come into view.",
+      );
+      await vi.waitFor(
+        () =>
+          expect(
+            scrollContainer.scrollHeight - scrollContainer.clientHeight - scrollContainer.scrollTop,
+          ).toBeLessThan(8),
+        { timeout: 8_000, interval: 16 },
+      );
+      for (let frame = 0; frame < 4; frame += 1) await waitForLayout();
+      recording = false;
+      let moving = 0;
+      for (let index = 1; index < tops.length; index += 1) {
+        if (tops[index]! - tops[index - 1]! > 0.5) moving += 1;
+      }
+      // An instant ChatView jump would reach the end in one frame and leave
+      // the timeline's glide nothing to do.
+      expect(
+        moving,
+        `the send glides over several frames: ${JSON.stringify(tops.map(Math.round))} sh=${scrollContainer.scrollHeight} ch=${scrollContainer.clientHeight}`,
+      ).toBeGreaterThanOrEqual(2);
+    } finally {
+      recording = false;
+      await mounted.cleanup();
+    }
+  });
+
+  it("lets the wheel cancel a smooth Jump to latest without being pulled back", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-cancel-jump" as MessageId,
+        targetText: "cancel jump target",
+        fillerPairCount: 40,
+        targetPairIndex: 34,
+      }),
+    });
+
+    try {
+      const scrollContainer = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Messages scroll container should render before jumping.",
+      );
+      await waitForTimelineScrollToSettle();
+      scrollContainer.scrollTo({ top: 0, behavior: "auto" });
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      const jumpButton = await waitForButtonContainingText("Jump to latest");
+      jumpButton.click();
+      const distance = () =>
+        scrollContainer.scrollHeight - scrollContainer.clientHeight - scrollContainer.scrollTop;
+      // The far jump lands half a screen short of the end before gliding.
+      await vi.waitFor(() => expect(distance()).toBeLessThan(scrollContainer.clientHeight * 1.5), {
+        timeout: 8_000,
+        interval: 4,
+      });
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      scrollContainer.scrollTop -= 200;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      const stoppedAt = scrollContainer.scrollTop;
+      for (let frame = 0; frame < 30; frame += 1) await waitForLayout();
+      expect(scrollContainer.scrollTop).toBeLessThanOrEqual(stoppedAt + 1);
+      expect(distance()).toBeGreaterThan(100);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   it("does not scroll the background chat from cmd+enter inside a dialog popup", async () => {
     const mounted = await mountChatView({

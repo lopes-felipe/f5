@@ -254,6 +254,20 @@ export function antigravityAuthorizationUrl(value: string): string | undefined {
   }
 }
 
+/** The `useG1Credits` F5 last wrote; false when the file is missing or unreadable. */
+export async function storedUseAiCredits(settingsFile: string): Promise<boolean> {
+  try {
+    const value: unknown = JSON.parse(await fs.readFile(settingsFile, "utf8"));
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      (value as Record<string, unknown>).useG1Credits === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareAntigravityProfile(input: {
   stateDir: string;
   instanceId: string;
@@ -262,6 +276,8 @@ export async function prepareAntigravityProfile(input: {
   displayName?: string | undefined;
   retryAuthentication?: boolean;
   auth?: AntigravityAuthConfig;
+  /** The instance's "Use AI credits when quota runs out" setting. */
+  useAiCredits?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const executable = await new AntigravityInstallation(input.stateDir).resolve();
@@ -286,10 +302,10 @@ export async function prepareAntigravityProfile(input: {
         return reconciledAntigravityState(current, auth, credential);
       });
   // Rewritten on every spawn so a method change never inherits the previous method's type.
-  await publishProfileFile(
-    path.join(home, "antigravity-acp", "settings.json"),
-    antigravityProfileSettings(auth),
-  );
+  // Callers without the instance setting (account jobs, capture scripts) keep the stored choice.
+  const settingsFile = path.join(home, "antigravity-acp", "settings.json");
+  const useAiCredits = input.useAiCredits ?? (await storedUseAiCredits(settingsFile));
+  await publishProfileFile(settingsFile, antigravityProfileSettings(auth, { useAiCredits }));
   const userHome =
     process.platform === "win32"
       ? input.environment.USERPROFILE || os.homedir()
@@ -347,6 +363,8 @@ export function antigravityDriverRuntimeInput<Input extends object, Instance ext
 }
 
 export const makeAntigravityAcpRuntime = (input: {
+  readonly owner?: import("../../resources/processOwners.ts").ProcessOwner;
+  readonly processPriority?: () => import("../AgentProcessPolicy.ts").AgentLaunchPolicy;
   onAuthTransition?: () => void;
   stateDir: string;
   instanceId: string;
@@ -367,6 +385,7 @@ export const makeAntigravityAcpRuntime = (input: {
   sanitizeStderr?: AcpSessionRuntimeOptions["sanitizeStderr"];
   hasSensitiveConfiguration?: AcpSessionRuntimeOptions["hasSensitiveConfiguration"];
   auth?: AntigravityAuthConfig;
+  useAiCredits?: boolean;
   /** A read-only workflow session: launch it in Antigravity's native sandbox. */
   readOnlySandbox?: boolean;
   /**
@@ -465,6 +484,8 @@ export const makeAntigravityAcpRuntime = (input: {
         : undefined;
     const context = yield* Layer.build(
       AcpSessionRuntime.layer({
+        ...(input.owner ? { owner: input.owner } : {}),
+        ...(input.processPriority ? { processPriority: input.processPriority } : {}),
         cwd: input.cwd,
         ...(input.hasSensitiveConfiguration
           ? { hasSensitiveConfiguration: input.hasSensitiveConfiguration }

@@ -11,7 +11,7 @@ import type { ComposerPathSearchTarget } from "../composer-logic";
 import { ensureNativeApi } from "~/nativeApi";
 import { randomUUID } from "./utils";
 
-import { projectQueryKeys } from "./projectQueryKeys";
+import { projectQueryKeys, workspaceQueryKey } from "./projectQueryKeys";
 
 export { projectQueryKeys } from "./projectQueryKeys";
 
@@ -30,21 +30,26 @@ const EMPTY_SEARCH_ENTRIES_RESULT: ProjectSearchEntriesResult = {
 
 export function projectListDirectoryQueryOptions(input: {
   cwd: string | null;
+  environmentId?: string | undefined;
   relativePath: string;
   includeIgnored: boolean;
   limit?: number;
 }) {
   return queryOptions({
-    queryKey: projectQueryKeys.listDirectory(
-      input.cwd,
-      input.relativePath,
-      input.includeIgnored,
-      input.limit,
+    queryKey: workspaceQueryKey(
+      input.environmentId,
+      projectQueryKeys.listDirectory(
+        input.cwd,
+        input.relativePath,
+        input.includeIgnored,
+        input.limit,
+      ),
     ),
     queryFn: () => {
       if (!input.cwd) throw new Error("Workspace directory is unavailable.");
       return ensureNativeApi().projects.listDirectory({
         cwd: input.cwd,
+        environmentId: input.environmentId ?? "local",
         relativePath: input.relativePath,
         includeIgnored: input.includeIgnored,
         ...(input.limit ? { limit: input.limit } : {}),
@@ -57,12 +62,16 @@ export function projectListDirectoryQueryOptions(input: {
 
 export function projectListEntriesQueryOptions(input: {
   cwd: string | null;
+  environmentId?: string | undefined;
   enabled?: boolean;
   limit?: number;
   staleTime?: number;
 }) {
   return queryOptions({
-    queryKey: projectQueryKeys.listEntries(input.cwd, input.limit),
+    queryKey: workspaceQueryKey(
+      input.environmentId,
+      projectQueryKeys.listEntries(input.cwd, input.limit),
+    ),
     queryFn: async () => {
       const api = ensureNativeApi();
       if (!input.cwd) {
@@ -70,6 +79,7 @@ export function projectListEntriesQueryOptions(input: {
       }
       return api.projects.listEntries({
         cwd: input.cwd,
+        environmentId: input.environmentId ?? "local",
         ...(input.limit ? { limit: input.limit } : {}),
       });
     },
@@ -82,6 +92,7 @@ export function projectListEntriesQueryOptions(input: {
 /** Keep each result's search identity when TanStack reuses it as placeholder data. */
 export function projectSearchEntriesQueryOptions(input: {
   cwd: string | null;
+  environmentId?: string | undefined;
   query: string;
   enabled?: boolean;
   limit?: number;
@@ -89,7 +100,10 @@ export function projectSearchEntriesQueryOptions(input: {
 }) {
   const limit = input.limit ?? DEFAULT_SEARCH_ENTRIES_LIMIT;
   return queryOptions({
-    queryKey: projectQueryKeys.searchEntries(input.cwd, input.query, limit),
+    queryKey: workspaceQueryKey(
+      input.environmentId,
+      projectQueryKeys.searchEntries(input.cwd, input.query, limit),
+    ),
     queryFn: async (): Promise<
       ProjectSearchEntriesResult & { searchedTarget: ComposerPathSearchTarget }
     > => {
@@ -99,6 +113,7 @@ export function projectSearchEntriesQueryOptions(input: {
       }
       const result = await api.projects.searchEntries({
         cwd: input.cwd,
+        environmentId: input.environmentId ?? "local",
         query: input.query,
         limit,
       });
@@ -200,6 +215,7 @@ export function filesystemBrowseQueryOptions(input: {
     queryFn: async () => {
       const api = ensureNativeApi();
       return api.filesystem.browse({
+        environmentId: "local",
         partialPath: input.partialPath,
         ...(input.cwd ? { cwd: input.cwd } : {}),
       });

@@ -1,6 +1,6 @@
 import { join as nodePathJoin } from "node:path";
 
-import type { ActiveProfile, ProfileId } from "@t3tools/contracts";
+import type { ActiveProfile, EnvironmentId, ProfileId } from "@t3tools/contracts";
 import { profileStateDir, profilesRootDir } from "@t3tools/shared/profilePaths";
 import { fallbackDefaultProfile } from "@t3tools/shared/profileIdentity";
 /**
@@ -68,6 +68,9 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly devUrl: URL | undefined;
   readonly noBrowser: boolean;
   readonly authToken: string | undefined;
+  readonly environmentId?: EnvironmentId;
+  readonly localSocket?: string;
+  readonly quietNetwork?: boolean;
   /** Master key for secrets encrypted at rest, from desktop main; see `secretStoreKey.ts`. */
   readonly secretStoreKey?: Uint8Array | undefined;
   /** Reverse proxies whose `X-Forwarded-For` is believed; see `ServerAuthOptions.trustedProxies`. */

@@ -156,11 +156,18 @@ describe("RPC method policy", () => {
     expect(longMethods).toEqual(
       [
         "git.prepareWorktree",
+        "environments.connect",
+        "environments.remove",
+        "environments.stopServer",
+        "environments.uninstall",
+        "environments.update",
+        "environments.updateRuntime",
         "git.runStackedAction",
         "mcp.probeServer",
         "mcp.startLogin",
         "prHub.analyzeAdvisories",
         "projects.importAgentSessions",
+        "server.captureCpuProfile",
         "server.codexConfiguration",
         "server.runProviderUpdate",
         "server.saveProviderFeedback",
@@ -174,6 +181,7 @@ describe("RPC method policy", () => {
     expect(isReadOnlyRpc("projects.importAgentSessions")).toBe(false);
     expect(isReadOnlyRpc("projects.scanAgentSessions")).toBe(true);
     expect(rpcLongRunningTimeoutMs({ _tag: "server.runProviderUpdate" })).toBeNull();
+    expect(rpcLongRunningTimeoutMs({ _tag: "server.captureCpuProfile" })).toBe(75_000);
     expect(rpcLongRunningTimeoutMs({ _tag: "server.saveProviderFeedback" })).toBe(130_000);
     expect(isReadOnlyRpc("server.saveProviderFeedback")).toBe(false);
     expect(isReadOnlyRpc("nativeOperation.markRead")).toBe(false);

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 /** Run every suite, retaining its own reporter and inventory checks. */
@@ -6,8 +7,20 @@ export async function runTestStages(stages: readonly string[]): Promise<number> 
   let failed = false;
   const results: Array<{ stage: string; code: number }> = [];
   for (const stage of stages) {
+    const eventFile = process.env.F5_PERF_STAGE_EVENTS;
+    const record = (event: "start" | "end", outcome: number | null) => {
+      if (!eventFile) return;
+      appendFileSync(
+        eventFile,
+        JSON.stringify({ stage, event, outcome, at: new Date().toISOString() }) + "\n",
+        { mode: 0o600 },
+      );
+    };
+    record("start", null);
     const code = await new Promise<number>((resolve) => {
-      const child = spawn("bun", ["run", stage], { stdio: "inherit" });
+      const env = { ...process.env };
+      delete env.F5_PERF_STAGE_EVENTS;
+      const child = spawn("bun", ["run", stage], { stdio: "inherit", env });
       child.once("error", (error) => {
         console.error(`Could not run ${stage}:`, error.message);
         resolve(1);
@@ -17,6 +30,7 @@ export async function runTestStages(stages: readonly string[]): Promise<number> 
         resolve(exitCode ?? 1);
       });
     });
+    record("end", code);
     results.push({ stage, code });
     failed ||= code !== 0;
   }

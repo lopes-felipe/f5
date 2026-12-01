@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -8,7 +8,11 @@ import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 import { stagedDesktopDependencies, type DesktopStagePlatform } from "./lib/desktop-stage.ts";
-import { seedStagedLockfile, verifyStagedLockfile } from "./verify-staged-lockfile.ts";
+import {
+  seedStagedLockfile,
+  selectStagedPatches,
+  verifyStagedLockfile,
+} from "./verify-staged-lockfile.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -44,7 +48,9 @@ describe.each([
       }),
       devDependencies: { electron: desktopPackageJson.dependencies.electron },
       overrides: rootPackageJson.overrides,
+      patchedDependencies: rootPackageJson.patchedDependencies,
     };
+    cpSync(new URL("../patches", import.meta.url), join(dir, "patches"), { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
     writeFileSync(join(dir, "bun.lock"), seedStagedLockfile(rootLock, manifest));
     const result = spawnSync("bun", ["install", "--lockfile-only", "--ignore-scripts"], {
@@ -62,6 +68,33 @@ describe.each([
     verifyStagedLockfile(rootLock, staged);
     const root = parse(rootLock).packages;
     const resolved = parse(staged).packages;
+    for (const name of [
+      "effect",
+      "@effect/platform-node",
+      "@pierre/diffs",
+      "electron-updater",
+      "tldts",
+    ])
+      expect(manifest.dependencies).not.toHaveProperty(name);
+    for (const name of [
+      "@anthropic-ai/claude-agent-sdk",
+      "@openai/codex",
+      "node-pty",
+      "@ff-labs/fff-node",
+      "undici",
+    ])
+      expect(manifest.dependencies).toHaveProperty(name);
+    expect(selectStagedPatches(staged, manifest.patchedDependencies)).toEqual({});
+    for (const peer of ["@anthropic-ai/sdk", "@modelcontextprotocol/sdk", "zod"]) {
+      // Bun may nest a peer when another staged package resolves a different version.
+      expect(
+        resolved["@anthropic-ai/claude-agent-sdk/" + peer] ?? resolved[peer],
+        peer,
+      ).toBeDefined();
+    }
+    expect(manifest.dependencies["electron-webauthn"]).toBe(
+      platform === "mac" ? desktopPackageJson.dependencies["electron-webauthn"] : undefined,
+    );
     if (platform === "linux") {
       expect(manifest.dependencies["dbus-next"]).toBe(desktopPackageJson.dependencies["dbus-next"]);
       expect(resolved["dbus-next"]).toBeDefined();

@@ -1,4 +1,5 @@
 export * from "./nativeOperation";
+export * from "./remoteEnvironments";
 export * from "./threadTools";
 export * from "./pullRequestWatch";
 export * from "./baseSchemas";
@@ -24,6 +25,7 @@ export * from "./model";
 export * from "./ws";
 export * from "./keybindings";
 export * from "./server";
+export * from "./resources";
 export * from "./settings";
 export * from "./git";
 export * from "./review";

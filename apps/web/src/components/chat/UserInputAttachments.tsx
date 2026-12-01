@@ -4,6 +4,7 @@ import { PaperclipIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
 import { uploadAttachment } from "~/lib/attachmentUploadQueue";
+import { environmentForThreadId } from "~/environmentCapabilities";
 import { getServerHttpOrigin } from "~/lib/serverHttpOrigin";
 
 export function UserInputAttachments({
@@ -55,8 +56,11 @@ export function UserInputAttachments({
             setUploading(true);
             onUploadBusyChange?.(true);
             setError(null);
+            const environmentId = environmentForThreadId(threadId);
             void Promise.allSettled(
-              files.map((file) => uploadAttachment(getServerHttpOrigin(), threadId, file)),
+              files.map((file) =>
+                uploadAttachment(getServerHttpOrigin(), threadId, file, { environmentId }),
+              ),
             )
               .then((results) => {
                 onChange((current) => [

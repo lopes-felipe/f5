@@ -19,10 +19,12 @@ import { GitSettings } from "./categories/GitSettings";
 import { KeyboardSettings } from "./categories/KeyboardSettings";
 import { NotificationsSettings } from "./categories/NotificationsSettings";
 import { PhoneAccessSettings } from "./PhoneAccessSettings";
+import { EnvironmentsSettings } from "./EnvironmentsSettings";
 import { ProjectSettings } from "./categories/ProjectSettings";
 import { ProjectsSettings } from "./categories/ProjectsSettings";
 import { ProvidersSettings } from "./categories/ProvidersSettings";
 import { StorageSettings } from "./categories/StorageSettings";
+import { PerformanceSettings } from "./categories/PerformanceSettings";
 import { ThreadsSettings } from "./categories/ThreadsSettings";
 import { ToolsSettings } from "./categories/ToolsSettings";
 import {
@@ -90,12 +92,16 @@ function CategoryContent({
       return <BrowserComputerSettings />;
     case "projects":
       return <ProjectsSettings />;
+    case "environments":
+      return active ? <EnvironmentsSettings /> : null;
     case "git":
       return <GitSettings />;
     case "accounts":
       return active ? <AccountsSettings /> : null;
     case "storage":
       return active ? <StorageSettings /> : null;
+    case "performance":
+      return active ? <PerformanceSettings /> : null;
     case "archive":
       return <ArchiveSettings />;
     case "about":
@@ -167,15 +173,31 @@ export function SettingsLayout({
   const contentRef = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
   const composerRedesign = useServerCapability("composer-redesign");
+  const resourceUsage = useServerCapability("resource-usage");
+  const resourceControls = useServerCapability("resource-controls");
+  const remoteEnvironments = useServerCapability("remote-environments");
   const scope: SettingsScope = projectId ? "project" : "global";
-  const categoryGroups = settingsCategoryGroupsForScope(scope);
-  const scopeCategories = settingsCategoriesForScope(scope);
+  const categoryGroups = settingsCategoryGroupsForScope(scope).map((group) => ({
+    ...group,
+    categories: group.categories.filter(
+      (candidate) => remoteEnvironments || candidate !== "environments",
+    ),
+  }));
+  const scopeCategories = settingsCategoriesForScope(scope).filter(
+    (candidate) => remoteEnvironments || candidate !== "environments",
+  );
   const searchResults = useMemo(
     () =>
-      filterSettingsItems(searchQuery, { scope }).filter(
-        (item) => composerRedesign || item.id !== "conversation.composer-collapse",
-      ),
-    [searchQuery, composerRedesign, scope],
+      filterSettingsItems(searchQuery, {
+        scope,
+        visible: (item) => {
+          if (item.id === "conversation.composer-collapse") return composerRedesign;
+          if (item.category !== "performance" || item.id === "performance.server-health")
+            return true;
+          return resourceUsage && (item.id !== "performance.controls" || resourceControls);
+        },
+      }),
+    [searchQuery, composerRedesign, resourceUsage, resourceControls, scope],
   );
   const isSearching = searchQuery.trim().length > 0;
 

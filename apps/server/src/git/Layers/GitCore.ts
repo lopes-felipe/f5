@@ -3672,11 +3672,12 @@ const makeGitCore = Effect.gen(function* () {
   const inspectCheckoutIdentity: GitCoreShape["inspectCheckoutIdentity"] = (cwd) =>
     inspectionSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const root = yield* runGitStdout("GitCore.inspectCheckoutIdentity", cwd, [
-          "rev-parse",
-          "--path-format=absolute",
-          "--show-toplevel",
-        ]);
+        const { stdout: root } = yield* executeGit(
+          "GitCore.inspectCheckoutIdentity",
+          cwd,
+          ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+          { env: { LC_ALL: "C" } },
+        );
         const symbolic = yield* executeGit(
           "GitCore.inspectCheckoutIdentity",
           cwd,

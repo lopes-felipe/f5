@@ -1,4 +1,10 @@
 import * as Scheduled from "./scheduledTasks";
+import {
+  RemoteEnvironmentSettings,
+  RemoteEnvironmentTarget,
+  RemoteEnvironmentUninstall,
+  RemoteEnvironmentUpdate,
+} from "./remoteEnvironments";
 import { AgentSessionImportInput } from "./agentSessions";
 import { ServerCodexConfigurationInput } from "./codexConfiguration";
 import { ThreadSearchInput } from "./threadSearch";
@@ -7,6 +13,8 @@ import {
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
+  McpAppApproveToolCallInput,
   McpAppUpdateModelContextInput,
 } from "./mcpApps";
 import { THREAD_SETTLEMENT_WS_METHODS, SettleProjectIdleInput } from "./threadSettlement";
@@ -15,8 +23,14 @@ import {
   PullRequestWatchInput,
   PullRequestWatchListInput,
 } from "./pullRequestWatch";
-import { HTML_RENDER_WS_METHODS, HtmlPreviewHostInput, HtmlPreviewResponse } from "./threadTools";
+import {
+  HTML_RENDER_WS_METHODS,
+  HtmlPreviewHostInput,
+  HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
+} from "./threadTools";
 import { ReportClientDiagnosticsInput } from "./server";
+import { CaptureCpuProfileInput, ResourceUsageInput } from "./resources";
 import { Schema, Struct, Tuple } from "effect";
 import {
   AttachmentCloneToUploadInput,
@@ -422,6 +436,15 @@ const tagMcpAccountRequestBody = <
   );
 
 const WebSocketRequestBody = Schema.Union([
+  tagRequestBody(WS_METHODS.environmentsList, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.environmentsAdd, RemoteEnvironmentSettings),
+  tagRequestBody(WS_METHODS.environmentsUpdate, RemoteEnvironmentUpdate),
+  tagRequestBody(WS_METHODS.environmentsRemove, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsConnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsDisconnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsStopServer, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUpdateRuntime, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUninstall, RemoteEnvironmentUninstall),
   tagRequestBody(WS_METHODS.githubLoginStart, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginStatus, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginCancel, GithubLoginHandleInput),
@@ -634,6 +657,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.previewListLocalServers, PreviewListLocalServersInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.host, HtmlPreviewHostInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.respond, HtmlPreviewResponse),
+  tagRequestBody(HTML_RENDER_WS_METHODS.updateModelContext, HtmlRenderUpdateModelContextInput),
   tagRequestBody(WS_METHODS.previewAutomationRespond, PreviewAutomationResponse),
   tagRequestBody(WS_METHODS.previewAutomationReportOwner, PreviewAutomationOwner),
   tagRequestBody(WS_METHODS.previewAutomationClearOwner, PreviewAutomationClearOwnerInput),
@@ -680,6 +704,9 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.mobileAccessSetApnsConfig, MobileApnsUpdate),
   tagRequestBody(WS_METHODS.mobileAccessSendTestNotification, MobileDeviceId),
   tagRequestBody(WS_METHODS.serverGetHealth, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverGetResourceUsage, ResourceUsageInput),
+  tagRequestBody(WS_METHODS.serverCaptureCpuProfile, CaptureCpuProfileInput),
+  tagRequestBody(WS_METHODS.serverListProfileArtifacts, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetDoctorReport, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverUpdateSettings, ServerSettingsPatch),
   tagRequestBody(WS_METHODS.serverGetProjectSettings, Schema.Struct({ projectId: ProjectId })),
@@ -843,6 +870,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(MCP_APPS_WS_METHODS.callTool, McpAppCallToolInput),
   tagRequestBody(MCP_APPS_WS_METHODS.readResource, McpAppReadResourceInput),
   tagRequestBody(MCP_APPS_WS_METHODS.updateModelContext, McpAppUpdateModelContextInput),
+  tagRequestBody(MCP_APPS_WS_METHODS.ensureSession, McpAppEnsureSessionInput),
+  tagRequestBody(MCP_APPS_WS_METHODS.approveToolCall, McpAppApproveToolCallInput),
   tagRequestBody(THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle, SettleProjectIdleInput),
   tagRequestBody(PR_WATCH_WS_METHODS.list, PullRequestWatchListInput),
   tagRequestBody(PR_WATCH_WS_METHODS.start, PullRequestWatchInput),

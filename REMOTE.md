@@ -13,6 +13,13 @@ another laptop.
 
 To use the F5 iPhone companion, open **Settings → Phone access** on the host. The companion uses a dedicated Tailscale listener and a revocable device token. See the [iPhone pairing and push guide](docs/user/mobile.md).
 
+## Run projects on a remote host
+
+To keep the F5 interface on this computer and run selected projects elsewhere,
+add an SSH host under **Settings → Environments**. See the
+[remote environments guide](docs/remote-environments.md) for experimental setup
+and host requirements.
+
 ## Remote web access
 
 1. Build the web app: `bun run build`. Remote access needs the built app, not Vite dev mode.

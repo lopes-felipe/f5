@@ -21,8 +21,24 @@ import {
 } from "@t3tools/shared/sourceControl";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { relative, isAbsolute, sep } from "node:path";
 
-import { Effect, FileSystem, Layer, Path, Option, PubSub, Schema, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Metric,
+  Path,
+  Option,
+  PubSub,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 import {
   resolveAutoFeatureBranchName,
   sanitizeBranchFragment,
@@ -30,6 +46,8 @@ import {
 } from "@t3tools/shared/git";
 import {
   type ServerSettings,
+  type GitStatusInput,
+  type GitStatusResult,
   type ChangeRequest,
   type SourceControlProviderIdentity,
 } from "@t3tools/contracts";
@@ -391,6 +409,8 @@ function statusPullRequestCacheKey(cwd: string, branch: string): string {
 }
 
 export const makeGitManager = Effect.gen(function* () {
+  const ownerScope = yield* Effect.serviceOption(Scope.Scope);
+  const statusScope = Option.getOrElse(ownerScope, () => Scope.makeUnsafe());
   // The last PR state each status read saw. Thread details show this read, so a merge it sees
   // must reach settlement right away instead of waiting for the next sweep.
   const pullRequestStateChanges = yield* PubSub.sliding<string>(64);
@@ -399,6 +419,7 @@ export const makeGitManager = Effect.gen(function* () {
     Effect.suspend(() => {
       // An unseen PR counts as open, so only a terminal first read announces.
       const previous = statusPullRequestStates.get(pr.url) ?? "open";
+      if (previous === "merged" && pr.state === "open") return Effect.void;
       setBoundedRecent(statusPullRequestStates, pr.url, pr.state);
       return previous === pr.state
         ? Effect.void
@@ -1378,7 +1399,16 @@ export const makeGitManager = Effect.gen(function* () {
       };
     });
 
-  const status: GitManagerShape["status"] = Effect.fnUntraced(function* (input) {
+  type Interim = NonNullable<Parameters<GitManagerShape["status"]>[1]>;
+  const scanStatus: (
+    input: GitStatusInput,
+    onInterim?: Interim,
+    current?: () => boolean,
+  ) => ReturnType<GitManagerShape["status"]> = Effect.fnUntraced(function* (
+    input: GitStatusInput,
+    onInterim?: Interim,
+    current = () => true,
+  ) {
     if (
       !(yield* fileSystem.exists(input.cwd).pipe(
         Effect.mapError(
@@ -1408,6 +1438,18 @@ export const makeGitManager = Effect.gen(function* () {
       refreshUpstream: input.includeRemote !== false,
     });
     const sourceControlProvider = yield* resolveSourceControlProviderIdentity(input.cwd);
+    const local = {
+      sourceControl: sourceControlProvider,
+      branch: details.branch,
+      hasWorkingTreeChanges: details.hasWorkingTreeChanges,
+      workingTree: details.workingTree,
+      hasUpstream: details.hasUpstream,
+      aheadCount: details.aheadCount,
+      behindCount: details.behindCount,
+      pr: null,
+      changeRequest: null,
+    };
+    if (onInterim && input.includeRemote !== false && current()) yield* onInterim(local);
 
     const shouldLookupPr =
       input.includePullRequest !== false &&
@@ -1439,6 +1481,7 @@ export const makeGitManager = Effect.gen(function* () {
           }),
           Effect.tap((latest) =>
             Effect.sync(() => {
+              if (!current()) return;
               const key = statusPullRequestCacheKey(input.cwd, details.branch!);
               if (latest) setBoundedRecent(lastStatusPullRequests, key, latest);
               else lastStatusPullRequests.delete(key);
@@ -1456,25 +1499,138 @@ export const makeGitManager = Effect.gen(function* () {
     if (shouldLookupPr) {
       const current = yield* gitCore.inspectCheckoutIdentity(input.cwd);
       if (current.branch !== details.branch) {
-        return yield* status({ ...input, includeRemote: false, includePullRequest: false });
+        return yield* scanStatus({
+          cwd: input.cwd,
+          includeRemote: false,
+          includePullRequest: false,
+        });
       }
     }
-    if (latestPr) yield* noteStatusPullRequestState(latestPr);
-    const pr = latestPr ? toStatusPr(latestPr) : null;
-    const changeRequest = latestPr ? toChangeRequest(latestPr, sourceControlProvider) : null;
-
+    if (!latestPr) return local;
+    if (current() || latestPr.state === "merged") yield* noteStatusPullRequestState(latestPr);
     return {
-      sourceControl: sourceControlProvider,
-      branch: details.branch,
-      hasWorkingTreeChanges: details.hasWorkingTreeChanges,
-      workingTree: details.workingTree,
-      hasUpstream: details.hasUpstream,
-      aheadCount: details.aheadCount,
-      behindCount: details.behindCount,
-      pr,
-      changeRequest,
+      ...local,
+      pr: toStatusPr(latestPr),
+      changeRequest: toChangeRequest(latestPr, sourceControlProvider),
     };
   });
+
+  type StatusError = Effect.Error<ReturnType<GitManagerShape["status"]>>;
+  interface StatusFlight {
+    done: Deferred.Deferred<Exit.Exit<GitStatusResult, StatusError>>;
+    interim?: GitStatusResult;
+    interimAt?: number;
+    subscribers: Set<Interim>;
+    waiters: number;
+    scan?: Fiber.Fiber<GitStatusResult, StatusError>;
+  }
+  const statusFlights = new Map<string, Map<number, StatusFlight>>();
+  const sharedRuns = Metric.counter("f5_git_status_shared_runs_total");
+  const deliverInterim = (subscriber: Interim, result: GitStatusResult) =>
+    Effect.suspend(() => subscriber(result)).pipe(
+      Effect.timeoutOption(100),
+      Effect.ignoreCause,
+      Effect.interruptible,
+      Effect.forkIn(statusScope, { startImmediately: true }),
+      Effect.asVoid,
+    );
+  // Keep literal parent segments separate. Lexical resolution can traverse a
+  // different checkout from the OS when a segment is missing or is a symlink.
+  const hasParentSegment = (cwd: string) => cwd.split(/[\\/]/).includes("..");
+  const flightPath = (cwd: string) =>
+    Effect.promise(() =>
+      hasParentSegment(cwd) ? Promise.resolve(cwd) : realpath(cwd).catch(() => cwd),
+    );
+  const containsPath = (parent: string, child: string) => {
+    if (hasParentSegment(parent) || hasParentSegment(child)) return parent === child;
+    const suffix = relative(parent, child);
+    return suffix !== ".." && !suffix.startsWith(".." + sep) && !isAbsolute(suffix);
+  };
+  const invalidateStatus: GitManagerShape["invalidateStatus"] = (cwd) =>
+    Effect.gen(function* () {
+      if (cwd == null) statusFlights.clear();
+      else {
+        const path = yield* flightPath(cwd);
+        for (const active of statusFlights.keys()) {
+          if (containsPath(path, active) || containsPath(active, path))
+            statusFlights.delete(active);
+        }
+      }
+    });
+  const status: GitManagerShape["status"] = (input, subscriber) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const key =
+          (input.includeRemote === false ? 0 : 1) + (input.includePullRequest === false ? 0 : 2);
+        const cwd = yield* restore(flightPath(input.cwd));
+        let generation = statusFlights.get(cwd);
+        if (!generation) {
+          generation = new Map();
+          statusFlights.set(cwd, generation);
+        }
+        let flight = generation.get(key);
+        if (flight?.interimAt !== undefined && performance.now() - flight.interimAt > 2_000)
+          flight = undefined;
+        const replay = flight?.interim;
+        if (flight) {
+          if (subscriber) flight.subscribers.add(subscriber);
+          yield* Metric.update(sharedRuns, 1);
+        } else {
+          const running: StatusFlight = {
+            done: Deferred.makeUnsafe(),
+            subscribers: new Set(subscriber ? [subscriber] : []),
+            waiters: 0,
+          };
+          flight = running;
+          generation.set(key, running);
+          const current = () => statusFlights.get(cwd)?.get(key) === running;
+          const publish: Interim = (result) =>
+            Effect.suspend(() => {
+              running.interim = result;
+              running.interimAt = performance.now();
+              return Effect.forEach(
+                [...running.subscribers],
+                (listener) =>
+                  current() && running.subscribers.has(listener)
+                    ? deliverInterim(listener, result)
+                    : Effect.void,
+                { discard: true },
+              );
+            });
+          const scan = scanStatus(input, publish, current);
+          running.scan = yield* Effect.interruptible(scan).pipe(
+            Effect.onExit((exit) =>
+              Effect.gen(function* () {
+                if (current()) {
+                  generation.delete(key);
+                  if (generation.size === 0) statusFlights.delete(cwd);
+                }
+                yield* Deferred.succeed(running.done, exit);
+              }),
+            ),
+            Effect.forkIn(statusScope, { startImmediately: true }),
+          );
+        }
+        const joined = flight;
+        joined.waiters++;
+        return yield* restore(
+          Effect.gen(function* () {
+            if (subscriber && replay) yield* deliverInterim(subscriber, replay);
+            return yield* yield* Deferred.await(joined.done);
+          }),
+        ).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              if (subscriber) joined.subscribers.delete(subscriber);
+              joined.waiters--;
+              return joined.waiters === 0 && joined.scan
+                ? Fiber.interrupt(joined.scan)
+                : Effect.void;
+            }),
+          ),
+        );
+      }),
+    );
 
   const resolvePullRequest: GitManagerShape["resolvePullRequest"] = Effect.fnUntraced(
     function* (input) {
@@ -1909,6 +2065,7 @@ export const makeGitManager = Effect.gen(function* () {
   return {
     sourceControlIdentity: resolveSourceControlProviderIdentity,
     status,
+    invalidateStatus,
     pullRequestStateChanges: Stream.fromPubSub(pullRequestStateChanges),
     branchPullRequest,
     resolvePullRequest,

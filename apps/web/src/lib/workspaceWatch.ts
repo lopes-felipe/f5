@@ -88,7 +88,12 @@ function syncWorkspace(cwd: string): void {
   // A synchronous transport failure is handled like a rejected request.
   Promise.resolve()
     .then(() =>
-      api.projects.setWatchedPaths({ cwd, files: sentFiles, directories: sentDirectories }),
+      api.projects.setWatchedPaths({
+        cwd,
+        files: sentFiles,
+        directories: sentDirectories,
+        environmentId: "local",
+      }),
     )
     .then((result) => {
       const latest = current();

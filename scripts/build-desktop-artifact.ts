@@ -20,8 +20,10 @@ import serverPackageJson from "../apps/server/package.json" with { type: "json" 
 
 import {
   seedStagedLockfile,
+  selectStagedPatches,
   verifyAppliedPatches,
   verifyStagedLockfile,
+  verifyWorkspaceBundlePatches,
 } from "./verify-staged-lockfile.ts";
 import { RELEASE_UPDATE_REPOSITORY, verifyAppUpdateConfig } from "./lib/app-update-config.ts";
 import {
@@ -31,6 +33,7 @@ import {
 } from "./lib/brand-assets.ts";
 import { stagedDesktopDependencies } from "./lib/desktop-stage.ts";
 import { parseVmBackendPin, VM_BACKEND_MANIFEST_NAME } from "@t3tools/shared/vmBackendPin";
+import { parseRelease, REMOTE_RUNTIME_PINS_FILE, selectArtifact } from "@t3tools/shared/cliRelease";
 import {
   readMacProvisioningProfile,
   renderWebAuthnSigningPlist,
@@ -51,6 +54,13 @@ export const DESKTOP_ASAR_UNPACK = [
   "node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   "node_modules/@openai/codex-*/**/*",
 ] as const;
+
+const MAC_WEB_ASAR_UNPACK = "apps/server/dist/client/assets/**/*.{otf,ttf,woff,woff2,glb}";
+const BUILD_OUTPUT_EXCLUSIONS = ["!**/*.map", "!**/*.d.cts"];
+const FOREIGN_UNIX_PTY_EXCLUSIONS = [
+  "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
+  "!**/node_modules/node-pty/third_party/conpty/**/*",
+];
 
 /** Stage directory of the macOS Dock tile plug-in, copied to `Contents/PlugIns`. */
 const DOCK_TILE_STAGE_DIR = "apps/desktop/dock-tile-bin";
@@ -568,13 +578,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       enableCookieEncryption: platform === "win" || (platform === "mac" && signed),
       enableNodeOptionsEnvironmentVariable: false,
       enableNodeCliInspectArguments: false,
+      resetAdHocDarwinSignature: platform === "mac" && !signed,
       enableEmbeddedAsarIntegrityValidation: platform !== "linux",
       onlyLoadAppFromAsar: true,
     },
     productName,
     protocols: DESKTOP_PROTOCOLS,
     artifactName: "F5-${version}-${arch}.${ext}",
-    asarUnpack: DESKTOP_ASAR_UNPACK,
+    // Separate ZIP entries let macOS updates reuse assets across changes to app.asar.
+    asarUnpack: [...DESKTOP_ASAR_UNPACK, ...(platform === "mac" ? [MAC_WEB_ASAR_UNPACK] : [])],
     ...(platform !== "mac"
       ? { afterPack: platform === "linux" ? "linux-after-pack.cjs" : "verify-claude-runtime.cjs" }
       : {}),
@@ -620,7 +632,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       });
     }
     buildConfig.mac = {
-      files: ["**/*", ...EXTRA_RESOURCE_EXCLUSIONS, ...resolveMacFileExclusions(arch)],
+      files: [
+        "**/*",
+        ...BUILD_OUTPUT_EXCLUSIONS,
+        ...EXTRA_RESOURCE_EXCLUSIONS,
+        ...FOREIGN_UNIX_PTY_EXCLUSIONS,
+        ...resolveMacFileExclusions(arch),
+      ],
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
       category: "public.app-category.developer-tools",
@@ -656,6 +674,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // The static runtime also launches on distributions without libfuse2.
     buildConfig.toolsets = { appimage: "1.0.3" };
     buildConfig.linux = {
+      files: [
+        "**/*",
+        ...BUILD_OUTPUT_EXCLUSIONS,
+        ...FOREIGN_UNIX_PTY_EXCLUSIONS,
+        "!**/node_modules/node-pty/prebuilds/darwin-*/**/*",
+      ],
       target: target === "AppImage" ? [target, "deb"] : [target],
       icon: "icon.png",
       category: "Development",
@@ -681,7 +705,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 
   if (platform === "win") {
     const winConfig: Record<string, unknown> = {
-      files: ["**/*", ...EXTRA_RESOURCE_EXCLUSIONS],
+      files: ["**/*", ...BUILD_OUTPUT_EXCLUSIONS, ...EXTRA_RESOURCE_EXCLUSIONS],
       target: [target],
       icon: "icon.ico",
     };
@@ -788,6 +812,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         shell: process.platform === "win32",
       })`bun run build:desktop`,
     );
+  } else {
+    yield* Effect.try({
+      try: () => verifyWorkspaceBundlePatches(repoRoot),
+      catch: (error) =>
+        new BuildScriptError({
+          message: "Workspace dependency patch check failed: " + String(error),
+        }),
+    });
   }
 
   for (const [label, dir] of Object.entries(distDirs)) {
@@ -808,6 +840,31 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
+  const runtimeManifest = process.env.F5_REMOTE_RUNTIME_MANIFEST;
+  if (options.version !== undefined && options.platform !== "win" && !runtimeManifest) {
+    return yield* new BuildScriptError({
+      message: "Versioned macOS and Linux packages require remote runtime pins.",
+    });
+  }
+  if (runtimeManifest && options.platform !== "win") {
+    const raw = yield* fs.readFileString(runtimeManifest);
+    const release = yield* Effect.try({
+      try: () => {
+        const pins = parseRelease(JSON.parse(raw));
+        if (pins.version !== (options.version ?? serverPackageJson.version))
+          throw new Error("Remote runtime pins must match the desktop build version.");
+        return {
+          ...pins,
+          artifacts: [selectArtifact(pins, "linux-x64"), selectArtifact(pins, "linux-arm64")],
+        };
+      },
+      catch: (cause) => new BuildScriptError({ message: String(cause) }),
+    });
+    yield* fs.writeFileString(
+      path.join(stageAppDir, REMOTE_RUNTIME_PINS_FILE),
+      JSON.stringify(release),
+    );
+  }
 
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
@@ -981,8 +1038,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       electron: electronVersion,
     },
     ...(rootPackageJson.overrides ? { overrides: rootPackageJson.overrides } : {}),
-    // Patched transitive packages (e.g. the server's Effect child-process fixes)
-    // must ship in the app, not only in the repository install.
+    // Retain the root patches when resolving any dependencies left outside the bundles.
     ...(rootPackageJson.patchedDependencies
       ? { patchedDependencies: rootPackageJson.patchedDependencies }
       : {}),
@@ -1018,9 +1074,9 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   yield* Effect.log("[desktop-artifact] Resolving staged dependencies...");
   yield* stagedInstall(["--lockfile-only", "--ignore-scripts"]);
 
+  const stagedLock = requireReadLock(path.join(stageAppDir, "bun.lock"), "utf8");
   yield* Effect.try({
-    try: () =>
-      verifyStagedLockfile(rootLock, requireReadLock(path.join(stageAppDir, "bun.lock"), "utf8")),
+    try: () => verifyStagedLockfile(rootLock, stagedLock),
     catch: (error) =>
       new BuildScriptError({ message: `Staged dependency audit failed: ${String(error)}` }),
   });
@@ -1029,7 +1085,8 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   const { patchedDependencies } = stagePackageJson;
   if (patchedDependencies)
     yield* Effect.try({
-      try: () => verifyAppliedPatches(stageAppDir, patchedDependencies),
+      try: () =>
+        verifyAppliedPatches(stageAppDir, selectStagedPatches(stagedLock, patchedDependencies)),
       catch: (error) =>
         new BuildScriptError({ message: `Staged dependency patch check failed: ${String(error)}` }),
     });

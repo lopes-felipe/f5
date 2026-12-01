@@ -232,6 +232,7 @@ function upsertMessage(
   messages: Thread["messages"],
   payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"],
   imported: boolean,
+  environmentId?: string,
 ): Thread["messages"] {
   const existingIndex = messages.findIndex((entry) => entry.id === payload.messageId);
   const existing = existingIndex >= 0 ? messages[existingIndex] : undefined;
@@ -239,6 +240,7 @@ function upsertMessage(
   const attachments = mapMessageAttachmentsFromReadModel(
     payload.attachments,
     existing?.attachments,
+    environmentId,
   );
   const { text: nextText, reasoningText: nextReasoningText } = mergeMessageText(existing, payload);
   const completedAt = payload.streaming ? undefined : payload.updatedAt;
@@ -1288,6 +1290,7 @@ function reduceDomainEvent(
               thread.messages,
               event.payload,
               event.metadata.source === "agent-history-import",
+              thread.environmentId,
             )
           : thread.messages;
         const latestTurn = updateLatestTurnFromMessage(thread, event.payload);

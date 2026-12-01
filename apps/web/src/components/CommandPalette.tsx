@@ -99,7 +99,6 @@ import {
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
 import { selectThreadTerminalState, useTerminalStateStore } from "../terminalStateStore";
@@ -471,6 +470,7 @@ function OpenCommandPaletteDialog(props: {
   const fileSearchQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd: searchWorkspaceCwd,
+      environmentId: searchProject?.environmentId,
       query: activeFileSearchQuery,
       enabled: canSearchFiles && (searchMode === "files" || activeFileSearchQuery.length > 0),
       limit: FILE_SEARCH_LIMIT,
@@ -783,7 +783,7 @@ function OpenCommandPaletteDialog(props: {
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
-        timestamp: formatRelativeTimeLabel(result.createdAt),
+        timestampAt: result.createdAt,
         icon:
           result.kind === "fileChange" ? (
             <FileIcon className={ITEM_ICON_CLASS} />
@@ -1035,7 +1035,11 @@ function OpenCommandPaletteDialog(props: {
           : threadWorkspaceCwd(activeThread ?? activeDraftThread, project);
         const status = cwd
           ? await ensureNativeApi()
-              .git.status({ cwd, includeRemote: false })
+              .git.status({
+                cwd,
+                environmentId: project?.environmentId ?? "local",
+                includeRemote: false,
+              })
               .catch(() => null)
           : null;
         await copyPromptLink(

@@ -23,6 +23,14 @@ Settings, or anything you start yourself. Agents inherit it too, so Claude Code 
 usage metrics and also turns off its feature-flag-gated features, such as Code Mode and Remote
 Control (see [Provider CLIs](#provider-clis)).
 
+## Quiet server mode
+
+Start the server with `--quiet-network` or `F5_QUIET_NETWORK=1` to skip automatic
+provider update lookups, remote model manifest fetches, background quota sampling,
+PR Hub polling, pull request watches, and OTLP export. An explicit provider update
+check still works. Provider sessions and user-requested operations can still use the
+network, and quiet mode leaves the agents' `DO_NOT_TRACK` setting alone.
+
 ## Requests F5 makes on its own
 
 | Request                     | Destination                                                      | When                                                                                     | Turn off                                                                               |
@@ -54,9 +62,9 @@ history** reads OpenCode and Antigravity history from their local stores and sen
 
 F5 never sends an Antigravity credential anywhere. It only reads the instance's local sign-in file
 to check that a sign-in exists and which account it belongs to (as it does before any Antigravity
-session). With **Read limits with the Antigravity CLI** on (off by default), F5 runs the
-Antigravity CLI's own `/usage` command, and the CLI uses that sign-in for its request to Google.
-F5 never logs that report.
+session). With **Read limits with the Antigravity CLI** on (the default for Google-account
+instances), F5 runs the Antigravity CLI's own `/usage` and `/credits` commands, and the CLI uses
+that sign-in for its requests to Google. F5 never logs those reports.
 
 ## Provider CLIs
 
@@ -75,6 +83,21 @@ Terminals and git commands keep your environment unchanged.
 
 **Known vendor telemetry.** The Cursor SDK includes Statsig-based telemetry with no switch F5
 can set.
+
+## Resource measurements
+
+Performance samples process IDs, parent IDs, start identities, executable
+basenames, CPU time, and resident memory. It does not collect process
+arguments, environments, or working directories. The process view is available
+to the authenticated F5 client. Thread titles are populated from the client's
+existing thread state.
+
+Resource history is local and contains minute-level totals, operation counts,
+and thread IDs. The downloadable Performance report uses ordinal thread labels
+and excludes process IDs, executable names, owner labels, titles and paths.
+CPU profiles are separate, user-initiated diagnostics. Profiles can contain
+source filenames and function names. The resource-history toggle controls
+future history writes.
 
 ## Observability export
 

@@ -1434,7 +1434,9 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         .pipe(Effect.mapError(storageError));
       if (!result.fresh || !result.snapshot)
         return { resolved: false, nextAllowedAt: result.nextAllowedAt };
-      const limit = resolveAccountUsageLimit(session.usageLimit, result.snapshot, detectedAt);
+      const limit = resolveAccountUsageLimit(session.usageLimit, result.snapshot, detectedAt, {
+        model: thread?.modelSelection?.model ?? thread?.model,
+      });
       if (!limit.resetsAt) return { resolved: false };
       const latest = ((yield* engine.getReadModel()).threads ?? []).find(
         (entry) => entry.id === threadId,

@@ -159,6 +159,26 @@ describe("Phone access", () => {
           },
         },
       },
+      ...["page-v1", "page-v2"].map((id, index) => ({
+        type: "thread.activity.append",
+        threadId,
+        activity: {
+          id: "mobile-" + id,
+          turnId: null,
+          createdAt,
+          tone: "tool",
+          kind: "htmlRender",
+          summary: "Trip plan",
+          payload: {
+            htmlRender: {
+              attachmentId: id,
+              title: "Trip plan",
+              height: 300,
+              ...(index ? { replaces: "page-v1" } : {}),
+            },
+          },
+        },
+      })),
     ]) {
       await expect.poll(() => !!engine).toBe(true);
       const parsed = Schema.decodeUnknownSync(OrchestrationCommand)({
@@ -311,6 +331,13 @@ describe("Phone access", () => {
       ok: false,
       error: { code: "forbidden" },
     });
+    for (const [method, body] of [
+      [WS_METHODS.serverGetResourceUsage, { view: "summary" }],
+      [WS_METHODS.serverCaptureCpuProfile, { durationSeconds: 10 }],
+      [WS_METHODS.serverListProfileArtifacts, {}],
+    ] as const) {
+      expect(await rpc(method, body)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    }
     expect(await rpc("subscribe", { selectedThreadId: threadId })).toMatchObject({
       ok: true,
       body: { snapshotRequired: true },
@@ -388,6 +415,15 @@ describe("Phone access", () => {
         ],
       },
     });
+    // Only the newest version of a page reaches the phone, which fetches it by id.
+    const pages = (
+      tail as { body: { activity: Array<{ kind: string; htmlRender?: unknown }> } }
+    ).body.activity.filter((entry) => entry.kind === "htmlRender");
+    expect(pages).toEqual([
+      expect.objectContaining({
+        htmlRender: { attachmentId: "page-v2", title: "Trip plan", height: 300 },
+      }),
+    ]);
     expect(Buffer.byteLength(JSON.stringify(tail))).toBeLessThan(1024 * 1024);
     const reply = {
       threadId,

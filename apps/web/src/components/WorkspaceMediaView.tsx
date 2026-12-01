@@ -16,6 +16,8 @@ import { getServerHttpOrigin } from "../lib/serverHttpOrigin";
 import { downloadAsset } from "../lib/downloadAsset";
 import { providerQueryKeys } from "../lib/providerQueryKeys";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
+import { useStore } from "../store";
 const OfficeViewer = lazy(() => import("./files/OfficeViewer"));
 const BinaryViewer = lazy(() => import("./files/BinaryViewer"));
 const FontViewer = lazy(() => import("./files/FontViewer"));
@@ -71,6 +73,11 @@ export function WorkspaceMediaView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const pdf = kind === "pdf";
+  const threadEnvironmentId = useThreadEnvironmentId(threadId);
+  const projectEnvironmentId = useStore(
+    (state) => state.projects.find((project) => project.id === projectId)?.environmentId,
+  );
+  const environmentId = threadId ? threadEnvironmentId : (projectEnvironmentId ?? "local");
   const assetIdentity =
     identity ??
     (threadId
@@ -78,10 +85,14 @@ export function WorkspaceMediaView({
       : { kind: "project" as const, projectId: projectId! });
   const queryKey =
     pdf && cwd
-      ? [...providerQueryKeys.fileContent({ cwd, relativePath }), "pdf-preview", assetIdentity]
-      : ["workspace-media", assetIdentity, relativePath, kind];
+      ? [
+          ...providerQueryKeys.fileContent({ cwd, relativePath, environmentId }),
+          "pdf-preview",
+          assetIdentity,
+        ]
+      : ["workspace-media", environmentId, assetIdentity, relativePath, kind];
   useWatchedWorkspacePaths(
-    pdf && !isHomeRelativePath(relativePath) ? cwd : undefined,
+    environmentId === "local" && pdf && !isHomeRelativePath(relativePath) ? cwd : undefined,
     [relativePath],
     [],
   );
@@ -187,7 +198,7 @@ export function WorkspaceMediaView({
       {kind === "binary" && !isText && (
         <div className="p-4">
           <p>Binary file</p>
-          {isElectron && projectId && threadId && (
+          {isElectron && environmentId === "local" && projectId && threadId && (
             <button
               className="ml-3 underline"
               onClick={() => {

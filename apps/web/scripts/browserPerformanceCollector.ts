@@ -1,13 +1,24 @@
-import type { BrowserPerformanceCounters } from "./performanceCounters";
+import type { BrowserPerformanceCounters } from "../src/lib/performanceCounters";
 
 /** Serialized into Playwright before startup; never imported by the application. */
-export function installBrowserPerformanceCounters() {
+export function installBrowserPerformanceCounters(captureReducer = false) {
   const readers = new Map<string, () => Record<string, number>>();
   const rowOrder: string[] = [];
+  const applies: number[] = [];
   const counters: BrowserPerformanceCounters = {
     work: {},
     gauges: {},
     rowRenders: Object.create(null),
+    ...(captureReducer
+      ? {
+          recordApplyMs(ms: number) {
+            if (applies.length < 6000) applies.push(ms);
+          },
+          takeApplySamples() {
+            return applies.splice(0);
+          },
+        }
+      : {}),
     historyLoadStarted(anchor) {
       counters.lastHistoryAnchor = { rowId: anchor.rowId, top: anchor.top };
     },

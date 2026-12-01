@@ -1,6 +1,6 @@
 import "../index.css";
 
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { LOCAL_ENVIRONMENT_ID, ProjectId, ThreadId } from "@t3tools/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -272,7 +272,7 @@ describe("switching the branch in place", () => {
     await option(/^main$/).click();
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "main" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "main", environmentId: LOCAL_ENVIRONMENT_ID }]]);
     await expect.poll(() => onSetThreadBranch.mock.calls).toEqual([["main", null]]);
   });
 
@@ -629,7 +629,7 @@ describe("review follow-ups", () => {
     await userEvent.keyboard("{Enter}");
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "main" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "main", environmentId: LOCAL_ENVIRONMENT_ID }]]);
   });
 
   it("reads thread counts before applying a pick made while they are still loading", async () => {
@@ -675,7 +675,9 @@ describe("review follow-ups", () => {
     await option(/Create branch "topic" here/).click();
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "topic", create: true }]]);
+      .toEqual([
+        [{ cwd: "/repo", branch: "topic", create: true, environmentId: LOCAL_ENVIRONMENT_ID }],
+      ]);
     expect(api.git.createBranch).not.toHaveBeenCalled();
     await expect
       .poll(() => mocks.toast.mock.calls.at(-1)?.[0])
@@ -743,7 +745,7 @@ describe("review follow-ups", () => {
     await userEvent.keyboard("{Enter}");
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "origin/feature" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "origin/feature", environmentId: LOCAL_ENVIRONMENT_ID }]]);
     await page.getByRole("button", { name: "Start in a new worktree" }).click();
     expect(onDraftChange).toHaveBeenCalledWith(
       expect.objectContaining({ envMode: "worktree", branch: "origin/feature" }),

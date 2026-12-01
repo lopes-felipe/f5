@@ -114,6 +114,7 @@ function createProviderServiceHarness(
     respondToRequest: () => unsupported(),
     respondToUserInput: () => unsupported(),
     respondToElicitation: () => unsupported(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: () => unsupported(),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions,
@@ -289,6 +290,7 @@ const fakeCheckpointStore: CheckpointStoreShape = {
       restoreWorkspace(cwd, snapshot);
       return true;
     }),
+  streamCheckpointDiff: () => Effect.die("unused"),
   diffCheckpoints: ({ cwd, fromCheckpointRef, toCheckpointRef }) =>
     Effect.gen(function* () {
       const snapshots = fakeCheckpointSnapshots.get(cwd);

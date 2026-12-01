@@ -54,6 +54,7 @@ export const resolveAgentSessionHomes = Effect.fn("resolveAgentSessionHomes")(fu
         provider: "codex",
         instanceId: ProviderInstanceId.make(id),
         home: layout.effectiveHomePath ?? layout.sharedHomePath,
+        ...(layout.mode === "authOverlay" ? { sharedHome: layout.sharedHomePath } : {}),
       });
     } else {
       const decoded = Schema.decodeUnknownOption(ClaudeSettings)(entry.config ?? {});
@@ -147,7 +148,8 @@ export const importAgentSessionProject = Effect.fn("importAgentSessionProject")(
         (home) =>
           home.provider === source.source.provider &&
           home.instanceId === source.source.instanceId &&
-          home.home === source.source.home,
+          home.home === source.source.home &&
+          home.sharedHome === source.source.sharedHome,
       );
       if (!home) {
         skippedCount++;

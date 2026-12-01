@@ -196,6 +196,8 @@ export const WorkflowMerge = Schema.Struct({
 export type WorkflowMerge = typeof WorkflowMerge.Type;
 
 export const WorkflowImplementation = Schema.Struct({
+  localWorkspaceRoot: Schema.optional(FilesystemPath),
+  implementationDispatchCommandId: WorkflowStageDispatchCommandId,
   implementationSlot: WorkflowModelSlot,
   threadId: Schema.NullOr(ThreadId),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)).pipe(

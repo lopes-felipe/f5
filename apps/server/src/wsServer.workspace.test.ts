@@ -1527,11 +1527,16 @@ describe("WebSocket Server", () => {
       pr: null,
     };
 
-    const status = vi.fn(() => Effect.succeed(statusResult));
+    const status = vi.fn<GitManagerShape["status"]>((_input, interim) =>
+      (interim?.({ ...statusResult, hasWorkingTreeChanges: false }) ?? Effect.void).pipe(
+        Effect.as(statusResult),
+      ),
+    );
     const runStackedAction = vi.fn(() => Effect.void as any);
     const resolvePullRequest = vi.fn(() => Effect.void as any);
     const preparePullRequestThread = vi.fn(() => Effect.void as any);
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
       sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status,
@@ -1553,6 +1558,25 @@ describe("WebSocket Server", () => {
     expect(response.error).toBeUndefined();
     expect(response.result).toEqual(statusResult);
     expect(status).toHaveBeenCalledWith({ cwd: "/test" });
+    const [other] = await connectAndAwaitWelcome(port);
+    connections.push(other);
+    const leaked: string[] = [];
+    other.on("message", (raw) => {
+      if (JSON.parse(String(raw)).channel === WS_CHANNELS.gitStatusProgress)
+        leaked.push(String(raw));
+    });
+    const progress = waitForPush(ws, WS_CHANNELS.gitStatusProgress, () => true);
+    const enriched = await sendRequest(ws, WS_METHODS.gitStatus, {
+      cwd: "/test",
+      progressId: "own-request",
+    });
+    expect((await progress).data).toMatchObject({
+      progressId: "own-request",
+      status: { hasWorkingTreeChanges: false },
+    });
+    expect(enriched.result).toEqual(statusResult);
+    await sendRequest(other, WS_METHODS.serverProbe);
+    expect(leaked).toEqual([]);
   });
 
   it("supports git pull request routing over websocket", async () => {
@@ -1573,6 +1597,7 @@ describe("WebSocket Server", () => {
     };
 
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
       sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status: vi.fn(() => Effect.void as any),
@@ -1623,6 +1648,7 @@ describe("WebSocket Server", () => {
       ),
     );
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
       sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status: vi.fn(() => Effect.void as any),

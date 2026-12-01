@@ -8,12 +8,12 @@ Edit it in a normal pull request. When you answer an open triage question, recor
 - The change is a user-visible capability or UX improvement in a surface f5 has: threads, timeline and composer; panels; PR hub and forges; providers (Codex, Claude, Cursor, OpenCode, Grok, Antigravity, Muse, Pi); terminal; git, worktrees and checkpoints; preview browser; usage; settings; desktop.
 - It fixes a bug whose symptom can occur in f5's equivalent subsystem. Judge by behavior, not by path. A fix in code f5 does not have gets `userImpact` low unless the symptom clearly reaches f5.
 - It is a measurable performance, reliability or observability improvement.
+- Follow the `connections` area. Port SSH, environment identity, and route behavior into `packages/shared/src/ssh` and `apps/server/src/remoteEnvironments`. Review multi-environment fixes by their behavior on F5's per-project environments.
 
 ## Skip
 
 Use the reason keys in `rules.json`.
 
-- `relay-cloud` covers T3 Connect, relay, tunnels, Clerk, outside-agent OAuth, pairing grants and webhooks.
 - `maintenance` covers chore, test, ci, docs and style changes, React Compiler adoption, and refactors with no behavior change.
 - `upstream-only:<slug>` covers upstream subsystems f5 does not have (listed in `rules.json`).
 - f5 has its own scheduler (`apps/server/src/scheduledTasks`). Judge upstream scheduled-task changes by behavior against it. Webhook triggers are `relay-cloud`; interval schedules are `upstream-only:scheduled-task-intervals`. `upstream-only:scheduled-tasks` is retired; do not use it.
@@ -50,6 +50,8 @@ Use the reason keys in `rules.json`.
 ## Watch
 
 Valuable changes that depend on an unfinished upstream series. Revisit after 30 days.
+
+- Use `relay-cloud` to watch T3 Connect, relay, outside-agent OAuth, pairing grants and webhooks while F5's relay route is pending.
 
 ## Open questions
 

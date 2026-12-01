@@ -251,6 +251,7 @@ describe("TerminalManager", () => {
       shellResolver?: () => string;
       subprocessPollIntervalMs?: number;
       processTableReader?: () => Promise<ReadonlySet<number>>;
+      activityTableReader?: (maxAgeMs: number) => Promise<ReadonlySet<number> | null>;
       processKillGraceMs?: number;
       maxRetainedInactiveSessions?: number;
       ptyAdapter?: FakePtyAdapter;
@@ -266,6 +267,7 @@ describe("TerminalManager", () => {
       ...(options.writeHistory ? { writeHistory: options.writeHistory } : {}),
       // Fake PTY PIDs must not query or match real processes on the test host.
       processTableReader: options.processTableReader ?? (async () => new Set()),
+      ...(options.activityTableReader ? { activityTableReader: options.activityTableReader } : {}),
       historyLineLimit,
       shellResolver: options.shellResolver ?? (() => "/bin/bash"),
       ...(options.subprocessPollIntervalMs
@@ -792,6 +794,29 @@ describe("TerminalManager", () => {
     );
 
     await manager.dispose();
+  });
+
+  it("uses cached activity rows and falls back when no complete cached table is available", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const activity = vi
+      .fn<() => Promise<ReadonlySet<number> | null>>()
+      .mockResolvedValue(new Set([9000]));
+    const fallback = vi.fn(async () => new Set<number>());
+    const { manager } = makeManager(5, {
+      activityTableReader: activity,
+      processTableReader: fallback,
+    });
+    try {
+      await manager.open(openInput());
+      await waitFor(() => activity.mock.calls.length === 1);
+      expect(fallback).not.toHaveBeenCalled();
+      activity.mockResolvedValue(null);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fallback).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await manager.dispose();
+    }
   });
 
   it("shares one process table per poll and preserves activity after failed reads", async () => {

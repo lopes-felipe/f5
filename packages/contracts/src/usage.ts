@@ -498,6 +498,8 @@ export const AccountUsageSection = Schema.Union([
           windows: Schema.Array(ProviderUsageWindow),
           plan: Schema.optional(TrimmedNonEmptyString),
           accountFingerprint: Schema.optional(TrimmedNonEmptyString),
+          /** AI credits left (Antigravity's `/credits`), when the provider reported them. */
+          credits: Schema.optional(Schema.Struct({ remaining: NonNegativeInt })),
         }),
       }),
     ),

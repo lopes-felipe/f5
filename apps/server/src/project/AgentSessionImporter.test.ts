@@ -30,7 +30,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 const now = "2026-11-19T10:00:00.000Z";
-async function fixture() {
+async function fixture({ shadow = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "f5-history-import-")));
   roots.push(root);
   const home = join(root, "codex");
@@ -60,8 +60,21 @@ async function fixture() {
       .map((record) => JSON.stringify(record))
       .join("\n") + "\n",
   );
+  const sharedHome = shadow ? join(root, "shared") : undefined;
+  if (sharedHome) {
+    await mkdir(sharedHome);
+    const indexRecord = (thread_name: string) =>
+      JSON.stringify({ id: "11111111-1111-4111-8111-111111111111", thread_name }) + "\n";
+    await writeFile(join(home, "session_index.jsonl"), indexRecord("Stale title"));
+    await writeFile(join(sharedHome, "session_index.jsonl"), indexRecord("Saved title"));
+  }
   const homes = [
-    { provider: "codex" as const, instanceId: ProviderInstanceId.make("codex-custom"), home },
+    {
+      provider: "codex" as const,
+      instanceId: ProviderInstanceId.make("codex-custom"),
+      home,
+      ...(sharedHome ? { sharedHome } : {}),
+    },
   ];
   const scanner = new AgentSessionScanner();
   const scan = await scanner.scan(homes, [], join(root, "worktrees"), new AbortController().signal);
@@ -251,6 +264,13 @@ describe("onboarding history import", () => {
     for (const event of f.events) replay = await Effect.runPromise(projectEvent(replay, event));
     expect(replay.threads).toEqual(f.model().threads);
   });
+  it("imports a shadow-home Codex thread with its title from the shared index", async () => {
+    const f = await fixture({ shadow: true });
+    const result = await f.run();
+    expect(result.threadIds).toHaveLength(1);
+    expect(f.model().threads[0]?.title).toBe("Saved title");
+  });
+
   it("imports only the project when history is unchecked and refuses stale selections", async () => {
     const f = await fixture();
     expect((await f.run({ includeHistory: false })).threadIds).toEqual([]);

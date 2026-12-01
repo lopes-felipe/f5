@@ -3389,6 +3389,35 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     const stopSession: ProviderServiceShape["stopSession"] = (input) =>
       withSessionOperation(input.threadId, stopSessionUnlocked(input));
 
+    const stopSessionIf: ProviderServiceShape["stopSessionIf"] = (threadId, check) =>
+      withProviderThreadAccess(
+        threadId,
+        withSessionOperation(
+          threadId,
+          Effect.gen(function* () {
+            const current = yield* directory.getBinding(threadId);
+            if (
+              startingSessions.has(threadId) ||
+              Option.isNone(current) ||
+              current.value.status === "stopped"
+            )
+              return false;
+            if (readPersistedActiveTurnId(current.value.runtimePayload) !== undefined) {
+              const adapter = yield* registry.getByInstance(
+                resolveBindingInstanceId(current.value),
+              );
+              const live = (yield* adapter.listSessions()).find(
+                (session) => session.threadId === threadId,
+              );
+              if (live?.activeTurnId) return false;
+            }
+            if (!(yield* check(current.value))) return false;
+            yield* stopSessionUnlocked({ threadId });
+            return true;
+          }),
+        ),
+      );
+
     const withStoppedSessionForCompaction: NonNullable<
       ProviderServiceShape["withStoppedSessionForCompaction"]
     > = (input) =>
@@ -4652,6 +4681,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             : withProviderThreadAccess(input.threadId, respondToElicitation(input));
         }),
       stopSession: (input) => withControlTarget(input.threadId, stopSession(input), true),
+      stopSessionIf,
       withStoppedSessionForCompaction,
       listStartingWorkspaces: () =>
         Effect.sync(() =>

@@ -13,14 +13,16 @@ const alive = (pid: number) => {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 };
+async function linuxProcessIdentity(pid: number) {
+  const [stat, boot] = await Promise.all([
+    fs.readFile("/proc/" + pid + "/stat", "utf8"),
+    fs.readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+  ]);
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { state: fields[0], birth: boot.trim() + ":" + fields[19] };
+}
 export async function processBirth(pid: number): Promise<string> {
-  if (process.platform === "linux") {
-    const [stat, boot] = await Promise.all([
-      fs.readFile("/proc/" + pid + "/stat", "utf8"),
-      fs.readFile("/proc/sys/kernel/random/boot_id", "utf8"),
-    ]);
-    return boot.trim() + ":" + stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-  }
+  if (process.platform === "linux") return (await linuxProcessIdentity(pid)).birth;
   const result =
     process.platform === "win32"
       ? await runWindowsPowerShell(
@@ -35,6 +37,16 @@ export async function processBirth(pid: number): Promise<string> {
         });
   if (!result.stdout.trim()) throw new Error("Process identity is unavailable.");
   return result.stdout.trim();
+}
+/** A Linux zombie retains a PID and birth time after it has stopped handling requests. */
+export async function linuxProcessRunning(pid: number, birth: string): Promise<boolean> {
+  try {
+    const identity = await linuxProcessIdentity(pid);
+    return identity.state !== "Z" && identity.state !== "X" && identity.birth === birth;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 /** Never mistake an unverifiable live PID for a dead owner. */
 export async function sameProcess(

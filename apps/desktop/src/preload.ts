@@ -302,6 +302,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ),
   revealFile: (filePath: string) =>
     ipcRenderer.invoke("desktop:reveal-file", filePath, takeFileActionGesture()),
+  getProcessMetrics: () => ipcRenderer.invoke("desktop:get-process-metrics"),
   openThreadInNewWindow: (threadId: string) =>
     ipcRenderer.invoke(OPEN_THREAD_WINDOW_CHANNEL, threadId),
   onMenuAction: (listener) => {

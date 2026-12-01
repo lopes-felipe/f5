@@ -18,6 +18,12 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { resolveInvocationEffect } from "../../spawn/resolveCommand.ts";
+import {
+  agentInvocation,
+  type AgentLaunchPolicy,
+  trackAgentProcess,
+} from "../AgentProcessPolicy.ts";
+import type { ProcessOwner } from "../../resources/processOwners.ts";
 import * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
@@ -54,7 +60,11 @@ export interface AcpSpawnInput {
 }
 
 /** Shared direct-exec boundary for session startup and initialize-only health probes. */
-export const spawnAcpAgent = (spawn: AcpSpawnInput) =>
+export const spawnAcpAgent = (
+  spawn: AcpSpawnInput,
+  owner?: ProcessOwner,
+  processPriority?: () => AgentLaunchPolicy,
+) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const spawnEnvironment = spawn.env
@@ -62,13 +72,16 @@ export const spawnAcpAgent = (spawn: AcpSpawnInput) =>
         ? spawn.env
         : { ...process.env, ...spawn.env }
       : process.env;
-    const invocation = yield* resolveInvocationEffect(spawn.command, spawn.args, spawnEnvironment, {
+    const resolved = yield* resolveInvocationEffect(spawn.command, spawn.args, spawnEnvironment, {
       cwd: spawn.cwd,
     }).pipe(
       Effect.mapError(
         (cause) => new EffectAcpErrors.AcpSpawnError({ command: spawn.command, cause }),
       ),
     );
+    const policy = processPriority?.() ?? { priority: "normal" as const, nicePath: null };
+    const invocation = owner ? agentInvocation(resolved, policy) : resolved;
+    const spawnedAt = Date.now();
     return yield* spawner
       .spawn(
         ChildProcess.make(invocation.file, [...invocation.args], {
@@ -78,6 +91,9 @@ export const spawnAcpAgent = (spawn: AcpSpawnInput) =>
         }),
       )
       .pipe(
+        Effect.tap((handle) =>
+          owner ? trackAgentProcess(handle, owner, policy, spawnedAt) : Effect.void,
+        ),
         Effect.mapError(
           (cause) =>
             new EffectAcpErrors.AcpSpawnError({
@@ -90,6 +106,8 @@ export const spawnAcpAgent = (spawn: AcpSpawnInput) =>
 
 export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
+  readonly owner?: ProcessOwner;
+  readonly processPriority?: () => AgentLaunchPolicy;
   readonly cwd: string;
   readonly resumeSessionId?: string;
   readonly clientCapabilities?: EffectAcpSchema.InitializeRequest["clientCapabilities"];
@@ -435,7 +453,7 @@ const makeAcpSessionRuntime = (
         ),
       );
 
-    const child = yield* spawnAcpAgent(options.spawn).pipe(
+    const child = yield* spawnAcpAgent(options.spawn, options.owner, options.processPriority).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(Scope.Scope, runtimeScope),
     );

@@ -16,6 +16,8 @@ import type { makeEnvironmentThemeBackgrounds } from "../../environmentTheme.ts"
 import type { Keybindings } from "../../keybindings.ts";
 import type { makeClientDiagnosticsReporter } from "../../observability/clientDiagnostics.ts";
 import { readServerHealth } from "../../observability/serverHealth.ts";
+import type { ResourceMonitor } from "../../resources/ResourceMonitor.ts";
+import { captureCpuProfile, listProfileArtifacts } from "../../resources/profiling.ts";
 import type { OrchestrationEngineShape } from "../../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectSkillSyncServiceShape } from "../../orchestration/Services/ProjectSkillSyncService.ts";
 import type { ProjectionProjectRepository } from "../../persistence/Services/ProjectionProjects.ts";
@@ -35,6 +37,9 @@ type ServerMetaMethod =
   | typeof WS_METHODS.serverReportClientDiagnostics
   | typeof WS_METHODS.serverProbe
   | typeof WS_METHODS.serverGetHealth
+  | typeof WS_METHODS.serverGetResourceUsage
+  | typeof WS_METHODS.serverCaptureCpuProfile
+  | typeof WS_METHODS.serverListProfileArtifacts
   | typeof WS_METHODS.serverGetDoctorReport
   | typeof WS_METHODS.serverGetConfig
   | typeof WS_METHODS.serverGetProjectSettings
@@ -56,6 +61,7 @@ type ServerMetaMethod =
 
 export interface ServerMetaRouteDependencies {
   readonly serverConfig: typeof ServerConfig.Service;
+  readonly resourceMonitor: typeof ResourceMonitor.Service;
   readonly cwd: string;
   readonly keybindingsConfigPath: string;
   readonly availableEditors: Effect.Effect<ReadonlyArray<EditorId>>;
@@ -90,6 +96,7 @@ const withoutTag = <Body extends { readonly _tag: string }>(body: Body) =>
  */
 export const serverMetaRoutes = ({
   serverConfig,
+  resourceMonitor,
   cwd,
   keybindingsConfigPath,
   availableEditors,
@@ -129,6 +136,37 @@ export const serverMetaRoutes = ({
       Effect.sync(() => ({ runtime: currentRuntimeReadiness() })),
 
     [WS_METHODS.serverGetHealth]: () => Effect.sync(() => readServerHealth()),
+
+    [WS_METHODS.serverGetResourceUsage]: (request) => resourceMonitor.usage(withoutTag(request)),
+
+    [WS_METHODS.serverCaptureCpuProfile]: ({ durationSeconds }, ws) =>
+      Effect.tryPromise({
+        try: async (signal) => {
+          const disconnected = new AbortController();
+          const close = () => disconnected.abort();
+          if (ws.readyState !== ws.OPEN) close();
+          ws.once("close", close);
+          try {
+            return await captureCpuProfile(
+              serverConfig.logsDir,
+              durationSeconds,
+              AbortSignal.any([signal, disconnected.signal]),
+            );
+          } finally {
+            ws.off("close", close);
+          }
+        },
+        catch: (cause) =>
+          new RouteRequestError({
+            message: cause instanceof Error ? cause.message : "CPU profile capture failed.",
+          }),
+      }),
+
+    [WS_METHODS.serverListProfileArtifacts]: () =>
+      Effect.tryPromise({
+        try: () => listProfileArtifacts(serverConfig.logsDir),
+        catch: () => new RouteRequestError({ message: "CPU profiles could not be listed." }),
+      }),
 
     [WS_METHODS.serverGetDoctorReport]: () =>
       Effect.gen(function* () {
@@ -239,6 +277,7 @@ export const serverMetaRoutes = ({
           Effect.map(redactServerSettingsForClient),
         );
         return {
+          ...(serverConfig.environmentId ? { environmentId: serverConfig.environmentId } : {}),
           cwd,
           keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -248,7 +287,9 @@ export const serverMetaRoutes = ({
           availableEditors: yield* availableEditors,
           settings,
           diagnostics: publicOtlpConfiguration(
-            resolveOtlpConfiguration(settings.observability, process.env),
+            serverConfig.quietNetwork
+              ? resolveOtlpConfiguration({}, { OTEL_SDK_DISABLED: "true" })
+              : resolveOtlpConfiguration(settings.observability, process.env),
           ),
           cursorSdkHarness: cursorSdkHarnessHostAvailability(serverConfig),
           ...(settings.environmentThemes.length

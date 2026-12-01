@@ -110,6 +110,7 @@ import { isProviderResumeFailureText } from "../resumeFailure.ts";
 import { claudeApiErrorText } from "../claudeApiErrorText.ts";
 import { appendClaudeStderrTail, parseClaudeProcessExit } from "../claudeProcessExit.ts";
 import { makeClaudeProcessGroupSpawner } from "../claudeProcessGroup.ts";
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { resolveClaudeToolSearchOverride } from "../claudeToolSearch.ts";
 import { resolveClaudeAutoCompactWindow } from "../claudeAutoCompactWindow.ts";
 import {
@@ -119,7 +120,7 @@ import {
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
-import { findMcpAppToolPolicy } from "@t3tools/shared/mcpApp";
+import { findMcpAppToolPolicy, readMcpAppToolResult } from "@t3tools/shared/mcpApp";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   buildClaudeMcpAppCatalog,
@@ -446,6 +447,7 @@ export {
 
 export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Effect.scope;
     const fileSystem = yield* FileSystem.FileSystem;
     const resolveBypass = async (
@@ -964,6 +966,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       structuredOutput: unknown,
       resultBlock: unknown,
       activityId: string,
+      failed = false,
     ) =>
       Effect.gen(function* () {
         const query = context.query as ClaudeQueryRuntime & {
@@ -995,10 +998,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // The caps are re-checked: another capture may have started during the refresh.
         if (!target || mcpAppCaptureCount >= 8 || (mcpAppCaptures.get(threadId) ?? 0) >= 4)
           return undefined;
-        const result = readClaudeMcpAppToolResult(
+        const read = readClaudeMcpAppToolResult(
           structuredOutput,
           asUnknownRecord(resultBlock)?.content,
         );
+        const result = read && failed ? { ...read, isError: true as const } : read;
         const bootstrapJson = result
           ? stringifyWithinBytes({ arguments: tool.input, result }, 192 * 1024)
           : undefined;
@@ -3315,15 +3319,27 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           const completedDetail = [tool.detail, resultNote].filter(Boolean).join(" · ");
           const completedStamp = yield* makeEventStamp(context);
           // Ingestion files the app under `${eventId}:mcp-app`; the snapshot must match it.
-          const mcpAppData = completion.semanticSuccess
-            ? yield* captureClaudeMcpApp(
-                context,
-                tool,
-                completion.structuredOutput,
-                toolResult.block,
-                `${completedStamp.eventId}:mcp-app`,
-              )
-            : undefined;
+          // A failed call keeps its app only when the server returned structured content, as a
+          // write that defers to a form does; a denial or CLI error carries none.
+          const rawToolResult =
+            toolResultBlocks.length === 1
+              ? (message as { readonly tool_use_result?: unknown }).tool_use_result
+              : undefined;
+          const failedWithResult =
+            !completion.semanticSuccess &&
+            toolResult.isError &&
+            readMcpAppToolResult(rawToolResult)?.structuredContent !== undefined;
+          const mcpAppData =
+            completion.semanticSuccess || failedWithResult
+              ? yield* captureClaudeMcpApp(
+                  context,
+                  tool,
+                  failedWithResult ? rawToolResult : completion.structuredOutput,
+                  toolResult.block,
+                  `${completedStamp.eventId}:mcp-app`,
+                  failedWithResult,
+                )
+              : undefined;
           yield* offerRuntimeEvent({
             type: "item.completed",
             ...completedStamp,
@@ -6913,7 +6929,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             data,
           );
         };
-        const spawnClaudeCodeProcess = makeClaudeProcessGroupSpawner(recordStderr);
+        const spawnClaudeCodeProcess = makeClaudeProcessGroupSpawner(
+          recordStderr,
+          process.platform,
+          { kind: "agent", threadId, label: "Claude" },
+          processPriority(),
+        );
         const queryOptions: ClaudeQueryOptions = {
           ...(pendingForks.has(threadId) ? { forkSession: true } : {}),
           enableFileCheckpointing: providerOptions?.enableFileCheckpointing !== false,

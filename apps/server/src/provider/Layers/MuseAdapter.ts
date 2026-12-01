@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import { AGENT_AUTOMATION_SUPPORT } from "@t3tools/shared/agentAutomationSupport";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
@@ -257,6 +258,7 @@ function selectionValue(
 
 export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapterOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Effect.scope;
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1156,9 +1158,11 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
       });
     };
 
-    const defaultOpenHost = (input: { readonly cwd: string }) =>
+    const defaultOpenHost = (input: { readonly cwd: string; readonly threadId: ThreadId }) =>
       Effect.gen(function* () {
         const transport = yield* makeMspTransport({
+          processPriority,
+          owner: { kind: "agent", threadId: input.threadId, label: "Muse" },
           binaryPath: museSettings.binaryPath || "muse",
           args: MUSE_SERVE_ARGS,
           cwd: input.cwd,
@@ -1396,7 +1400,11 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
 
           const sessionScope = yield* Scope.fork(adapterScope, "sequential");
           return yield* Effect.gen(function* () {
-            const handle = yield* (options?.openHost ?? defaultOpenHost)({ cwd }).pipe(
+            const handle = yield* (
+              options?.openHost
+                ? options.openHost({ cwd })
+                : defaultOpenHost({ cwd, threadId: input.threadId })
+            ).pipe(
               Effect.provideService(Scope.Scope, sessionScope),
               Effect.mapError(
                 (cause) =>

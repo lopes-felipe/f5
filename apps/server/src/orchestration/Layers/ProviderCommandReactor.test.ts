@@ -594,6 +594,7 @@ describe("ProviderCommandReactor", () => {
       respondToRequest: respondToRequest as ProviderServiceShape["respondToRequest"],
       respondToUserInput: respondToUserInput as ProviderServiceShape["respondToUserInput"],
       respondToElicitation: () => Effect.die("unused"),
+      stopSessionIf: () => Effect.succeed(false),
       stopSession: stopSession as ProviderServiceShape["stopSession"],
       listStartingWorkspaces: () => Effect.succeed([]),
       listSessions: () => Effect.succeed(runtimeSessions),
@@ -993,6 +994,7 @@ describe("ProviderCommandReactor", () => {
       renameBranch,
       ensureWorktree,
       placeholderReceipt,
+      setLocalBranch: (branch: string) => renamedBranches.set(workspaceRoot, branch),
       generateBranchName,
       generateThreadTitle,
       runtimeSessions,
@@ -6310,6 +6312,46 @@ describe("ProviderCommandReactor", () => {
     },
   );
 
+  it("rejects a persisted Apply Reviews delivery when the local branch has changed", async () => {
+    const harness = await createHarness({ bridgeTurnDelivery: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const expectedLocalCheckout = { cwd: harness.workspaceRoot, branch: "implementation" };
+    harness.setLocalBranch("implementation");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe("apply-reviews"),
+        threadId,
+        expectedLocalCheckout,
+        message: {
+          messageId: asMessageId("reviews"),
+          role: "user",
+          text: "Apply reviews",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const events = await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0)));
+    const intent = events.find((event) => event.type === "thread.turn-start-requested");
+    if (!intent || intent.type !== "thread.turn-start-requested") throw new Error("Missing intent");
+    expect(intent.payload.expectedLocalCheckout).toEqual(expectedLocalCheckout);
+    harness.setLocalBranch("other");
+    const error = await Effect.runPromise(
+      harness.reactor.deliverTurnStart(intent).pipe(Effect.flip, Effect.scoped),
+    );
+    expect(error).toMatchObject({
+      certainty: "not_sent",
+      detail: expect.stringContaining("Restore branch implementation"),
+    });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    harness.setLocalBranch("implementation");
+    await Effect.runPromise(harness.reactor.deliverTurnStart(intent).pipe(Effect.scoped));
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not deliver a pending turn after its thread was archived", async () => {
     const harness = await createHarness();
     const threadId = ThreadId.makeUnsafe("thread-1");
@@ -7195,5 +7237,68 @@ describe("ProviderCommandReactor", () => {
         ).toBe(true);
       });
     });
+  });
+
+  it("resumes an idle app thread's session in its workspace without a turn, and refuses archived threads", async () => {
+    const harness = await createHarness();
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const at = new Date().toISOString();
+    const setSession = (status: "stopped" | "ready", providerName: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`cmd-app-session-${status}-${providerName}`),
+          threadId,
+          session: {
+            threadId,
+            status,
+            providerName,
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: at,
+          },
+          createdAt: at,
+        }),
+      );
+    const resume = (provider: string) =>
+      Effect.runPromise(harness.reactor.resumeSessionForApps({ threadId, provider }));
+    await setSession("stopped", "cursor");
+    await expect(resume("cursor")).rejects.toThrow("earlier provider session");
+    expect(harness.startSession).not.toHaveBeenCalled();
+
+    // A saved `ready` session with no live provider (after a server restart) is resumed.
+    await setSession("ready", "codex");
+    expect(harness.runtimeSessions).toHaveLength(0);
+    await resume("codex");
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ cwd: harness.workspaceRoot });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    // Live now: nothing starts again.
+    await resume("codex");
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+
+    // An app captured on another app-capable provider never starts this session.
+    await expect(resume("claudeAgent")).rejects.toThrow("earlier provider session");
+
+    // Start failures reach the untrusted app only as a fixed message.
+    harness.runtimeSessions.splice(0);
+    harness.startSession.mockImplementationOnce(
+      (_: unknown, __: unknown) =>
+        Effect.fail(new Error("spawn failed in /Users/someone/secret-worktree")) as never,
+    );
+    const failure = await resume("codex").catch((error: unknown) => error);
+    expect(String(failure)).toContain("could not be resumed. Send a message to reconnect.");
+    expect(String(failure)).not.toContain("secret-worktree");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.makeUnsafe("cmd-app-session-archive"),
+        threadId,
+        createdAt: at,
+      }),
+    );
+    await expect(resume("codex")).rejects.toThrow("This thread is unavailable.");
   });
 });
