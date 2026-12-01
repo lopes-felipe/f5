@@ -481,8 +481,9 @@ it("issues a local bearer holder a single-use login code that survives a login l
 
 it("accepts a scoped recovery bearer only once and only on its intended authority", async () => {
   const owner = "owner-token";
-  const origin = await startAuthServer(makeServerAuth(owner));
-  const proof = webLaunchBearer(owner, new URL(origin).host);
+  let now = Date.now();
+  const origin = await startAuthServer(makeServerAuth(owner, { now: () => now }));
+  const proof = webLaunchBearer(owner, new URL(origin).host, now);
   const headers = { Authorization: "Bearer " + proof };
   expect((await fetch(origin + "/private", { headers })).status).toBe(401);
   const issued = await fetch(origin + "/auth/launch-code", { method: "POST", headers });
@@ -493,7 +494,17 @@ it("accepts a scoped recovery bearer only once and only on its intended authorit
     (
       await fetch(origin + "/auth/launch-code", {
         method: "POST",
-        headers: { Authorization: "Bearer " + webLaunchBearer(owner, "localhost:1") },
+        headers: { Authorization: "Bearer " + webLaunchBearer(owner, "localhost:1", now) },
+      })
+    ).status,
+  ).toBe(403);
+  const expired = webLaunchBearer(owner, new URL(origin).host, now);
+  now += 5_001;
+  expect(
+    (
+      await fetch(origin + "/auth/launch-code", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + expired },
       })
     ).status,
   ).toBe(403);
@@ -506,9 +517,9 @@ it("validates the loopback authority regardless of the authentication credential
     trustedProxies: ["127.0.0.2"],
     externalOrigin: "https://f5.example",
   });
-  const request = (host: string, remoteAddress = "127.0.0.1", scheme?: string) =>
+  const request = (host: string, remoteAddress = "127.0.0.1", scheme?: string, origin?: string) =>
     ({
-      headers: { host, ...(scheme ? { "x-forwarded-proto": scheme } : {}) },
+      headers: { host, ...(scheme ? { "x-forwarded-proto": scheme } : {}), origin },
       socket: { remoteAddress },
     }) as unknown as Http.IncomingMessage;
   expect(auth.isRequestHostAllowed(request("localhost:3773"))).toBe(true);
@@ -516,6 +527,21 @@ it("validates the loopback authority regardless of the authentication credential
   expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.1", "https"))).toBe(false);
   expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.2", "https"))).toBe(true);
   expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.2", "https, http"))).toBe(false);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("f5.example:443", "127.0.0.2", "https", "https://f5.example"),
+    ),
+  ).toBe(true);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("f5.example:444", "127.0.0.2", "https", "https://f5.example"),
+    ),
+  ).toBe(false);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("localhost:3773", "127.0.0.1", undefined, "http://localhost.:3773"),
+    ),
+  ).toBe(false);
 });
 
 it("keeps two authenticated profiles on one hostname independent", async () => {

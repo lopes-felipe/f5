@@ -1,7 +1,7 @@
 // @effect-diagnostics globalTimers:off
 const unavailableCodes = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET"]);
 
-/** A committed handoff can precede HTTP listening. Only transport unavailability is retryable. */
+/** A committed handoff can precede HTTP readiness and publication of the credential. */
 export async function waitForCliBootstrap(
   url: string,
   stopped: () => boolean,
@@ -13,8 +13,8 @@ export async function waitForCliBootstrap(
   while (Date.now() < deadline) {
     if (stopped()) throw new Error("CLI server exited: " + (await diagnostics()));
     let response: Response | undefined;
+    const token = await authToken?.();
     try {
-      const token = await authToken?.();
       response = await fetch(url + "/api/bootstrap", {
         signal: AbortSignal.timeout(1000),
         headers: token ? { Authorization: "Bearer " + token } : {},
@@ -30,9 +30,10 @@ export async function waitForCliBootstrap(
         throw new Error("CLI bootstrap protocol is missing");
       return body as Record<string, unknown>;
     }
-    if (response && response.status !== 503) {
+    if (response) {
       await response.body?.cancel();
-      throw new Error("CLI bootstrap returned HTTP " + response.status);
+      if (response.status !== 503 && !(response.status === 401 && authToken && !token))
+        throw new Error("CLI bootstrap returned HTTP " + response.status);
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }

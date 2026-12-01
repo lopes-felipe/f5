@@ -13,6 +13,8 @@ import { useStore } from "../store";
 import { selectThreadById } from "../threadSelectors";
 import { environmentAllows, environmentForThreadId } from "../environmentCapabilities";
 import { localPathBridge } from "../localPathBridge";
+import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
+import { downloadAsset } from "../lib/downloadAsset";
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);
 /** Web builds always use the system browser. Preview URLs require a current thread. */
@@ -62,6 +64,12 @@ export function useOpenLink(threadId?: ThreadId) {
         return;
       }
       const target = new URL(url, window.location.href);
+      if (backendAttachmentUrl(target.href)) {
+        await downloadAsset(target.href, target.pathname.split("/").at(-1) || "attachment", {
+          credentials: "include",
+        });
+        return;
+      }
       const environmentId = environmentForThreadId(threadId);
       if (parseLocalEditorFileUrl(target.href)) {
         if (!environmentAllows(environmentId, "localPath")) return;

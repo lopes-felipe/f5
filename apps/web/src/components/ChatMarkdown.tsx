@@ -1,5 +1,6 @@
 import { suffixSince, type TextRevision } from "../lib/streamingTextRevision";
 import { useOpenLink } from "../hooks/useOpenLink";
+import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
 import { useExternalLinkContextMenu } from "../hooks/useExternalLinkContextMenu";
 import { PrLinkPreview } from "./prHub/PrLinkPreview";
 import { ChatAssetImage } from "./ChatAssetImage";
@@ -890,7 +891,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
               target="_blank"
               rel="noreferrer"
               onClick={(event) => {
-                if (!href || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
+                if (!href || event.button !== 0) return;
+                if (
+                  (event.metaKey || event.ctrlKey || event.shiftKey) &&
+                  !backendAttachmentUrl(href)
+                )
                   return;
                 event.preventDefault();
                 // Option/Alt-click leaves the app like the other modifiers. Chromium would
@@ -899,6 +904,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
                 void openLink(href, event.altKey ? { external: true } : undefined).catch(
                   () => undefined,
                 );
+              }}
+              onAuxClick={(event) => {
+                if (!href || event.button !== 1 || !backendAttachmentUrl(href)) return;
+                event.preventDefault();
+                void openLink(href).catch(() => undefined);
               }}
               onContextMenu={(event) => openLinkContextMenu(event, href)}
             >

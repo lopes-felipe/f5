@@ -14,6 +14,8 @@ it.skipIf(process.platform === "win32")(
     const file = join(directory, "fwd");
     const id = "a".repeat(32);
     let seen: IncomingHttpHeaders = {};
+    let active = true;
+    let expireDuringUpgrade = false;
     const upstream = createServer((request, response) => {
       seen = request.headers;
       expect(request.url).toBe("/attachments/example");
@@ -28,6 +30,7 @@ it.skipIf(process.platform === "win32")(
     remoteWs.on("headers", (headers, request) => {
       seen = request.headers;
       headers.push("Set-Cookie: malicious=1");
+      if (expireDuringUpgrade) active = false;
     });
     remoteWs.on("connection", (peer) => peer.send("remote"));
     const route = {
@@ -40,7 +43,14 @@ it.skipIf(process.platform === "win32")(
       proxyEnvironmentHttp(route, req, res, new URL(req.url!, "http://localhost")),
     );
     local.on("upgrade", (req, stream, head) =>
-      proxyEnvironmentUpgrade(route, req, stream, head, new URL(req.url!, "http://localhost")),
+      proxyEnvironmentUpgrade(
+        route,
+        req,
+        stream,
+        head,
+        new URL(req.url!, "http://localhost"),
+        () => active,
+      ),
     );
     let client: WebSocket | undefined;
     try {
@@ -76,6 +86,11 @@ it.skipIf(process.platform === "win32")(
       expect(frame.toString()).toBe("remote");
       expect(seen).toMatchObject({ host: "localhost", authorization: "Bearer remote-token" });
       expect(seen.cookie).toBeUndefined();
+      client.terminate();
+      expireDuringUpgrade = true;
+      client = new WebSocket(url.replace("http:", "ws:") + "/");
+      await expect(once(client, "open")).rejects.toThrow();
+      expect(active).toBe(false);
     } finally {
       client?.terminate();
       for (const peer of remoteWs.clients) peer.terminate();

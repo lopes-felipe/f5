@@ -7,6 +7,7 @@ import {
 } from "react";
 import { fetchImageAttachmentBlob } from "./chat/imageAttachmentActions";
 import { decodeHeicPreview } from "../lib/heicPreview";
+import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
 import { MAX_COMPRESSIBLE_IMAGE_SOURCE_BYTES } from "../lib/imageCompression.core";
 import {
   processComposerImageTaskBounded,
@@ -24,6 +25,12 @@ export function isHeicAttachment(name: string, mimeType = "") {
 }
 
 export function AttachmentImage({ name, mimeType, sourceBlob, ...props }: AttachmentImageProps) {
+  const attachment =
+    import.meta.env.DEV && typeof window !== "undefined" && !window.desktopBridge && props.src
+      ? backendAttachmentUrl(props.src)
+      : null;
+  if (attachment && attachment.origin !== window.location.origin)
+    props.crossOrigin = "use-credentials";
   return isHeicAttachment(name, mimeType) ? (
     <HeicImage key={props.src} {...props} name={name} sourceBlob={sourceBlob} />
   ) : (
