@@ -835,7 +835,7 @@ const make = Effect.gen(function* () {
 
     const finishAttempt = Option.isSome(sqlOption)
       ? sqlOption.value`UPDATE checkpoint_capture_attempts SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-          WHERE thread_id = ${input.threadId} AND turn_id = ${input.turnId}`
+          WHERE thread_id = ${input.threadId} AND turn_id = ${input.turnId}`.pipe(Effect.asVoid)
       : Effect.void;
     return yield* Effect.gen(function* () {
       // If a placeholder checkpoint exists for this turn, reuse its turn count
@@ -888,7 +888,7 @@ const make = Effect.gen(function* () {
       Effect.onExit((exit) =>
         exit._tag === "Failure" && Cause.hasInterrupts(exit.cause)
           ? Effect.void
-          : finishAttempt.pipe(Effect.asVoid, Effect.ignoreCause({ log: true })),
+          : finishAttempt.pipe(Effect.ignoreCause({ log: true })),
       ),
     );
   });
