@@ -6,17 +6,24 @@ import type {
 import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Keyboard, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileTimeline, type TimelineItem } from "../../../src/core/htmlRender";
 import { useMobileModel } from "../../../src/core/model";
+import {
+  clearNotificationDraft,
+  readNotificationDraft,
+  subscribeNotificationDraft,
+} from "../../../src/core/notificationActions";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
 import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
+import { CheckpointReview } from "../../../src/CheckpointReview";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
+import { TurnQueue } from "../../../src/TurnQueue";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -176,6 +183,10 @@ function QuestionCard({
   threadId: string;
   disabled: boolean;
 }) {
+  const deviceId = useMobileModel((state) => state.server?.deviceId);
+  const recovered = useSyncExternalStore(subscribeNotificationDraft, () =>
+    readNotificationDraft(deviceId, threadId, input.requestId),
+  );
   const [answers, setAnswers] = useState<Record<string, string | readonly string[]>>(() =>
     Object.fromEntries(
       input.questions.flatMap((question) =>
@@ -185,6 +196,18 @@ function QuestionCard({
       ),
     ),
   );
+  useEffect(() => {
+    if (!recovered) return;
+    const question = input.questions.length === 1 ? input.questions[0] : undefined;
+    if (
+      question &&
+      !input.hostOnly &&
+      !question.multiSelect &&
+      question.allowCustomAnswer !== false
+    )
+      setAnswers((previous) => ({ ...previous, [question.id]: recovered }));
+    clearNotificationDraft(deviceId, threadId, input.requestId);
+  }, [deviceId, threadId, input, recovered]);
   const decision = useDecision();
   const unavailable = disabled || decision.requested;
   const incomplete = input.questions.some((question) => {
@@ -433,6 +456,11 @@ export default function ThreadScreen() {
                   {shell.runtimeMode}
                 </Text>
               )}
+              <TurnQueue
+                key={threadId}
+                threadId={threadId}
+                disabled={disabled || !!shell?.archivedAt}
+              />
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>
@@ -475,6 +503,14 @@ export default function ThreadScreen() {
           }
           ListFooterComponent={
             <View style={{ gap: 12 }}>
+              {detail?.reviewCheckpoint && (
+                <CheckpointReview
+                  key={threadId}
+                  threadId={threadId}
+                  checkpoint={detail.reviewCheckpoint}
+                  disabled={disabled}
+                />
+              )}
               {detail?.plan && (
                 <Card title="Proposed plan">
                   <MessageMarkdown text={detail.plan} />

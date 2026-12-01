@@ -17,6 +17,7 @@ const notificationLabels: Record<keyof MobileNotificationPrefs, string> = {
   completed: "Completed turns",
   queue: "Queued turns need attention",
   previews: "Show project and conversation names",
+  requestDetails: "Show request details and actions on the lock screen",
 };
 const decodePrefs = Schema.decodeUnknownSync(mobileResults.getDevicePreferences);
 
@@ -90,19 +91,39 @@ function DevicePreferences({ deviceId, ready }: { deviceId: string; ready: boole
             disabled={disabled || !name.trim() || name.trim() === saved.name}
             onPress={() => void save({ name: name.trim() })}
           />
-          {(Object.keys(notificationLabels) as Array<keyof MobileNotificationPrefs>).map((kind) => (
-            <View key={kind} style={styles.between}>
-              <Text style={[styles.text, { flexShrink: 1 }]}>{notificationLabels[kind]}</Text>
-              <Switch
-                accessibilityLabel={notificationLabels[kind]}
-                value={saved.notifications[kind]}
-                disabled={disabled}
-                onValueChange={(value) =>
-                  void save({ notifications: { ...saved.notifications, [kind]: value } })
-                }
-              />
-            </View>
-          ))}
+          {(Object.keys(notificationLabels) as Array<keyof MobileNotificationPrefs>)
+            .filter(
+              (kind) =>
+                kind !== "requestDetails" || saved.notifications.requestDetails !== undefined,
+            )
+            .map((kind) => (
+              <View key={kind} style={styles.between}>
+                <Text style={[styles.text, { flexShrink: 1 }]}>{notificationLabels[kind]}</Text>
+                <Switch
+                  accessibilityLabel={notificationLabels[kind]}
+                  value={saved.notifications[kind]}
+                  disabled={disabled}
+                  onValueChange={(value) =>
+                    kind === "requestDetails" && value
+                      ? Alert.alert(
+                          "Show request details on the lock screen?",
+                          "Apple Push Notification service will carry supported request details. They may be visible on your lock screen.",
+                          [
+                            { text: "Cancel", style: "cancel" },
+                            {
+                              text: "Enable",
+                              onPress: () =>
+                                void save({
+                                  notifications: { ...saved.notifications, requestDetails: true },
+                                }),
+                            },
+                          ],
+                        )
+                      : void save({ notifications: { ...saved.notifications, [kind]: value } })
+                  }
+                />
+              </View>
+            ))}
         </>
       ) : null}
       {notice && (

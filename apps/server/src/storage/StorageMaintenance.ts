@@ -103,6 +103,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { resolveProviderHomesDir, ServerConfig } from "../config.ts";
 import { getDatabaseDamage } from "../persistence/databaseHealth.ts";
@@ -3264,10 +3265,12 @@ const makeStorageMaintenance = Effect.gen(function* () {
               let cwd: string | undefined;
               let expectedOids: Readonly<Record<string, string>> = {};
               let selectedRepository: string | undefined;
+              let inspectedRepository = false;
               const refs = checkpointRows.map((row) => row.checkpointRef);
               for (const path of new Set([thread.worktreePath, thread.workspaceRoot])) {
                 if (!refs.length || !path || !(yield* Effect.promise(() => exists(path)))) continue;
                 if (!(yield* checkpointStore.isGitRepository(path))) continue;
+                inspectedRepository = true;
                 const found = yield* checkpointStore.readCheckpointRefs({
                   cwd: path,
                   checkpointRefs: refs,
@@ -3287,7 +3290,19 @@ const makeStorageMaintenance = Effect.gen(function* () {
                   );
                 }
               }
-              if (checkpointRows.length && !cwd)
+              // Checkpoint-ref collection removes every ref of a deleted thread
+              // in its live, non-scratch project's repositories, so their absence
+              // there is expected. Archived threads keep their newest ref, and a
+              // missing repository or a deleted or scratch project still warns.
+              const owner =
+                thread.deletedAt === null || !inspectedRepository
+                  ? undefined
+                  : (yield* engine.getReadModel()).projects.find(
+                      (project) => project.id === thread.projectId,
+                    );
+              const collectedByGc =
+                owner !== undefined && owner.deletedAt === null && !isScratchProject(owner);
+              if (checkpointRows.length && !cwd && !collectedByGc)
                 warnings.push(
                   warningFor(
                     thread.threadId,

@@ -7,6 +7,23 @@ import { useMobileModel } from "./core/model";
 
 export const pushAvailable = Constants.expoConfig?.extra?.push === true && Platform.OS === "ios";
 
+export async function registerNotificationActions() {
+  if (!pushAvailable) return;
+  // Expo delivers foreground actions after a cold launch, including after authentication.
+  const options = { isAuthenticationRequired: true, opensAppToForeground: true };
+  await Notifications.setNotificationCategoryAsync("F5_APPROVAL", [
+    { identifier: "F5_DENY", buttonTitle: "Deny", options },
+  ]);
+  await Notifications.setNotificationCategoryAsync("F5_INPUT", [
+    {
+      identifier: "F5_ANSWER",
+      buttonTitle: "Reply",
+      textInput: { submitButtonTitle: "Send", placeholder: "Your answer" },
+      options,
+    },
+  ]);
+}
+
 export async function registerPushToken(requestPermission = false) {
   if (!pushAvailable || !applicationId) return;
   const server = useMobileModel.getState().server;
