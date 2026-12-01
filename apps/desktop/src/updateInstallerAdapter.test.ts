@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { BaseUpdater as BaseType } from "electron-updater/out/BaseUpdater";
 import type { MacUpdater as MacType } from "electron-updater/out/MacUpdater";
@@ -161,6 +162,47 @@ describe("Windows update signature check", () => {
     const updater = nsisUpdater(verify);
     await expect(updater.check()).resolves.toBe("Signature validation was skipped.");
     expect(verify).toHaveBeenCalledTimes(1);
+    expect(updater.native.logger).toBe(logger);
+  });
+
+  it.each([false, true])("serializes overlapping checks (first throws: %s)", async (throws) => {
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const error = new Error("Cannot execute PowerShell");
+    const verify = vi
+      .fn<VerifyUpdateCodeSignature>()
+      .mockImplementationOnce(async () => {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        if (throws) throw error;
+        updater.native.logger.warn(
+          "Ignoring signature validation due to unsupported powershell version.",
+        );
+        return null;
+      })
+      .mockResolvedValueOnce(null);
+    const updater = nsisUpdater(verify);
+    const checks = Promise.allSettled([updater.check(), updater.check()]);
+
+    await firstStarted.promise;
+    const concurrentCalls = verify.mock.calls.length;
+    releaseFirst.resolve();
+
+    expect(await checks).toEqual([
+      throws
+        ? { status: "rejected", reason: error }
+        : { status: "fulfilled", value: "Signature validation was skipped." },
+      { status: "fulfilled", value: null },
+    ]);
+    expect(concurrentCalls).toBe(1);
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(updater.native.logger).toBe(logger);
+  });
+
+  it("recognizes the warning emitted by the installed electron-updater verifier", () => {
+    const verifierPath =
+      require.resolve("electron-updater/out/windowsExecutableCodeSignatureVerifier");
+    expect(readFileSync(verifierPath, "utf8")).toContain("Ignoring signature validation");
   });
 });
 it.each([false, true])(
