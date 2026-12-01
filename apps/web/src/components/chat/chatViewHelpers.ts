@@ -239,6 +239,7 @@ export function selectChatViewSettings(settings: AppSettings) {
     timelineFollowMotion: settings.timelineFollowMotion,
     timestampFormat: settings.timestampFormat,
     workLogMode: settings.workLogMode,
+    keepEarlierTurnWork: settings.keepEarlierTurnWork,
   };
 }
 

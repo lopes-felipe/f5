@@ -81,6 +81,7 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   CircleStopIcon,
+  EllipsisIcon,
   FigmaIcon,
   InfoIcon,
   LoaderCircleIcon,
@@ -105,8 +106,10 @@ import { ComposerDockSpacer } from "./composer/ComposerDock";
 import { CHAT_CONTENT_GUTTERS_CLASS_NAME } from "./chatLayout";
 import { openFileInEditor } from "../../lib/openFileInEditor";
 import { useFileNavigation } from "../../fileNavigationContext";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useCopyToClipboard, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Badge } from "../ui/badge";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { Button } from "../ui/button";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
@@ -172,6 +175,8 @@ import {
   formatWorkGroupIssueCount,
   type WorkGroupIssues,
   isWorkEntryDetailExpandable,
+  formatWorkGroupMarkdown,
+  resolveIssueJumpTarget,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
   workGroupDurationMs,
@@ -434,6 +439,8 @@ interface MessagesTimelineProps {
   pendingRevert?: PendingRevertDisplay | null | undefined;
   /** Opens the revert popover for a message, e.g. from a failure toast. */
   revertReopenRequest?: RevertReopenRequest | null | undefined;
+  /** Jumps to the next or previous work group with an issue; a new nonce asks again. */
+  issueNavigationRequest?: IssueNavigationRequest | null | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onImageActionMenu?:
     | ((item: ImageAttachmentActionItem, position: { x: number; y: number }) => void)
@@ -493,6 +500,18 @@ interface MessagesTimelineProps {
 export interface PendingRevertDisplay {
   targetMessageId: MessageId;
   label: string;
+}
+
+export interface IssueNavigationRequest {
+  direction: 1 | -1;
+  /** Changes on every request so pressing the shortcut again moves on. */
+  nonce: number;
+}
+
+/** A row the issue shortcuts stop at: a work group with errors or warnings, or a failed command. */
+function timelineRowHasIssue(row: TimelineRow): boolean {
+  if (row.kind === "work") return row.workIssues.errorCount + row.workIssues.warningCount > 0;
+  return row.kind === "command" && row.commandExecution.status === "failed";
 }
 
 export interface RevertReopenRequest {
@@ -603,6 +622,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   revertPreferenceKey,
   pendingRevert = null,
   revertReopenRequest = null,
+  issueNavigationRequest = null,
   latestMessageId = null,
   onRevertReopenHandled,
   onImageExpand,
@@ -1749,6 +1769,59 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     // Keyed on the nonce alone: only a new request should trigger this, and the
     // other inputs are deliberately read as of that moment.
   }, [revertReopenRequest?.nonce]);
+  // Issue shortcuts: open the target group, bring it into view and focus its header, so
+  // Enter collapses it again and the next press continues from it.
+  const lastIssueJumpRowIdRef = useRef<string | null>(null);
+  // A request already standing when the timeline mounted (another thread's) is not replayed.
+  const handledIssueNonceRef = useRef(issueNavigationRequest?.nonce);
+  useEffect(() => {
+    if (!issueNavigationRequest || issueNavigationRequest.nonce === handledIssueNonceRef.current)
+      return;
+    handledIssueNonceRef.current = issueNavigationRequest.nonce;
+    const currentRows = rowsRef.current;
+    const issueRowIndices = currentRows.flatMap((row, index) =>
+      timelineRowHasIssue(row) ? [index] : [],
+    );
+    const lastJumpId = lastIssueJumpRowIdRef.current;
+    const target = resolveIssueJumpTarget({
+      issueRowIndices,
+      direction: issueNavigationRequest.direction,
+      firstVisibleIndex: pendingViewableRowIndexRef.current,
+      lastVisibleIndex: pendingLastViewableRowIndexRef.current,
+      lastJumpIndex: lastJumpId ? currentRows.findIndex((row) => row.id === lastJumpId) : -1,
+    });
+    if (target === undefined) return;
+    const row = currentRows[target]!;
+    lastIssueJumpRowIdRef.current = row.id;
+    if (row.kind === "work") latestRowInputsRef.current.onSetWorkGroupExpanded?.(row.id, true);
+    navigateToRow(target, 0.2);
+    let frames = 0;
+    let frame = 0;
+    const focusRow = () => {
+      const element = document.querySelector<HTMLElement>(
+        `[data-timeline-row-id="${CSS.escape(row.id)}"]`,
+      );
+      // The summary button unmounts once the group opens; wait for the open group's header.
+      const stillCollapsed =
+        row.kind === "work" &&
+        element?.querySelector('[data-slot="work-group-summary"]') !== null &&
+        frames < 10;
+      const control = stillCollapsed
+        ? null
+        : element?.querySelector<HTMLElement>(
+            '[data-slot="work-group-collapse"], [data-slot="work-entry-detail-toggle"], button',
+          );
+      if (control) {
+        control.focus({ preventScroll: true });
+        return;
+      }
+      frames += 1;
+      if (frames < 30) frame = window.requestAnimationFrame(focusRow);
+    };
+    frame = window.requestAnimationFrame(focusRow);
+    return () => window.cancelAnimationFrame(frame);
+    // Keyed on the nonce alone: each press is one jump from where the reader is then.
+  }, [issueNavigationRequest?.nonce]);
   // A popover whose message disappeared (reverted, thread switched) must not linger.
   useEffect(() => {
     if (revertPopover && !timelineMessages.some((m) => m.id === revertPopover.messageId))
@@ -4730,6 +4803,52 @@ function WorkGroupDuration(props: { durationMs: number | undefined }) {
   );
 }
 
+/** "⋯" menu that copies a work group as Markdown, for an issue, a review or another chat. */
+function WorkGroupCopyMenu(props: {
+  entries: ReadonlyArray<TimelineWorkEntry>;
+  issues: WorkGroupIssues;
+  durationMs: number | undefined;
+  className?: string;
+}) {
+  const copy = (issuesOnly: boolean) => {
+    const markdown = formatWorkGroupMarkdown(props.entries, {
+      issuesOnly,
+      durationMs: props.durationMs,
+      headingOf: toolWorkEntryHeading,
+    });
+    writeTextToClipboard(markdown).then(
+      () =>
+        toastManager.add({
+          type: "success",
+          title: issuesOnly ? "Copied the work log's issues" : "Copied the work log",
+        }),
+      () => toastManager.add({ type: "error", title: "Could not copy the work log" }),
+    );
+  };
+  const hasIssues = props.issues.errorCount > 0 || props.issues.warningCount > 0;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Work log actions"
+            data-slot="work-group-menu"
+            className={cn("size-5 shrink-0 text-muted-foreground", props.className)}
+          />
+        }
+      >
+        <EllipsisIcon className="size-3.5" />
+      </MenuTrigger>
+      <MenuPopup align="end" side="bottom" sideOffset={4} className="min-w-44">
+        <MenuItem onClick={() => copy(false)}>Copy as Markdown</MenuItem>
+        {hasIssues ? <MenuItem onClick={() => copy(true)}>Copy issues only</MenuItem> : null}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 const WORK_LOG_FILTER_CHIPS: ReadonlyArray<{ value: WorkLogFilter; label: string }> = [
   { value: "all", label: "All" },
   { value: "tools", label: "Tools" },
@@ -4915,7 +5034,7 @@ function WorkGroupRowContent(props: {
   const showHeader = groupState.showHeader || canCollapse || filterActive;
   const canShowAll = groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
   const log = !expanded ? (
-    <div className="min-w-0 px-1 py-0.5">
+    <div className="group/work-summary flex min-w-0 items-center gap-1 px-1 py-0.5">
       <button
         type="button"
         aria-expanded={false}
@@ -4930,6 +5049,12 @@ function WorkGroupRowContent(props: {
         <WorkGroupIssuePills issues={row.workIssues} />
         <WorkGroupDuration durationMs={row.workDurationMs} />
       </button>
+      <WorkGroupCopyMenu
+        entries={logEntries}
+        issues={row.workIssues}
+        durationMs={row.workDurationMs}
+        className="opacity-0 group-hover/work-summary:opacity-100 group-focus-within/work-summary:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100"
+      />
     </div>
   ) : filteredLogEntries.length === 0 ? (
     // Everything here is hidden by the filter: one muted line keeps the group findable.
@@ -5004,6 +5129,11 @@ function WorkGroupRowContent(props: {
               value={workLogFilter}
               showHooks={threadHasHookEntries || workLogFilter === "hooks"}
               onChange={actions.setWorkLogFilter}
+            />
+            <WorkGroupCopyMenu
+              entries={filteredLogEntries}
+              issues={summarizeWorkGroupIssues(filteredLogEntries)}
+              durationMs={row.workDurationMs}
             />
           </div>
         </div>

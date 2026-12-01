@@ -147,7 +147,7 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import type { WorkLogEntry } from "../../session-logic";
+import { formatDuration, type WorkLogEntry } from "../../session-logic";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -682,6 +682,109 @@ export function workGroupDurationMs(
   }
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
   return end - start;
+}
+
+export type WorkGroupMarkdownEntry = Pick<
+  WorkLogEntry,
+  | "label"
+  | "toolTitle"
+  | "tone"
+  | "status"
+  | "isIssue"
+  | "command"
+  | "changedFiles"
+  | "readPaths"
+  | "searchSummary"
+  | "detail"
+>;
+
+const MARKDOWN_PATHS_MAX = 5;
+const MARKDOWN_DETAIL_MAX_CHARS = 160;
+
+/** Inline code that survives backticks and newlines in the value. */
+function markdownCode(value: string): string {
+  const text = value.replace(/\s*\n\s*/g, " ").trim();
+  const fence = text.includes("`") ? "``" : "`";
+  const pad = fence === "``" ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+function sameText(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string): string | null {
+  if (entry.command) return markdownCode(entry.command);
+  const paths = entry.changedFiles?.length ? entry.changedFiles : entry.readPaths;
+  if (paths && paths.length > 0) {
+    const shown = paths.slice(0, MARKDOWN_PATHS_MAX).map(markdownCode).join(", ");
+    const more = paths.length - MARKDOWN_PATHS_MAX;
+    return more > 0 ? `${shown} +${more} more` : shown;
+  }
+  const search = entry.searchSummary?.trim();
+  if (search) return search;
+  const detail = entry.detail?.trim().split("\n")[0]?.trim();
+  if (!detail || sameText(detail, heading)) return null;
+  return detail.length > MARKDOWN_DETAIL_MAX_CHARS
+    ? `${detail.slice(0, MARKDOWN_DETAIL_MAX_CHARS - 1)}…`
+    : detail;
+}
+
+/**
+ * A work group as a Markdown list for pasting into an issue or a chat: one line per step
+ * with its command or paths in code spans, failed and declined steps marked. Thinking rows
+ * are left out; `issuesOnly` keeps only errors and other issues.
+ */
+export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
+  entries: ReadonlyArray<Entry>,
+  options: {
+    readonly issuesOnly?: boolean;
+    readonly durationMs?: number | undefined;
+    /** The row's display heading; defaults to its tool title or label. */
+    readonly headingOf?: (entry: Entry) => string;
+  } = {},
+): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (entry.tone === "thinking") continue;
+    if (options.issuesOnly && !entry.isIssue && !isWorkEntryError(entry)) continue;
+    const heading = (options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry)).trim();
+    const preview = workEntryMarkdownPreview(entry, heading);
+    const outcome =
+      entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
+    // A command row's heading is often the command itself; say it once, as code.
+    const text =
+      entry.command && sameText(entry.command, heading)
+        ? markdownCode(entry.command)
+        : `${heading}${preview ? ` - ${preview}` : ""}`;
+    lines.push(`- ${text}${outcome}`);
+  }
+  const title =
+    options.durationMs !== undefined && options.durationMs >= WORK_ENTRY_DURATION_MIN_MS
+      ? `## Work log (${formatDuration(options.durationMs)})`
+      : "## Work log";
+  return [title, "", ...lines].join("\n");
+}
+
+/**
+ * The row an issue jump lands on: the next or previous issue row after the last one jumped
+ * to while it is still in view, else after the first visible row. `undefined` at either end.
+ */
+export function resolveIssueJumpTarget(input: {
+  readonly issueRowIndices: ReadonlyArray<number>;
+  readonly direction: 1 | -1;
+  readonly firstVisibleIndex: number;
+  readonly lastVisibleIndex: number;
+  readonly lastJumpIndex: number;
+}): number | undefined {
+  const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
+  const anchor =
+    lastJumpIndex >= 0 && lastJumpIndex >= firstVisibleIndex && lastJumpIndex <= lastVisibleIndex
+      ? lastJumpIndex
+      : firstVisibleIndex;
+  return direction > 0
+    ? issueRowIndices.find((index) => index > anchor)
+    : issueRowIndices.findLast((index) => index < anchor);
 }
 
 /** Details longer than this, or spanning lines, expand under their row instead of truncating. */

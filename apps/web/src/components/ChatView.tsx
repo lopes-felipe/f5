@@ -412,6 +412,7 @@ import { registerComposerFileMentionInserter } from "./composerFileMentionInsert
 import { PullRequestThreadDialog } from "./PullRequestThreadDialog";
 import {
   type ChatDiffContext,
+  type IssueNavigationRequest,
   MessagesTimeline,
   type MessagesTimelineEmptyState,
 } from "./chat/MessagesTimeline";
@@ -818,6 +819,9 @@ export default memo(function ChatView({
   );
 
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  // Issue shortcuts ask the timeline for a jump; each press is a new nonce.
+  const [issueNavigationRequest, setIssueNavigationRequest] =
+    useState<IssueNavigationRequest | null>(null);
   const {
     canCopyImage,
     usesCustomImageContextMenu,
@@ -1902,11 +1906,13 @@ export default memo(function ChatView({
         // The timeline filters each group itself (per thread), so grouping holds when it changes.
         filter: "all",
         pendingUserInputRequestIds,
+        keepEarlierTurnWork: settings.keepEarlierTurnWork,
       }),
     [
       activeLatestTurn?.turnId,
       commandExecutions.length,
       pendingUserInputRequestIds,
+      settings.keepEarlierTurnWork,
       settings.runtimeWarningVisibility,
       showAgentCommandTranscripts,
       workLogActivities,
@@ -4367,6 +4373,17 @@ export default memo(function ChatView({
         event.stopPropagation();
         openThreadFind();
         document.querySelector<HTMLInputElement>('input[aria-label="Find in thread"]')?.focus();
+        return;
+      }
+      if (command === "timeline.nextIssue" || command === "timeline.previousIssue") {
+        if (dialogFocus || isTerminalFocused()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = command === "timeline.nextIssue" ? 1 : -1;
+        setIssueNavigationRequest((current) => ({
+          direction,
+          nonce: (current?.nonce ?? 0) + 1,
+        }));
         return;
       }
       if (command === "chat.pageUp" || command === "chat.pageDown") {
@@ -8866,6 +8883,7 @@ export default memo(function ChatView({
                         revertPreferenceKey={activeThread.projectId}
                         pendingRevert={pendingRevertDisplay}
                         revertReopenRequest={revertReopenRequest ?? null}
+                        issueNavigationRequest={issueNavigationRequest}
                         onRevertReopenHandled={onRevertReopenHandled}
                         latestMessageId={activeThread.messages.at(-1)?.id ?? null}
                         onImageExpand={onExpandTimelineImage}

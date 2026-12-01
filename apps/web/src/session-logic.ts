@@ -1795,11 +1795,14 @@ export function deriveWorkLogEntries(
     readonly filter?: WorkLogFilter;
     /** The requests the composer still offers; open Q&A cards follow it when given. */
     readonly pendingUserInputRequestIds?: ReadonlySet<string>;
+    /** Keep every work row of finished turns, not only their edits, MCP and automation calls. */
+    readonly keepEarlierTurnWork?: boolean;
   },
 ): WorkLogEntry[] {
   const runtimeWarningVisibility = options?.runtimeWarningVisibility ?? "hidden";
   const mode = options?.mode ?? "essential";
   const selectedFilter = options?.filter ?? "all";
+  const keepEarlierTurnWork = options?.keepEarlierTurnWork === true;
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
   const terminalCallKeys = new Set<string>();
   for (const activity of ordered) {
@@ -1862,6 +1865,7 @@ export function deriveWorkLogEntries(
     ordered
       .filter(
         (activity) =>
+          keepEarlierTurnWork ||
           shouldKeepHistoricalWorkEntry(activity, latestTurnId, terminalCallKeys) ||
           // Q&A cards stay in the timeline after their turn ends.
           isQuestionUserInputActivity(activity),
@@ -2264,7 +2268,37 @@ export function deriveWorkLogEntries(
       retainedActivityIds.has(entry.id) ||
       (entry.diagnostic !== undefined && automationDiagnosticCallKey(entry) !== undefined),
   );
-  return coalesceProtocolWarnings(collapseHookApprovalFailures(historical));
+  const settled = keepEarlierTurnWork
+    ? historical.map((entry) => settleEarlierTurnEntry(entry, latestTurnId))
+    : historical;
+  return coalesceProtocolWarnings(collapseHookApprovalFailures(settled));
+}
+
+/** Settled copies by their source entry, so a finished turn keeps its rows' identity. */
+const settledEarlierTurnEntries = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
+/**
+ * A finished turn's call still marked running lost its completion; it shows without a
+ * spinner. A subagent a steer left running stays live, as the timeline already allows.
+ */
+function settleEarlierTurnEntry(
+  entry: WorkLogEntry,
+  latestTurnId: TurnId | undefined,
+): WorkLogEntry {
+  if (
+    entry.status !== "inProgress" ||
+    entry.subagentType ||
+    !entry.turnId ||
+    !latestTurnId ||
+    entry.turnId === latestTurnId
+  ) {
+    return entry;
+  }
+  const cached = settledEarlierTurnEntries.get(entry);
+  if (cached) return cached;
+  const { status: _status, ...settled } = entry;
+  settledEarlierTurnEntries.set(entry, settled);
+  return settled;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
