@@ -658,8 +658,12 @@ function shouldKeepHistoricalWorkEntry(
     (inferredStatus === "completed" ||
       inferredStatus === "failed" ||
       inferredStatus === "declined");
-  // Every snapshot of a finished collaboration or MCP call stays, so coalescing keeps the
-  // call's first id and position when its turn ends.
+  // A failed or declined call stays, so its row and its group's issue pill outlive the turn.
+  const isHistoricalFailure =
+    (activity.kind === "tool.updated" || activity.kind === "tool.completed") &&
+    (inferredStatus === "failed" || inferredStatus === "declined");
+  // Every snapshot of a finished collaboration or MCP call, or of a failed call, stays, so
+  // coalescing keeps the call's first id and position when its turn ends.
   const isLifecycleOfTerminalCall = Boolean(
     toolPayload?.providerItemId &&
     terminalCallKeys.has(providerCallKey(activity.turnId, toolPayload.providerItemId)),
@@ -669,6 +673,7 @@ function shouldKeepHistoricalWorkEntry(
     isHistoricalAutomation ||
     isHistoricalMcpCall ||
     (isHistoricalFileChange && inferredStatus === "completed") ||
+    isHistoricalFailure ||
     isTerminalCodexCollaboration ||
     isLifecycleOfTerminalCall
   );
@@ -1439,11 +1444,17 @@ type SubagentCorrelation = Pick<WorkLogEntry, "subagentPath" | "subagentThreadId
 const subagentCorrelationCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
 
 function withSubagentMetadata(entry: WorkLogEntry, metadata: SubagentCorrelation): WorkLogEntry {
+  const subagentThreadId = metadata.subagentThreadId ?? entry.subagentThreadId;
+  const subagentPath = metadata.subagentPath ?? entry.subagentPath;
+  // A parent already correlated by an earlier child keeps its row as more children arrive.
+  if (entry.subagentThreadId === subagentThreadId && entry.subagentPath === subagentPath) {
+    return entry;
+  }
   const cached = subagentCorrelationCache.get(entry);
   if (
     cached &&
-    cached.subagentThreadId === (metadata.subagentThreadId ?? entry.subagentThreadId) &&
-    cached.subagentPath === (metadata.subagentPath ?? entry.subagentPath)
+    cached.subagentThreadId === subagentThreadId &&
+    cached.subagentPath === subagentPath
   ) {
     return cached;
   }
@@ -1801,14 +1812,17 @@ export function deriveWorkLogEntries(
   const mode = options?.mode ?? "essential";
   const selectedFilter = options?.filter ?? "all";
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
+  // Finished collaboration and MCP calls, and any call that failed or was declined.
   const terminalCallKeys = new Set<string>();
   for (const activity of ordered) {
     const payload = readToolActivityPayload(activity.payload);
     const status = inferWorkLogStatus(activity, payload?.status);
     if (
       payload?.providerItemId &&
-      (payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
-      (status === "completed" || status === "failed" || status === "declined")
+      (status === "failed" ||
+        status === "declined" ||
+        ((payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
+          status === "completed"))
     ) {
       terminalCallKeys.add(providerCallKey(activity.turnId, payload.providerItemId));
     }

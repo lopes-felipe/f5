@@ -847,6 +847,8 @@ describe("MessagesTimeline (LegendList)", () => {
       expect(summary()!.querySelector('[data-slot="work-group-issues"]')?.textContent).toBe(
         "1 error",
       );
+      // A screen reader hears the counts apart from the summary.
+      expect(summary()!.textContent).toContain("Ran 1 command, 1 error");
     } finally {
       await screen.unmount();
       host.remove();
@@ -893,6 +895,62 @@ describe("MessagesTimeline (LegendList)", () => {
       });
       expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
     } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("toggles an aside by keyboard while text elsewhere is selected", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const outside = document.createElement("p");
+    outside.textContent = "Selected elsewhere";
+    document.body.append(outside);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const aside = (id: string, detail: string | undefined) =>
+      ({
+        id,
+        kind: "work",
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          label: `Aside: question ${id}`,
+          ...(detail ? { detail } : {}),
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      }) as unknown as TimelineEntry;
+    const entries = [
+      makeUserEntry("aside-kb-user", "Explain", 0),
+      aside("aside-answered", "The answer."),
+      aside("aside-pending", undefined),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const rows = () => host.querySelectorAll<HTMLElement>('[data-slot="native-aside"]');
+      await vi.waitFor(() => {
+        expect(rows()).toHaveLength(2);
+      });
+      // An aside with no answer yet has nothing to expand.
+      expect(rows()[1]!.querySelector("button")).toBeNull();
+      expect(rows()[1]!.textContent).toContain("question aside-pending");
+
+      const toggle = rows()[0]!.querySelector<HTMLButtonElement>("button")!;
+      window.getSelection()!.selectAllChildren(outside);
+      expect(window.getSelection()!.isCollapsed).toBe(false);
+      toggle.focus();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("The answer.");
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      outside.remove();
       await screen.unmount();
       host.remove();
     }

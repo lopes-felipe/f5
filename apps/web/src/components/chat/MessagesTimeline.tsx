@@ -4148,27 +4148,48 @@ const NativeAsideWorkEntryRow = memo(function NativeAsideWorkEntryRow(props: {
     ? workEntry.label.slice(ASIDE_LABEL_PREFIX.length)
     : workEntry.label;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  const heading = (
+    <>
+      <span className="flex size-5 shrink-0 items-center justify-center text-foreground">
+        <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-ui leading-6" title={question}>
+        <span className="text-foreground">Aside</span>
+        {question ? <span className="text-muted-foreground"> - {question}</span> : null}
+      </span>
+    </>
+  );
+  // Without an answer yet there is nothing to expand, so the row is plain text.
+  if (!workEntry.detail) {
+    return (
+      <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
+        <div className="flex min-h-6 w-full min-w-0 items-center gap-2">{heading}</div>
+      </div>
+    );
+  }
   return (
     <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
       <button
         type="button"
         aria-expanded={expanded}
         className="flex min-h-6 w-full min-w-0 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => {
-          if (!window.getSelection()?.isCollapsed) return;
+        onClick={(event) => {
+          // A drag that selected the row's text is not a toggle; keyboard clicks (detail 0) are.
+          const selection = window.getSelection();
+          if (
+            event.detail > 0 &&
+            selection?.isCollapsed === false &&
+            event.currentTarget.contains(selection.anchorNode)
+          ) {
+            return;
+          }
           setExpanded((value) => !value);
         }}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center text-foreground">
-          <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-ui leading-6" title={question}>
-          <span className="text-foreground">Aside</span>
-          {question ? <span className="text-muted-foreground"> - {question}</span> : null}
-        </span>
+        {heading}
         <Chevron aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
       </button>
-      {expanded && workEntry.detail ? (
+      {expanded ? (
         <p className="mt-1 whitespace-pre-wrap pl-7 text-ui text-foreground">{workEntry.detail}</p>
       ) : null}
     </div>
@@ -4527,19 +4548,24 @@ function TimelineRowContent(props: { row: TimelineRow; externals: TimelineRowExt
 function WorkGroupIssuePills(props: { issues: WorkGroupIssues }) {
   const { errorCount, warningCount } = props.issues;
   if (errorCount === 0 && warningCount === 0) return null;
+  // The separators keep a button's accessible name from running the summary into the counts.
   return (
-    <span data-slot="work-group-issues" className="flex shrink-0 items-center gap-1">
-      {errorCount > 0 ? (
-        <Badge size="sm" variant="error" className="rounded-full px-1.5 tabular-nums">
-          {formatWorkGroupIssueCount(errorCount, "error")}
-        </Badge>
-      ) : null}
-      {warningCount > 0 ? (
-        <Badge size="sm" variant="warning" className="rounded-full px-1.5 tabular-nums">
-          {formatWorkGroupIssueCount(warningCount, "warning")}
-        </Badge>
-      ) : null}
-    </span>
+    <>
+      <span className="sr-only">, </span>
+      <span data-slot="work-group-issues" className="flex shrink-0 items-center gap-1">
+        {errorCount > 0 ? (
+          <Badge size="sm" variant="error" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(errorCount, "error")}
+          </Badge>
+        ) : null}
+        {errorCount > 0 && warningCount > 0 ? <span className="sr-only">, </span> : null}
+        {warningCount > 0 ? (
+          <Badge size="sm" variant="warning" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(warningCount, "warning")}
+          </Badge>
+        ) : null}
+      </span>
+    </>
   );
 }
 
