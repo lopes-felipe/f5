@@ -807,6 +807,155 @@ describe("MessagesTimeline (LegendList)", () => {
     }
   });
 
+  it("counts a re-read file once and shows a prior turn's errors as a pill", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const failedAt = new Date(Date.parse("2026-03-04T12:00:03.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("pill-user-1", "Check it", 0),
+      makeReadWorkEntry("pill-read-1", "src/a.ts", 1),
+      makeReadWorkEntry("pill-read-2", "src/a.ts", 2),
+      {
+        id: "pill-failed",
+        kind: "work",
+        createdAt: failedAt,
+        entry: {
+          id: "pill-failed",
+          createdAt: failedAt,
+          label: "Command failed",
+          tone: "tool",
+          status: "failed",
+          isIssue: true,
+          itemType: "command_execution",
+          command: "bun run typecheck",
+        },
+      } as unknown as TimelineEntry,
+      makeAssistantEntry("pill-assistant-1", "Done.", 4),
+      makeUserEntry("pill-user-2", "Next", 5),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const summary = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+      await vi.waitFor(() => {
+        expect(summary()).not.toBeNull();
+      });
+      expect(summary()!.textContent).toContain("Read 1 file · Ran 1 command");
+      expect(summary()!.querySelector('[data-slot="work-group-issues"]')?.textContent).toBe(
+        "1 error",
+      );
+      // A screen reader hears the counts apart from the summary.
+      expect(summary()!.textContent).toContain("Ran 1 command, 1 error");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders an aside as a work row that expands to its answer", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("aside-user-1", "Explain", 0),
+      {
+        id: "aside-1",
+        kind: "work",
+        createdAt,
+        entry: {
+          id: "aside-1",
+          createdAt,
+          label: "Aside: what does this flag do?",
+          detail: "It turns on verbose logging.",
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      } as unknown as TimelineEntry,
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const toggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="native-aside"] button');
+      await vi.waitFor(() => {
+        expect(toggle()).not.toBeNull();
+      });
+      expect(host.querySelector("details")).toBeNull();
+      expect(toggle()!.textContent).toContain("Aside - what does this flag do?");
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+      expect(host.textContent).not.toContain("It turns on verbose logging.");
+      toggle()!.click();
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("It turns on verbose logging.");
+      });
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("toggles an aside by keyboard while text elsewhere is selected", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const outside = document.createElement("p");
+    outside.textContent = "Selected elsewhere";
+    document.body.append(outside);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const aside = (id: string, detail: string | undefined) =>
+      ({
+        id,
+        kind: "work",
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          label: `Aside: question ${id}`,
+          ...(detail ? { detail } : {}),
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      }) as unknown as TimelineEntry;
+    const entries = [
+      makeUserEntry("aside-kb-user", "Explain", 0),
+      aside("aside-answered", "The answer."),
+      aside("aside-pending", undefined),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const rows = () => host.querySelectorAll<HTMLElement>('[data-slot="native-aside"]');
+      await vi.waitFor(() => {
+        expect(rows()).toHaveLength(2);
+      });
+      // An aside with no answer yet has nothing to expand.
+      expect(rows()[1]!.querySelector("button")).toBeNull();
+      expect(rows()[1]!.textContent).toContain("question aside-pending");
+
+      const toggle = rows()[0]!.querySelector<HTMLButtonElement>("button")!;
+      window.getSelection()!.selectAllChildren(outside);
+      expect(window.getSelection()!.isCollapsed).toBe(false);
+      toggle.focus();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("The answer.");
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      outside.remove();
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
   it.each(["active stream", "pending send"] as const)(
     "preserves the work heading and tail following during a %s",
     async (mode) => {
@@ -2237,9 +2386,13 @@ describe("MessagesTimeline (LegendList)", () => {
 
     const host = document.createElement("div");
     document.body.append(host);
+    // Only the header overflows the viewport. With many rows, LegendList keeps the visible
+    // rows in place as the header shrinks, so the reader stays short of the end and the test
+    // passed only on a transient `true`, depending on what earlier tests left behind. With
+    // one row the content fits once the header goes, so the reflow really reaches the end.
     const screen = await render(
       <TimelineHarness
-        initialEntries={makeOverflowEntries(16)}
+        initialEntries={makeOverflowEntries(1)}
         initialHeight={260}
         headerContent={<div data-testid="tall-header" style={{ height: 260 }} />}
         onIsAtEndChangeSpy={(value) => isAtEndCalls.push(value)}

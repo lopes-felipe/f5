@@ -278,6 +278,7 @@ import {
   formatWorkingLabel,
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
+  summarizeWorkGroupIssues,
   type WorkEntryClassificationSource,
   normalizeCompactToolLabel,
   resolveActiveTurnRailIndex,
@@ -808,7 +809,64 @@ describe("summarizeWorkGroup", () => {
         workEntry({ subagentType: "explore" }),
         workEntry({ tone: "error", label: "Failed" }),
       ]),
-    ).toBe("Edited 1 file · 1 agent · 1 error");
+    ).toBe("Edited 1 file · 1 agent");
+  });
+
+  it("counts a file edited or read several times once", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts", "b.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 2 files · Read 1 file");
+  });
+
+  it("counts the paths of reads detected from shell commands", () => {
+    // Shaped like commandTimelineEntry's file-read rows, which keep paths in `changedFiles`.
+    const shellRead = (changedFiles: string[]) =>
+      workEntry({ requestKind: "file-read", label: "Read file", changedFiles });
+    expect(
+      summarizeWorkGroup([
+        shellRead(["src/a.ts"]),
+        shellRead(["src/a.ts"]),
+        workEntry({ requestKind: "file-read", readPaths: ["src/a.ts"] }),
+      ]),
+    ).toBe("Read 1 file");
+    expect(summarizeWorkGroup([shellRead(["a.ts", "b.ts"])])).toBe("Read 2 files");
+  });
+
+  it("counts each pathless edit once alongside distinct paths", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 3 files");
+  });
+
+  it("leaves errors out of the buckets, so they never fold into the remainder", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-read" }),
+        workEntry({ searchSummary: "foo in src" }),
+        workEntry({ command: "ls", itemType: "command_execution" }),
+        workEntry({ tone: "error", label: "Failed" }),
+      ]),
+    ).toBe("Edited 1 file · Read 1 file · 1 search · Ran 1 command");
+  });
+
+  it("falls back to a step count when every entry is an error", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ tone: "error", label: "Failed" }),
+        workEntry({ tone: "error", label: "Failed again" }),
+      ]),
+    ).toBe("2 steps");
   });
 
   it("names at most four buckets and counts the rest as more", () => {
@@ -828,6 +886,43 @@ describe("summarizeWorkGroup", () => {
     expect(summarizeWorkGroup([workEntry({ tone: "info" }), workEntry({ tone: "thinking" })])).toBe(
       "2 steps",
     );
+  });
+});
+
+describe("summarizeWorkGroupIssues", () => {
+  it("counts errors and failed calls apart from declined calls and other issues", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        { tone: "error" },
+        { tone: "tool", status: "failed", isIssue: true },
+        { tone: "tool", status: "declined", isIssue: true },
+        { tone: "info", isIssue: true },
+        { tone: "tool", status: "completed" },
+      ]),
+    ).toEqual({ errorCount: 2, warningCount: 2 });
+  });
+
+  it("counts hooks nested under a call and each occurrence of a merged warning", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        {
+          tone: "tool",
+          status: "completed",
+          nestedDiagnostics: [
+            { tone: "info", isIssue: true },
+            { tone: "error", isIssue: true },
+            { tone: "info", isIssue: false },
+          ],
+        },
+        { tone: "info", isIssue: true, warningCount: 3 },
+      ]),
+    ).toEqual({ errorCount: 1, warningCount: 4 });
+  });
+
+  it("returns one shared empty result for a group without issues", () => {
+    const first = summarizeWorkGroupIssues([{ tone: "tool", status: "completed" }]);
+    expect(first).toEqual({ errorCount: 0, warningCount: 0 });
+    expect(summarizeWorkGroupIssues([])).toBe(first);
   });
 });
 
