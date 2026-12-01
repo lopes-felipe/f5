@@ -177,6 +177,12 @@ export function resolveAccountUsageLimit(
             });
         }
       }
+    } else if (section.kind === "provider-limits" && account.provider === "antigravity") {
+      // Antigravity's `/usage` windows; other providers' limits don't explain a stop.
+      for (const window of section.snapshot.data.windows) {
+        if (window.usedPercent >= 100)
+          windows.push({ id: window.id, label: window.label, resetsAt: window.resetsAt });
+      }
     }
   }
   if (!windows.length) return limit;

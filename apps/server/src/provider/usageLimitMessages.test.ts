@@ -474,3 +474,56 @@ it("requires a successful fresh account section before resolving unknown resets"
   };
   expect(resolveAccountUsageLimit(limit, unavailable, "2026-10-01T00:00:00Z").resetsAt).toBeNull();
 });
+
+describe("Antigravity /usage limits", () => {
+  const providerLimits = (
+    provider: UsageAccount["provider"],
+    windows: ReadonlyArray<{ id: string; usedPercent: number; resetsAt: string | null }>,
+  ): UsageAccount => ({
+    key: `${provider}:test`,
+    provider,
+    providerInstanceId: null,
+    displayName: provider,
+    enabled: true,
+    refreshState: "idle",
+    sections: [
+      {
+        kind: "provider-limits",
+        outcome: "available",
+        lastAttemptAt: "2026-12-01T10:00:05Z",
+        errorCode: null,
+        snapshot: {
+          fetchedAt: "2026-12-01T10:00:05Z",
+          data: {
+            windows: windows.map((window) => ({ ...window, label: `Gemini · ${window.id}` })),
+          },
+        },
+      },
+    ],
+  });
+  // A quota stop whose turn reported no reset time.
+  const stop = { windows: [], resetsAt: null, resetSource: null, evidence: "typed" } as const;
+
+  it("resolves a quota stop's reset from an exhausted window read after it", () => {
+    const account = providerLimits("antigravity", [
+      { id: "gemini-5h", usedPercent: 100, resetsAt: "2026-12-01T14:07:32Z" },
+      { id: "gemini-weekly", usedPercent: 40, resetsAt: "2026-12-08T09:07:32Z" },
+    ]);
+    const resolved = resolveAccountUsageLimit(stop, account, "2026-12-01T10:00:00Z");
+    expect(resolved.resetsAt).toBe("2026-12-01T14:07:32Z");
+    expect(resolved.resetSource).toBe("account");
+    expect(resolved.windows.map((window) => window.id)).toEqual(["gemini-5h"]);
+    expect(resolveAccountUsageLimit(stop, account, "2026-12-01T10:00:06Z").resetsAt).toBeNull();
+  });
+
+  it("ignores windows with quota left and other providers' limits", () => {
+    const partial = providerLimits("antigravity", [
+      { id: "gemini-5h", usedPercent: 99.5, resetsAt: "2026-12-01T14:07:32Z" },
+    ]);
+    expect(resolveAccountUsageLimit(stop, partial, "2026-12-01T10:00:00Z").resetsAt).toBeNull();
+    const cursor = providerLimits("cursor", [
+      { id: "monthly", usedPercent: 100, resetsAt: "2027-01-01T00:00:00Z" },
+    ]);
+    expect(resolveAccountUsageLimit(stop, cursor, "2026-12-01T10:00:00Z")).toBe(stop);
+  });
+});

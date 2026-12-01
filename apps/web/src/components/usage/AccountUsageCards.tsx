@@ -449,7 +449,7 @@ export function antigravityLimitsNotice(
   )
     return null;
   if (section.readsDisabled)
-    return 'Limits are off. Turn on "Read limits with the Antigravity CLI" in Settings → Providers.';
+    return 'Limits are off for this instance. Turn on "Read limits with the Antigravity CLI" in Settings → Providers.';
   if (section.unsupportedReason === "cli-spends-turn")
     return "This Antigravity version can't report limits without using a turn, so F5 stopped asking. Turn limit reads off and on to try again.";
   if (section.unsupportedReason === "cli-unrecognized")
@@ -457,6 +457,13 @@ export function antigravityLimitsNotice(
   if (section.unsupportedReason === "cli-too-old")
     return "Update Antigravity in Settings to read limits.";
   return "Antigravity didn't report subscription limits for this sign-in.";
+}
+
+/** The AI credits balance a limits reading carried (Antigravity's `/credits`), or null. */
+export function aiCreditsText(section: AccountUsageSection): string | null {
+  if (section.kind !== "provider-limits") return null;
+  const credits = section.snapshot?.data.credits;
+  return credits ? `AI credits: ${credits.remaining.toLocaleString()}` : null;
 }
 
 /** The quota stop a recent turn reported, as text, or null. */
@@ -604,6 +611,9 @@ function AccountSectionBody(props: {
           history={history}
         />
       )}
+      {aiCreditsText(section) ? (
+        <p className="text-xs text-muted-foreground">{aiCreditsText(section)}</p>
+      ) : null}
       {section.kind === "codex-limits" &&
         section.snapshot?.data.resetCredits &&
         account.providerInstanceId &&

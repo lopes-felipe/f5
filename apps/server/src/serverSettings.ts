@@ -101,6 +101,49 @@ function migrateComputerDefaults(document: Record<string, unknown>): Record<stri
     ...document,
   };
 }
+export const ANTIGRAVITY_CLI_LIMITS_MIGRATION = "antigravityCliLimitsDefaultOnV1";
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const withoutLimitReadsOff = (config: Record<string, unknown>) => {
+  const { readLimitsWithCli: _off, ...rest } = config;
+  return rest;
+};
+/**
+ * Antigravity limit reads became on by default. Editing the default instance copied the old
+ * decoded default (`readLimitsWithCli: false`) into its config, so a stored false can't be told
+ * apart from a choice: unmarked documents drop it once, and later choices stick.
+ */
+export function migrateAntigravityCliLimits(
+  document: Record<string, unknown>,
+): Record<string, unknown> {
+  const migrations = document.clientSettingMigrations;
+  if (migrations !== undefined && !isPlainRecord(migrations)) return document;
+  if (isPlainRecord(migrations) && migrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION]) return document;
+  let next = document;
+  const providers = isPlainRecord(document.providers) ? document.providers : undefined;
+  const legacy =
+    providers && isPlainRecord(providers.antigravity) ? providers.antigravity : undefined;
+  if (legacy?.readLimitsWithCli === false)
+    next = { ...next, providers: { ...providers, antigravity: withoutLimitReadsOff(legacy) } };
+  if (isPlainRecord(document.providerInstances)) {
+    let changed = false;
+    const instances = Object.fromEntries(
+      Object.entries(document.providerInstances).map(([id, instance]) => {
+        if (
+          !isPlainRecord(instance) ||
+          instance.driver !== "antigravity" ||
+          !isPlainRecord(instance.config) ||
+          instance.config.readLimitsWithCli !== false
+        )
+          return [id, instance];
+        changed = true;
+        return [id, { ...instance, config: withoutLimitReadsOff(instance.config) }];
+      }),
+    );
+    if (changed) next = { ...next, providerInstances: instances };
+  }
+  return next;
+}
 function providerEnvironmentSecretName(input: {
   readonly instanceId: string;
   readonly name: string;
@@ -508,8 +551,10 @@ const makeServerSettings = Effect.gen(function* () {
       parsed.value &&
       typeof parsed.value === "object" &&
       !Array.isArray(parsed.value)
-        ? pinCursorHarnessInDocument(
-            migrateComputerDefaults(parsed.value as Record<string, unknown>),
+        ? migrateAntigravityCliLimits(
+            pinCursorHarnessInDocument(
+              migrateComputerDefaults(parsed.value as Record<string, unknown>),
+            ),
           )
         : undefined;
     const decoded = document
@@ -753,6 +798,9 @@ const makeServerSettings = Effect.gen(function* () {
                 new Date().toISOString(),
               [CURSOR_HARNESS_PINNED_MIGRATION]:
                 settings.clientSettingMigrations[CURSOR_HARNESS_PINNED_MIGRATION] ??
+                new Date().toISOString(),
+              [ANTIGRAVITY_CLI_LIMITS_MIGRATION]:
+                settings.clientSettingMigrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION] ??
                 new Date().toISOString(),
             },
           },

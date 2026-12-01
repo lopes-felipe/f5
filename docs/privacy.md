@@ -54,9 +54,9 @@ history** reads OpenCode and Antigravity history from their local stores and sen
 
 F5 never sends an Antigravity credential anywhere. It only reads the instance's local sign-in file
 to check that a sign-in exists and which account it belongs to (as it does before any Antigravity
-session). With **Read limits with the Antigravity CLI** on (off by default), F5 runs the
-Antigravity CLI's own `/usage` command, and the CLI uses that sign-in for its request to Google.
-F5 never logs that report.
+session). With **Read limits with the Antigravity CLI** on (the default for Google-account
+instances), F5 runs the Antigravity CLI's own `/usage` and `/credits` commands, and the CLI uses
+that sign-in for its requests to Google. F5 never logs those reports.
 
 ## Provider CLIs
 

@@ -104,9 +104,19 @@ export function antigravityLaunchEnvironment(input: {
   };
 }
 
-/** `settings.json` names the selected method; it never holds a credential. */
-export function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
-  return JSON.stringify({ auth: { type: auth.authMethod } });
+/**
+ * `settings.json` names the selected method and whether AI credits may cover an exhausted quota
+ * (`useG1Credits`, the key the CLI's `/config` reports). It never holds a credential. It is
+ * rewritten on every spawn, so the explicit boolean keeps F5's setting authoritative.
+ */
+export function antigravityProfileSettings(
+  auth: AntigravityAuthConfig,
+  options: { readonly useAiCredits?: boolean } = {},
+): string {
+  return JSON.stringify({
+    auth: { type: auth.authMethod },
+    useG1Credits: options.useAiCredits === true,
+  });
 }
 
 /** Removes the API key from native logs, diagnostics and account output. */
@@ -286,6 +296,11 @@ export interface AntigravityAuthState {
   };
   /** A runtime version whose `/usage` command answered with a recognised report. */
   readonly usageCommandVerifiedVersion?: string;
+  /**
+   * A runtime version whose `/credits` command spent a model turn or ran past its timeout. F5
+   * stops reading the balance on that version until limit reads are turned off and on.
+   */
+  readonly creditsCommandRefused?: string;
 }
 
 const EMPTY_STATE: AntigravityAuthState = { version: 1, revision: 0, verified: false };
@@ -445,6 +460,10 @@ function decodeStateOrUndefined(
       ...(typeof fields.usageCommandVerifiedVersion === "string" &&
       fields.usageCommandVerifiedVersion.length > 0
         ? { usageCommandVerifiedVersion: fields.usageCommandVerifiedVersion }
+        : {}),
+      ...(typeof fields.creditsCommandRefused === "string" &&
+      fields.creditsCommandRefused.length > 0
+        ? { creditsCommandRefused: fields.creditsCommandRefused }
         : {}),
     };
   } catch {

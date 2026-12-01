@@ -29,6 +29,7 @@ import {
   antigravityAccountLimitsIdentity,
   antigravityLimitsIdentity,
   makeAntigravityLimits,
+  parseAntigravityCreditsReport,
   parseAntigravityUsageReport,
   runAntigravityUsageCommand,
   withQuotaSignal,
@@ -100,6 +101,28 @@ const report = (overrides: Record<string, unknown> = {}) =>
           },
         ],
       },
+    },
+    ...overrides,
+  });
+
+/** `antigravity -p /credits --output-format json` from the bundled CLI 1.5.15, recorded 2026-12-01. */
+const creditsReport = (overrides: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    response: "Remaining credits\t0\nUpgrade\thttps://antigravity.google/g1-upgrade\n",
+    duration_seconds: 0,
+    num_turns: 0,
+    usage: {
+      input_tokens: 0,
+      output_tokens: 0,
+      thinking_tokens: 0,
+      cache_read_tokens: 0,
+      total_tokens: 0,
+    },
+    command: {
+      name: "credits",
+      data: { remaining_credits: 0, upgrade_uri: "https://antigravity.google/g1-upgrade" },
     },
     ...overrides,
   });
@@ -185,6 +208,39 @@ describe("parseAntigravityUsageReport", () => {
   });
 });
 
+describe("parseAntigravityCreditsReport", () => {
+  it("reads the recorded balance, including zero", () => {
+    expect(parseAntigravityCreditsReport(creditsReport(), 0)).toEqual({
+      kind: "credits",
+      remaining: 0,
+    });
+    expect(
+      parseAntigravityCreditsReport(
+        creditsReport({ command: { name: "credits", data: { remaining_credits: 42.9 } } }),
+        0,
+      ),
+    ).toEqual({ kind: "credits", remaining: 42 });
+  });
+
+  it("marks a spent turn and reads every other answer as no balance", () => {
+    for (const overrides of [{ num_turns: 1 }, { usage: { output_tokens: 4 } }])
+      expect(parseAntigravityCreditsReport(creditsReport(overrides), 0)).toEqual({
+        kind: "failed",
+        spentTurn: true,
+      });
+    // A Gemini API key: the CLI exits 2 and explains why.
+    expect(parseAntigravityCreditsReport("", 2)).toEqual({ kind: "failed" });
+    expect(parseAntigravityCreditsReport("not json", 1)).toEqual({ kind: "failed" });
+    expect(parseAntigravityCreditsReport(report(), 0)).toEqual({ kind: "failed" });
+    expect(
+      parseAntigravityCreditsReport(
+        creditsReport({ command: { name: "credits", data: { remaining_credits: -1 } } }),
+        0,
+      ),
+    ).toEqual({ kind: "failed" });
+  });
+});
+
 describe.skipIf(process.platform === "win32")("runAntigravityUsageCommand", () => {
   const directories: Array<string> = [];
   afterEach(async () => {
@@ -237,6 +293,25 @@ describe.skipIf(process.platform === "win32")("runAntigravityUsageCommand", () =
     expect((await lstat(path.join(profile, "antigravity-acp"))).isDirectory()).toBe(true);
   });
 
+  it("runs /credits with the same print-mode flags", async () => {
+    const { root, profile, executable } = await fakeCli(`printf '%s\\n' "$@" > "${"$"}RECORD"`);
+    const record = path.join(root, "record");
+    await runAntigravityUsageCommand({
+      executablePath: executable,
+      profileDirectory: profile,
+      environment: { PATH: process.env.PATH ?? "/usr/bin:/bin", RECORD: record },
+      command: "/credits",
+    });
+    expect((await readFile(record, "utf8")).trim().split("\n")).toEqual([
+      "-p",
+      "/credits",
+      "--output-format",
+      "json",
+      "--print-timeout",
+      "25s",
+    ]);
+  });
+
   it("kills a run that outlives the timeout", async () => {
     const { profile, executable } = await fakeCli("sleep 5");
     const result = await runAntigravityUsageCommand({
@@ -258,18 +333,24 @@ const harness = (
   options: {
     readonly version?: string | null;
     readonly result?: () => ProcessRunResult;
+    /** The `/credits` answer; the recorded report by default. */
+    readonly credits?: () => ProcessRunResult;
     /** Thrown before the body runs, as the driver's gates do. */
     readonly gate?: () => AccountUsageReadError | undefined;
   } = {},
 ) => {
-  const state = { clock: 0, spawns: 0, account: "account-a" };
+  const state = { clock: 0, spawns: 0, creditSpawns: 0, account: "account-a" };
   const usageRun: AntigravityUsageRun = async (_signal, body) => {
     const blocked = options.gate?.();
     if (blocked) throw blocked;
     return body({
       version: options.version === undefined ? "1.5.15" : options.version,
       account: state.account,
-      spawn: async () => {
+      spawn: async (command) => {
+        if (command === "/credits") {
+          state.creditSpawns += 1;
+          return options.credits?.() ?? ran(creditsReport());
+        }
         state.spawns += 1;
         return options.result?.() ?? ran(report());
       },
@@ -395,6 +476,88 @@ describe("makeAntigravityLimits", () => {
       const second = yield* capability.refreshAccount!(permits, "force");
       expect(run.state.spawns).toBe(2);
       expect(second.fresh).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect("adds the AI credits balance after a successful /usage, inside the floor", () =>
+    Effect.gen(function* () {
+      const run = harness({
+        credits: () =>
+          ran(
+            creditsReport({
+              command: { name: "credits", data: { remaining_credits: 1250 } },
+            }),
+          ),
+      });
+      const capability = yield* makeAntigravityLimits(base(run));
+      const permits = yield* Semaphore.make(1);
+      const first = yield* capability.refreshAccount!(permits, "force");
+      expect(first.snapshot.sections[0]).toMatchObject({
+        outcome: "available",
+        snapshot: { data: { credits: { remaining: 1250 } } },
+      });
+      expect([run.state.spawns, run.state.creditSpawns]).toEqual([1, 1]);
+      // The one-minute floor covers the pair of runs.
+      yield* run.advance(10_000);
+      yield* capability.refreshAccount!(permits, "force");
+      expect([run.state.spawns, run.state.creditSpawns]).toEqual([1, 1]);
+    }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect("keeps the limits when /credits fails, and skips it after a failed /usage", () =>
+    Effect.gen(function* () {
+      let usageFails = false;
+      const run = harness({
+        result: () => (usageFails ? ran("not json", { code: 1 }) : ran(report())),
+        credits: () => ran(JSON.stringify({ status: "ERROR", num_turns: 0 }), { code: 1 }),
+      });
+      const capability = yield* makeAntigravityLimits(base(run));
+      const permits = yield* Semaphore.make(1);
+      const { snapshot } = yield* capability.refreshAccount!(permits, "force");
+      const section = snapshot.sections[0];
+      expect(section).toMatchObject({ outcome: "available" });
+      expect(section?.kind === "provider-limits" && section.snapshot?.data.windows.length).toBe(3);
+      expect(section?.kind === "provider-limits" && section.snapshot?.data).not.toHaveProperty(
+        "credits",
+      );
+      usageFails = true;
+      yield* run.advance(60_000);
+      yield* capability.refreshAccount!(permits, "force");
+      expect([run.state.spawns, run.state.creditSpawns]).toEqual([2, 1]);
+    }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect("stops reading credits on a version whose /credits spent a turn", () =>
+    Effect.gen(function* () {
+      const run = harness({ credits: () => ran(creditsReport({ num_turns: 1 })) });
+      const refused: Array<string> = [];
+      const capability = yield* makeAntigravityLimits(
+        base(run, {
+          refuseCredits: async (version) => {
+            refused.push(version);
+          },
+        }),
+      );
+      const permits = yield* Semaphore.make(1);
+      const { snapshot } = yield* capability.refreshAccount!(permits, "force");
+      expect(refused).toEqual(["1.5.15"]);
+      expect(snapshot.sections[0]).toMatchObject({ outcome: "available" });
+      yield* run.advance(60_000);
+      yield* capability.refreshAccount!(permits, "force");
+      expect([run.state.spawns, run.state.creditSpawns]).toEqual([2, 1]);
+      // A refusal saved earlier holds for the same version only.
+      const saved = harness();
+      const fresh = yield* makeAntigravityLimits(
+        base(saved, { creditsRefusedVersion: async () => "1.5.15" }),
+      );
+      yield* fresh.refreshAccount!(permits, "force");
+      expect(saved.state.creditSpawns).toBe(0);
+      const newer = harness({ version: "1.5.16" });
+      const upgraded = yield* makeAntigravityLimits(
+        base(newer, { creditsRefusedVersion: async () => "1.5.15" }),
+      );
+      yield* upgraded.refreshAccount!(permits, "force");
+      expect(newer.state.creditSpawns).toBe(1);
     }).pipe(Effect.scoped),
   );
 

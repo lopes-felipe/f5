@@ -239,10 +239,16 @@ export const AntigravitySettings = Schema.Struct({
   customModels: Schema.Array(CustomModelSetting).pipe(Schema.withDecodingDefault(() => [])),
   nativeCompaction: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /**
-   * Read subscription limits by running the CLI's own `/usage` command. Off by default: F5 never
-   * calls Google's quota APIs itself, and this still asks Google through the CLI.
+   * Read subscription limits and the AI credits balance by running the CLI's own `/usage` and
+   * `/credits` commands. On by default: Antigravity's terms permit running the unmodified CLI in
+   * headless mode. F5 never calls Google's quota APIs or uses the sign-in token itself.
    */
-  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Let Antigravity spend Google AI credits once a quota runs out (the CLI's `useG1Credits`).
+   * Off by default because credits cost money.
+   */
+  useAiCredits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   authMethod: AntigravityAuthMethod.pipe(
     Schema.withDecodingDefault(() => "oauth-personal" as const),
   ),

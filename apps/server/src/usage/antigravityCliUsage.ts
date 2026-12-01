@@ -1,10 +1,12 @@
 /**
- * Antigravity subscription limits from the CLI's own `/usage` command, run on request only.
+ * Antigravity subscription limits and AI credits from the CLI's own `/usage` and `/credits`
+ * commands.
  *
- * F5 never calls Google's quota APIs (`cloudcode-pa` `retrieveUserQuotaSummary` /
- * `fetchAvailableModels`) and never reads the sign-in token: Google warned those direct calls can
- * flag accounts. `antigravity -p /usage` is the CLI's supported command, so the CLI makes its own
- * lookup with its own client. The reader is off unless the instance opts in.
+ * Antigravity's terms permit running the unmodified CLI in headless mode (`antigravity -p`), so
+ * the CLI makes its own lookup with its own client. Using the sign-in token directly in other
+ * software is still prohibited, so F5 never calls Google's quota APIs (`cloudcode-pa`
+ * `retrieveUserQuotaSummary` / `fetchAvailableModels`) and never reads the token. The reader is on
+ * unless the instance turns it off.
  */
 // The run's shadow home is plain filesystem setup next to the spawned CLI.
 // @effect-diagnostics nodeBuiltinImport:off
@@ -31,14 +33,11 @@ import { mergeProviderUsageWindows } from "./providerUsageWindows.ts";
 
 /** The oldest CLI whose `/usage --output-format json` report was checked to spend no turn. */
 export const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.15";
-export const ANTIGRAVITY_USAGE_ARGS = [
-  "-p",
-  "/usage",
-  "--output-format",
-  "json",
-  "--print-timeout",
-  "25s",
-] as const;
+/** The read-only slash commands F5 runs in print mode. */
+export type AntigravityPrintCommand = "/usage" | "/credits";
+export const antigravityPrintArgs = (command: AntigravityPrintCommand) =>
+  ["-p", command, "--output-format", "json", "--print-timeout", "25s"] as const;
+export const ANTIGRAVITY_USAGE_ARGS = antigravityPrintArgs("/usage");
 export const ANTIGRAVITY_USAGE_TIMEOUT_MS = 30_000;
 /** No run starts within this long of the previous one, forced refreshes included. */
 export const ANTIGRAVITY_USAGE_MIN_INTERVAL_MS = 60_000;
@@ -101,6 +100,48 @@ function bucketReset(value: unknown): string | null {
   return reset !== null && Date.parse(reset) >= EARLIEST_REAL_RESET_MS ? reset : null;
 }
 
+/** A print-mode answer that ran a model turn: any turn or any token counter above zero. */
+function reportSpentTurn(report: Record<string, unknown>): boolean {
+  const turns = typeof report.num_turns === "number" ? report.num_turns : 0;
+  const usage = asRecord(report.usage);
+  return (
+    turns > 0 || Object.values(usage ?? {}).some((value) => typeof value === "number" && value > 0)
+  );
+}
+
+export type AntigravityCreditsReport =
+  | { readonly kind: "credits"; readonly remaining: number }
+  | {
+      readonly kind: "failed";
+      /** The CLI answered `/credits` with a model turn; never ask this runtime version again. */
+      readonly spentTurn?: true;
+    };
+
+/**
+ * Reads `antigravity -p /credits --output-format json`: `command.data.remaining_credits`, as
+ * Antigravity 1.5.15 reports it. Exit code 2 (a Gemini API key) and any other answer read as no
+ * balance.
+ */
+export function parseAntigravityCreditsReport(
+  stdout: string,
+  exitCode: number | null,
+): AntigravityCreditsReport {
+  const report = parseJson(stdout);
+  if (report && reportSpentTurn(report)) return { kind: "failed", spentTurn: true };
+  if (!report || exitCode === 2) return { kind: "failed" };
+  const command = asRecord(report.command);
+  const remaining = asRecord(command?.data)?.remaining_credits;
+  if (
+    report.status !== "SUCCESS" ||
+    command?.name !== "credits" ||
+    typeof remaining !== "number" ||
+    !Number.isFinite(remaining) ||
+    remaining < 0
+  )
+    return { kind: "failed" };
+  return { kind: "credits", remaining: Math.floor(remaining) };
+}
+
 /**
  * Reads `antigravity -p /usage --output-format json`. Window ids and labels match the quota
  * summary F5 read before 0.1.13, so labels and the sidebar's weekly pick stay the same. Never log
@@ -118,13 +159,7 @@ export function parseAntigravityUsageReport(
     if (exitCode === 2) return failed("unsupported");
     return failed(signedOut ? "authentication-required" : "invalid-response");
   }
-  const turns = typeof report.num_turns === "number" ? report.num_turns : 0;
-  const usage = asRecord(report.usage);
-  const spentTokens = Object.values(usage ?? {}).some(
-    (value) => typeof value === "number" && value > 0,
-  );
-  if (turns > 0 || spentTokens)
-    return { kind: "failed", errorCode: "unsupported", spentTurn: true };
+  if (reportSpentTurn(report)) return { kind: "failed", errorCode: "unsupported", spentTurn: true };
   // A Gemini API key has no account quota; the CLI exits 2 and explains why.
   if (exitCode === 2) return failed("unsupported");
   const command = asRecord(report.command);
@@ -182,6 +217,8 @@ export async function runAntigravityUsageCommand(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  /** Defaults to `/usage`. */
+  readonly command?: AntigravityPrintCommand;
 }): Promise<ProcessRunResult> {
   const runtime = await fs.mkdtemp(path.join(input.profileDirectory, ".runtime-"));
   try {
@@ -212,7 +249,7 @@ export async function runAntigravityUsageCommand(input: {
         ([key]) => !RUN_ENVIRONMENT_KEYS.has(key.toUpperCase()),
       ),
     );
-    return await runProcess(input.executablePath, ANTIGRAVITY_USAGE_ARGS, {
+    return await runProcess(input.executablePath, antigravityPrintArgs(input.command ?? "/usage"), {
       cwd,
       env: {
         ...environment,
@@ -265,7 +302,8 @@ export interface AntigravityUsageRunContext {
   /** The version of the executable `spawn` runs, resolved once for both gate and refusal. */
   readonly version: string | null;
   readonly account: string;
-  readonly spawn: () => Promise<ProcessRunResult>;
+  /** Runs one read-only print-mode command; `/usage` when none is named. */
+  readonly spawn: (command?: AntigravityPrintCommand) => Promise<ProcessRunResult>;
 }
 
 /**
@@ -343,6 +381,9 @@ export interface AntigravityLimitsInput {
   readonly refuse?: (version: string, reason: AntigravityUsageRefusal) => Promise<void>;
   readonly verifiedVersion?: () => Promise<string | undefined>;
   readonly verify?: (version: string) => Promise<void>;
+  /** The persisted version whose `/credits` spent a turn (`creditsCommandRefused`). */
+  readonly creditsRefusedVersion?: () => Promise<string | undefined>;
+  readonly refuseCredits?: (version: string) => Promise<void>;
   readonly now?: () => number;
 }
 
@@ -512,6 +553,34 @@ export function makeAntigravityLimits(
   };
   const isVerified = async (version: string) =>
     verified.has(version) || (await input.verifiedVersion?.().catch(() => undefined)) === version;
+  const creditsRefused = new Set<string>();
+  /**
+   * The AI credits balance, read with `/credits` after a successful `/usage` in the same run.
+   * Any failure only leaves the balance out. A version whose `/credits` spent a turn, or ran past
+   * the print timeout (a turn in progress, as far as F5 can tell), is never asked again.
+   */
+  const readCredits = async (
+    version: string,
+    spawn: AntigravityUsageRunContext["spawn"],
+    signal: AbortSignal,
+  ): Promise<number | undefined> => {
+    if (creditsRefused.has(version)) return undefined;
+    if ((await input.creditsRefusedVersion?.().catch(() => undefined)) === version) {
+      creditsRefused.add(version);
+      return undefined;
+    }
+    const result = await spawn("/credits").catch(() => null);
+    if (!result || result.aborted || signal.aborted) return undefined;
+    const report = parseAntigravityCreditsReport(result.stdout, result.code);
+    if (report.kind === "credits") return report.remaining;
+    if (report.spentTurn || result.timedOut) {
+      creditsRefused.add(version);
+      await (input.refuseCredits?.(version) ?? Promise.resolve()).catch(() =>
+        warn("Could not save the Antigravity /credits refusal; it holds until restart.", {}),
+      );
+    }
+    return undefined;
+  };
   const attempt = (signal: AbortSignal, at: string) =>
     usageRun(signal, async ({ version, account, spawn }) => {
       // An install whose version can't be read is not the same as an old one.
@@ -553,13 +622,21 @@ export function makeAntigravityLimits(
         return failure(report.errorCode, at, account);
       }
       await verify(version);
+      const remaining = await readCredits(version, spawn, signal);
       const fetchedAt = new Date(now()).toISOString();
       return [
         limitsSection({
           outcome: "available",
           lastAttemptAt: fetchedAt,
           accountFingerprint: account,
-          snapshot: { fetchedAt, data: { windows: report.windows, accountFingerprint: account } },
+          snapshot: {
+            fetchedAt,
+            data: {
+              windows: report.windows,
+              accountFingerprint: account,
+              ...(remaining !== undefined ? { credits: { remaining } } : {}),
+            },
+          },
         }),
       ];
     });

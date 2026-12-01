@@ -143,10 +143,18 @@ describe("Antigravity launch environment", () => {
       );
     }
   });
-  it("names the method in settings.json without any credential", () => {
+  it("names the method and the AI credits choice in settings.json without any credential", () => {
     const text = antigravityProfileSettings({ authMethod: "gemini-api-key", apiKey: KEY });
-    expect(JSON.parse(text)).toEqual({ auth: { type: "gemini-api-key" } });
+    expect(JSON.parse(text)).toEqual({ auth: { type: "gemini-api-key" }, useG1Credits: false });
     expect(text).not.toContain(KEY);
+    expect(
+      JSON.parse(
+        antigravityProfileSettings(
+          { authMethod: "oauth-personal", apiKey: "" },
+          { useAiCredits: true },
+        ),
+      ),
+    ).toEqual({ auth: { type: "oauth-personal" }, useG1Credits: true });
   });
   it("redacts the key from diagnostics", () => {
     expect(redactAntigravityKey(`failed with ${KEY}`, KEY)).toBe("failed with [API key redacted]");

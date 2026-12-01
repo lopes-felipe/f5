@@ -7,6 +7,7 @@ import {
 
 import {
   accountStatusText,
+  aiCreditsText,
   antigravityLimitsNotice,
   quotaExhaustedText,
 } from "./AccountUsageCards";
@@ -38,7 +39,7 @@ const account = (
 describe("Antigravity limits text", () => {
   it("names the real reason instead of an unsupported CLI version", () => {
     expect(accountStatusText(account(limits({ readsDisabled: true })))).toBe(
-      'Limits are off. Turn on "Read limits with the Antigravity CLI" in Settings → Providers.',
+      'Limits are off for this instance. Turn on "Read limits with the Antigravity CLI" in Settings → Providers.',
     );
     expect(accountStatusText(account(limits({ unsupportedReason: "cli-too-old" })))).toBe(
       "Update Antigravity in Settings to read limits.",
@@ -51,6 +52,24 @@ describe("Antigravity limits text", () => {
     );
     for (const section of [limits({ readsDisabled: true }), limits()])
       expect(accountStatusText(account(section))).not.toMatch(/does not expose/);
+  });
+
+  it("shows the AI credits balance a reading carried, including zero", () => {
+    const reading = (credits?: { remaining: number }) =>
+      limits({
+        outcome: "available",
+        errorCode: null,
+        snapshot: {
+          fetchedAt: "2026-12-01T10:00:00.000Z",
+          data: { windows: [], ...(credits ? { credits } : {}) },
+        },
+      });
+    expect(aiCreditsText(reading({ remaining: 1250 }))).toBe(
+      `AI credits: ${(1250).toLocaleString()}`,
+    );
+    expect(aiCreditsText(reading({ remaining: 0 }))).toBe("AI credits: 0");
+    expect(aiCreditsText(reading())).toBeNull();
+    expect(aiCreditsText(limits())).toBeNull();
   });
 
   it("leaves other providers' unsupported text unchanged", () => {

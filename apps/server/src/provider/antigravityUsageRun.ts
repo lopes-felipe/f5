@@ -57,6 +57,8 @@ export function makeAntigravityUsageRun(input: {
   readonly profileDirectory: string;
   readonly auth: AntigravityAuthConfig;
   readonly keyUnavailable: boolean;
+  /** Written to `settings.json` like a session launch does, so the run never resets it. */
+  readonly useAiCredits?: boolean;
   /** The instance's process environment (`buildAccountExecutionEnvironment`). */
   readonly environment: NodeJS.ProcessEnv;
   readonly dependencies?: Partial<AntigravityUsageRunDependencies>;
@@ -87,6 +89,7 @@ export function makeAntigravityUsageRun(input: {
           instanceId,
           environment: input.environment,
           auth,
+          useAiCredits: input.useAiCredits === true,
         });
       } catch (cause) {
         if (cause instanceof AntigravityReconnectRequired)
@@ -113,13 +116,14 @@ export function makeAntigravityUsageRun(input: {
       const value = await body({
         version: prepared.executable.version ?? null,
         account,
-        spawn: () =>
+        spawn: (command = "/usage") =>
           deps
             .runCommand({
               executablePath: prepared.executable.executablePath,
               profileDirectory: prepared.home,
               environment,
               signal,
+              command,
             })
             .catch(() => {
               throw new AccountUsageReadError("process-unavailable");

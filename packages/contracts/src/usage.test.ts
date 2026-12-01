@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
 
 import {
+  AccountUsageSection,
   ClaudeAccountUsage,
   UsageConsumeResetCreditInput,
   UsageConsumeResetCreditResult,
@@ -10,6 +11,23 @@ import {
 } from "./usage";
 
 describe("usage contracts", () => {
+  it("round-trips an AI credits balance and decodes limits stored before it", () => {
+    const decode = Schema.decodeUnknownSync(AccountUsageSection);
+    const section = (data: Record<string, unknown>) => ({
+      kind: "provider-limits",
+      outcome: "available",
+      lastAttemptAt: "2026-12-01T10:00:00.000Z",
+      errorCode: null,
+      snapshot: { fetchedAt: "2026-12-01T10:00:00.000Z", data: { windows: [], ...data } },
+    });
+    const withCredits = decode(section({ credits: { remaining: 0 } }));
+    expect(Schema.encodeSync(AccountUsageSection)(withCredits)).toMatchObject({
+      snapshot: { data: { credits: { remaining: 0 } } },
+    });
+    expect(decode(section({})).snapshot?.data).not.toHaveProperty("credits");
+    expect(() => decode(section({ credits: { remaining: -1 } }))).toThrow();
+  });
+
   it("decodes bounded summary requests", () => {
     expect(
       Schema.decodeUnknownSync(UsageGetSummaryInput)({ range: "30d", timeZone: "Europe/Berlin" }),

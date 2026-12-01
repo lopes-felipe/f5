@@ -147,20 +147,30 @@ to its panel, such as `https://hub.example/cliproxy/management.html`. F5 appends
 `/v0/management` when it requests account usage. The management key goes only to the configured
 hub, and redirects are refused.
 
-**Antigravity** limits are off by default. F5 never calls Google's quota APIs or reads them
-through CLIProxyAPI, because Google warned that those direct calls can get an account flagged. To
-see the Gemini and Claude & GPT 5-hour and weekly limits, turn on **Read limits with the
-Antigravity CLI** for the instance in **Settings → Providers**. F5 then runs the CLI's own
-`/usage` command with that instance's sign-in: when Usage refreshes, at most once a minute, and
-on the background quota sampler's schedule (every 10 minutes while a 5-hour window is close to
-resetting, otherwise hourly). The command needs Antigravity 1.5.15 or newer. If a version answers
-`/usage` with a model turn, or its first answer times out or isn't recognised, F5 stops asking on
-that version. Turn the setting off and on to try again. Limits and their history belong to the
-signed-in Google account, so signing in to another account on the same instance starts fresh.
+**Antigravity** shows the Gemini and Claude & GPT 5-hour and weekly limits, and the AI credits
+balance, for instances signed in with a Google account. F5 runs the CLI's own `/usage` and
+`/credits` commands with that instance's sign-in. Antigravity's terms allow running the
+unmodified CLI in headless mode. They don't allow using its sign-in token in other software, so
+F5 never calls Google's quota APIs or reads limits through CLIProxyAPI. The commands run when
+Usage refreshes, at most once a minute, and on the background quota sampler's schedule (every 10
+minutes while a 5-hour window is close to resetting, otherwise hourly). To stop them, turn off
+**Read limits with the Antigravity CLI** for the instance in **Settings → Providers**. The
+commands need Antigravity 1.5.15 or newer. If a version answers `/usage` with a model turn, or its
+first answer times out or isn't recognised, F5 stops asking on that version; a version whose
+`/credits` uses a turn or times out stops showing the balance. Turn the setting off and on to try
+again. Limits and their history belong to the signed-in Google account, so signing in to another
+account on the same instance starts fresh.
 
-Whether or not reads are on, a turn that stops on an exhausted Antigravity quota shows "Quota
-reached during a turn" and its reset time on the card. F5 takes that from the turn itself, so it
-asks Google nothing. An instance that signs in with a Gemini API key shows "Billed per token".
+A turn that stops on an exhausted Antigravity quota shows "Quota reached during a turn" on the
+card. When the turn doesn't say when the quota resets, F5 reads `/usage` once more and uses the
+exhausted window's reset, both on the card and to resume a queued message automatically. With
+limit reads off, F5 asks Google nothing and shows the stop from the turn alone. An instance that
+signs in with a Gemini API key shows "Billed per token".
+
+**Use AI credits when quota runs out** (off by default) lets Antigravity spend your Google AI
+credits once a 5-hour or weekly quota is exhausted. F5 writes it to the instance's Antigravity
+settings (`useG1Credits`), so it applies to sessions started after the change. Buying credits stays
+in Google's own client.
 
 </details>
 

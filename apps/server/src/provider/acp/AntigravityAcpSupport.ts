@@ -262,6 +262,8 @@ export async function prepareAntigravityProfile(input: {
   displayName?: string | undefined;
   retryAuthentication?: boolean;
   auth?: AntigravityAuthConfig;
+  /** The instance's "Use AI credits when quota runs out" setting. */
+  useAiCredits?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const executable = await new AntigravityInstallation(input.stateDir).resolve();
@@ -288,7 +290,7 @@ export async function prepareAntigravityProfile(input: {
   // Rewritten on every spawn so a method change never inherits the previous method's type.
   await publishProfileFile(
     path.join(home, "antigravity-acp", "settings.json"),
-    antigravityProfileSettings(auth),
+    antigravityProfileSettings(auth, { useAiCredits: input.useAiCredits === true }),
   );
   const userHome =
     process.platform === "win32"
@@ -369,6 +371,7 @@ export const makeAntigravityAcpRuntime = (input: {
   sanitizeStderr?: AcpSessionRuntimeOptions["sanitizeStderr"];
   hasSensitiveConfiguration?: AcpSessionRuntimeOptions["hasSensitiveConfiguration"];
   auth?: AntigravityAuthConfig;
+  useAiCredits?: boolean;
   /** A read-only workflow session: launch it in Antigravity's native sandbox. */
   readOnlySandbox?: boolean;
   /**
