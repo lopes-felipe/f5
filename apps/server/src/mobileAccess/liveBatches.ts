@@ -67,6 +67,7 @@ export function makeMobileBatches(
           event.type === "thread.proposed-plan-upserted" ||
           event.type === "thread.user-input-resolved" ||
           event.type === "thread.turn-processing-quiesced" ||
+          event.type === "thread.turn-diff-completed" ||
           (event.type === "thread.activity-appended" &&
             (affectsShell ||
               ["tool.started", "tool.completed", "runtime.error", "htmlRender"].includes(

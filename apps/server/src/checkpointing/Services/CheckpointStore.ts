@@ -137,6 +137,14 @@ export interface CheckpointStoreShape {
   }) => Effect.Effect<Readonly<Record<string, string>>, CheckpointStoreError>;
 
   /**
+   * Every checkpoint ref in the repository at `cwd`, with its object id, in one
+   * read-only Git invocation. Optional so narrow test fakes need not implement it.
+   */
+  readonly listCheckpointRefs?: (input: {
+    readonly cwd: string;
+  }) => Effect.Effect<Readonly<Record<string, string>>, CheckpointStoreError>;
+
+  /**
    * Restore workspace/staging state to a checkpoint.
    *
    * Optionally falls back to current `HEAD` when the checkpoint ref is missing.

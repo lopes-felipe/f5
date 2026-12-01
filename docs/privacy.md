@@ -1,7 +1,7 @@
 # Privacy
 
-F5 has no product analytics, usage telemetry or crash reporting, and no identifier that leaves
-your machine. This page lists every request F5 makes on its own, what `DO_NOT_TRACK` turns off,
+F5 has no product analytics, usage telemetry, crash reporting, or installation-wide analytics
+identifier. This page lists every request F5 makes on its own, what `DO_NOT_TRACK` turns off,
 and what F5 keeps on disk.
 
 Requests you start yourself are not listed: sending a prompt to a provider, opening a pull
@@ -45,6 +45,15 @@ network, and quiet mode leaves the agents' `DO_NOT_TRACK` setting alone.
 
 None of these requests carries an F5 identifier. Update lookups send the package name and, for
 GitHub, the repository.
+
+### iPhone push notifications
+
+When Phone access and APNs are configured, your host sends Apple a device push token and
+the identifiers needed to open the corresponding conversation. Project and conversation names
+are optional. A separate setting, **Show request details and actions on the lock screen**, is off
+by default. Enabling it sends the text of supported questions and short approval requests to
+Apple Push Notification service and may show it on the phone’s lock screen. Turn off that
+setting in the iPhone app to stop sharing request text.
 
 ### Account limits and the credentials F5 reads
 

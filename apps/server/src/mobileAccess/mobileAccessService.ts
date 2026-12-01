@@ -74,6 +74,7 @@ export const makeMobileAccessService = (options: {
     const pushes = makeMobilePushReactor({
       serverId: () => serverId,
       readShell: options.api.shell,
+      notificationAction: options.api.notificationAction,
       store,
       client: () => apns,
       isQueueHoldCurrent: (placement) =>
@@ -95,6 +96,7 @@ export const makeMobileAccessService = (options: {
         backendIncarnation: options.incarnation,
         ready: options.isReady(),
         newConversations: true,
+        workflows: true,
         devicePreferences: true,
         health: options.healthy() ? "ok" : "degraded",
         attachmentLimits: {

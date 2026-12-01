@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A new push makes the previous simulator build moot; free its macOS runner. A rerun
+# keeps its older SHA, so it waits for the current run instead of cancelling it.
+concurrency:
+  group: ios-companion-${{ github.ref }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
 jobs:
   simulator:
     runs-on: xcode-27

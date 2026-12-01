@@ -12,7 +12,7 @@ import type { MobilePeer } from "./listener.ts";
 import { mobileEventAffectsShell } from "./mobileApi.ts";
 
 type Shell = typeof MobileThreadShell.Type;
-type Kind = Exclude<keyof MobileNotificationPrefs, "previews">;
+type Kind = Exclude<keyof MobileNotificationPrefs, "previews" | "requestDetails">;
 type Push =
   | { threadId: string; kind: Exclude<Kind, "queue">; identity: string }
   | { threadId: string; kind: "queue"; identity: string; placement: NextTurnQueueHoldPlacement };
@@ -23,6 +23,7 @@ const FAILURE_DEDUPE_MS = 60_000;
 const MAX_RECENT_FAILURE_PUSHES = 4_096;
 
 export const defaultNotificationPrefs: MobileNotificationPrefs = {
+  requestDetails: false,
   approval: true,
   input: true,
   failed: true,
@@ -90,6 +91,11 @@ export function acceptsPushBundle(base: string, bundle: string) {
 export function makeMobilePushReactor(options: {
   serverId: () => string;
   readShell: (ids?: readonly string[]) => Promise<typeof MobileShell.Type>;
+  notificationAction: (
+    threadId: string,
+    kind: "approval" | "input",
+    requestId: string,
+  ) => Promise<{ category: string; preview: string } | "missing" | undefined>;
   store: Pick<Store, "active" | "devices" | "clearPush">;
   client: () => { client: Client; baseBundleId: string } | null;
   isQueueHoldCurrent: (placement: NextTurnQueueHoldPlacement) => Promise<boolean>;
@@ -114,6 +120,15 @@ export function makeMobilePushReactor(options: {
       timer = undefined;
       void flush();
     }, delay);
+  }
+
+  function viewing(device: MobileDevice, threadId: string) {
+    const now = Date.now();
+    for (const [peer, lease] of leases) {
+      if (lease.expiresAt <= now) leases.delete(peer);
+      else if (peer.device === device && lease.threadId === threadId) return true;
+    }
+    return false;
   }
 
   async function deliver(
@@ -148,10 +163,7 @@ export function makeMobilePushReactor(options: {
     }
     if (push.kind === "queue" && !(await options.isQueueHoldCurrent(push.placement))) return;
     const now = Date.now();
-    for (const [peer, lease] of leases) {
-      if (lease.expiresAt <= now) leases.delete(peer);
-      else if (peer.device === device && lease.threadId === push.threadId) return;
-    }
+    if (viewing(device, push.threadId)) return;
     const config = options.client();
     const environment = device.push_environment;
     const preference = deviceNotificationPrefs(device);
@@ -184,6 +196,26 @@ export function makeMobilePushReactor(options: {
     }
     const projectName = thread.projectId ? projects.get(thread.projectId) : undefined;
     const preview = [projectName, thread.title].filter(Boolean).join(" · ").slice(0, 120);
+    const candidate =
+      push.kind === "approval" || push.kind === "input"
+        ? await options
+            .notificationAction(push.threadId, push.kind, push.identity)
+            .catch(() => undefined)
+        : undefined;
+    if (candidate === "missing") return;
+    const action = preference.requestDetails ? candidate : undefined;
+    const currentPrefs = deviceNotificationPrefs(device);
+    if (
+      !enabled ||
+      generation !== originalGeneration ||
+      !options.store.active(device) ||
+      device.push_token !== originalToken ||
+      currentPrefs[push.kind] !== true ||
+      viewing(device, push.threadId) ||
+      preference.previews !== currentPrefs.previews ||
+      preference.requestDetails !== currentPrefs.requestDetails
+    )
+      return;
     const collapseId = createHash("sha256")
       .update(JSON.stringify({ threadId: push.threadId, kind: push.kind, identity: push.identity }))
       .digest("base64url")
@@ -192,9 +224,14 @@ export function makeMobilePushReactor(options: {
       aps: {
         alert: {
           title: "F5: " + titleByKind[push.kind],
-          ...(preference.previews ? { body: preview } : {}),
+          ...(action
+            ? { body: action.preview, ...(preference.previews ? { subtitle: preview } : {}) }
+            : preference.previews
+              ? { body: preview }
+              : {}),
         },
         sound: "default",
+        ...(action && { category: action.category }),
       },
       f5: {
         serverId: options.serverId(),

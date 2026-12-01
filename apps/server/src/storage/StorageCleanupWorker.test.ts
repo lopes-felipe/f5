@@ -1,3 +1,4 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -5,15 +6,18 @@ import * as path from "node:path";
 import {
   DEFAULT_RUNTIME_MODE,
   ProviderInstanceId,
+  ThreadId,
   TurnId,
+  type OrchestrationThread,
   type ProjectId,
-  type ThreadId,
 } from "@t3tools/contracts";
 import { usageLimitFailureKey } from "@t3tools/shared/usageLimit";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CheckpointStoreLiveWithoutCredentials } from "../checkpointing/Layers/CheckpointStore.ts";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ServerConfig } from "../config.ts";
 import { customWorktreesDirectory } from "../worktreesDirectoryPaths.ts";
 import { createLargeIgnoredDependencyTree } from "../git/ignoredPaths.testUtils.ts";
@@ -862,6 +866,157 @@ describe("StorageCleanupWorker", { timeout: 60_000 }, () => {
         }),
       ),
     );
+  });
+});
+
+describe("StorageCleanupWorker checkpoint-ref collection", { timeout: 60_000 }, () => {
+  const refFor = (threadId: string, turn: number) =>
+    checkpointRefForThreadTurn(ThreadId.makeUnsafe(threadId), turn) as string;
+  const listRefs = (cwd: string) =>
+    git(cwd, "for-each-ref", "--format=%(refname)", "refs/t3/checkpoints/")
+      .split("\n")
+      .filter(Boolean)
+      .toSorted();
+  const gcAudit = Effect.map(listStorageAutomationAudit(20), (entries) =>
+    entries.filter((entry) => entry.target.startsWith("checkpoint refs: ")),
+  );
+  /** A repository with refs for an active, a long-archived and a deleted thread. */
+  const scenario = async (workspaceRoot?: (root: string) => string) => {
+    const repo = await makeClonedRepo("f5-checkpoint-gc-");
+    const head = git(repo.root, "rev-parse", "HEAD");
+    const archived = [refFor("archived", 0), refFor("archived", 1), refFor("archived", 2)];
+    const always = [refFor("active", 0), refFor("not-this-profile", 0)];
+    for (const ref of [...archived, refFor("deleted", 0), ...always])
+      git(repo.root, "update-ref", ref, head);
+    const world = makeWorld();
+    world.projects.push(project("project-1", workspaceRoot?.(repo.root) ?? repo.root));
+    world.threads.push(
+      thread({ id: "active", projectId: "project-1", worktreePath: null }),
+      {
+        ...thread({ id: "archived", projectId: "project-1", worktreePath: null }),
+        archivedAt: new Date(Date.now() - 45 * DAY_MS).toISOString(),
+      } as OrchestrationThread,
+      thread({
+        id: "deleted",
+        projectId: "project-1",
+        worktreePath: null,
+        deletedAt: new Date().toISOString(),
+      }),
+    );
+    return { repo, head, archived, always, world };
+  };
+  const run = <A, E>(
+    world: AutomationWorld,
+    settings: Parameters<typeof automationLayer>[1],
+    body: Effect.Effect<A, E, StorageCleanupWorker | SqlClient.SqlClient>,
+  ) =>
+    Effect.runPromise(
+      body.pipe(
+        Effect.provide(
+          StorageCleanupWorkerLive.pipe(
+            Layer.provideMerge(CheckpointStoreLiveWithoutCredentials),
+            Layer.provideMerge(automationLayer(world, settings, "f5-checkpoint-gc-state-")),
+          ),
+        ),
+        Effect.scoped,
+      ) as Effect.Effect<A>,
+    );
+
+  it("with cleanup off, removes only deleted threads' refs, audits it, and runs daily", async () => {
+    const { repo, head, archived, always, world } = await scenario();
+    try {
+      await run(
+        world,
+        {},
+        Effect.gen(function* () {
+          const worker = yield* StorageCleanupWorker;
+          yield* worker.runOnce;
+          // Archived threads can be reopened, so with cleanup off they keep every ref.
+          expect(listRefs(repo.root)).toEqual([...archived, ...always].toSorted());
+          const audit = yield* gcAudit;
+          expect(audit).toHaveLength(1);
+          expect(audit[0]).toMatchObject({ job: "thread-purge", result: "removed" });
+          expect(audit[0]!.reason).toContain("removed 1 checkpoint ref(s) of deleted threads");
+          expect(audit[0]!.reason).toContain("threads were kept");
+          // Daily: a second pass in the same process does not list refs again.
+          git(repo.root, "update-ref", refFor("deleted", 1), head);
+          yield* worker.runOnce;
+          expect(listRefs(repo.root)).toContain(refFor("deleted", 1));
+        }),
+      );
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  it("with cleanup on, keeps only a long-archived thread's newest checkpoint", async () => {
+    const { repo, archived, always, world } = await scenario();
+    try {
+      await run(
+        world,
+        { storageCleanup: { enabled: true } },
+        Effect.gen(function* () {
+          yield* (yield* StorageCleanupWorker).runOnce;
+          expect(listRefs(repo.root)).toEqual([archived[2]!, ...always].toSorted());
+          expect((yield* gcAudit)[0]!.reason).toContain(
+            "removed 3 checkpoint ref(s) of deleted or long-archived threads",
+          );
+        }),
+      );
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  it("collects a project rooted in a subdirectory of its repository", async () => {
+    const { repo, archived, always, world } = await scenario((root) => {
+      const nested = path.join(root, "packages", "app");
+      mkdirSync(nested, { recursive: true });
+      return nested;
+    });
+    try {
+      await run(
+        world,
+        {},
+        Effect.gen(function* () {
+          yield* (yield* StorageCleanupWorker).runOnce;
+          expect(listRefs(repo.root)).toEqual([...archived, ...always].toSorted());
+        }),
+      );
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  it("backs off a repository whose deletion fails, without repeating its audit entry", async () => {
+    const { repo, world } = await scenario();
+    try {
+      // A stale lock makes Git refuse the deletion transaction.
+      const lock = path.join(
+        git(repo.root, "rev-parse", "--absolute-git-dir"),
+        refFor("deleted", 0) + ".lock",
+      );
+      writeFileSync(lock, "");
+      await run(
+        world,
+        {},
+        Effect.gen(function* () {
+          const worker = yield* StorageCleanupWorker;
+          yield* worker.runOnce;
+          expect(listRefs(repo.root)).toContain(refFor("deleted", 0));
+          const audit = yield* gcAudit;
+          expect(audit).toHaveLength(1);
+          expect(audit[0]).toMatchObject({ result: "failed" });
+          // Within the backoff the repository is not retried.
+          rmSync(lock);
+          yield* worker.runOnce;
+          expect(listRefs(repo.root)).toContain(refFor("deleted", 0));
+          expect(yield* gcAudit).toHaveLength(1);
+        }),
+      );
+    } finally {
+      await repo.cleanup();
+    }
   });
 });
 
