@@ -2676,6 +2676,7 @@ export const createServer = Effect.fn(function* (
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
+    checkpointDiff: checkpointDiffQuery,
     conversations: makeMobileNewConversations({
       ledger: mobileSubmissionLedger,
       projected: mobileProjectedUserMessage,

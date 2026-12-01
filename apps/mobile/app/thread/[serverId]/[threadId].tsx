@@ -14,6 +14,7 @@ import { useMobileModel } from "../../../src/core/model";
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
 import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
+import { CheckpointReview } from "../../../src/CheckpointReview";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
@@ -427,6 +428,14 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
+              {detail?.reviewCheckpoint && (
+                <CheckpointReview
+                  key={threadId}
+                  threadId={threadId}
+                  checkpoint={detail.reviewCheckpoint}
+                  disabled={disabled}
+                />
+              )}
               {detail?.replyModel && shell && (
                 <Text style={styles.muted}>
                   {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}

@@ -140,6 +140,9 @@ export const MobilePendingInput = Schema.Struct({
 });
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
+  reviewCheckpoint: Schema.optionalKey(
+    Schema.Struct({ turnCount: Sequence, canReviewTurn: Schema.Boolean }),
+  ),
   replyRevision: Schema.optionalKey(Id),
   replyModel: Schema.optionalKey(Schema.String),
   replyImageLimits: Schema.optionalKey(
@@ -246,6 +249,11 @@ export const mobileMethods = {
   probe: Schema.Struct({}),
   getThreadShells: Schema.Struct({ threadIds: Schema.Array(Id).check(Schema.isMaxLength(256)) }),
   getThreadTail: Schema.Struct({ ...Thread, messageLimit: PageSize }),
+  getCheckpointReview: Schema.Struct({
+    ...Thread,
+    turnCount: Sequence,
+    scope: Schema.Literals(["conversation", "turn"]),
+  }),
   getThreadHistory: Schema.Struct({
     ...Thread,
     cursor: Schema.Struct({ createdAt: Id, messageId: Id }),
@@ -313,6 +321,7 @@ export const mobileResults = {
   probe: MobileBootstrap,
   getThreadShells: MobileShell,
   getThreadTail: MobileThreadTail,
+  getCheckpointReview: Schema.Struct({ patch: Schema.String, truncated: Schema.Boolean }),
   getThreadHistory: MobileHistory,
   getCommandExecution: MobileCommandExecution,
   submitReply: MobileReplyReceipt,
