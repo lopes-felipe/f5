@@ -428,13 +428,13 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
-              <TurnQueue key={threadId} threadId={threadId} disabled={disabled} />
               {detail?.replyModel && shell && (
                 <Text style={styles.muted}>
                   {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}
                   {shell.runtimeMode}
                 </Text>
               )}
+              <TurnQueue key={threadId} threadId={threadId} disabled={disabled} />
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>

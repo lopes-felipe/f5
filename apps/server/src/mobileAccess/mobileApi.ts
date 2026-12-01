@@ -366,9 +366,9 @@ export function makeMobileApi(options: {
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
-  queue: ReturnType<typeof makeMobileQueue>;
   replies: ReturnType<typeof makeMobileReplies>;
   conversations: ReturnType<typeof makeMobileNewConversations>;
+  queue: ReturnType<typeof makeMobileQueue>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -478,12 +478,6 @@ export function makeMobileApi(options: {
         (entry) => entry.id === threadId && entry.deletedAt === null,
       );
       if (!thread) throw new MobileRouteError("stale-action");
-      if (call.method === "getQueue" || call.method === "updateQueue")
-        return options.queue(
-          thread,
-          authorized,
-          call.method === "updateQueue" ? call.body : undefined,
-        );
       if (call.method === "getCommandExecution") {
         const { commandExecution: execution } = await Effect.runPromise(
           options.commandExecution({
@@ -620,6 +614,12 @@ export function makeMobileApi(options: {
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
+      if (call.method === "getQueue" || call.method === "updateQueue")
+        return options.queue(
+          thread,
+          authorized,
+          call.method === "updateQueue" ? call.body : undefined,
+        );
       const base = {
         threadId,
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),

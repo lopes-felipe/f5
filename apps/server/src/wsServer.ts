@@ -2677,10 +2677,6 @@ export const createServer = Effect.fn(function* (
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
-    queue: makeMobileQueue(
-      nextTurnQueueStore,
-      async () => (await runPromise(Deferred.await(orchestrationRuntime))).nextTurnQueueDispatcher,
-    ),
     conversations: makeMobileNewConversations({
       ledger: mobileSubmissionLedger,
       projected: mobileProjectedUserMessage,
@@ -2749,6 +2745,10 @@ export const createServer = Effect.fn(function* (
           ),
         ),
     }),
+    queue: makeMobileQueue(
+      nextTurnQueueStore,
+      async () => (await runPromise(Deferred.await(orchestrationRuntime))).nextTurnQueueDispatcher,
+    ),
     replies: makeMobileReplies({
       ledger: mobileSubmissionLedger,
       projectedUserMessage: mobileProjectedUserMessage,
