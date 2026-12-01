@@ -1234,6 +1234,9 @@ function isWorkLogIssue(entry: WorkLogEntry): boolean {
   return false;
 }
 
+/** Incomplete copies by their started entry, which they derive from alone. */
+const incompleteDiagnosticCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
 function pairDiagnosticLifecycles(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
   const completedKeys = new Set(
     entries.flatMap((entry) => {
@@ -1259,22 +1262,24 @@ function pairDiagnosticLifecycles(entries: ReadonlyArray<WorkLogEntry>): WorkLog
     if (completedKeys.has(key)) {
       return [];
     }
+    const cached = incompleteDiagnosticCache.get(entry);
+    if (cached) return [cached];
     const label =
       entry.diagnostic.type === "hook"
         ? `${entry.diagnostic.hookEvent ?? "Hook"} (incomplete)`
         : `${entry.diagnostic.actionType ?? "Approval"} review (incomplete)`;
-    return [
-      {
-        ...entry,
-        label,
-        isIssue: true,
-        diagnostic: {
-          ...entry.diagnostic,
-          status: "incomplete",
-          incomplete: true,
-        },
+    const incomplete: WorkLogEntry = {
+      ...entry,
+      label,
+      isIssue: true,
+      diagnostic: {
+        ...entry.diagnostic,
+        status: "incomplete",
+        incomplete: true,
       },
-    ];
+    };
+    incompleteDiagnosticCache.set(entry, incomplete);
+    return [incomplete];
   });
 }
 
@@ -1387,9 +1392,13 @@ function collapseHookApprovalFailures(entries: ReadonlyArray<WorkLogEntry>): Wor
   return result;
 }
 
+/** Counted protocol-warning rows by their first warning, so an unchanged count keeps its row. */
+const protocolWarningRowCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
 function coalesceProtocolWarnings(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
   const result: WorkLogEntry[] = [];
   const indexBySignature = new Map<string, number>();
+  const countByIndex = new Map<number, number>();
   for (const entry of entries) {
     if (entry.activityKind !== "runtime.warning" || entry.warningCategory !== "protocol") {
       result.push(entry);
@@ -1408,16 +1417,39 @@ function coalesceProtocolWarnings(entries: ReadonlyArray<WorkLogEntry>): WorkLog
       result.push(entry);
       continue;
     }
-    const existing = result[existingIndex];
-    if (!existing) {
+    countByIndex.set(existingIndex, (countByIndex.get(existingIndex) ?? 1) + 1);
+  }
+  for (const [index, count] of countByIndex) {
+    const first = result[index]!;
+    const cached = protocolWarningRowCache.get(first);
+    if (cached?.warningCount === count) {
+      result[index] = cached;
       continue;
     }
-    result[existingIndex] = {
-      ...existing,
-      warningCount: (existing.warningCount ?? 1) + 1,
-    };
+    const row = { ...first, warningCount: count };
+    protocolWarningRowCache.set(first, row);
+    result[index] = row;
   }
   return result;
+}
+
+type SubagentCorrelation = Pick<WorkLogEntry, "subagentPath" | "subagentThreadId">;
+
+/** Correlated copies by their source entry, so an unchanged correlation keeps its row. */
+const subagentCorrelationCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
+function withSubagentMetadata(entry: WorkLogEntry, metadata: SubagentCorrelation): WorkLogEntry {
+  const cached = subagentCorrelationCache.get(entry);
+  if (
+    cached &&
+    cached.subagentThreadId === (metadata.subagentThreadId ?? entry.subagentThreadId) &&
+    cached.subagentPath === (metadata.subagentPath ?? entry.subagentPath)
+  ) {
+    return cached;
+  }
+  const correlated = { ...entry, ...metadata };
+  subagentCorrelationCache.set(entry, correlated);
+  return correlated;
 }
 
 function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
@@ -1435,7 +1467,7 @@ function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): Work
         ? metadataByProviderItemId.get(entry.providerItemId)
         : undefined;
       if (correlatedMetadata) {
-        correlated[index] = { ...entry, ...correlatedMetadata };
+        correlated[index] = withSubagentMetadata(entry, correlatedMetadata);
       }
       const normalizedSubagentType = normalizeCodexCollaborationTool(entry.subagentType);
       for (const threadId of entry.subagentReceiverThreadIds ?? []) {
@@ -1464,10 +1496,7 @@ function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): Work
       subagentThreadId: entry.subagentThreadId,
       ...(entry.subagentPath ? { subagentPath: entry.subagentPath } : {}),
     };
-    correlated[parentIndex] = {
-      ...parent,
-      ...metadata,
-    };
+    correlated[parentIndex] = withSubagentMetadata(parent, metadata);
     if (parent.providerItemId) {
       metadataByProviderItemId.set(parent.providerItemId, metadata);
     }
@@ -1729,6 +1758,23 @@ export function deriveLiveWorkActivity(
   }
   if (openHookIds.size > 0) return null;
   return { kind: "idle" };
+}
+
+/** Whether a work entry passes the work log category filter. */
+export function matchesWorkLogFilter(
+  entry: Pick<WorkLogEntry, "category" | "isIssue">,
+  filter: WorkLogFilter,
+): boolean {
+  switch (filter) {
+    case "tools":
+      return entry.category === "tool";
+    case "hooks":
+      return entry.category === "hook";
+    case "issues":
+      return entry.isIssue === true;
+    case "all":
+      return true;
+  }
 }
 
 // Activities keep their identity across store updates, so a streamed append
@@ -2206,22 +2252,14 @@ export function deriveWorkLogEntries(
     }
     return true;
   });
-  const filtered = modeFiltered.filter((entry) => {
-    switch (selectedFilter) {
-      case "tools":
-        return entry.category === "tool";
-      case "hooks":
-        return entry.category === "hook";
-      case "issues":
-        return entry.isIssue === true;
-      case "all":
-        return true;
-    }
-  });
+  // Runs are delimited before the category filter, so work it hides cannot join two runs.
+  const filtered = preserveAutomationRunBoundaries(modeFiltered).filter((entry) =>
+    matchesWorkLogFilter(entry, selectedFilter),
+  );
   const automationDiagnosticCallKey = diagnosticCallKeyResolver(
     filtered.filter((entry) => automationToolSurface(entry) !== undefined),
   );
-  const historical = preserveAutomationRunBoundaries(filtered).filter(
+  const historical = filtered.filter(
     (entry) =>
       retainedActivityIds.has(entry.id) ||
       (entry.diagnostic !== undefined && automationDiagnosticCallKey(entry) !== undefined),

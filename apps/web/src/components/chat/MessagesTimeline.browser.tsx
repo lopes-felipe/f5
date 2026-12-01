@@ -807,6 +807,97 @@ describe("MessagesTimeline (LegendList)", () => {
     }
   });
 
+  it("counts a re-read file once and shows a prior turn's errors as a pill", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const failedAt = new Date(Date.parse("2026-03-04T12:00:03.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("pill-user-1", "Check it", 0),
+      makeReadWorkEntry("pill-read-1", "src/a.ts", 1),
+      makeReadWorkEntry("pill-read-2", "src/a.ts", 2),
+      {
+        id: "pill-failed",
+        kind: "work",
+        createdAt: failedAt,
+        entry: {
+          id: "pill-failed",
+          createdAt: failedAt,
+          label: "Command failed",
+          tone: "tool",
+          status: "failed",
+          isIssue: true,
+          itemType: "command_execution",
+          command: "bun run typecheck",
+        },
+      } as unknown as TimelineEntry,
+      makeAssistantEntry("pill-assistant-1", "Done.", 4),
+      makeUserEntry("pill-user-2", "Next", 5),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const summary = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+      await vi.waitFor(() => {
+        expect(summary()).not.toBeNull();
+      });
+      expect(summary()!.textContent).toContain("Read 1 file · Ran 1 command");
+      expect(summary()!.querySelector('[data-slot="work-group-issues"]')?.textContent).toBe(
+        "1 error",
+      );
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders an aside as a work row that expands to its answer", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("aside-user-1", "Explain", 0),
+      {
+        id: "aside-1",
+        kind: "work",
+        createdAt,
+        entry: {
+          id: "aside-1",
+          createdAt,
+          label: "Aside: what does this flag do?",
+          detail: "It turns on verbose logging.",
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      } as unknown as TimelineEntry,
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const toggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="native-aside"] button');
+      await vi.waitFor(() => {
+        expect(toggle()).not.toBeNull();
+      });
+      expect(host.querySelector("details")).toBeNull();
+      expect(toggle()!.textContent).toContain("Aside - what does this flag do?");
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+      expect(host.textContent).not.toContain("It turns on verbose logging.");
+      toggle()!.click();
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("It turns on verbose logging.");
+      });
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
   it.each(["active stream", "pending send"] as const)(
     "preserves the work heading and tail following during a %s",
     async (mode) => {

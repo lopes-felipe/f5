@@ -278,6 +278,7 @@ import {
   formatWorkingLabel,
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
+  summarizeWorkGroupIssues,
   type WorkEntryClassificationSource,
   normalizeCompactToolLabel,
   resolveActiveTurnRailIndex,
@@ -808,7 +809,50 @@ describe("summarizeWorkGroup", () => {
         workEntry({ subagentType: "explore" }),
         workEntry({ tone: "error", label: "Failed" }),
       ]),
-    ).toBe("Edited 1 file · 1 agent · 1 error");
+    ).toBe("Edited 1 file · 1 agent");
+  });
+
+  it("counts a file edited or read several times once", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts", "b.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 2 files · Read 1 file");
+  });
+
+  it("counts each pathless edit once alongside distinct paths", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 3 files");
+  });
+
+  it("leaves errors out of the buckets, so they never fold into the remainder", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-read" }),
+        workEntry({ searchSummary: "foo in src" }),
+        workEntry({ command: "ls", itemType: "command_execution" }),
+        workEntry({ tone: "error", label: "Failed" }),
+      ]),
+    ).toBe("Edited 1 file · Read 1 file · 1 search · Ran 1 command");
+  });
+
+  it("falls back to a step count when every entry is an error", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ tone: "error", label: "Failed" }),
+        workEntry({ tone: "error", label: "Failed again" }),
+      ]),
+    ).toBe("2 steps");
   });
 
   it("names at most four buckets and counts the rest as more", () => {
@@ -828,6 +872,26 @@ describe("summarizeWorkGroup", () => {
     expect(summarizeWorkGroup([workEntry({ tone: "info" }), workEntry({ tone: "thinking" })])).toBe(
       "2 steps",
     );
+  });
+});
+
+describe("summarizeWorkGroupIssues", () => {
+  it("counts errors and failed or declined calls apart from other issues", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        { tone: "error" },
+        { tone: "tool", status: "failed", isIssue: true },
+        { tone: "tool", status: "declined", isIssue: true },
+        { tone: "info", isIssue: true },
+        { tone: "tool", status: "completed" },
+      ]),
+    ).toEqual({ errorCount: 3, warningCount: 1 });
+  });
+
+  it("returns one shared empty result for a group without issues", () => {
+    const first = summarizeWorkGroupIssues([{ tone: "tool", status: "completed" }]);
+    expect(first).toEqual({ errorCount: 0, warningCount: 0 });
+    expect(summarizeWorkGroupIssues([])).toBe(first);
   });
 });
 

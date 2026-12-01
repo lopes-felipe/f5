@@ -27,6 +27,7 @@ import {
   hasToolActivityForTurn,
   isLatestTurnSettled,
   formatElapsed,
+  matchesWorkLogFilter,
 } from "./session-logic";
 import {
   DEFAULT_INTERACTION_MODE,
@@ -4950,5 +4951,147 @@ describe("runtime errors in the work log", () => {
     );
 
     expect(entry?.detail).toBeUndefined();
+  });
+});
+
+describe("deriveWorkLogEntries row identity", () => {
+  const unrelated = (id: string) =>
+    makeActivity({
+      id,
+      createdAt: "2026-02-23T00:01:00.000Z",
+      kind: "tool.completed",
+      summary: "Ran command",
+      payload: { itemType: "command_execution", command: "ls", status: "completed" },
+    });
+
+  it("keeps a counted protocol warning row when an unrelated activity arrives", () => {
+    const warnings = ["one", "two"].map((id, index) =>
+      makeActivity({
+        id,
+        createdAt: `2026-02-23T00:00:0${index + 1}.000Z`,
+        kind: "runtime.warning",
+        summary: "Protocol warning",
+        tone: "info",
+        payload: { message: "Unsupported event", category: "protocol", actionable: true },
+      }),
+    );
+    const first = deriveWorkLogEntries(warnings, undefined);
+    const second = deriveWorkLogEntries([...warnings, unrelated("later")], undefined);
+    expect(first[0]?.warningCount).toBe(2);
+    expect(second[0]).toBe(first[0]);
+    // A new count is a new row.
+    const third = deriveWorkLogEntries(
+      [
+        ...warnings,
+        makeActivity({
+          id: "three",
+          createdAt: "2026-02-23T00:00:03.000Z",
+          kind: "runtime.warning",
+          summary: "Protocol warning",
+          tone: "info",
+          payload: { message: "Unsupported event", category: "protocol", actionable: true },
+        }),
+      ],
+      undefined,
+    );
+    expect(third[0]).not.toBe(first[0]);
+    expect(third[0]?.warningCount).toBe(3);
+  });
+
+  it("keeps a correlated subagent parent row when an unrelated activity arrives", () => {
+    const activities = [
+      makeActivity({
+        id: "collab",
+        kind: "tool.completed",
+        summary: "Subagent activity",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "collab-call-1",
+          data: {
+            item: {
+              type: "collabAgentToolCall",
+              tool: "spawnAgent",
+              receiverThreadIds: ["agent-thread-1"],
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "subagent-activity",
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "subagent-activity-1",
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      }),
+    ];
+    const first = deriveWorkLogEntries(activities, undefined);
+    const second = deriveWorkLogEntries([...activities, unrelated("later")], undefined);
+    expect(first[0]).toMatchObject({ id: "collab", subagentPath: "/root/reviewer" });
+    expect(second[0]).toBe(first[0]);
+  });
+
+  it("keeps an incomplete hook row when an unrelated activity arrives", () => {
+    const hook = makeActivity({
+      id: "hook-open",
+      kind: "hook.started",
+      summary: "Running postToolUse hook",
+      tone: "info",
+      payload: { hookId: "hook-open", hookEvent: "postToolUse" },
+    });
+    const first = deriveWorkLogEntries([hook], undefined);
+    const second = deriveWorkLogEntries([hook, unrelated("later")], undefined);
+    expect(first[0]?.diagnostic?.status).toBe("incomplete");
+    expect(second[0]).toBe(first[0]);
+  });
+});
+
+describe("deriveWorkLogEntries category filter", () => {
+  it("delimits automation runs before the filter hides the work between them", () => {
+    const computer = { computerTool: true, mcpToolName: "computer_click" };
+    const activities = [
+      makeActivity({
+        id: "first-run",
+        sequence: 1,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "first", ...computer },
+      }),
+      makeActivity({
+        id: "between",
+        sequence: 2,
+        turnId: "turn-1",
+        kind: "session.note",
+        summary: "Workspace note",
+        tone: "info",
+      }),
+      makeActivity({
+        id: "second-run",
+        sequence: 3,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "second", ...computer },
+      }),
+    ];
+    const all = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"));
+    expect(all.map((entry) => entry.id)).toEqual(["first-run", "between", "second-run"]);
+    const tools = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"), {
+      filter: "tools",
+    });
+    expect(tools.map((entry) => entry.id)).toEqual(["first-run", "second-run"]);
+    expect(tools[0]!.automationRunId).not.toBe(tools[1]!.automationRunId);
+  });
+
+  it("matches entries by category and issue flag", () => {
+    expect(matchesWorkLogFilter({ category: "tool" }, "tools")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "hook" }, "tools")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "hook" }, "hooks")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool", isIssue: true }, "issues")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool" }, "issues")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "other" }, "all")).toBe(true);
   });
 });
