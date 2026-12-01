@@ -16,6 +16,7 @@ import { githubTerminalStartup } from "../../git/githubShellStartup";
 import {
   buildAccountExecutionEnvironment,
   isBlockedProviderEnvKey,
+  isServerCredentialEnvKey,
 } from "../../providerProcessEnv";
 import { withBrowserOpenThreadToken } from "../../browser/BrowserOpenThreadToken";
 import type { ServerConfigShape } from "../../config";
@@ -251,13 +252,13 @@ function toSessionKey(threadId: string, terminalId: string): string {
 
 function shouldExcludeTerminalEnvKey(key: string, explicit = false): boolean {
   const normalizedKey = key.toUpperCase();
+  if (explicit) return isServerCredentialEnvKey(normalizedKey);
   // User terminals may intentionally run telemetry-enabled tools.
   if (!normalizedKey.startsWith("OTEL_") && isBlockedProviderEnvKey(key)) return true;
   return (
-    !explicit &&
-    (normalizedKey.startsWith("T3CODE_") ||
-      normalizedKey.startsWith("VITE_") ||
-      TERMINAL_ENV_BLOCKLIST.has(normalizedKey))
+    normalizedKey.startsWith("T3CODE_") ||
+    normalizedKey.startsWith("VITE_") ||
+    TERMINAL_ENV_BLOCKLIST.has(normalizedKey)
   );
 }
 

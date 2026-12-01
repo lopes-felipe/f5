@@ -6,6 +6,10 @@ export type MetricAttributes = Readonly<Record<string, MetricAttributeValue>>;
 export type TraceAttributes = Readonly<Record<string, unknown>>;
 export type ObservabilityOutcome = "success" | "failure" | "interrupt";
 
+export function redactTraceText(value: string): string {
+  return value.length > 2000 ? "[OVERSIZED_DIAGNOSTIC]" : redactDiagnosticText(value);
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -19,7 +23,8 @@ function markSeen(value: object, seen: WeakSet<object>): boolean {
 }
 
 function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
-  if (typeof value === "string") return redactDiagnosticText(value);
+  if (typeof value === "string") return redactTraceText(value);
+  if (value instanceof URL) return redactTraceText(value.href);
   if (
     value === null ||
     value === undefined ||
@@ -36,9 +41,9 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
   }
   if (value instanceof Error) {
     return {
-      name: value.name,
-      message: redactDiagnosticText(value.message),
-      ...(value.stack ? { stack: redactDiagnosticText(value.stack) } : {}),
+      name: redactTraceText(value.name),
+      message: redactTraceText(value.message),
+      ...(value.stack ? { stack: redactTraceText(value.stack) } : {}),
     };
   }
   if (Array.isArray(value)) {
@@ -53,7 +58,7 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
     }
     return Object.fromEntries(
       Array.from(value.entries(), ([key, entryValue]) => [
-        String(key),
+        redactTraceText(String(key)),
         normalizeJsonValue(entryValue, seen),
       ]),
     );
@@ -65,13 +70,16 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
     return Array.from(value.values(), (entry) => normalizeJsonValue(entry, seen));
   }
   if (!isPlainObject(value)) {
-    return String(value);
+    return redactTraceText(String(value));
   }
   if (markSeen(value, seen)) {
     return "[Circular]";
   }
   return Object.fromEntries(
-    Object.entries(value).map(([key, entryValue]) => [key, normalizeJsonValue(entryValue, seen)]),
+    Object.entries(value).map(([key, entryValue]) => [
+      redactTraceText(key),
+      normalizeJsonValue(entryValue, seen),
+    ]),
   );
 }
 
