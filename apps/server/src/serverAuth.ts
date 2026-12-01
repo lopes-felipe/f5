@@ -160,8 +160,8 @@ function launchProofMac(
 }
 
 /** Recovery sends a scoped proof so a stale local port cannot disclose the owner token. */
-export function webLaunchBearer(token: string, authority: string): string {
-  const timestamp = String(Date.now());
+export function webLaunchBearer(token: string, authority: string, now = Date.now()): string {
+  const timestamp = String(now);
   const nonce = Crypto.randomBytes(16).toString("base64url");
   return ["launch", timestamp, nonce, launchProofMac(token, authority, timestamp, nonce)].join(".");
 }
@@ -248,10 +248,6 @@ function respond(
   response.end(body);
 }
 
-function normalizedHost(value: string): string {
-  return value.trim().toLowerCase().replace(/\.$/u, "");
-}
-
 function normalizedOrigin(value: string): string | null {
   try {
     const parsed = new URL(value);
@@ -266,7 +262,7 @@ function normalizedOrigin(value: string): string | null {
     ) {
       return null;
     }
-    return `${parsed.protocol.toLowerCase()}//${normalizedHost(parsed.host)}`;
+    return parsed.origin === "null" ? `${parsed.protocol}//${parsed.host}` : parsed.origin;
   } catch {
     return null;
   }
@@ -620,14 +616,15 @@ export function makeServerAuth(
 
   const scheduleSessionExpiry = () => {
     clearTimeout(sessionTimer);
-    const earliest = sessions.values().next().value;
-    if (!earliest) return;
+    let earliest = Infinity;
+    for (const session of sessions.values()) earliest = Math.min(earliest, session.expiresAt);
+    if (!Number.isFinite(earliest)) return;
     sessionTimer = setTimeout(
       () => {
         pruneExpiredSessions(now());
         scheduleSessionExpiry();
       },
-      Math.max(0, earliest.expiresAt - now()),
+      Math.max(0, earliest - now()),
     );
     sessionTimer.unref();
   };
@@ -924,17 +921,11 @@ export function makeServerAuth(
   const isWebSocketOriginAllowed: ServerAuth["isWebSocketOriginAllowed"] = (request) => {
     const origin = request.headers.origin;
     if (origin === undefined) return true;
-    const requestHost = request.headers.host;
-    if (!requestHost) return false;
+    if (!request.headers.host) return false;
     const parsedOrigin = normalizedOrigin(origin);
     if (parsedOrigin === null) return false;
     if (allowedWebSocketOrigins.has(parsedOrigin)) return true;
-    const parsed = new URL(parsedOrigin);
-    const expectedProtocol = usesTls(request) ? "https:" : "http:";
-    return (
-      parsed.protocol === expectedProtocol &&
-      normalizedHost(parsed.host) === normalizedHost(requestHost)
-    );
+    return parsedOrigin === backendOrigin(request);
   };
 
   const isRequestHostAllowed: ServerAuth["isRequestHostAllowed"] = (request) => {

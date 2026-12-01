@@ -1058,8 +1058,15 @@ function classifyRedirection(redirection: Redirection): ReadOnlyShellClassificat
 }
 
 function isCredentialPath(value: string): boolean {
-  return /(?:^|[/\\])\.(?:aws|ssh|gnupg|kube|azure|docker|f5|netrc|git-credentials|npmrc|pypirc|config[/\\]gh)(?:[/\\]|$)/iu.test(
-    value,
+  const segments = value.toLowerCase().split(/[/\\]/u);
+  return (
+    /(?:^|[/\\])\.(?:aws|ssh|gnupg|kube|azure|docker|netrc|git-credentials|npmrc|pypirc|config[/\\]gh)(?:[/\\]|$)/iu.test(
+      value,
+    ) ||
+    segments.some(
+      (segment, index) =>
+        segment === ".f5" && (segments[index + 1] !== "worktrees" || segments.includes("..")),
+    )
   );
 }
 
@@ -1337,17 +1344,31 @@ function classifyGh(args: ReadonlyArray<string>): ReadOnlyShellClassification {
       continue;
     }
     if (
-      group === "pr" &&
-      subcommand === "diff" &&
-      /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/u.test(arg)
+      (group === "pr" &&
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/u.test(arg)) ||
+      (group === "issue" &&
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/?$/u.test(arg))
     )
       continue;
+    const repository =
+      arg === "-R" || arg === "--repo"
+        ? args[++index]
+        : arg.startsWith("--repo=")
+          ? arg.slice("--repo=".length)
+          : arg.startsWith("-R")
+            ? arg.slice(2).replace(/^=/u, "")
+            : undefined;
+    if (repository !== undefined) {
+      if (!/^[\w.-]+\/[\w.-]+$/u.test(repository))
+        return refuse("GitHub CLI may only use the configured forge");
+      continue;
+    }
     if (
+      /^-[A-Za-z]+R/u.test(arg) ||
       arg.includes("://") ||
       arg.startsWith("//") ||
       arg === "--hostname" ||
-      arg.startsWith("--hostname=") ||
-      /(?:^|=|^-R)[^/]+\/[^/]+\/[^/]+/u.test(arg)
+      arg.startsWith("--hostname=")
     )
       return refuse("GitHub CLI may only use the configured forge");
   }

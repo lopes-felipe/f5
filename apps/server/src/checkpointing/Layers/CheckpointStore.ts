@@ -767,17 +767,27 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           operation,
           detail: "Invalid checkpoint ref or object id for reuse.",
         });
-      const result = yield* executeCapture({
-        operation,
-        cwd: input.cwd,
-        args: [...durableWrite, "update-ref", "--stdin"],
-        stdin:
-          "start\n" +
-          `verify ${input.sourceRef} ${input.sourceOid}\n` +
-          `update ${input.targetRef} ${input.sourceOid}\n` +
-          "prepare\ncommit\n",
-        allowNonZeroExit: true,
-      });
+      const result = yield* Effect.acquireUseRelease(
+        fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" }),
+        (hooksPath) =>
+          executeCapture({
+            operation,
+            cwd: input.cwd,
+            args: [
+              ...durableWrite,
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--stdin",
+            ],
+            stdin:
+              "start\n" +
+              `verify ${input.sourceRef} ${input.sourceOid}\n` +
+              `update ${input.targetRef} ${input.sourceOid}\n` +
+              "prepare\ncommit\n",
+            allowNonZeroExit: true,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
       return result.code === 0;
     });
 
@@ -1127,13 +1137,23 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           });
         deletions.push(`delete ${ref}${expected ? ` ${expected}` : ""}\n`);
       }
-      yield* git.execute({
-        operation,
-        cwd: input.cwd,
-        // --no-deref: a symbolic ref is deleted itself, never its target.
-        args: ["update-ref", "--no-deref", "--stdin"],
-        stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
-      });
+      yield* Effect.acquireUseRelease(
+        fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" }),
+        (hooksPath) =>
+          git.execute({
+            operation,
+            cwd: input.cwd,
+            // --no-deref: a symbolic ref is deleted itself, never its target.
+            args: [
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--no-deref",
+              "--stdin",
+            ],
+            stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
     });
 
   return {

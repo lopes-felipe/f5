@@ -16,14 +16,23 @@ function fixture(initial: Record<string, WorktreeDirtyStamp | null> = {}) {
   const stamps = new Map(Object.entries(initial));
   const results = new Map<string, boolean | null>();
   const calls: string[] = [];
+  // The cache keys entries by resolved path (`D:\w\a` on Windows for `/w/a`), as
+  // invalidate() does. Map those keys back to the paths the tests wrote.
+  const written = new Map<string, string>();
+  const asWritten = (key: string) => written.get(key) ?? key;
   const cache = makeWorktreeDirtyCache({
-    isDirty: (cwd) =>
+    isDirty: (key) =>
       Effect.sync(() => {
+        const cwd = asWritten(key);
         calls.push(cwd);
         return results.has(cwd) ? results.get(cwd)! : false;
       }),
-    readStamp: async (cwd) => stamps.get(cwd) ?? null,
-    resolvePath: async (cwd) => path.resolve(cwd),
+    readStamp: async (key) => stamps.get(asWritten(key)) ?? null,
+    resolvePath: async (cwd) => {
+      const key = path.resolve(cwd);
+      written.set(key, cwd);
+      return key;
+    },
     now: () => clock,
   });
   return {
