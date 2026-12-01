@@ -347,6 +347,7 @@ import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuer
 import { CheckpointStore } from "./checkpointing/Services/CheckpointStore";
 import { Open, OpenError, resolveAvailableEditorsForConfig } from "./open";
 import { ServerConfig } from "./config";
+import { startLocalSocketRelay } from "./localSocketRelay.ts";
 import { GitCore } from "./git/Services/GitCore.ts";
 import { makeWorkspaceAssetAuthorizer } from "./WorkspaceAssetAuthorizer";
 import { makeCheckedInProjectFileService } from "./project/CheckedInProjectFileService";
@@ -3187,9 +3188,11 @@ export const createServer = Effect.fn(function* (
       yield* Stream.runForEach(pullRequestWatches.changes, (threadId) =>
         pushBus.publishAll(PR_WATCH_CHANGED_CHANNEL, { threadId }),
       ).pipe(Effect.forkIn(subscriptionsScope));
-      yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+      if (!serverConfig.quietNetwork) {
+        yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+        yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
+      }
       yield* Scope.provide(threadSettlement.start, subscriptionsScope);
-      yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
       yield* Scope.provide(
         startKeepAwake(orchestrationEngine, serverSettings, { desktop: mode === "desktop" }),
         subscriptionsScope,
@@ -3867,8 +3870,18 @@ export const createServer = Effect.fn(function* (
     }),
     Effect.mapError((cause) => new ServerLifecycleError({ operation: "httpServerListen", cause })),
   );
+  if (serverConfig.localSocket !== undefined) {
+    const socketPath = serverConfig.localSocket;
+    yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () => startLocalSocketRelay(socketPath, httpServer),
+        catch: (cause) => new ServerLifecycleError({ operation: "localSocketListen", cause }),
+      }),
+      (close) => Effect.tryPromise(close).pipe(Effect.ignoreCause({ log: true })),
+    );
+  }
   yield* readiness.markHttpListening;
-  yield* prHub.startMonitoring;
+  if (!serverConfig.quietNetwork) yield* prHub.startMonitoring;
   yield* Effect.sync(reportActive);
 
   yield* Effect.addFinalizer(() =>

@@ -1,4 +1,9 @@
-import { FilesystemPath, ForwardCompatibleArray, NonNegativeInt } from "./baseSchemas";
+import {
+  EnvironmentId,
+  FilesystemPath,
+  ForwardCompatibleArray,
+  NonNegativeInt,
+} from "./baseSchemas";
 import { Schema } from "effect";
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas";
 import {
@@ -348,6 +353,7 @@ const ServerCustomKeybindings = ForwardCompatibleKeybindingsConfig.pipe(
 );
 
 export const ServerConfig = Schema.Struct({
+  environmentId: Schema.optionalKey(EnvironmentId),
   cwd: FilesystemPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,

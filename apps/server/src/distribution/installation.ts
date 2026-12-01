@@ -1,16 +1,17 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalTimers:off
 import * as fs from "node:fs/promises";
+import { constants } from "node:fs";
 import * as path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { exists, atomicJson, readJson, renameWithRetry } from "./files";
 import {
   cliTarget,
+  compareCliReleaseVersions,
   parseRelease,
   selectArtifact,
-  sha256File,
   tarExecutable,
   versionToken,
   type CliRelease,
@@ -134,72 +135,153 @@ export async function stageRelease(
   progress: (message: string) => void = () => {},
 ): Promise<string> {
   const artifact = selectArtifact(release);
-  const paths = runtimePaths(root, release.version);
-  if (await exists(paths.directory)) {
-    const sentinel = await readJson(path.join(paths.directory, ".install-complete"));
-    if (
-      !sentinel ||
-      typeof sentinel !== "object" ||
-      !("sha256" in sentinel) ||
-      sentinel.sha256 !== artifact.sha256
-    )
-      throw new Error("An existing version has different immutable contents.");
-    await preflightRuntime(root, release.version);
-    return release.version;
+  if (await reuseRuntime(root, release.version, artifact.sha256)) return release.version;
+  return stageRuntime(root, { ...artifact, version: release.version }, progress);
+}
+
+async function reuseRuntime(root: string, version: string, digest: string): Promise<boolean> {
+  const { directory } = runtimePaths(root, version);
+  if (!(await exists(directory))) return false;
+  const sentinel = await readJson(path.join(directory, ".install-complete"));
+  if (
+    !sentinel ||
+    typeof sentinel !== "object" ||
+    !("sha256" in sentinel) ||
+    sentinel.sha256 !== digest
+  )
+    throw new Error("An existing version has different immutable contents.");
+  await preflightRuntime(root, version);
+  return true;
+}
+
+interface LocalArchive {
+  readonly file: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+export async function stageLocalRelease(
+  root: string,
+  archive: LocalArchive,
+  progress: (message: string) => void = () => {},
+  installedVersion?: string,
+): Promise<string> {
+  if (
+    !path.isAbsolute(archive.file) ||
+    !/^[a-fA-F0-9]{64}$/u.test(archive.sha256) ||
+    !Number.isSafeInteger(archive.size) ||
+    archive.size <= 0 ||
+    archive.size > 1024 ** 3
+  )
+    throw new Error("--archive requires an absolute path, a SHA-256 digest and a valid byte size.");
+  return stageRuntime(
+    root,
+    { ...archive, sha256: archive.sha256.toLowerCase(), target: cliTarget() },
+    progress,
+    installedVersion,
+  );
+}
+
+async function* readLocalArchive(file: string, size: number): AsyncGenerator<Uint8Array> {
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== size)
+      throw new Error("Release integrity verification failed: archive size or file type differs.");
+    yield* handle.createReadStream({ autoClose: false });
+  } finally {
+    await handle.close();
   }
+}
+
+async function downloadArchive(url: string) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
+  if (!response.ok || !response.body) throw new Error("Release download failed.");
+  return response.body;
+}
+
+async function stageRuntime(
+  root: string,
+  artifact: { readonly target: string; readonly size: number; readonly sha256: string } & (
+    | { readonly file: string }
+    | { readonly url: string; readonly version: string }
+  ),
+  progress: (message: string) => void,
+  installedVersion?: string,
+): Promise<string> {
   const staging = path.join(root, `.stage-${randomUUID()}`);
   await fs.mkdir(staging, { recursive: true, mode: 0o700 });
   const archive = path.join(staging, "archive.tar.gz");
   try {
-    const response = await fetch(artifact.url, { signal: AbortSignal.timeout(300_000) });
-    if (!response.ok || !response.body) throw new Error("Release download failed.");
+    const source =
+      "file" in artifact
+        ? readLocalArchive(artifact.file, artifact.size)
+        : await downloadArchive(artifact.url);
     const handle = await fs.open(archive, "wx", 0o600);
+    const hash = createHash("sha256");
     let received = 0;
     let lastPercent = -1;
     try {
-      for await (const chunk of response.body) {
+      for await (const chunk of source) {
         received += chunk.length;
-        if (received > artifact.size)
-          throw new Error("Release download exceeds its declared size.");
+        if (received > artifact.size) throw new Error("Release archive exceeds its declared size.");
+        hash.update(chunk);
         await handle.writeFile(chunk);
         const percent = Math.floor((received / artifact.size) * 100);
         if (percent !== lastPercent) {
           lastPercent = percent;
-          progress(`Downloading ${percent}%`);
+          progress(("file" in artifact ? "Copying " : "Downloading ") + percent + "%");
         }
       }
       await handle.sync();
     } finally {
       await handle.close();
     }
-    if (received !== artifact.size || (await sha256File(archive)) !== artifact.sha256)
+    if (received !== artifact.size || hash.digest("hex") !== artifact.sha256)
       throw new Error("Release integrity verification failed.");
-    const stem = `f5-${release.version}-${artifact.target}`;
     const tar = tarExecutable();
+    const tarOptions = { env: { ...process.env, LANG: "C", LC_ALL: "C", TAR_OPTIONS: undefined } };
     const listing = await exec(tar, ["-tzf", archive], {
+      ...tarOptions,
       timeout: 60_000,
       maxBuffer: 32 * 1024 * 1024,
     });
+    const rootEntry = listing.stdout.split(/[/\r\n]/u, 1)[0]!;
+    const suffix = "-" + artifact.target;
+    if (!("version" in artifact) && (!rootEntry.startsWith("f5-") || !rootEntry.endsWith(suffix)))
+      throw new Error("Archive architecture/version mismatch.");
+    const version =
+      "version" in artifact ? artifact.version : versionToken(rootEntry.slice(3, -suffix.length));
+    if (installedVersion !== undefined && compareCliReleaseVersions(version, installedVersion) <= 0)
+      return installedVersion;
+    if ("file" in artifact && (await reuseRuntime(root, version, artifact.sha256))) return version;
+    const paths = runtimePaths(root, version);
+    const stem = "f5-" + version + suffix;
     const verbose = await exec(tar, ["-tvzf", archive], {
+      ...tarOptions,
       timeout: 60_000,
       maxBuffer: 32 * 1024 * 1024,
     });
     validateArchiveListing(listing.stdout, verbose.stdout, stem);
-    await exec(tar, ["-xzf", archive, "-C", staging], { timeout: 120_000, maxBuffer: 64 * 1024 });
+    await exec(tar, ["--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", staging], {
+      ...tarOptions,
+      timeout: 120_000,
+      maxBuffer: 64 * 1024,
+    });
     const content = path.join(staging, stem);
     const metadata = await readJson(path.join(content, "runtime.json"));
     if (
       !metadata ||
       typeof metadata !== "object" ||
       !("version" in metadata) ||
-      metadata.version !== release.version ||
+      metadata.version !== version ||
       !("target" in metadata) ||
       metadata.target !== cliTarget()
     )
       throw new Error("Archive architecture/version mismatch.");
     await atomicJson(path.join(content, ".install-complete"), {
       sha256: artifact.sha256,
-      version: release.version,
+      version,
       target: artifact.target,
     });
     await fs.mkdir(path.dirname(paths.directory), { recursive: true });
@@ -207,7 +289,7 @@ export async function stageRelease(
       progress(`Waiting for another program to release the runtime folder (${error.code})...`);
     await renameWithRetry(content, paths.directory, { onRetry });
     try {
-      await preflightRuntime(root, release.version);
+      await preflightRuntime(root, version);
     } catch (error) {
       // Lead with why the runtime was rejected, not a cleanup failure that followed it.
       try {
@@ -224,7 +306,7 @@ export async function stageRelease(
       throw error;
     }
     progress("Verified and prepared immutable runtime.");
-    return release.version;
+    return version;
   } finally {
     // Antivirus can briefly hold extracted files on Windows; retry so the real error surfaces.
     await fs.rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

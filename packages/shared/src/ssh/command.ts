@@ -1,0 +1,183 @@
+// Adapted by behavior from upstream packages/ssh/src/command.ts at df2cbe3961.
+import { assertSshSocketPath } from "./socketPaths";
+
+const HOST = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u;
+const MASTER_OPTIONS = [
+  "BatchMode=yes",
+  "ControlMaster=yes",
+  "ControlPersist=no",
+  "ClearAllForwardings=yes",
+  "StreamLocalBindUnlink=yes",
+  "ForkAfterAuthentication=no",
+  "SessionType=none",
+  "ForwardAgent=no",
+  "ForwardX11=no",
+  "PermitLocalCommand=no",
+  "RemoteCommand=none",
+  "RequestTTY=no",
+  "Tunnel=no",
+  "UpdateHostKeys=no",
+  "ServerAliveInterval=15",
+  "ServerAliveCountMax=4",
+] as const;
+
+function sshHost(host: string): string {
+  if (!HOST.test(host) || host.trim() !== host) throw new Error("Invalid SSH host or alias.");
+  return host;
+}
+
+export function assertOpenSshVersion(output: string): void {
+  const version = /^OpenSSH_(\d+)\.(\d+)(?:p\d+)?(?:[,\s]|$)/u.exec(output.trim());
+  if (!version || Number(version[1]) < 8 || (Number(version[1]) === 8 && Number(version[2]) < 7))
+    throw new Error("Remote environments require OpenSSH 8.7 or newer.");
+}
+
+export function resolveSshHostPolicy(output: string, allowUnverifiedHostKey = false) {
+  const config = new Map<string, string>();
+  for (const line of output.split(/\r?\n/u)) {
+    const [, key, value] = /^(\S+)\s+(.+)$/u.exec(line.trim()) ?? [];
+    if (key && value && !config.has(key)) config.set(key, value);
+  }
+  const hasProxyCommand = ["proxycommand", "proxyjump"].some((key) => {
+    const value = config.get(key);
+    return value !== undefined && value.toLowerCase() !== "none";
+  });
+  switch (config.get("stricthostkeychecking")) {
+    case "yes":
+    case "true":
+    case "ask":
+    case "accept-new":
+      return { hasProxyCommand, hostKeyChecking: "yes" as const };
+    case "no":
+    case "off":
+    case "false":
+      if (allowUnverifiedHostKey) return { hasProxyCommand, hostKeyChecking: "no" as const };
+      throw new Error("This SSH host disables host-key checking. Explicit consent is required.");
+    default:
+      throw new Error("Could not verify the effective SSH host-key policy.");
+  }
+}
+
+export const sshHostKeyRefusal = (host: string): string =>
+  "Host-key verification failed. Connect once with \x60ssh " +
+  sshHost(host) +
+  "\x60 in a terminal.";
+
+const controlArgs = (control: string): string[] => {
+  assertSshSocketPath(control, "control");
+  return ["-S", control];
+};
+
+export const sshResolveArgs = (host: string): string[] => ["-G", "-T", "--", sshHost(host)];
+
+export function sshMasterArgs(
+  host: string,
+  control: string,
+  hostKeyChecking: "yes" | "no",
+): string[] {
+  return [
+    "-n",
+    "-N",
+    ...controlArgs(control),
+    ...MASTER_OPTIONS.flatMap((option) => ["-o", option]),
+    "-o",
+    "StrictHostKeyChecking=" + hostKeyChecking,
+    // OpenSSH otherwise records new keys even with StrictHostKeyChecking=no.
+    ...(hostKeyChecking === "no" ? ["-o", "UserKnownHostsFile=/dev/null"] : []),
+    "--",
+    sshHost(host),
+  ];
+}
+
+export function sshMuxArgs(host: string, control: string, remoteArgs: readonly string[]): string[] {
+  // OpenSSH concatenates remote arguments into a shell command. Quote every word.
+  const words = remoteArgs.map((argument) => {
+    if (/\p{Cc}/u.test(argument.replaceAll("\n", "")))
+      throw new Error("Invalid SSH command argument.");
+    return "'" + argument.replaceAll("'", "'\\''") + "'";
+  });
+  if (words.length === 0) throw new Error("An SSH mux command requires an executable.");
+  return [
+    "-F",
+    "none",
+    ...controlArgs(control),
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ProxyCommand=false",
+    "-o",
+    "BatchMode=yes",
+    "-T",
+    "--",
+    sshHost(host),
+    words.join(" "),
+  ];
+}
+
+export function sshControlArgs(
+  host: string,
+  control: string,
+  operation: "check" | "exit",
+): string[] {
+  return ["-F", "none", ...controlArgs(control), "-O", operation, "--", sshHost(host)];
+}
+
+export function sshForwardArgs(
+  host: string,
+  control: string,
+  forward: string,
+  remote: string,
+): string[] {
+  assertSshSocketPath(forward, "forward");
+  assertSshSocketPath(remote, "remote");
+  return [
+    "-F",
+    "none",
+    ...controlArgs(control),
+    "-O",
+    "forward",
+    "-L",
+    forward + ":" + remote,
+    "--",
+    sshHost(host),
+  ];
+}
+
+const ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "LANG",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "NODE_EXTRA_CA_CERTS",
+]);
+
+export function sshChildEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(
+    Object.entries(source).filter(([key]) => ENV_KEYS.has(key) || /^LC_[A-Z_]+$/u.test(key)),
+  );
+  const agent = source.F5_REMOTE_SSH_AUTH_SOCK || source.SSH_AUTH_SOCK;
+  if (agent) env.SSH_AUTH_SOCK = agent;
+  return env;
+}
+
+export function makeSshSpawner<Child>(
+  spawn: (file: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => Child,
+  source: NodeJS.ProcessEnv,
+): (args: readonly string[]) => Child {
+  return (args) => spawn("ssh", args, { env: sshChildEnvironment(source) });
+}

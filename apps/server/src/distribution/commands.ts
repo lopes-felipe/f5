@@ -15,6 +15,7 @@ import {
   acquireInstallLock,
   fetchRelease,
   stageRelease,
+  stageLocalRelease,
   readInstalled,
   runtimePaths,
   discoverNode,
@@ -104,6 +105,11 @@ child.on('error',()=>{process.exitCode=1});child.on('exit',(code)=>{process.stdi
 }
 export async function runDistributionCommand(args: readonly string[]): Promise<boolean> {
   const command = args[0];
+  if (command === "remote-host") {
+    const { runRemoteHostCommand } = await import("./remoteHost");
+    await runRemoteHostCommand(args.slice(1));
+    return true;
+  }
   if (
     !["install", "update", "update-status", "service", "serve", "runtime-preflight"].includes(
       command ?? "",
@@ -121,7 +127,7 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
   const options = args.slice(1);
   if (options.includes("--help")) {
     console.log(
-      "F5 standalone: install|update [--manifest HTTPS_URL] [--install-dir PATH]; serve [--state-dir PATH] [server flags]; update-status; service install|start|stop|restart|status|uninstall [--state-dir PATH]. Source and existing no-subcommand server invocation remain supported.",
+      "F5 standalone: install|update [--manifest HTTPS_URL | --archive PATH --sha256 HEX --size BYTES] [--install-dir PATH]; serve [--state-dir PATH] [server flags]; update-status; service install|start|stop|restart|status|uninstall [--state-dir PATH]. Source and existing no-subcommand server invocation remain supported.",
     );
     return true;
   }
@@ -135,11 +141,15 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
   if (command !== "serve") {
     const allowed =
       command === "install" || command === "update"
-        ? ["--install-dir", "--manifest"]
+        ? ["--install-dir", "--manifest", "--archive", "--sha256", "--size"]
         : ["--install-dir", "--state-dir"];
+    const seen = new Set<string>();
     for (let index = command === "service" ? 1 : 0; index < options.length; index += 2) {
       if (!allowed.includes(options[index]!))
         throw new Error(`Unknown ${command} option: ${options[index]}`);
+      if (seen.has(options[index]!))
+        throw new Error(`Duplicate ${command} option: ${options[index]}`);
+      seen.add(options[index]!);
       if (!options[index + 1] || options[index + 1]!.startsWith("--"))
         throw new Error(`Missing value for ${options[index]}`);
     }
@@ -164,26 +174,48 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
     ),
   );
   if (command === "install" || command === "update") {
-    if (command === "install" && (await exists(path.join(root, "current.json"))))
-      throw new Error("F5 is already installed. Use f5 update.");
-    if (command === "update") {
-      await readInstalled(root);
-      if (!(await exists(path.join(root, "launcher.json"))))
+    const archive = readOption("--archive", "");
+    const sha256 = readOption("--sha256", "");
+    const size = readOption("--size", "");
+    if (
+      (archive || sha256 || size) &&
+      (!archive || !sha256 || !/^\d+$/u.test(size) || options.includes("--manifest"))
+    )
+      throw new Error("Use --archive, --sha256 and --size together, without --manifest.");
+    const releaseLock = await acquireInstallLock(root);
+    try {
+      if (command === "install" && (await exists(path.join(root, "current.json"))))
+        throw new Error("F5 is already installed. Use f5 update.");
+      const installedVersion =
+        command === "update" ? (await readInstalled(root)).version : undefined;
+      if (installedVersion !== undefined && !(await exists(path.join(root, "launcher.json"))))
         throw new Error(
           "Start f5 serve or its service before updating, so the launcher can safely stop and recover the profile database.",
         );
-    }
-    const releaseLock = await acquireInstallLock(root);
-    try {
-      const release = await fetchRelease(readOption("--manifest", RELEASE_MANIFEST_URL));
-      if (
-        command === "update" &&
-        compareCliReleaseVersions(release.version, (await readInstalled(root)).version) <= 0
-      ) {
-        console.log("F5 is already up to date; no archive downloaded.");
-        return true;
+      const progress = (message: string) => console.log(message);
+      let selected: string;
+      if (archive) {
+        selected = await stageLocalRelease(
+          root,
+          { file: archive, sha256, size: Number(size) },
+          progress,
+          installedVersion,
+        );
+        if (selected === installedVersion) {
+          console.log("F5 is already up to date.");
+          return true;
+        }
+      } else {
+        const release = await fetchRelease(readOption("--manifest", RELEASE_MANIFEST_URL));
+        if (
+          installedVersion !== undefined &&
+          compareCliReleaseVersions(release.version, installedVersion) <= 0
+        ) {
+          console.log("F5 is already up to date; no archive downloaded.");
+          return true;
+        }
+        selected = await stageRelease(root, release, progress);
       }
-      const selected = await stageRelease(root, release, (message) => console.log(message));
       await installLauncher(root, selected);
       if (command === "install") {
         await atomicJson(path.join(root, "current.json"), {

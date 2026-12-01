@@ -23,6 +23,14 @@ Settings, or anything you start yourself. Agents inherit it too, so Claude Code 
 usage metrics and also turns off its feature-flag-gated features, such as Code Mode and Remote
 Control (see [Provider CLIs](#provider-clis)).
 
+## Quiet server mode
+
+Start the server with `--quiet-network` or `F5_QUIET_NETWORK=1` to skip automatic
+provider update lookups, remote model manifest fetches, background quota sampling,
+PR Hub polling, pull request watches, and OTLP export. An explicit provider update
+check still works. Provider sessions and user-requested operations can still use the
+network, and quiet mode leaves the agents' `DO_NOT_TRACK` setting alone.
+
 ## Requests F5 makes on its own
 
 | Request                     | Destination                                                      | When                                                                                     | Turn off                                                                               |

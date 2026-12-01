@@ -162,6 +162,8 @@ export const makeProviderUpdateAdvisor = (
     const instanceRegistry = yield* ProviderInstanceRegistry;
     const providerService = yield* ProviderService;
     const serverConfig = yield* ServerConfig;
+    const automaticNetworkAllowed = () =>
+      !serverConfig.quietNetwork && !isDoNotTrackSet(process.env);
     const settings = yield* ServerSettingsService;
     const httpClient = yield* HttpClient.HttpClient;
     const scope = yield* Effect.scope;
@@ -428,8 +430,7 @@ export const makeProviderUpdateAdvisor = (
     ) =>
       Effect.gen(function* () {
         if (!target.sourceKey || !target.latestSource) return;
-        // DO_NOT_TRACK stops background registry lookups; a check the user starts still runs.
-        if (!explicit && isDoNotTrackSet(process.env)) return;
+        if (!explicit && !automaticNetworkAllowed()) return;
         const now = Date.now();
         const previous = (yield* Ref.get(cacheRef)).get(target.sourceKey);
         // A queued caller shares any attempt completed since it requested this pass, including failures.
@@ -971,7 +972,7 @@ export const makeProviderUpdateAdvisor = (
         yield* PubSub.takeUpTo(wakeSubscription, Number.POSITIVE_INFINITY);
         // Under DO_NOT_TRACK the background schedule is off, like the Settings switch. A manual
         // check's expired entry would otherwise set a one-second delay that is never refreshed.
-        const automatic = automaticChecks && !isDoNotTrackSet(process.env);
+        const automatic = automaticChecks && automaticNetworkAllowed();
         if (automatic) yield* refreshAdvisories();
         const cache = yield* Ref.get(cacheRef);
         const targets = yield* Ref.get(targetsRef);
