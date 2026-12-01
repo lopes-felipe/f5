@@ -13,6 +13,8 @@ import {
 import { spawnAcpAgent } from "./acp/AcpSessionRuntime.ts";
 
 const execute = promisify(execFile);
+// Darwin's PRIO_MAX is 20. Linux clamps the positive niceness range to 19.
+const maximumNiceness = process.platform === "darwin" ? 20 : 19;
 
 it.skipIf(process.platform === "win32")(
   "passes the lower priority through to a child of the agent",
@@ -37,7 +39,7 @@ it.skipIf(process.platform === "win32")(
     expect(lower.args.slice(0, 3)).toEqual(["-n", "10", "/bin/sh"]);
     expect(Number((await execute(normal.file, [...normal.args])).stdout)).toBe(inherited);
     expect(Number((await execute(lower.file, [...lower.args])).stdout)).toBe(
-      Math.min(19, inherited + 10),
+      Math.min(maximumNiceness, inherited + 10),
     );
   },
 );
@@ -71,6 +73,6 @@ it.skipIf(process.platform === "win32")(
       );
     expect(await launch()).toBe(getPriority());
     priority = "below-normal";
-    expect(await launch()).toBe(Math.min(19, getPriority() + 10));
+    expect(await launch()).toBe(Math.min(maximumNiceness, getPriority() + 10));
   },
 );

@@ -636,7 +636,14 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: [...durableWrite, "update-ref", "--", input.checkpointRef, commitOid],
+              args: [
+                ...durableWrite,
+                ...gitConfigArgs([["core.hooksPath", tempDir]]),
+                "update-ref",
+                "--",
+                input.checkpointRef,
+                commitOid,
+              ],
             });
             return {
               commitOid,
@@ -670,35 +677,18 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       const pathspecs = ["--", ".", ...excludePaths.map((entry) => ":(exclude,literal)" + entry)];
       // Never takes the index lock: this runs beside the user's own Git.
       const env = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", LANGUAGE: "C" };
-      const [locations, fsmonitor] = yield* Effect.all(
-        [
-          git.execute({
-            operation,
-            cwd: input.cwd,
-            args: ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"],
-            env,
-          }),
-          // A non-boolean value names a hook script, which F5 must not run on its own.
-          git.execute({
-            operation,
-            cwd: input.cwd,
-            args: ["config", "--type=bool", "--get", "core.fsmonitor"],
-            env,
-            allowNonZeroExit: true,
-          }),
-        ],
-        { concurrency: 2 },
-      );
+      const locations = yield* git.execute({
+        operation,
+        cwd: input.cwd,
+        args: ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"],
+        env,
+      });
       const [root = "", indexPath = ""] = locations.stdout.split(/\r?\n/);
       if (root.length === 0 || indexPath.length === 0) return null;
-      // Unlike a capture's scratch index, the listing trusts the repository's own built-in
-      // fsmonitor daemon and untracked cache, as the user's `git status` does. A daemon
-      // that misses an event hides that edit from reuse until a later change is seen.
       const status = yield* git.execute({
         operation,
         cwd: input.cwd,
         args: [
-          ...(fsmonitor.code > 1 ? gitConfigArgs([["core.fsmonitor", "false"]]) : []),
           "status",
           "--porcelain=v2",
           "-z",

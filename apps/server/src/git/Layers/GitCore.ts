@@ -1354,19 +1354,19 @@ const makeGitCore = Effect.gen(function* () {
           executeGit(
             "GitCore.statusDetails.unstagedNumstat",
             cwd,
-            ["diff-files", "-M", "--numstat", "-z"],
+            ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.stagedNumstat",
             cwd,
-            ["diff", "--cached", "--numstat", "-z"],
+            ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.headNumstat",
             cwd,
-            ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+            ["diff-index", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z", "HEAD", "--"],
             { allowNonZeroExit: true, maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ),
           runGitStdout("GitCore.statusDetails.root", cwd, [

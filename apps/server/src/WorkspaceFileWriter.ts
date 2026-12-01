@@ -21,9 +21,52 @@ const inside = (root: string, target: string) => {
 };
 const statOrMissing = (file: string) =>
   FS.lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     throw error;
   });
+
+function rejectGitPath(path: string): void {
+  if (path.split(/[\\/]/u).some((part) => part.replace(/[. ]+$/u, "").toLowerCase() === ".git"))
+    throw new Error("Workspace file writes cannot target Git metadata.");
+}
+
+async function readGitPointer(file: string): Promise<string | null> {
+  const stat = await statOrMissing(file);
+  if (!stat?.isFile() || stat.size > 4096) return null;
+  return (await FS.readFile(file, "utf8")).trim();
+}
+
+async function resolveGitMetadataPath(directory: string, value: string): Promise<string> {
+  const path = Path.resolve(directory, value);
+  return FS.realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return path;
+    throw error;
+  });
+}
+
+async function rejectLinkedGitMetadata(parent: string, destination: string): Promise<void> {
+  for (let directory = parent; ; directory = Path.dirname(directory)) {
+    const pointer = await readGitPointer(Path.join(directory, ".git"));
+    const target = /^gitdir:[ \t]*(.+)$/iu.exec(pointer ?? "")?.[1];
+    if (target) {
+      const gitDir = await resolveGitMetadataPath(directory, target);
+      const common = await readGitPointer(Path.join(gitDir, "commondir"));
+      const metadataRoots = [
+        gitDir,
+        ...(common ? [await resolveGitMetadataPath(gitDir, common)] : []),
+      ];
+      for (const metadataRoot of metadataRoots) {
+        const relative = Path.relative(metadataRoot, destination);
+        if (
+          !relative ||
+          (!Path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + Path.sep))
+        )
+          throw new Error("Workspace file writes cannot target linked Git metadata.");
+      }
+    }
+    if (Path.dirname(directory) === directory) return;
+  }
+}
 
 /** Connection-owned exclusion is shared by every profile; temp files stay on the destination volume. */
 export async function writeWorkspaceFile(
@@ -33,6 +76,7 @@ export async function writeWorkspaceFile(
 ): Promise<ProjectWriteFileResult> {
   if (Path.isAbsolute(input.relativePath))
     throw new Error("Workspace file path must be relative to the project root.");
+  rejectGitPath(input.relativePath);
   const root = await FS.realpath(input.cwd);
   const requested = Path.resolve(root, input.relativePath);
   inside(root, requested);
@@ -40,11 +84,18 @@ export async function writeWorkspaceFile(
   let parent = Path.dirname(requested);
   while (!(await statOrMissing(parent))) parent = Path.dirname(parent);
   const realAncestor = await FS.realpath(parent);
+  rejectGitPath(realAncestor);
   if (realAncestor !== root) inside(root, realAncestor);
+  await rejectLinkedGitMetadata(
+    parent,
+    Path.resolve(realAncestor, Path.relative(parent, requested)),
+  );
   await FS.mkdir(Path.dirname(requested), { recursive: true });
   const canonicalParent = await FS.realpath(Path.dirname(requested));
   if (canonicalParent !== root) inside(root, canonicalParent);
   const destination = Path.join(canonicalParent, Path.basename(requested));
+  rejectGitPath(destination);
+  await rejectLinkedGitMetadata(canonicalParent, destination);
   const initial = await statOrMissing(destination);
   if (initial?.isSymbolicLink() || (initial && !initial.isFile()))
     throw new Error("Saving symlinks or non-regular files is unsupported.");

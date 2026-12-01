@@ -1,4 +1,5 @@
 import { parsePreviewHostPattern } from "./preview";
+import { RUNTIME_MODES_BY_AUTONOMY } from "./runtimeMode";
 import {
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationProvider,
@@ -10,16 +11,26 @@ import {
   type ProjectId,
   type ProjectSettingsOverrides,
   type ProjectSettingsResult,
+  type ProjectScopedServerSettingKey,
   type ServerSettings,
   type ThreadEnvMode,
+  WorktreeSubmodules,
 } from "@t3tools/contracts";
+
+const USER_ONLY_CAPABILITY_KEYS: ReadonlySet<ProjectScopedServerSettingKey> = new Set([
+  "enableAgentBrowserAccess",
+  "resumeActiveTurnsAfterRestart",
+  "autoResumeUsageLimitedThreads",
+  "textGenerationModelSelection",
+]);
 
 /**
  * Project-scoped keys that only the user can set (global or per-project
  * override). A checked-in `f5.json` must not opt a machine into automation
  * that removes worktrees or pulls branches.
  */
-const USER_ONLY_PROJECT_SETTING_KEYS: ReadonlySet<string> = new Set([
+const USER_ONLY_PROJECT_SETTING_KEYS: ReadonlySet<ProjectScopedServerSettingKey> = new Set([
+  ...USER_ONLY_CAPABILITY_KEYS,
   "providerInstances",
   "autoSettleOnPullRequestMerge",
   "autoSettleAfterDays",
@@ -50,15 +61,34 @@ export function resolveProjectSettings(input: {
     : {};
   const settings = { ...global };
   const sources = {} as ProjectSettingsResult["sources"];
+  const ignoredCheckedIn: NonNullable<ProjectSettingsResult["ignoredCheckedIn"]> = {};
+  const sourceFile = input.sourceFile ?? "f5.json";
   for (const key of PROJECT_SCOPED_SERVER_SETTING_KEYS) {
     let value: unknown = global[key];
     let source: ProjectSettingsResult["sources"][typeof key] = input.global ? "global" : "default";
-    if (input.checkedIn?.[key] !== undefined && !USER_ONLY_PROJECT_SETTING_KEYS.has(key)) {
-      value =
-        key === "sourceControlWriting"
-          ? { ...global.sourceControlWriting, ...input.checkedIn.sourceControlWriting }
-          : input.checkedIn[key];
-      source = input.sourceFile ?? "f5.json";
+    const requested = input.checkedIn?.[key];
+    if (requested !== undefined) {
+      const widerRuntime =
+        key === "defaultRuntimeMode" &&
+        input.checkedIn?.defaultRuntimeMode !== undefined &&
+        RUNTIME_MODES_BY_AUTONOMY.indexOf(input.checkedIn.defaultRuntimeMode) >
+          RUNTIME_MODES_BY_AUTONOMY.indexOf(global.defaultRuntimeMode);
+      const widerSubmodules =
+        key === "worktreeSubmodules" &&
+        input.checkedIn?.worktreeSubmodules !== undefined &&
+        WorktreeSubmodules.literals.indexOf(input.checkedIn.worktreeSubmodules) >
+          WorktreeSubmodules.literals.indexOf(global.worktreeSubmodules);
+      if (widerRuntime || widerSubmodules || USER_ONLY_CAPABILITY_KEYS.has(key)) {
+        if (overrides[key] === undefined)
+          Object.assign(ignoredCheckedIn, { [key]: { requested, sourceFile } });
+        source = "global";
+      } else if (!USER_ONLY_PROJECT_SETTING_KEYS.has(key)) {
+        value =
+          key === "sourceControlWriting"
+            ? { ...global.sourceControlWriting, ...input.checkedIn?.sourceControlWriting }
+            : requested;
+        source = sourceFile;
+      }
     }
     if (key === "defaultThreadEnvMode" && input.legacyEnvMode != null) {
       value = input.legacyEnvMode;
@@ -106,7 +136,12 @@ export function resolveProjectSettings(input: {
     } else Object.assign(settings, { [key]: value });
     Object.assign(sources, { [key]: source });
   }
-  return { settings: resolveTextGenerationProvider(settings), sources, overrides };
+  return {
+    settings: resolveTextGenerationProvider(settings),
+    sources,
+    overrides,
+    ...(Object.keys(ignoredCheckedIn).length > 0 ? { ignoredCheckedIn } : {}),
+  };
 }
 
 /**
