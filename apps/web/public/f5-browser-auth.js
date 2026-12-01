@@ -8,8 +8,20 @@ async function useSessions(mode, action) {
   const db = await (database ??= new Promise((resolve, reject) => {
     const request = worker.indexedDB.open("f5-browser-auth", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("sessions");
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const handle = request.result;
+      const close = () => {
+        handle.close();
+        database = undefined;
+      };
+      handle.onclose = close;
+      handle.onversionchange = close;
+      resolve(handle);
+    };
     request.onerror = () => reject(request.error);
+  }).catch((error) => {
+    database = undefined;
+    throw error;
   }));
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("sessions", mode);
@@ -71,6 +83,7 @@ worker.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (
     request.mode === "navigate" ||
+    /^\/api\/(?:workspace-assets|theme-background)\//u.test(url.pathname) ||
     !/^\/(?:auth\/(?:status|logout)$|api\/|attachments\/|env\/)/u.test(url.pathname) ||
     request.headers.has("Authorization")
   )
@@ -78,12 +91,13 @@ worker.addEventListener("fetch", (event) => {
   event.respondWith(
     (async () => {
       const session = await getSession(url.origin).catch(() => undefined);
-      if (!session) return fetch(request);
+      if (!session) return fetch(request, { cache: "no-store" });
       const headers = new Headers(request.headers);
       headers.set("Authorization", "Bearer " + session);
       return fetch(request, {
         headers,
         credentials: "omit",
+        cache: "no-store",
         ...(request.mode === "no-cors" ? { mode: "cors" } : {}),
       });
     })(),

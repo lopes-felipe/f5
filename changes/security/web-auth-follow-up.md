@@ -1,0 +1,2 @@
+- Prevent disabling standalone web authentication when a proxy or external origin is configured.
+- Keep browser session recovery usable after reloads and revalidate protected asset reads with the server.
