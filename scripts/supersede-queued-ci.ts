@@ -71,7 +71,7 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
   // accepted that run's cancellation the commit's candidate cannot publish, so its
   // packaging jobs (three of them on macOS) only take runners from newer commits. The
   // caller has already established that the commit carries no release intent and has
-  // a newer replacement. A CI run whose jobs were all still unassigned was never
+  // a newer replacement. A first-attempt CI run with a job still unassigned was never
   // green, so the publisher cannot have selected this source; only a manual rerun of
   // an already qualified source could make that untrue, and the identity re-read
   // below leaves a candidate alone when its attempt changed under us.
@@ -140,6 +140,8 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
     if (
       !trusted(run) ||
       run.status !== "queued" ||
+      // Reruns, manual or from ci-runner-retry, are deliberate; never supersede them.
+      run.run_attempt !== 1 ||
       run.run_number >= newest.run_number ||
       run.head_sha === newest.head_sha
     )
@@ -160,8 +162,16 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
     const jobs = await pages<{ jobs: { status: string; runner_id: number | null }[] }>(
       "actions/runs/" + run.id + "/jobs?per_page=100",
     );
+    // Linux and Windows jobs start within seconds of a push, so waiting for every job
+    // to be unassigned would never supersede anything while macOS runners are saturated.
+    // Finished jobs are fine; every unfinished one must still lack a runner, which keeps
+    // the run short of green. A job that is running stays: a later sweep sees it again.
+    const unfinished = jobs
+      .flatMap((page) => page.jobs)
+      .filter((job) => job.status !== "completed");
     if (
-      jobs.some((page) => page.jobs.some((job) => job.status !== "queued" || job.runner_id !== 0))
+      unfinished.length === 0 ||
+      unfinished.some((job) => job.status !== "queued" || job.runner_id !== 0)
     )
       continue;
     // Re-read mutable identity immediately before the cancellation request.

@@ -72,3 +72,11 @@ jobs:
           name: shadow-verified-${{ steps.reconcile.outputs.cache_key }}
           path: release-summary.json
           retention-days: 30
+      # Waiting, starved and held publication all leave this run green; fail it once
+      # main has gone too long without a release so release-status.yml raises an issue.
+      - name: Check publication freshness
+        if: vars.F5_RELEASE_AUTOMATION_MODE == 'beta' || vars.F5_RELEASE_AUTOMATION_MODE == 'all'
+        run: node scripts/check-release-freshness.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STALL_MINUTES: ${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}

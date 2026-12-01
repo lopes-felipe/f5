@@ -40,8 +40,23 @@ the run link and the last error lines, and comments again only when that error
 changes. The next successful publisher run closes it. Cancelled and out-of-order
 results are ignored. Dispatch the workflow with a `run_id` to report a specific run.
 
+Waiting builds, runner-starved CI and held betas all leave the publisher green, so
+its last step also fails, in beta/all mode, once the oldest beta-eligible main
+commit that no published release contains is older than 180 minutes:
+`Release publication stalled: main commit … has no published release after 180
+minutes`. The error names only that commit, the newest source and its CI run, so
+the issue gets a new comment when one of them changes, not on every
+reconciliation; the run log adds the unfinished job count, the oldest queued job
+and any pending stable request. Set the `F5_RELEASE_STALL_MINUTES` repository
+variable to change the threshold.
+
 CI queue cleanup supersedes older queued runs before their replacement passes.
-If that replacement later fails, intermediate sources whose CI was cancelled
+A first-attempt run qualifies once every job it has not finished is still waiting
+for a runner, even if its Linux and Windows jobs already ran: such a run cannot be
+green yet. Reruns (attempt 2 or later, manual or from `ci-runner-retry.yml`) are
+never superseded. Besides each new main CI run, the sweep runs every ten minutes,
+since a run only becomes eligible when its last running job finishes. If that
+replacement later fails, intermediate sources whose CI was cancelled
 cannot qualify until manually rerun; publication may wait for a newer eligible
 main source to pass. Cleanup skips replacements already known to have failed.
 Once GitHub accepts that cancellation, the same cleanup cancels the superseded

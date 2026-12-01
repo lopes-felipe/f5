@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A new push makes the previous simulator build moot; free its macOS runner.
+concurrency:
+  group: ios-companion-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   simulator:
     runs-on: xcode-27

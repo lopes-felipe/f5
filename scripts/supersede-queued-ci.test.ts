@@ -48,6 +48,7 @@ function harness() {
     current: new Map<number, WorkflowRun>(),
     jobs: [[{ status: "queued", started_at: null, runner_id: 0 }]] as {
       status: string;
+      conclusion?: string;
       started_at: string | null;
       runner_id: number | null;
     }[][],
@@ -288,13 +289,64 @@ describe("supersedeQueuedCi", () => {
 
   it.each([
     { status: "in_progress", started_at: null, runner_id: 12 },
-    { status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
     { status: "queued", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
     { status: "queued", started_at: null, runner_id: null },
-  ])("preserves runs whose jobs have started (%j)", async (job) => {
+  ])("preserves runs whose unfinished jobs have started (%j)", async (job) => {
     const { state, gh, cancellations } = harness();
     state.jobs.push([job]);
     await supersedeQueuedCi(repository, gh);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it.each(["success", "failure"])(
+    "cancels a run whose finished jobs ended in %s while the rest await a runner",
+    async (conclusion) => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.jobs = [
+        [
+          { status: "completed", conclusion, started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
+          { status: "queued", started_at: null, runner_id: 0 },
+        ],
+        [{ status: "queued", started_at: null, runner_id: 0 }],
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(cancellations()).toHaveLength(1);
+    },
+  );
+
+  it("preserves a run whose jobs have all finished", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobs = [[{ status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 }]];
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("preserves a partly started run while any unfinished job is running", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobs = [
+      [
+        { status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
+        { status: "in_progress", started_at: "2026-11-02T10:00:00Z", runner_id: 13 },
+        { status: "queued", started_at: null, runner_id: 0 },
+      ],
+    ];
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("never supersedes a rerun attempt", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[{ ...run(1), run_attempt: 2 }]];
+    state.jobs = [
+      [
+        { status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
+        { status: "queued", started_at: null, runner_id: 0 },
+      ],
+    ];
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
     expect(cancellations()).toEqual([]);
   });
 
@@ -382,6 +434,20 @@ describe("supersedeQueuedCi", () => {
           run(1).head_sha +
           "&per_page=100",
       ]);
+    });
+
+    it("cancels the candidate of a partly started run it supersedes", async () => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.jobs = [
+        [
+          { status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
+          { status: "queued", started_at: null, runner_id: 0 },
+        ],
+      ];
+      state.candidates = [candidate(101, run(1))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
     });
 
     it.each([
