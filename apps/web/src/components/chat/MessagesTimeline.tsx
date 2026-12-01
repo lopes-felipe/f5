@@ -84,6 +84,7 @@ import {
   InfoIcon,
   LoaderCircleIcon,
   type LucideIcon,
+  MessageCircleQuestionIcon,
   MessageSquarePlusIcon,
   SlackIcon,
   XIcon,
@@ -103,6 +104,7 @@ import { ComposerDockSpacer } from "./composer/ComposerDock";
 import { CHAT_CONTENT_GUTTERS_CLASS_NAME } from "./chatLayout";
 import { openFileInEditor } from "../../lib/openFileInEditor";
 import { useFileNavigation } from "../../fileNavigationContext";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -163,6 +165,9 @@ import {
   resolveTimelineTurnRailHitStripWidth,
   sampleTimelineMinimapRowIndices,
   summarizeWorkGroup,
+  summarizeWorkGroupIssues,
+  formatWorkGroupIssueCount,
+  type WorkGroupIssues,
   TIMELINE_TURN_RAIL_MIN_ITEMS,
   advanceRowArrivals,
   FINISHED_WITHOUT_REPLY_LABEL,
@@ -2534,6 +2539,8 @@ type TimelineRow =
       /** Back-to-back MCP calls of one turn, rendered as one MCP card. */
       mcpGroup?: boolean;
       workSummary: string;
+      /** Errors and other issues in the group, shown as pills beside the summary. */
+      workIssues: WorkGroupIssues;
       /** Another tool row follows, so this one keeps a tighter bottom gap. */
       compactBottom?: boolean;
     }
@@ -4129,6 +4136,66 @@ const NestedDiagnosticList = memo(function NestedDiagnosticList(props: {
   );
 });
 
+const ASIDE_LABEL_PREFIX = "Aside: ";
+
+/** A side question and its answer, styled like the other work rows. */
+const NativeAsideWorkEntryRow = memo(function NativeAsideWorkEntryRow(props: {
+  workEntry: TimelineWorkEntry;
+}) {
+  const { workEntry } = props;
+  const [expanded, setExpanded] = useState(false);
+  const question = workEntry.label.startsWith(ASIDE_LABEL_PREFIX)
+    ? workEntry.label.slice(ASIDE_LABEL_PREFIX.length)
+    : workEntry.label;
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  const heading = (
+    <>
+      <span className="flex size-5 shrink-0 items-center justify-center text-foreground">
+        <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-ui leading-6" title={question}>
+        <span className="text-foreground">Aside</span>
+        {question ? <span className="text-muted-foreground"> - {question}</span> : null}
+      </span>
+    </>
+  );
+  // Without an answer yet there is nothing to expand, so the row is plain text.
+  if (!workEntry.detail) {
+    return (
+      <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
+        <div className="flex min-h-6 w-full min-w-0 items-center gap-2">{heading}</div>
+      </div>
+    );
+  }
+  return (
+    <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        className="flex min-h-6 w-full min-w-0 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={(event) => {
+          // A drag that selected the row's text is not a toggle; keyboard clicks (detail 0) are.
+          const selection = window.getSelection();
+          if (
+            event.detail > 0 &&
+            selection?.isCollapsed === false &&
+            event.currentTarget.contains(selection.anchorNode)
+          ) {
+            return;
+          }
+          setExpanded((value) => !value);
+        }}
+      >
+        {heading}
+        <Chevron aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
+      </button>
+      {expanded ? (
+        <p className="mt-1 whitespace-pre-wrap pl-7 text-ui text-foreground">{workEntry.detail}</p>
+      ) : null}
+    </div>
+  );
+});
+
 const WorkEntryRow = memo(function WorkEntryRow(props: {
   timestampFormat: TimestampFormat;
   workEntry: TimelineWorkEntry;
@@ -4175,12 +4242,7 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
     );
   }
   if (workEntry.activityKind === "native.aside") {
-    return (
-      <details className="my-2 rounded-lg border p-3">
-        <summary>{workEntry.label}</summary>
-        <p className="mt-2 whitespace-pre-wrap">{workEntry.detail}</p>
-      </details>
-    );
+    return <NativeAsideWorkEntryRow workEntry={workEntry} />;
   }
   const timestamp = (className: string) => (
     <time
@@ -4482,6 +4544,31 @@ function TimelineRowContent(props: { row: TimelineRow; externals: TimelineRowExt
   }
 }
 
+/** Error and warning counts beside a work group's summary; errors never fold into "N more". */
+function WorkGroupIssuePills(props: { issues: WorkGroupIssues }) {
+  const { errorCount, warningCount } = props.issues;
+  if (errorCount === 0 && warningCount === 0) return null;
+  // The separators keep a button's accessible name from running the summary into the counts.
+  return (
+    <>
+      <span className="sr-only">, </span>
+      <span data-slot="work-group-issues" className="flex shrink-0 items-center gap-1">
+        {errorCount > 0 ? (
+          <Badge size="sm" variant="error" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(errorCount, "error")}
+          </Badge>
+        ) : null}
+        {errorCount > 0 && warningCount > 0 ? <span className="sr-only">, </span> : null}
+        {warningCount > 0 ? (
+          <Badge size="sm" variant="warning" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(warningCount, "warning")}
+          </Badge>
+        ) : null}
+      </span>
+    </>
+  );
+}
+
 function WorkGroupRowContent(props: {
   row: WorkTimelineRow;
   externals: TimelineRowExternalsOf<"work">;
@@ -4607,6 +4694,7 @@ function WorkGroupRowContent(props: {
       >
         <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
         <span className="min-w-0 truncate">{row.workSummary}</span>
+        <WorkGroupIssuePills issues={row.workIssues} />
       </button>
     </div>
   ) : (
@@ -4625,6 +4713,7 @@ function WorkGroupRowContent(props: {
                 className="size-3.5 shrink-0 text-faint-foreground"
               />
               <span className="truncate">{row.workSummary}</span>
+              <WorkGroupIssuePills issues={row.workIssues} />
             </button>
           ) : (
             <SectionLabel as="span" count={logEntries.length} className="min-h-0">
@@ -5710,6 +5799,7 @@ export function buildTimelineRows(input: {
             workSummary: automationSurface
               ? summarizeAutomationRun(automationSurface, groupedEntries, automationActive)
               : summarizeWorkGroup(groupedEntries),
+            workIssues: summarizeWorkGroupIssues(groupedEntries),
           }),
         ),
       );

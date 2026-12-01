@@ -519,7 +519,7 @@ export function allowsTurnFileFallback(
   return !entry.turnId || (fileChangeCountByTurnId?.[entry.turnId] ?? 0) <= 1;
 }
 
-type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool" | "error";
+type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool";
 
 const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "edit",
@@ -528,7 +528,6 @@ const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "command",
   "agent",
   "tool",
-  "error",
 ];
 
 export const WORK_SUMMARY_MAX_BUCKETS = 4;
@@ -544,54 +543,114 @@ const WORK_SUMMARY_BUCKET_LABEL: Record<WorkSummaryBucket, (count: number) => st
   command: (count) => `Ran ${plural(count, "command")}`,
   agent: (count) => plural(count, "agent"),
   tool: (count) => plural(count, "tool call"),
-  error: (count) => plural(count, "error"),
 };
 
 function classifyWorkEntryForSummary(entry: WorkEntryClassificationSource): {
   bucket: WorkSummaryBucket;
-  weight: number;
+  paths?: ReadonlyArray<string> | undefined;
 } | null {
-  if (entry.tone === "error") return { bucket: "error", weight: 1 };
-  if (isFileChangeWorkEntry(entry)) {
-    return { bucket: "edit", weight: Math.max(1, entry.changedFiles?.length ?? 0) };
-  }
-  if (isSearchWorkEntry(entry)) return { bucket: "search", weight: 1 };
+  // Errors are counted apart (`summarizeWorkGroupIssues`), so they never fold into "N more".
+  if (entry.tone === "error") return null;
+  if (isFileChangeWorkEntry(entry)) return { bucket: "edit", paths: entry.changedFiles };
+  if (isSearchWorkEntry(entry)) return { bucket: "search" };
   if (isFileReadWorkEntry(entry)) {
-    return { bucket: "read", weight: Math.max(1, entry.readPaths?.length ?? 0) };
+    // Reads detected from shell commands carry their paths in `changedFiles`.
+    return {
+      bucket: "read",
+      paths: entry.readPaths?.length ? entry.readPaths : entry.changedFiles,
+    };
   }
-  if (entry.subagentType) return { bucket: "agent", weight: 1 };
+  if (entry.subagentType) return { bucket: "agent" };
   if (entry.command || entry.itemType === "command_execution" || entry.requestKind === "command") {
-    return { bucket: "command", weight: 1 };
+    return { bucket: "command" };
   }
-  if (entry.tone === "tool") return { bucket: "tool", weight: 1 };
+  if (entry.tone === "tool") return { bucket: "tool" };
   return null;
 }
 
 /**
  * One-line summary of a collapsed work group, e.g. "Edited 2 files · Read 5
  * files · Ran 3 commands · 1 more". At most four buckets are named; the rest
- * are counted as "N more". Thinking and info entries are not counted.
+ * are counted as "N more". Edits and reads count distinct paths, so a file
+ * edited three times is one file; an entry without paths counts once.
+ * Thinking, info and error entries are not counted.
  */
 export function summarizeWorkGroup(entries: ReadonlyArray<WorkEntryClassificationSource>): string {
-  const totals = new Map<WorkSummaryBucket, number>();
+  const pathsByBucket = new Map<WorkSummaryBucket, Set<string>>();
+  const pathlessCounts = new Map<WorkSummaryBucket, number>();
   const entryCounts = new Map<WorkSummaryBucket, number>();
   for (const entry of entries) {
     const classified = classifyWorkEntryForSummary(entry);
     if (!classified) continue;
-    totals.set(classified.bucket, (totals.get(classified.bucket) ?? 0) + classified.weight);
-    entryCounts.set(classified.bucket, (entryCounts.get(classified.bucket) ?? 0) + 1);
+    const { bucket, paths } = classified;
+    entryCounts.set(bucket, (entryCounts.get(bucket) ?? 0) + 1);
+    if (paths && paths.length > 0) {
+      const known = pathsByBucket.get(bucket) ?? new Set<string>();
+      for (const path of paths) known.add(path);
+      pathsByBucket.set(bucket, known);
+    } else {
+      pathlessCounts.set(bucket, (pathlessCounts.get(bucket) ?? 0) + 1);
+    }
   }
-  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => totals.has(bucket));
+  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => entryCounts.has(bucket));
   if (present.length === 0) {
     return plural(entries.length, "step");
   }
   const named = present.slice(0, WORK_SUMMARY_MAX_BUCKETS);
-  const parts = named.map((bucket) => WORK_SUMMARY_BUCKET_LABEL[bucket](totals.get(bucket) ?? 0));
+  const parts = named.map((bucket) =>
+    WORK_SUMMARY_BUCKET_LABEL[bucket](
+      (pathsByBucket.get(bucket)?.size ?? 0) + (pathlessCounts.get(bucket) ?? 0),
+    ),
+  );
   const remaining = present
     .slice(WORK_SUMMARY_MAX_BUCKETS)
     .reduce((sum, bucket) => sum + (entryCounts.get(bucket) ?? 0), 0);
   if (remaining > 0) parts.push(`${remaining} more`);
   return parts.join(" · ");
+}
+
+export interface WorkGroupIssues {
+  readonly errorCount: number;
+  readonly warningCount: number;
+}
+
+const NO_WORK_GROUP_ISSUES: WorkGroupIssues = { errorCount: 0, warningCount: 0 };
+
+/**
+ * Whether a work entry failed outright, as opposed to a softer issue such as a warning.
+ * A declined call is the user's choice, so it counts as a warning like a denied review.
+ */
+export function isWorkEntryError(entry: Pick<WorkLogEntry, "tone" | "status">): boolean {
+  return entry.tone === "error" || entry.status === "failed";
+}
+
+type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "warningCount"> & {
+  /** Hook and review results shown under the row they belong to. */
+  readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
+};
+
+/**
+ * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
+ * nested under a call count too, and a merged warning counts each time it occurred.
+ */
+export function summarizeWorkGroupIssues(
+  entries: ReadonlyArray<WorkGroupIssueSource>,
+): WorkGroupIssues {
+  let errorCount = 0;
+  let warningCount = 0;
+  const count = (entry: WorkGroupIssueSource) => {
+    if (isWorkEntryError(entry)) errorCount += 1;
+    else if (entry.isIssue) warningCount += entry.warningCount ?? 1;
+    for (const diagnostic of entry.nestedDiagnostics ?? []) count(diagnostic);
+  };
+  for (const entry of entries) count(entry);
+  return errorCount === 0 && warningCount === 0
+    ? NO_WORK_GROUP_ISSUES
+    : { errorCount, warningCount };
+}
+
+export function formatWorkGroupIssueCount(count: number, kind: "error" | "warning"): string {
+  return plural(count, kind);
 }
 
 /**
