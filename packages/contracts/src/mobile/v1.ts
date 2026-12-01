@@ -238,6 +238,22 @@ export const MobileStartConversation = Schema.Struct({
   ),
 });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
+const QueueItem = { itemId: Id, updatedAt: Id };
+const MobileQueue = Schema.Struct({
+  revision: Sequence,
+  paused: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  canResume: Schema.Boolean,
+  items: Schema.Array(
+    Schema.Struct({
+      ...QueueItem,
+      text: Schema.String,
+      status: Schema.String,
+      editable: Schema.Boolean,
+      scheduledAt: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
 export const mobileMethods = {
   subscribe: Schema.Struct({
     selectedThreadId: OptionalId,
@@ -246,6 +262,25 @@ export const mobileMethods = {
   probe: Schema.Struct({}),
   getThreadShells: Schema.Struct({ threadIds: Schema.Array(Id).check(Schema.isMaxLength(256)) }),
   getThreadTail: Schema.Struct({ ...Thread, messageLimit: PageSize }),
+  getQueue: Schema.Struct(Thread),
+  updateQueue: Schema.Struct({
+    ...Thread,
+    revision: Sequence,
+    change: Schema.Union([
+      Schema.Struct({ action: Schema.Literal("pause"), paused: Schema.Boolean }),
+      Schema.Struct({
+        action: Schema.Literal("edit"),
+        ...QueueItem,
+        text: Schema.String.check(Schema.isMaxLength(8000)),
+      }),
+      Schema.Struct({ action: Schema.Literal("cancel"), ...QueueItem }),
+      Schema.Struct({ action: Schema.Literal("promote"), ...QueueItem }),
+      Schema.Struct({
+        action: Schema.Literal("reorder"),
+        itemIds: Schema.Array(Id).check(Schema.isMaxLength(20)),
+      }),
+    ]),
+  }),
   getThreadHistory: Schema.Struct({
     ...Thread,
     cursor: Schema.Struct({ createdAt: Id, messageId: Id }),
@@ -313,6 +348,8 @@ export const mobileResults = {
   probe: MobileBootstrap,
   getThreadShells: MobileShell,
   getThreadTail: MobileThreadTail,
+  getQueue: MobileQueue,
+  updateQueue: MobileQueue,
   getThreadHistory: MobileHistory,
   getCommandExecution: MobileCommandExecution,
   submitReply: MobileReplyReceipt,

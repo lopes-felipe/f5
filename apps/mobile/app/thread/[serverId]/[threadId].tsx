@@ -17,6 +17,7 @@ import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
+import { TurnQueue } from "../../../src/TurnQueue";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -427,6 +428,7 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
+              <TurnQueue key={threadId} threadId={threadId} disabled={disabled} />
               {detail?.replyModel && shell && (
                 <Text style={styles.muted}>
                   {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}

@@ -60,6 +60,7 @@ import { isScratchProject } from "@t3tools/shared/scratchProject";
 import type { makeMobileNewConversations } from "./newConversations.ts";
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
+import type { makeMobileQueue } from "./mobileQueue.ts";
 import {
   mobileImplementation,
   mobileReplyAvailable,
@@ -365,6 +366,7 @@ export function makeMobileApi(options: {
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
+  queue: ReturnType<typeof makeMobileQueue>;
   replies: ReturnType<typeof makeMobileReplies>;
   conversations: ReturnType<typeof makeMobileNewConversations>;
   pendingApprovals: (
@@ -476,6 +478,12 @@ export function makeMobileApi(options: {
         (entry) => entry.id === threadId && entry.deletedAt === null,
       );
       if (!thread) throw new MobileRouteError("stale-action");
+      if (call.method === "getQueue" || call.method === "updateQueue")
+        return options.queue(
+          thread,
+          authorized,
+          call.method === "updateQueue" ? call.body : undefined,
+        );
       if (call.method === "getCommandExecution") {
         const { commandExecution: execution } = await Effect.runPromise(
           options.commandExecution({

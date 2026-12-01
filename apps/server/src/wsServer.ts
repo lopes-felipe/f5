@@ -2,6 +2,7 @@ import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
 import {
   makeMobileNewConversations,
   resolveMobileConversationDefaults,
@@ -2676,6 +2677,10 @@ export const createServer = Effect.fn(function* (
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
+    queue: makeMobileQueue(
+      nextTurnQueueStore,
+      async () => (await runPromise(Deferred.await(orchestrationRuntime))).nextTurnQueueDispatcher,
+    ),
     conversations: makeMobileNewConversations({
       ledger: mobileSubmissionLedger,
       projected: mobileProjectedUserMessage,
