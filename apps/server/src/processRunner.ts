@@ -18,7 +18,7 @@ export interface ProcessRunOptions {
   cwd?: string | undefined;
   timeoutMs?: number | null | undefined;
   env: NodeJS.ProcessEnv;
-  stdin?: string | undefined;
+  stdin?: string | Uint8Array | undefined;
   allowNonZeroExit?: boolean | undefined;
   maxBufferBytes?: number | undefined;
   maxStdoutBytes?: number | undefined;

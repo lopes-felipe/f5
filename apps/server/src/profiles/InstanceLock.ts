@@ -13,10 +13,13 @@ export class ProfileLockError extends Data.TaggedError("ProfileLockError")<{
 }> {}
 
 /** The SQLite connection, rather than a heartbeat or PID, owns exclusion. */
-export async function acquireInstanceLock(lockPath: string): Promise<{ release(): void }> {
+export async function acquireInstanceLock(
+  lockPath: string,
+  options: { readonly createParent?: boolean } = {},
+): Promise<{ release(): void }> {
   let database: { exec(sql: string): unknown; close(): void } | undefined;
   try {
-    await FS.mkdir(Path.dirname(lockPath), { recursive: true });
+    if (options.createParent !== false) await FS.mkdir(Path.dirname(lockPath), { recursive: true });
     for (const target of [Path.dirname(lockPath), lockPath + ".owner"])
       if ((await safeLstat(target))?.isSymbolicLink())
         throw new Error("Lock metadata cannot be a symbolic link or junction.");

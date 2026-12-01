@@ -277,6 +277,7 @@ export const serverMetaRoutes = ({
           Effect.map(redactServerSettingsForClient),
         );
         return {
+          ...(serverConfig.environmentId ? { environmentId: serverConfig.environmentId } : {}),
           cwd,
           keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -286,7 +287,9 @@ export const serverMetaRoutes = ({
           availableEditors: yield* availableEditors,
           settings,
           diagnostics: publicOtlpConfiguration(
-            resolveOtlpConfiguration(settings.observability, process.env),
+            serverConfig.quietNetwork
+              ? resolveOtlpConfiguration({}, { OTEL_SDK_DISABLED: "true" })
+              : resolveOtlpConfiguration(settings.observability, process.env),
           ),
           cursorSdkHarness: cursorSdkHarnessHostAvailability(serverConfig),
           ...(settings.environmentThemes.length

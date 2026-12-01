@@ -76,6 +76,7 @@ import {
   THREAD_OPEN_TIMINGS_ENV,
 } from "./envFlags.ts";
 import { withStartupPhaseTiming } from "./startupTiming";
+import { readOrCreateEnvironmentId, readServerAuthTokenFile } from "./serverRuntimeFiles.ts";
 
 export class StartupError extends Data.TaggedError("StartupError")<{
   readonly message: string;
@@ -92,6 +93,9 @@ interface CliInput {
   readonly devUrl: Option.Option<URL>;
   readonly noBrowser: Option.Option<boolean>;
   readonly authToken: Option.Option<string>;
+  readonly authTokenFile?: Option.Option<string>;
+  readonly localSocket?: Option.Option<string>;
+  readonly quietNetwork?: Option.Option<boolean>;
   readonly trustedProxies?: Option.Option<string>;
   readonly autoBootstrapProjectFromCwd: Option.Option<boolean>;
   readonly logWebSocketEvents: Option.Option<boolean>;
@@ -183,6 +187,7 @@ const CliEnvConfig = Config.all({
     Config.string(PRIMARY_SERVER_AUTH_TOKEN_ENV),
     Config.string(SERVER_AUTH_TOKEN_ENV),
   ),
+  quietNetwork: Config.boolean("F5_QUIET_NETWORK").pipe(Config.withDefault(false)),
   trustedProxies: Config.string("F5_TRUSTED_PROXIES").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -341,8 +346,34 @@ const ServerConfigLive = (input: CliInput) => {
           profile.id,
         );
       const derivedPaths = yield* deriveServerPaths({ baseDir, defaultStateDir, profile });
-      const noBrowser = resolveBooleanFlag(input.noBrowser, env.noBrowser ?? mode === "desktop");
-      const authToken = trimToUndefined(Option.getOrUndefined(input.authToken) ?? env.authToken);
+      const quietNetwork = resolveBooleanFlag(
+        input.quietNetwork ?? Option.none(),
+        env.quietNetwork,
+      );
+      const tokenFlag = Option.getOrUndefined(input.authToken);
+      const tokenFile = Option.getOrUndefined(input.authTokenFile ?? Option.none());
+      const noBrowser =
+        tokenFile !== undefined ||
+        quietNetwork ||
+        resolveBooleanFlag(input.noBrowser, env.noBrowser ?? mode === "desktop");
+      const localSocket = Option.getOrUndefined(input.localSocket ?? Option.none());
+      if (
+        tokenFile !== undefined &&
+        (tokenFlag !== undefined ||
+          env.authToken !== undefined ||
+          SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined))
+      )
+        return yield* new StartupError({
+          message:
+            "--auth-token-file conflicts with --auth-token and auth token environment variables.",
+        });
+      const authToken =
+        tokenFile === undefined
+          ? trimToUndefined(tokenFlag ?? env.authToken)
+          : yield* Effect.tryPromise({
+              try: () => readServerAuthTokenFile(tokenFile),
+              catch: (cause) => new StartupError({ message: (cause as Error).message }),
+            });
       // ServerConfig holds the token from here on. Many spawn sites pass `process.env` straight
       // through (Git and its hooks, setup scripts, maintenance workers), so drop both primary and
       // legacy token variables from this process instead of relying on each spawn site to filter.
@@ -419,6 +450,8 @@ const ServerConfigLive = (input: CliInput) => {
         devUrl,
         noBrowser,
         authToken,
+        ...(localSocket !== undefined ? { localSocket } : {}),
+        quietNetwork,
         ...(secretStoreKey ? { secretStoreKey } : {}),
         trustedProxies,
         autoBootstrapProjectFromCwd,
@@ -526,7 +559,12 @@ const ServerConfigLive = (input: CliInput) => {
         );
       if (startupErrorPath)
         yield* Effect.promise(() => ProfileFS.unlink(startupErrorPath!).catch(() => {}));
-      return config;
+      const environmentId = yield* Effect.tryPromise({
+        try: () => readOrCreateEnvironmentId(config.stateDir),
+        catch: (cause) =>
+          new StartupError({ message: "Failed to load the F5 environment id.", cause }),
+      });
+      return { ...config, environmentId };
     }).pipe(
       Effect.tapError((error) =>
         Effect.promise(async () => {
@@ -771,6 +809,20 @@ const t3Base = Command.make("t3", {
   devUrl: devUrlFlag,
   noBrowser: noBrowserFlag,
   authToken: authTokenFlag,
+  authTokenFile: Flag.string("auth-token-file").pipe(
+    Flag.withDescription(
+      "Read the server auth token from an absolute path to a private 0600 file.",
+    ),
+    Flag.optional,
+  ),
+  localSocket: Flag.string("local-socket").pipe(
+    Flag.withDescription("Listen on an additional Unix socket in a private directory."),
+    Flag.optional,
+  ),
+  quietNetwork: Flag.boolean("quiet-network").pipe(
+    Flag.withDescription("Disable automatic server network requests."),
+    Flag.optional,
+  ),
   trustedProxies: trustedProxiesFlag,
   autoBootstrapProjectFromCwd: autoBootstrapProjectFromCwdFlag,
   logWebSocketEvents: logWebSocketEventsFlag,

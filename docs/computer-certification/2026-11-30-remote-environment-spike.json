@@ -1,0 +1,82 @@
+{
+  "gate": "remote-environments-milestone-0",
+  "date": "2026-11-30",
+  "commit": "2789c94b35",
+  "verdict": "partial",
+  "tested": {
+    "client": "macOS arm64, OpenSSH_10.5p1",
+    "execution": "F5 agent shell. An explicit nested sandbox-exec probe exited 71 with sandbox_apply: Operation not permitted.",
+    "fixture": "Disposable Linux arm64 container running OpenSSH sshd. It listened on a loopback-published port and used a fresh fixture keypair and a pinned host key.",
+    "routes": ["direct", "ProxyCommand using nc over loopback"]
+  },
+  "checks": [
+    {
+      "id": 1,
+      "result": "failed",
+      "evidence": "The specified master flags worked on both routes with short paths. At 101 bytes, the configured ControlPath passed the proposed local length check, but OpenSSH appended a dot and 16 characters for its temporary listener and rejected the resulting 118-byte path."
+    },
+    {
+      "id": 2,
+      "result": "passed-on-fixture",
+      "evidence": "ssh -G resolved both routes and emitted proxycommand only for the proxied route. StrictHostKeyChecking yes printed true, no and off printed false, and ask and accept-new printed as configured."
+    },
+    {
+      "id": 3,
+      "result": "passed-on-fixture",
+      "evidence": "The specified mux command returned the expected stdout with the master running. Once the master exited, the same command failed and produced no stdout on either route."
+    },
+    {
+      "id": 4,
+      "result": "failed",
+      "evidence": "A Unix-to-Unix forward relayed an echo over each route using short paths. A repeat with a short control path and a 106-byte forward path failed with Bad local forwarding specification. With an 11-character home-directory name and a 32-character profile id, the planned non-default profile layout produces a 101-byte control path named ctl and a 106-byte forward path named fwd.sock."
+    },
+    {
+      "id": 5,
+      "result": "blocked",
+      "evidence": "The profile shell had no SSH agent socket or cloud VM alias. The cloud CLI inventory command failed with an authentication diagnostic. A test key and a synthetic ProxyCommand only established fixture connectivity."
+    },
+    {
+      "id": 6,
+      "result": "not-run",
+      "evidence": "Expired provider CLI login was not tested."
+    },
+    {
+      "id": 7,
+      "result": "not-run",
+      "evidence": "The workstation Terminal baseline and the large upload remain pending."
+    },
+    {
+      "id": 8,
+      "result": "partial",
+      "evidence": "A nohup-started Unix-socket listener answered after the mux session and master exited on both fixture routes. The packaged F5 server and a real cloud VM remain untested."
+    },
+    {
+      "id": 9,
+      "result": "not-run",
+      "evidence": "Real-host idle policy and SSH wake behavior remain unverified. No idle default was certified."
+    }
+  ],
+  "review": {
+    "trigger": "Check 4 fails with the socket placement in the plan.",
+    "acceptedRevision": "Keep persistent records and the offline index in profile state. Put live local sockets in an owner-owned 0700 directory under XDG_RUNTIME_DIR/f5 when valid, or under the installation state root's run directory when XDG_RUNTIME_DIR is unset. Key the directory by 12 hex characters of SHA-256 over profile id and remote id. Bound ctl plus its 17-byte suffix and fwd to 103 bytes.",
+    "scope": "Shared SSH and server primitives were approved first. The real-VM follow-up below records passing results for the two checks gating remote-host commands, remote service, and gateway."
+  },
+  "boundaryRetest": {
+    "result": "passed-on-fixture",
+    "client": "macOS arm64, OpenSSH_10.5p1",
+    "routes": ["direct", "ProxyCommand using nc over loopback"],
+    "evidence": "With the shared SSH argument builders, the master bound with a control pathname of 86 bytes before the temporary suffix. A 103-byte forwarding socket relayed data from the fixture, and mux-only commands failed again after the master exited."
+  },
+  "cloudHostFollowup": {
+    "terminalBaseline": "An operator connected to a disposable VM through its generated ProxyCommand alias and reported Linux aarch64.",
+    "agentShell": "OpenSSH resolved the alias and its ProxyCommand. An SSH attempt from the agent shell reported an HTTP authentication error. The agent shell also refused a nested sandbox-exec probe, so this is not evidence about the profile backend's own environment.",
+    "runtimeArchive": "Built the working tree's standalone Linux ARM64 archive in a local Linux ARM64 container. Runtime preflight passed. The archive is 648658859 bytes and its manifest digest was checked locally.",
+    "runtimeFixture": "The standalone archive installed offline on a disposable Linux fixture. The supervising launcher started an authenticated Unix socket and removed it on shutdown.",
+    "strictBackendProbe": "The production desktop backend launcher found an agent socket and resolved the configured ProxyCommand in both profile cases. Both connections failed strict host-key verification. The strict persistence probe failed at the same check before uploading.",
+    "consentedBackendProbe": "Check 5 passed through the production launcher for both the default and disposable non-default profile settings. Each had an agent socket, resolved the ProxyCommand, and successfully ran the mux command with explicit consent for the generated host-key policy.",
+    "terminalUpload": "The original single-stream Terminal upload timed out with the SSH server reported as unresponsive. SSH closed the connection before installation. The timeout's cause was not established.",
+    "chunkedUpload": "The Terminal retry transferred all 39 digest-checked chunks. The reconstructed 648658859-byte archive passed full SHA-256 verification before installation. This certifies the chunked spike transfer. The single-stream timeout remains unexplained.",
+    "persistence": "Check 8 passed. The packaged F5 launcher and environment retained the same identity and authenticated over the private Unix socket after the SSH control master exited and a fresh master connected. The probe completed its cleanup without reporting an error.",
+    "remaining": "Expired provider login and host idle and wake policy remain unverified. No idle default or single-stream upload was certified."
+  }
+}

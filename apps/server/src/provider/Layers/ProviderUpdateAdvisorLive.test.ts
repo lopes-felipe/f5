@@ -63,6 +63,7 @@ function makeHarness(
     platform?: NodeJS.Platform;
     isolated?: boolean;
     settingsReadFailure?: boolean;
+    quietNetwork?: boolean;
   } = {},
 ) {
   return Effect.gen(function* () {
@@ -230,12 +231,11 @@ function makeHarness(
       Effect.provideService(ProviderRegistry, registry),
       Effect.provideService(ProviderService, providerService),
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provideService(
-        ServerConfig,
-        options.isolated
-          ? { ...config, profile: { ...config.profile!, isDefault: false } }
-          : config,
-      ),
+      Effect.provideService(ServerConfig, {
+        ...config,
+        ...(options.isolated ? { profile: { ...config.profile!, isDefault: false } } : {}),
+        ...(options.quietNetwork ? { quietNetwork: true } : {}),
+      }),
     );
     const advisory = (instanceId: ProviderInstanceId = id) =>
       advisor.getAdvisoryFor({
@@ -296,6 +296,16 @@ function gate() {
 }
 
 describe("provider update advisor", () => {
+  it.effect("quiet mode stops automatic lookups and allows explicit checks", () =>
+    Effect.gen(function* () {
+      const { advisor, state } = yield* makeHarness({ enabled: true, quietNetwork: true });
+      yield* advisor.refreshAdvisories();
+      yield* TestClock.adjust("7 hours");
+      expect(state.httpCalls).toBe(0);
+      yield* advisor.refreshAdvisories({ mode: "explicit" });
+      expect(state.httpCalls).toBe(1);
+    }),
+  );
   it.effect(
     "keeps automatic checks off after a settings read failure while explicit checks still work",
     () =>

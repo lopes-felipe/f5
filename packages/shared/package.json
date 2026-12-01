@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./ssh/command": "./src/ssh/command.ts",
+    "./ssh/socketPaths": "./src/ssh/socketPaths.ts",
     "./themeCss": {
       "types": "./src/themeCss.ts",
       "import": "./src/themeCss.ts"

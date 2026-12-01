@@ -1,5 +1,9 @@
 // Lima runs only on macOS: every path here is POSIX, whatever platform evaluates it.
 import { posix as Path } from "node:path";
+import {
+  MAX_UNIX_SOCKET_PATH_BYTES,
+  SSH_CONTROL_SOCKET_SUFFIX,
+} from "@t3tools/shared/ssh/socketPaths";
 
 /**
  * Lima instance configuration for a Linux VM profile. F5 generates every instance from this
@@ -108,11 +112,8 @@ export function serializeLimaInstanceConfig(config: Record<string, unknown>): st
  * binds `<instance>/ssh.sock.<16 random characters>` before renaming it.
  */
 export function longestLimaSocketPath(limaHome: string): string {
-  return Path.join(limaHome, LIMA_INSTANCE_NAME, "ssh.sock.") + "x".repeat(16);
+  return Path.join(limaHome, LIMA_INSTANCE_NAME, "ssh.sock") + SSH_CONTROL_SOCKET_SUFFIX;
 }
-
-/** macOS `sun_path` is 104 bytes including the terminating NUL. */
-export const MAX_UNIX_SOCKET_PATH_BYTES = 103;
 
 /**
  * A profile's LIMA_HOME. It sits in the installation's state directory rather than the
