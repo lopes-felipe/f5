@@ -1,6 +1,7 @@
 import { LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import { useStore } from "./store";
 import { useComposerDraftStore } from "./composerDraftStore";
+import { visibleEnvironmentPath } from "./environmentRoutePath";
 import type { ThreadId } from "@t3tools/contracts";
 
 type Surface =
@@ -17,15 +18,8 @@ export function environmentAllows(id: string | undefined, surface: Surface) {
   return id === undefined || id === LOCAL_ENVIRONMENT_ID || remoteSurfaces.has(surface);
 }
 
-let readVisiblePath: (() => string) | undefined;
-
-export function setVisibleEnvironmentPathReader(reader: (() => string) | undefined) {
-  readVisiblePath = reader;
-}
-
 export function visibleEnvironmentId(): string {
-  const pathname =
-    readVisiblePath?.() ?? (typeof window === "undefined" ? "" : (window.location?.pathname ?? ""));
+  const pathname = visibleEnvironmentPath();
   const segments = pathname.split("/").filter(Boolean);
   const id = segments.at(-1);
   return environmentForThreadId(id);

@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { environmentUrl } from "./environmentUrl";
 import { localPathBridge } from "./localPathBridge";
-import { setVisibleEnvironmentPathReader, visibleEnvironmentId } from "./environmentCapabilities";
+import { visibleEnvironmentId } from "./environmentCapabilities";
+import { setVisibleEnvironmentPathReader } from "./environmentRoutePath";
 import { useStore } from "./store";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import type { Project, Thread } from "./types";

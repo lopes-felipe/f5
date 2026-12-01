@@ -379,7 +379,7 @@ function routeEnvironmentRequest<T>(
   const queueThreadId =
     method.startsWith("nextTurnQueue.") && typeof body.itemId === "string"
       ? Object.values(useNextTurnQueueStore.getState().byThreadId).find((row) =>
-          row.snapshot?.items.some((item) => item.itemId === body.itemId),
+          row?.snapshot?.items.some((item) => item.itemId === body.itemId),
         )?.snapshot?.threadId
       : undefined;
   const threadId =

@@ -371,16 +371,15 @@ export class WsTransport {
   ) {
     this.environmentId = environment?.id;
     this.routeRequest = environment?.routeRequest;
-    this.unregisterResourceReader = registerBrowserResourceReader(
-      this.environmentId ? "transport:" + this.environmentId : "transport",
-      () => ({
+    if (!this.environmentId) {
+      this.unregisterResourceReader = registerBrowserResourceReader("transport", () => ({
         pendingRpcs: this.requests.size,
         queuedRequests: this.scheduler.queuedCount,
         listeners: [...this.listeners.values()].reduce((sum, listeners) => sum + listeners.size, 0),
         timers: Number(this.reconnectTimer !== null) + Number(this.connectionTimer !== null),
         connecting: Number(this.authConnectInFlight),
-      }),
-    );
+      }));
+    }
     const bridgeUrl = window.desktopBridge?.getWsUrl();
     this.usesDesktopBridge = url === undefined && !!bridgeUrl;
     const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
