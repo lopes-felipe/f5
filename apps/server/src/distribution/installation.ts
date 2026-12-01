@@ -255,7 +255,6 @@ async function stageRuntime(
     if (installedVersion !== undefined && compareCliReleaseVersions(version, installedVersion) <= 0)
       return installedVersion;
     if ("file" in artifact && (await reuseRuntime(root, version, artifact.sha256))) return version;
-    const paths = runtimePaths(root, version);
     const stem = "f5-" + version + suffix;
     const verbose = await exec(tar, ["-tvzf", archive], {
       ...tarOptions,
@@ -269,49 +268,108 @@ async function stageRuntime(
       maxBuffer: 64 * 1024,
     });
     const content = path.join(staging, stem);
-    const metadata = await readJson(path.join(content, "runtime.json"));
-    if (
-      !metadata ||
-      typeof metadata !== "object" ||
-      !("version" in metadata) ||
-      metadata.version !== version ||
-      !("target" in metadata) ||
-      metadata.target !== cliTarget()
-    )
+    if ((await readRuntimeMetadata(content)) !== version)
       throw new Error("Archive architecture/version mismatch.");
-    await atomicJson(path.join(content, ".install-complete"), {
-      sha256: artifact.sha256,
-      version,
-      target: artifact.target,
-    });
-    await fs.mkdir(path.dirname(paths.directory), { recursive: true });
-    const onRetry = (error: NodeJS.ErrnoException) =>
-      progress(`Waiting for another program to release the runtime folder (${error.code})...`);
-    await renameWithRetry(content, paths.directory, { onRetry });
-    try {
-      await preflightRuntime(root, version);
-    } catch (error) {
-      // Lead with why the runtime was rejected, not a cleanup failure that followed it.
-      try {
-        await renameWithRetry(paths.directory, path.join(root, `.rejected-${randomUUID()}`), {
-          onRetry,
-        });
-      } catch (cleanup) {
-        throw new AggregateError(
-          [error, cleanup],
-          `${error instanceof Error ? error.message : String(error)} (the rejected runtime ` +
-            `could not be moved aside: ${cleanup instanceof Error ? cleanup.message : String(cleanup)})`,
-        );
-      }
-      throw error;
-    }
-    progress("Verified and prepared immutable runtime.");
+    await commitRuntime(root, content, { version, sha256: artifact.sha256 }, progress);
     return version;
   } finally {
     // Antivirus can briefly hold extracted files on Windows; retry so the real error surfaces.
     await fs.rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
+
+/** The version in an extracted runtime's runtime.json, or undefined for another target. */
+async function readRuntimeMetadata(content: string): Promise<string | undefined> {
+  const metadata = await readJson(path.join(content, "runtime.json"));
+  if (
+    !metadata ||
+    typeof metadata !== "object" ||
+    !("version" in metadata) ||
+    !("target" in metadata) ||
+    metadata.target !== cliTarget()
+  )
+    return undefined;
+  return versionToken(metadata.version);
+}
+
+/** Seal an extracted runtime, move it into versions/ and keep it only if it preflights. */
+async function commitRuntime(
+  root: string,
+  content: string,
+  identity: { readonly version: string; readonly sha256: string },
+  progress: (message: string) => void,
+): Promise<void> {
+  const paths = runtimePaths(root, identity.version);
+  await atomicJson(path.join(content, ".install-complete"), {
+    sha256: identity.sha256,
+    version: identity.version,
+    target: cliTarget(),
+  });
+  await fs.mkdir(path.dirname(paths.directory), { recursive: true });
+  const onRetry = (error: NodeJS.ErrnoException) =>
+    progress(`Waiting for another program to release the runtime folder (${error.code})...`);
+  await renameWithRetry(content, paths.directory, { onRetry });
+  try {
+    await preflightRuntime(root, identity.version);
+  } catch (error) {
+    // Lead with why the runtime was rejected, not a cleanup failure that followed it.
+    try {
+      await renameWithRetry(paths.directory, path.join(root, `.rejected-${randomUUID()}`), {
+        onRetry,
+      });
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        `${error instanceof Error ? error.message : String(error)} (the rejected runtime ` +
+          `could not be moved aside: ${cleanup instanceof Error ? cleanup.message : String(cleanup)})`,
+      );
+    }
+    throw error;
+  }
+  progress("Verified and prepared immutable runtime.");
+}
+
+async function assertPlainTree(directory: string): Promise<void> {
+  let entries = 0;
+  const visit = async (current: string): Promise<void> => {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      if (++entries > 100_000) throw new Error("Invalid runtime directory size.");
+      if (entry.isDirectory()) await visit(path.join(current, entry.name));
+      else if (!entry.isFile())
+        throw new Error("Runtime directories may contain only regular files and directories.");
+    }
+  };
+  await visit(directory);
+}
+
+/**
+ * Install a runtime the caller already verified and extracted, such as a remote bootstrap that
+ * assembled it from layers. The directory moves into place, so it must be on the install volume.
+ * `sha256` names the release archive the contents came from and seals the version directory.
+ */
+export async function stageLocalDirectory(
+  root: string,
+  input: { readonly directory: string; readonly sha256: string },
+  progress: (message: string) => void = () => {},
+  installedVersion?: string,
+): Promise<string> {
+  if (!path.isAbsolute(input.directory) || !/^[a-fA-F0-9]{64}$/u.test(input.sha256))
+    throw new Error("--archive-dir requires an absolute path and a SHA-256 digest.");
+  const stat = await fs.lstat(input.directory);
+  if (!stat.isDirectory()) throw new Error("--archive-dir must be a directory.");
+  const version = await readRuntimeMetadata(input.directory);
+  if (version === undefined) throw new Error("Runtime directory architecture/version mismatch.");
+  if (installedVersion !== undefined && compareCliReleaseVersions(version, installedVersion) <= 0)
+    return installedVersion;
+  const sha256 = input.sha256.toLowerCase();
+  if (await reuseRuntime(root, version, sha256)) return version;
+  await assertPlainTree(input.directory);
+  await commitRuntime(root, input.directory, { version, sha256 }, progress);
+  return version;
+}
+
+/** A version that `f5 stage` prepared and `f5 update --staged` can activate. */
+export const STAGED_RUNTIME_FILE = "staged.json";
 /** Prefer the bundled Node, then validate an explicitly supplied/PATH runtime. */
 export async function discoverNode(candidates: readonly string[]): Promise<string> {
   for (const candidate of candidates) {

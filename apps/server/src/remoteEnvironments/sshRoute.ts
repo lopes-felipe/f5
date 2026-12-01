@@ -22,8 +22,14 @@ import {
   remoteBootstrapInstallCommand,
   REMOTE_BOOTSTRAP_SCRIPT,
 } from "../distribution/remoteBootstrap";
-import { uploadRemoteArchive } from "../distribution/remoteUpload";
+import {
+  parsePresentChunks,
+  uploadRemoteBlobs,
+  type RemoteBlob,
+} from "../distribution/remoteUpload";
 import { runProcess, type ProcessRunResult } from "../processRunner";
+import { version as localVersion } from "../../package.json" with { type: "json" };
+import { prepareAppLayer } from "./runtimeLayers";
 import { cacheRuntime, leaseRuntimeArchive, resolveRuntimePin } from "./runtimePins";
 
 export type RemoteState = Pick<
@@ -33,6 +39,7 @@ export type RemoteState = Pick<
   | "outcomeClass"
   | "installed"
   | "version"
+  | "updateStaged"
   | "platform"
   | "activeTurns"
   | "bytesReceived"
@@ -68,6 +75,71 @@ const runtimeCommand = (args: readonly string[]) => [
   "f5-remote",
   ...args,
 ];
+
+/** The bundled Node needs glibc 2.28 or later. */
+const MINIMUM_GLIBC = [2, 28] as const;
+
+export interface BootstrapStatus {
+  readonly platform: "linux-arm64" | "linux-x64";
+  version: string | null;
+  readonly environmentId: unknown;
+  readonly glibc?: string;
+  readonly freeKb?: number;
+  readonly layers: readonly string[];
+  staged?: string;
+}
+
+/** Parse and screen the bootstrap `status` report before anything is uploaded. */
+export function parseBootstrapStatus(report: string): BootstrapStatus {
+  let value: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(report);
+    if (!parsed || typeof parsed !== "object") throw new Error("not an object");
+    value = parsed as Record<string, unknown>;
+  } catch {
+    throw refused("The SSH bootstrap did not return a runtime status.", "runtime");
+  }
+  if (value.platform !== "linux-arm64" && value.platform !== "linux-x64")
+    throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.", "platform");
+  const glibc =
+    typeof value.glibc === "string" && /^\d+\.\d+$/u.test(value.glibc) ? value.glibc : undefined;
+  if (glibc) {
+    const [major, minor] = glibc.split(".").map(Number) as [number, number];
+    if (major < MINIMUM_GLIBC[0] || (major === MINIMUM_GLIBC[0] && minor < MINIMUM_GLIBC[1]))
+      throw refused(
+        `The remote runtime needs glibc ${MINIMUM_GLIBC.join(".")} or later; this host has ${glibc}. ` +
+          "Use a newer Linux distribution.",
+        "glibc",
+      );
+  }
+  const validVersion = (input: unknown) => {
+    try {
+      return versionToken(input);
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    platform: value.platform,
+    version: value.version === null ? null : (validVersion(value.version) ?? null),
+    environmentId: value.environmentId,
+    ...(glibc ? { glibc } : {}),
+    ...(typeof value.freeKb === "number" && Number.isSafeInteger(value.freeKb) && value.freeKb >= 0
+      ? { freeKb: value.freeKb }
+      : {}),
+    layers: Array.isArray(value.layers)
+      ? value.layers.filter(
+          (layer): layer is string => typeof layer === "string" && /^[0-9a-f]{64}$/u.test(layer),
+        )
+      : [],
+    ...(validVersion(value.staged) ? { staged: validVersion(value.staged)! } : {}),
+  };
+}
+
+/** Space an install needs on the host: chunks, the assembled archive and the extracted tree. */
+export function requiredInstallBytes(transferBytes: number, expandedBytes: number): number {
+  return Math.ceil((transferBytes * 2 + expandedBytes) * 1.1);
+}
 
 function descriptor(raw: string) {
   let item: unknown;
@@ -227,6 +299,13 @@ export interface RemoteConnection {
   check(): Promise<boolean>;
   stopServer(): Promise<void>;
   installLatest(): Promise<string>;
+  /** A newer runtime staged on the host, applied on a later connect without active turns. */
+  readonly updateStaged?: string;
+  /**
+   * Stage this build's runtime on an older remote without restarting it. Resolves to the staged
+   * version, or undefined when auto-update is off or the remote is current.
+   */
+  stageUpdate(): Promise<string | undefined>;
   uninstall(): Promise<void>;
   close(): Promise<void>;
 }
@@ -373,15 +452,9 @@ export async function connectSshRoute(input: {
       );
       status = await boot(["status"]);
     }
-    const report = requireResult(status, "The host did not report a supported Linux runtime.");
-    let installed: { platform: unknown; version: unknown; environmentId: unknown };
-    try {
-      installed = JSON.parse(report);
-    } catch {
-      throw refused("The SSH bootstrap did not return a runtime status.", "runtime");
-    }
-    if (installed.platform !== "linux-arm64" && installed.platform !== "linux-x64")
-      throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.", "platform");
+    const installed = parseBootstrapStatus(
+      requireResult(status, "The host did not report a supported Linux runtime."),
+    );
     input.onState({ status: "connecting", installed: installed.version !== null });
     const target = installed.platform;
     const verifyIdentity = (environmentId: unknown) => {
@@ -392,14 +465,27 @@ export async function connectSshRoute(input: {
         );
     };
     verifyIdentity(installed.environmentId);
-    const installLatest = async (): Promise<string> => {
+    const ensureSpace = (bytes: number) => {
+      if (installed.freeKb !== undefined && installed.freeKb * 1024 < bytes)
+        throw refused(
+          `The remote host needs about ${Math.ceil(bytes / 1024 ** 2)} MB free under ~/.f5/remote.`,
+          "disk",
+        );
+    };
+    /**
+     * Install this build's runtime, or with `stage` prepare it without restarting the server.
+     * When the host holds the matching base layer, only the app layer is uploaded.
+     */
+    const installLatest = async (mode: "install" | "stage" = "install"): Promise<string> => {
       const pin = await (input.runtime?.resolve ?? resolveRuntimePin)(target);
       if (
         installed.version !== null &&
         compareCliReleaseVersions(pin.version, versionToken(installed.version)) <= 0
       )
         throw new Error("The available runtime cannot upgrade this host.");
-      input.onState({
+      // Background staging must not turn a connected remote into an installing one.
+      const report = mode === "install" ? input.onState : () => {};
+      report({
         status: "installing",
         platform: target,
         version: pin.version,
@@ -407,8 +493,9 @@ export async function connectSshRoute(input: {
       });
       const source = input.record.installSource ?? (policy.hasProxyCommand ? "upload" : "auto");
       if (source === "auto") {
+        ensureSpace(requiredInstallBytes(pin.size, 0));
         const fetched = await boot(
-          ["fetch", pin.version, pin.sha256, pin.url, String(pin.size)],
+          ["fetch", pin.version, pin.sha256, pin.url, String(pin.size), mode],
           undefined,
           600_000,
         );
@@ -421,13 +508,40 @@ export async function connectSshRoute(input: {
         }
       }
       const cached = await (input.runtime?.cache ?? cacheRuntime)(input.cacheRoot, pin, signal);
-      const file =
-        input.cacheLeaseDirectory && !input.runtime
+      // A full install seeds the base layer, so only hosts that report one get the app layer.
+      const layer = installed.layers.length
+        ? await prepareAppLayer({
+            cacheRoot: input.cacheRoot,
+            archive: cached,
+            version: pin.version,
+            sha256: pin.sha256,
+            target,
+          }).catch(() => undefined)
+        : undefined;
+      const app = layer && installed.layers.includes(layer.key) ? layer : undefined;
+      // A full archive expands to about three times its size.
+      ensureSpace(requiredInstallBytes(app?.size ?? pin.size, app?.expanded ?? pin.size * 3));
+      const file = app
+        ? app.file
+        : input.cacheLeaseDirectory && !input.runtime
           ? await leaseRuntimeArchive(cached, input.cacheLeaseDirectory)
           : cached;
+      const blob: RemoteBlob = app
+        ? {
+            file,
+            sha256: app.sha256,
+            size: app.size,
+            finish: ["app", pin.version, app.sha256, String(app.size), app.key, pin.sha256, mode],
+          }
+        : {
+            file,
+            sha256: pin.sha256,
+            size: pin.size,
+            finish: ["finish", pin.version, pin.sha256, String(pin.size), mode],
+          };
       try {
-        await uploadRemoteArchive(
-          { ...pin, file },
+        await uploadRemoteBlobs(
+          [blob],
           {
             chunk: async (args, bytes) => {
               try {
@@ -448,11 +562,17 @@ export async function connectSshRoute(input: {
                 "Remote runtime installation failed.",
               );
             },
+            present: async (sha256, size) => {
+              const listed = await boot(["chunks", sha256, String(size)], undefined, 20_000);
+              return listed.code === 0 && !listed.stdoutTruncated
+                ? parsePresentChunks(listed.stdout, size)
+                : new Set<number>();
+            },
           },
           {
             signal,
             progress: (bytesReceived, bytesTotal) =>
-              input.onState({
+              report({
                 status: "installing",
                 platform: target,
                 version: pin.version,
@@ -462,7 +582,7 @@ export async function connectSshRoute(input: {
           },
         );
       } finally {
-        if (file !== cached) await fs.rm(file, { force: true });
+        if (!app && file !== cached) await fs.rm(file, { force: true });
       }
       return pin.version;
     };
@@ -496,15 +616,49 @@ export async function connectSshRoute(input: {
     );
     verifyIdentity(server.environmentId);
     installed.version = server.version;
-    if (input.action === "update") {
-      // installLatest refuses unless the pinned runtime is newer, so F5 never downgrades.
-      const target = await installLatest();
+    const autoUpdate = input.record.autoUpdate ?? "idle";
+    const awaitVersion = async (target: string) => {
       server = await awaitRuntimeSwitch(server, target, async () => {
         await delay(500, undefined, { signal });
         const result = await command(runtimeCommand(["ensure", "--json"]), undefined, 10_000);
         return result.code === 0 ? descriptor(result.stdout.trim()) : undefined;
       });
       verifyIdentity(server.environmentId);
+      installed.version = server.version;
+    };
+    // The launcher restarts the server for an update, so automatic ones wait for an idle remote.
+    const idle = !input.action && autoUpdate === "idle" && server.activeTurns === 0;
+    if (
+      idle &&
+      installed.staged &&
+      compareCliReleaseVersions(installed.staged, server.version) > 0
+    ) {
+      const staged = installed.staged;
+      const applied = await boot(["apply", staged], undefined, 120_000).catch(() => undefined);
+      // A failed apply leaves the current runtime serving; the next connect retries.
+      if (applied?.code === 0) {
+        await awaitVersion(staged);
+        if (server.version === staged) delete installed.staged;
+      }
+    }
+    if (input.action === "update" || (idle && remoteVersionPolicy(server) === "update-required")) {
+      const staged = installed.staged;
+      if (
+        staged &&
+        compareCliReleaseVersions(staged, server.version) > 0 &&
+        compareCliReleaseVersions(staged, localVersion) >= 0
+      ) {
+        // This build's runtime is already on the host; activate it instead of uploading again.
+        requireResult(
+          await boot(["apply", staged], undefined, 120_000),
+          "The staged remote runtime could not be applied.",
+        );
+        await awaitVersion(staged);
+      } else {
+        // installLatest refuses unless the pinned runtime is newer, so F5 never downgrades.
+        await awaitVersion(await installLatest());
+      }
+      delete installed.staged;
     }
     const policyResult = remoteVersionPolicy(server);
     if (policyResult !== "compatible")
@@ -568,6 +722,17 @@ export async function connectSshRoute(input: {
         return alive;
       },
       installLatest,
+      ...(installed.staged && compareCliReleaseVersions(installed.staged, server.version) > 0
+        ? { updateStaged: installed.staged }
+        : {}),
+      stageUpdate: async () => {
+        if (autoUpdate !== "idle" || compareCliReleaseVersions(localVersion, server.version) <= 0)
+          return undefined;
+        if (installed.staged && compareCliReleaseVersions(installed.staged, localVersion) >= 0)
+          return installed.staged;
+        installed.staged = await installLatest("stage");
+        return installed.staged;
+      },
       uninstall,
       close,
     };

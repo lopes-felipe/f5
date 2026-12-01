@@ -11,15 +11,37 @@ the remote user's own logins.
 2. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
    later, a non-interactive login, and permission to forward Unix sockets.
 3. Open **Settings → Environments** and add the alias. This route supports
-   Linux ARM64 and x64 with glibc.
+   Linux ARM64 and x64 with glibc 2.28 or later.
 4. Open **Add project** and choose the host under **Location**. Enter a path on
    that host or browse its directories.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route. F5 pins the environment identity on the
 first connection. A remote runtime keeps working across F5 updates while its
-protocol stays inside the [compatibility window](protocol-compatibility.md);
-Environments asks for a runtime update once it falls below that window.
+protocol stays inside the [compatibility window](protocol-compatibility.md).
+
+## Runtime updates
+
+With **Update the remote runtime automatically** on (the default):
+
+- When the remote runs an older F5 than this computer, F5 connects right away and stages
+  the newer runtime in the background without restarting the remote server. The next
+  connection with no active turns applies it. Environments shows "update … staged" until then.
+- When the remote falls below the compatibility window, F5 updates it during the connection
+  if no turns are active. Otherwise Environments reports **update required**.
+- F5 never downgrades a remote.
+
+Turn the setting off to update only from **Update runtime**.
+
+The first install sends the full runtime archive. The host keeps its Node binary and
+`node_modules` as a base layer under `~/.f5/remote/layers`, keyed by the runtime's
+dependency lock. Later releases with the same dependencies upload only the app layer, which
+is much smaller. The host keeps the two newest base layers. Uploads go in verified 16 MiB
+chunks, and an interrupted upload resumes from the chunks the host already verified for up
+to a week.
+
+Before uploading, F5 refuses hosts with glibc older than 2.28 and hosts without room under
+`~/.f5/remote` for the transfer and the extracted runtime plus 10%.
 
 ## Host footprint
 
@@ -27,10 +49,10 @@ Environments asks for a runtime update once it falls below that window.
 | --------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Access          | User-authenticated SSH. F5 does not forward the SSH agent or X11.                                                       |
 | Listener        | Authenticated loopback HTTP and a Unix socket in a private directory.                                                   |
-| Runtime install | Pinned size and SHA-256. Alias routes with a ProxyCommand default to upload in verified chunks.                         |
+| Runtime install | Pinned size and SHA-256. Alias routes with a ProxyCommand default to upload in verified, resumable chunks.              |
 | Egress          | Upload makes runtime requests from the workstation. The host server runs in [quiet mode](privacy.md#quiet-server-mode). |
 | Processes       | A detached user-level launcher, with an optional session-bound hold.                                                    |
-| Files           | Runtime, state, and token are under `~/.f5/remote`.                                                                     |
+| Files           | Runtime, base layers, state, and token are under `~/.f5/remote`.                                                        |
 | Connection      | On demand, with a ten-minute idle disconnect and at most five reconnect attempts after a connection loss in use.        |
 | Removal         | Remove clears the profile's record. Uninstall stops the managed runtime and removes its state from the host.            |
 

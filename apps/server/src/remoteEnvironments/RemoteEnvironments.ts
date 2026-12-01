@@ -40,7 +40,13 @@ export type RemoteEnvironmentEvent =
   | ({ readonly kind: "transition" } & RemoteEnvironmentTransition)
   | { readonly kind: "retry"; readonly id: string; readonly attempt: number }
   | { readonly kind: "gateway"; readonly id: string; readonly streams: number }
-  | { readonly kind: "wake"; readonly driftMs: number; readonly checked: number };
+  | { readonly kind: "wake"; readonly driftMs: number; readonly checked: number }
+  | {
+      readonly kind: "stage";
+      readonly id: string;
+      readonly outcome: "staged" | "failed";
+      readonly version?: string;
+    };
 
 const TRANSITION_LIMIT = 100;
 export const remoteTransitionHistoryPath = (stateDir: string) =>
@@ -285,6 +291,21 @@ export class RemoteEnvironments {
     return refresh;
   }
 
+  /** Stage this build's runtime on an older remote; a later idle connect applies it. */
+  private async stageUpdate(id: string, active: Active) {
+    try {
+      const staged = await active.connection.stageUpdate();
+      if (!staged || this.active.get(id) !== active) return;
+      this.observe({ kind: "stage", id, outcome: "staged", version: staged });
+      const current = this.runtime.get(id);
+      if (current?.status === "connected" && current.updateStaged !== staged)
+        this.setState(id, { ...current, updateStaged: staged });
+    } catch {
+      // A disconnect or refusal ends staging; uploaded chunks resume on the next connect.
+      if (this.active.get(id) === active) this.observe({ kind: "stage", id, outcome: "failed" });
+    }
+  }
+
   private publish() {
     if (!this.closed) this.options.publish(this.list());
   }
@@ -521,8 +542,16 @@ export class RemoteEnvironments {
       const active: Active = { connection, users: 0, clients: new Set() };
       this.active.set(id, active);
       // A connection means a runtime answered, including right after a first install.
-      this.setState(id, { status: "connected", version, platform, activeTurns, installed: true });
+      this.setState(id, {
+        status: "connected",
+        version,
+        platform,
+        activeTurns,
+        installed: true,
+        ...(connection.updateStaged ? { updateStaged: connection.updateStaged } : {}),
+      });
       void this.refreshIndex(id, active);
+      void this.stageUpdate(id, active);
       this.armIdle(id, active);
       void connection.lost
         .then(() =>

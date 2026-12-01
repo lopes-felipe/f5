@@ -16,6 +16,11 @@ export const RemoteEnvironmentSettings = Schema.Struct({
   keepRunning: Schema.optionalKey(Schema.Boolean),
   stayConnected: Schema.optionalKey(Schema.Boolean),
   installSource: Schema.optionalKey(Schema.Literals(["auto", "upload"])),
+  /**
+   * `idle` (the default) stages newer runtimes in the background and applies them, or a
+   * required update, only while the remote has no active turns. `off` updates on request only.
+   */
+  autoUpdate: Schema.optionalKey(Schema.Literals(["idle", "off"])),
 });
 export const RemoteEnvironmentRecord = Schema.Struct({
   ...RemoteEnvironmentSettings.fields,
@@ -69,6 +74,8 @@ export const RemoteEnvironmentView = Schema.Struct({
   installed: Schema.optionalKey(Schema.Boolean),
   lastConnectedAt: Schema.optionalKey(Schema.String),
   version: Schema.optionalKey(Schema.String),
+  /** A newer runtime the remote holds ready; it applies on a connect without active turns. */
+  updateStaged: Schema.optionalKey(Schema.String),
   platform: Schema.optionalKey(Schema.String),
   activeTurns: Schema.optionalKey(Schema.Number),
   bytesReceived: Schema.optionalKey(Schema.Number),
