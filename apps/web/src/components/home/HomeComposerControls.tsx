@@ -173,7 +173,10 @@ export default function HomeComposerControls(props: {
   // Workspace: the project's default, as a new thread there would get, unless changed here.
   const hasGitProject = !scratch && project !== undefined;
   const branchesQuery = useQuery(
-    gitBranchesQueryOptions({ cwd: hasGitProject ? project.cwd : null }),
+    gitBranchesQueryOptions({
+      cwd: hasGitProject ? project.cwd : null,
+      environmentId: project?.environmentId,
+    }),
   );
   const defaultEnvModeQuery = useQuery({
     queryKey: ["home-composer", "env-mode", projectId ?? null],

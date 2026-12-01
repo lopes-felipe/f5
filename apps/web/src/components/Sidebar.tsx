@@ -304,17 +304,19 @@ export default function Sidebar() {
   );
   const threadGitTargets = useMemo(
     () =>
-      threads.map((thread) => ({
-        threadId: thread.id,
-        // A workflow thread in the shared project folder has no branch PR of its own: its
-        // recorded branch is the folder's checkout. Only its linked PRs (the reviewed PR) count.
-        branch:
-          thread.worktreePath === null && sharedFolderThreadIds.has(thread.id)
-            ? null
-            : thread.branch,
-        archived: thread.archivedAt !== null,
-        cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
-      })),
+      threads
+        .filter((thread) => !thread.environmentId || thread.environmentId === "local")
+        .map((thread) => ({
+          threadId: thread.id,
+          // A workflow thread in the shared project folder has no branch PR of its own: its
+          // recorded branch is the folder's checkout. Only its linked PRs (the reviewed PR) count.
+          branch:
+            thread.worktreePath === null && sharedFolderThreadIds.has(thread.id)
+              ? null
+              : thread.branch,
+          archived: thread.archivedAt !== null,
+          cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
+        })),
     [projectById, sharedFolderThreadIds, threads],
   );
   const threadGitStatusCwds = useMemo(

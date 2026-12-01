@@ -3,6 +3,8 @@ import { readNativeApi } from "../nativeApi";
 import { toastManager } from "../components/ui/toast";
 import { desktopIpcErrorMessage } from "./desktopIpcError";
 import { isMacPlatform } from "./utils";
+import { visibleEnvironmentId } from "../environmentCapabilities";
+import { localPathBridge } from "../localPathBridge";
 
 /** Native menu selections authorize exactly this path, even after the original gesture expires. */
 export async function showLocalPathContextMenu(
@@ -10,6 +12,7 @@ export async function showLocalPathContextMenu(
   position: { x: number; y: number },
 ): Promise<void> {
   try {
+    localPathBridge({ environmentId: visibleEnvironmentId(), path: targetPath }, () => undefined);
     const api = readNativeApi();
     if (!api) throw new Error("Local file actions are unavailable.");
     const action = await api.contextMenu.show(

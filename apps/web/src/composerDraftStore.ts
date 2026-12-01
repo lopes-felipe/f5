@@ -175,7 +175,7 @@ export function resetComposerDraftBaseStorageForTesting(): void {
 }
 
 // Flush pending composer draft writes before page unload to prevent data loss.
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
     composerDebouncedStorage.flush();
   });
@@ -3350,7 +3350,7 @@ function promptStashesById(
   return Object.fromEntries(stashes.map((stash) => [stash.id, stash]));
 }
 
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key !== COMPOSER_DRAFT_STORAGE_KEY) return;
     const pendingRaw = composerDebouncedStorage.pendingValue();

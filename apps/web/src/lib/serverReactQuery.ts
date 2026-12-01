@@ -1,8 +1,15 @@
 import { mutationOptions, queryOptions } from "@tanstack/react-query";
-import type { ProviderStartOptions, ResourceUsage, ResourceUsageInput } from "@t3tools/contracts";
+import {
+  WS_METHODS,
+  type ProviderStartOptions,
+  type ResourceUsage,
+  type ResourceUsageInput,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ensureNativeApi } from "~/nativeApi";
 import { useWsConnectionState } from "../wsConnectionState";
+import { phoneAccessTransport } from "../wsNativeApi";
 
 export const serverQueryKeys = {
   all: ["server"] as const,
@@ -151,10 +158,15 @@ export function serverDoctorReportQueryOptions() {
   });
 }
 
-export function serverConfigQueryOptions() {
+export function serverConfigQueryOptions(environmentId?: string) {
+  const remote = environmentId && environmentId !== "local" ? environmentId : undefined;
   return queryOptions({
-    queryKey: serverQueryKeys.config(),
+    queryKey: remote ? ([...serverQueryKeys.config(), remote] as const) : serverQueryKeys.config(),
     queryFn: async () => {
+      if (remote)
+        return phoneAccessTransport().request<ServerConfig>(WS_METHODS.serverGetConfig, {
+          environmentId: remote,
+        });
       const api = ensureNativeApi();
       return api.server.getConfig();
     },

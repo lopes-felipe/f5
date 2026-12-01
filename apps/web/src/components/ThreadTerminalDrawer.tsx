@@ -60,6 +60,7 @@ import {
   type ThreadTerminalGroup,
 } from "../types";
 import { readNativeApi } from "~/nativeApi";
+import { environmentForThreadId } from "~/environmentCapabilities";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAppearanceSettings } from "~/hooks/useAppearanceSettings";
 import { DEFAULT_MONO_FONT_STACK, fontFamilyStack } from "~/appearanceSettings";
@@ -784,7 +785,7 @@ function TerminalViewport({
     };
     const unsubscribe = api.terminal.onEvent((event) => {
       if (event.threadId === threadId && event.terminalId === terminalId) recovery.event(event);
-    });
+    }, environmentForThreadId(threadId));
 
     const fitTimer = window.setTimeout(() => {
       const activeTerminal = terminalRef.current;

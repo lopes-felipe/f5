@@ -9,6 +9,7 @@ import { Schema } from "effect";
 import { useEffect, useMemo, useState } from "react";
 
 import { readNativeApi } from "../nativeApi";
+import { environmentForThreadId } from "../environmentCapabilities";
 
 const decodeSnapshot = Schema.decodeUnknownOption(WorktreeSetupSnapshot);
 
@@ -72,7 +73,7 @@ export function useWorktreeSetup(
     };
     const unsubscribe = api.worktreeSetup.onUpdated((payload) => {
       if (payload.threadId === threadId) accept(payload);
-    });
+    }, environmentForThreadId(threadId));
     void api.worktreeSetup
       .subscribe({ threadId })
       .then(accept)

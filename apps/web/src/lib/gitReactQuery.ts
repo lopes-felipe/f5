@@ -42,10 +42,11 @@ export function applyTurnGitStatus(
   queryClient: QueryClient,
   cwd: string,
   status: GitStatusResult,
+  environmentId = "local",
 ): void {
   let branchChanged = false;
   queryClient.setQueriesData<GitStatusResult>(
-    { queryKey: gitQueryKeys.status(cwd) },
+    { queryKey: gitQueryKeys.status(cwd, environmentId) },
     (previous) => {
       if (!previous) return previous;
       if (previous.branch !== status.branch) {
@@ -61,7 +62,7 @@ export function applyTurnGitStatus(
     },
   );
   if (branchChanged) {
-    void queryClient.invalidateQueries({ queryKey: gitQueryKeys.branches(cwd) });
+    void queryClient.invalidateQueries({ queryKey: gitQueryKeys.branches(cwd, environmentId) });
   }
 }
 const GIT_STATUS_REFETCH_INTERVAL_MS = 60_000;
@@ -70,8 +71,14 @@ const GIT_BRANCHES_STALE_TIME_MS = 15_000;
 export const gitQueryKeys = {
   all: ["git"] as const,
   worktrees: (projectId: ProjectId | null) => ["worktrees", "list", projectId] as const,
-  status: (cwd: string | null) => ["git", "status", cwd] as const,
-  branches: (cwd: string | null) => ["git", "branches", cwd] as const,
+  status: (cwd: string | null, environmentId = "local") =>
+    environmentId === "local"
+      ? (["git", "status", cwd] as const)
+      : (["git", "environment", environmentId, "status", cwd] as const),
+  branches: (cwd: string | null, environmentId = "local") =>
+    environmentId === "local"
+      ? (["git", "branches", cwd] as const)
+      : (["git", "environment", environmentId, "branches", cwd] as const),
 };
 
 export const gitMutationKeys = {
@@ -85,6 +92,7 @@ export const gitMutationKeys = {
 
 interface GitAutoRefreshQueryOptionsInput {
   cwd: string | null;
+  environmentId?: string | undefined;
   autoRefresh?: boolean;
   staleTimeMs?: number;
   refetchIntervalMs?: number;
@@ -105,34 +113,39 @@ const pendingGitInvalidations = new WeakMap<
 
 export function invalidateGitQueries(
   queryClient: QueryClient,
-  input?: { cwd?: string | null },
+  input?: { cwd?: string | null; environmentId?: string | undefined },
 ): Promise<void> {
   const cwd = input?.cwd ?? null;
+  const environmentId = input?.environmentId ?? "local";
+  const pendingKey = environmentId === "local" ? cwd : environmentId + ":" + cwd;
   let pending = pendingGitInvalidations.get(queryClient);
   if (!pending) {
     pending = new Map();
     pendingGitInvalidations.set(queryClient, pending);
   }
-  const existing = pending.get(cwd);
+  const existing = pending.get(pendingKey);
   if (existing) {
     existing.dirty = true;
     return existing.done;
   }
   const entry = { dirty: false, done: Promise.resolve() };
-  pending.set(cwd, entry);
+  pending.set(pendingKey, entry);
   entry.done = (async () => {
     do {
       entry.dirty = false;
       const queryKeys =
-        cwd === null ? [gitQueryKeys.all] : [gitQueryKeys.status(cwd), gitQueryKeys.branches(cwd)];
+        cwd === null
+          ? [environmentId === "local" ? gitQueryKeys.all : ["git", "environment", environmentId]]
+          : [gitQueryKeys.status(cwd, environmentId), gitQueryKeys.branches(cwd, environmentId)];
       // Wait for existing reads before the one dirty rerun. A refresh may have
       // finished after those reads captured their upstream metadata.
       const reads = queryClient
         .getQueryCache()
-        .findAll({ queryKey: cwd === null ? gitQueryKeys.all : ["git"] })
+        .findAll({ queryKey: gitQueryKeys.all })
         .filter(
           (query) =>
-            query.state.fetchStatus === "fetching" && (cwd === null || query.queryKey[2] === cwd),
+            query.state.fetchStatus === "fetching" &&
+            queryKeys.some((key) => key.every((part, index) => query.queryKey[index] === part)),
         )
         .map((query) => query.promise?.catch(() => undefined));
       await Promise.all(reads);
@@ -143,13 +156,14 @@ export function invalidateGitQueries(
       );
     } while (entry.dirty);
   })().finally(() => {
-    if (pending.get(cwd) === entry) pending.delete(cwd);
+    if (pending.get(pendingKey) === entry) pending.delete(pendingKey);
   });
   return entry.done;
 }
 
 export function gitStatusQueryOptions({
   cwd,
+  environmentId = "local",
   autoRefresh = true,
   staleTimeMs,
   refetchIntervalMs,
@@ -171,7 +185,9 @@ export function gitStatusQueryOptions({
 }) {
   return queryOptions({
     // Local-only results stay under their own key so they never stand in for a refreshed status.
-    queryKey: includeRemote ? gitQueryKeys.status(cwd) : [...gitQueryKeys.status(cwd), "local"],
+    queryKey: includeRemote
+      ? gitQueryKeys.status(cwd, environmentId)
+      : [...gitQueryKeys.status(cwd, environmentId), "local"],
     queryFn: async (context) => {
       const api = ensureNativeApi();
       if (!cwd) throw new Error("Git status is unavailable.");
@@ -181,27 +197,37 @@ export function gitStatusQueryOptions({
           context.client.setQueryData(context.queryKey, (previous: GitStatusResult | undefined) => {
             const cached =
               previous ??
-              context.client.getQueryData<GitStatusResult>([...gitQueryKeys.status(cwd), "local"]);
+              context.client.getQueryData<GitStatusResult>([
+                ...gitQueryKeys.status(cwd, environmentId),
+                "local",
+              ]);
             return !local.worktreeMissing && cached?.branch === local.branch
               ? { ...local, pr: cached.pr, changeRequest: cached.changeRequest }
               : local;
           });
         };
-        if (hasServerCapability("git-status-progress") && api.git.onStatusProgress) {
+        if (
+          environmentId === "local" &&
+          hasServerCapability("git-status-progress") &&
+          api.git.onStatusProgress
+        ) {
           const progressId = randomUUID();
           let active = true;
           const unsubscribe = api.git.onStatusProgress((event) => {
             if (active && event.progressId === progressId) applyInterim(event.status);
           });
           try {
-            return await api.git.status({ cwd, progressId }, rpcQueryContext(context));
+            return await api.git.status(
+              { cwd, environmentId, progressId },
+              rpcQueryContext(context),
+            );
           } finally {
             active = false;
             unsubscribe();
           }
         }
         const local = await api.git.status(
-          { cwd, includeRemote: false, includePullRequest: false },
+          { cwd, environmentId, includeRemote: false, includePullRequest: false },
           rpcQueryContext(context),
         );
         if (context.signal.aborted) throw context.signal.reason;
@@ -209,7 +235,7 @@ export function gitStatusQueryOptions({
         applyInterim(local);
       }
       return api.git.status(
-        includeRemote ? { cwd } : { cwd, includeRemote: false },
+        includeRemote ? { cwd, environmentId } : { cwd, environmentId, includeRemote: false },
         rpcQueryContext(context),
       );
     },
@@ -225,15 +251,16 @@ export function gitStatusQueryOptions({
 /** Ref lists refresh on connection or invalidation; the status polling interval does not apply. */
 export function gitBranchesQueryOptions({
   cwd,
+  environmentId = "local",
   autoRefresh = true,
   staleTimeMs,
 }: Omit<GitAutoRefreshQueryOptionsInput, "refetchIntervalMs">) {
   return queryOptions({
-    queryKey: gitQueryKeys.branches(cwd),
+    queryKey: gitQueryKeys.branches(cwd, environmentId),
     queryFn: async () => {
       const api = ensureNativeApi();
       if (!cwd) throw new Error("Git branches are unavailable.");
-      return api.git.listBranches({ cwd, refresh: true });
+      return api.git.listBranches({ cwd, environmentId, refresh: true });
     },
     enabled: cwd !== null,
     staleTime: autoRefresh ? (staleTimeMs ?? GIT_BRANCHES_STALE_TIME_MS) : Infinity,
@@ -250,11 +277,18 @@ export function gitBranchesQueryOptions({
  * PR cleared, so the previous branch and its PR are not shown. The next status refresh fills
  * remote state in. A failed refs read changes nothing: cached refs may be older than status.
  */
-export async function refreshCheckedOutGitBranch(queryClient: QueryClient, cwd: string | null) {
+export async function refreshCheckedOutGitBranch(
+  queryClient: QueryClient,
+  cwd: string | null,
+  environmentId = "local",
+) {
   if (cwd === null) return;
   let refs: GitListBranchesResult;
   try {
-    refs = await queryClient.fetchQuery({ ...gitBranchesQueryOptions({ cwd }), staleTime: 0 });
+    refs = await queryClient.fetchQuery({
+      ...gitBranchesQueryOptions({ cwd, environmentId }),
+      staleTime: 0,
+    });
   } catch {
     return;
   }
@@ -262,7 +296,7 @@ export async function refreshCheckedOutGitBranch(queryClient: QueryClient, cwd: 
   if (!refs.isRepo || refs.worktreeMissing === true || localRefs.length === 0) return;
   // HEAD is read per checkout, so no current local ref means a detached HEAD.
   const branch = localRefs.find((ref) => ref.current)?.name ?? null;
-  const statusKey = gitQueryKeys.status(cwd);
+  const statusKey = gitQueryKeys.status(cwd, environmentId);
   for (const queryKey of [statusKey, [...statusKey, "local"]]) {
     const state = queryClient.getQueryState<GitStatusResult>(queryKey);
     const status = state?.data;
@@ -343,43 +377,50 @@ export function gitResolvePullRequestQueryOptions(input: {
   });
 }
 
-export function gitInitMutationOptions(input: { cwd: string | null; queryClient: QueryClient }) {
+interface GitMutationInput {
+  cwd: string | null;
+  queryClient: QueryClient;
+  environmentId?: string | undefined;
+}
+
+export function gitInitMutationOptions(input: GitMutationInput) {
   return mutationOptions({
     mutationKey: gitMutationKeys.init(input.cwd),
     mutationFn: async () => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git init is unavailable.");
-      return api.git.init({ cwd: input.cwd });
+      return api.git.init({ cwd: input.cwd, environmentId: input.environmentId ?? "local" });
     },
     onSuccess: async () => {
-      await invalidateGitQueries(input.queryClient, { cwd: input.cwd });
+      await invalidateGitQueries(input.queryClient, input);
     },
   });
 }
 
-export function gitCheckoutMutationOptions(input: {
-  cwd: string | null;
-  queryClient: QueryClient;
-}) {
+export function gitCheckoutMutationOptions(input: GitMutationInput) {
   return mutationOptions({
     mutationKey: gitMutationKeys.checkout(input.cwd),
     mutationFn: async (branch: string) => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git checkout is unavailable.");
-      return api.git.checkout({ cwd: input.cwd, branch });
+      return api.git.checkout({
+        cwd: input.cwd,
+        branch,
+        environmentId: input.environmentId ?? "local",
+      });
     },
     onSuccess: async () => {
-      await invalidateGitQueries(input.queryClient, { cwd: input.cwd });
+      await invalidateGitQueries(input.queryClient, input);
     },
   });
 }
 
-export function gitRunStackedActionMutationOptions(input: {
-  threadId?: ThreadId | null;
-  cwd: string | null;
-  queryClient: QueryClient;
-  model?: string | null;
-}) {
+export function gitRunStackedActionMutationOptions(
+  input: GitMutationInput & {
+    threadId?: ThreadId | null;
+    model?: string | null;
+  },
+) {
   return mutationOptions({
     mutationKey: gitMutationKeys.runStackedAction(input.cwd),
     mutationFn: async ({
@@ -401,6 +442,7 @@ export function gitRunStackedActionMutationOptions(input: {
         actionId,
         ...(input.threadId ? { threadId: input.threadId } : {}),
         cwd: input.cwd,
+        environmentId: input.environmentId ?? "local",
         action,
         ...(commitMessage ? { commitMessage } : {}),
         ...(featureBranch ? { featureBranch } : {}),
@@ -409,21 +451,21 @@ export function gitRunStackedActionMutationOptions(input: {
       });
     },
     onSettled: async () => {
-      await invalidateGitQueries(input.queryClient, { cwd: input.cwd });
+      await invalidateGitQueries(input.queryClient, input);
     },
   });
 }
 
-export function gitPullMutationOptions(input: { cwd: string | null; queryClient: QueryClient }) {
+export function gitPullMutationOptions(input: GitMutationInput) {
   return mutationOptions({
     mutationKey: gitMutationKeys.pull(input.cwd),
     mutationFn: async () => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git pull is unavailable.");
-      return api.git.pull({ cwd: input.cwd });
+      return api.git.pull({ cwd: input.cwd, environmentId: input.environmentId ?? "local" });
     },
     onSettled: async () => {
-      await invalidateGitQueries(input.queryClient, { cwd: input.cwd });
+      await invalidateGitQueries(input.queryClient, input);
     },
   });
 }

@@ -45,6 +45,8 @@ import { createEmptyThreadHistoryState, ensureThreadHistoryState } from "./lib/t
 // ── State ────────────────────────────────────────────────────────────
 
 export interface AppState {
+  environmentSequences?: Readonly<Record<string, number>> | undefined;
+  environmentSnapshots?: Readonly<Record<string, number>> | undefined;
   projects: Project[];
   threads: Thread[];
   planningWorkflows: PlanningWorkflow[];
@@ -115,6 +117,95 @@ function createInitialState(): AppState {
     pinRevision: 0,
     detailEventBufferByThreadId: new Map(),
     changedFilesExpandedByThreadId: { ...persistedChangedFilesExpandedByThreadId },
+  };
+}
+
+/** Reuse the normal reducers with one environment's entities and sequence at a time. */
+export function updateEnvironment(
+  state: AppState,
+  environmentId: string,
+  reducer: (scoped: AppState) => AppState,
+): AppState {
+  const local = environmentId === "local";
+  if (local && !state.environmentSequences) return reducer(state);
+  const belongs = (row: { environmentId?: string }) =>
+    (row.environmentId ?? "local") === environmentId;
+  const otherProjects = state.projects.filter((row) => !belongs(row));
+  const otherThreads = state.threads.filter((row) => !belongs(row));
+  const projects = state.projects.filter(belongs);
+  const threads = state.threads.filter(belongs);
+  const ownedThreads = new Set(threads.map((row) => row.id));
+  const scopedEntries = <Value>(entries: ReadonlyMap<ThreadId, Value> | undefined) =>
+    new Map([...(entries ?? [])].filter(([id]) => ownedThreads.has(id)));
+  const scoped = {
+    ...state,
+    projects,
+    threads,
+    detailEventBufferByThreadId: scopedEntries(state.detailEventBufferByThreadId),
+    detailCoverageByThreadId: scopedEntries(state.detailCoverageByThreadId),
+    lastAppliedSequence: local
+      ? state.lastAppliedSequence
+      : (state.environmentSequences?.[environmentId] ?? 0),
+    ...(!local
+      ? { planningWorkflows: [], codeReviewWorkflows: [], investigationWorkflows: [] }
+      : {}),
+  };
+  const next = reducer(scoped);
+  if (next === scoped) return state;
+  const occupiedProjects = new Set(otherProjects.map((row) => row.id));
+  const occupiedThreads = new Set(otherThreads.map((row) => row.id));
+  const nextProjects = local
+    ? next.projects
+    : next.projects
+        .filter((row) => !occupiedProjects.has(row.id))
+        .map((row) => (row.environmentId === environmentId ? row : { ...row, environmentId }));
+  const projectIds = new Set(nextProjects.map((row) => row.id));
+  const nextThreads = local
+    ? next.threads
+    : next.threads
+        .filter((row) => !occupiedThreads.has(row.id) && projectIds.has(row.projectId))
+        .map((row) => (row.environmentId === environmentId ? row : { ...row, environmentId }));
+  const nextThreadIds = new Set(nextThreads.map((row) => row.id));
+  const mergeEntries = <Value>(
+    previous: ReadonlyMap<ThreadId, Value> | undefined,
+    incoming: ReadonlyMap<ThreadId, Value> | undefined,
+  ) =>
+    new Map([
+      ...[...(previous ?? [])].filter(([id]) => occupiedThreads.has(id) && !nextThreadIds.has(id)),
+      ...[...(incoming ?? [])].filter(([id]) => nextThreadIds.has(id)),
+    ]);
+  const scopedDetails = {
+    detailEventBufferByThreadId: mergeEntries(
+      state.detailEventBufferByThreadId,
+      next.detailEventBufferByThreadId,
+    ),
+    detailCoverageByThreadId: mergeEntries(
+      state.detailCoverageByThreadId,
+      next.detailCoverageByThreadId,
+    ),
+  };
+  if (local) {
+    return {
+      ...next,
+      ...scopedDetails,
+      projects: [...nextProjects, ...otherProjects.filter((row) => !projectIds.has(row.id))],
+      threads: [
+        ...nextThreads,
+        ...otherThreads.filter(
+          (row) => !nextThreadIds.has(row.id) && !projectIds.has(row.projectId),
+        ),
+      ],
+    };
+  }
+  return {
+    ...state,
+    ...scopedDetails,
+    projects: [...otherProjects, ...nextProjects],
+    threads: [...otherThreads, ...nextThreads],
+    environmentSequences: {
+      ...state.environmentSequences,
+      [environmentId]: next.lastAppliedSequence,
+    },
   };
 }
 
@@ -344,6 +435,7 @@ function mapProjectsFromReadModel(
 function mapMessagesFromReadModel(
   incoming: OrchestrationReadModel["threads"][number]["messages"],
   previous: Thread["messages"],
+  environmentId?: string,
 ): Thread["messages"] {
   const previousById = new Map(previous.map((message) => [message.id, message] as const));
   let reusedAll = incoming.length === previous.length;
@@ -353,6 +445,7 @@ function mapMessagesFromReadModel(
     const attachments = mapMessageAttachmentsFromReadModel(
       message.attachments,
       existing?.attachments,
+      environmentId,
     );
     const completedAt = message.streaming ? undefined : message.updatedAt;
     if (
@@ -815,7 +908,11 @@ function mergeMessagesFromTail(
   existing: Thread | undefined,
   oldestLoadedMessageCursor: ThreadTailSource["oldestLoadedMessageCursor"],
 ): { messages: Thread["messages"]; preservedOlderMessages: boolean } {
-  const mappedTailMessages = mapMessagesFromReadModel(incomingMessages, existing?.messages ?? []);
+  const mappedTailMessages = mapMessagesFromReadModel(
+    incomingMessages,
+    existing?.messages ?? [],
+    existing?.environmentId,
+  );
   if (!existing?.detailsLoaded || oldestLoadedMessageCursor === null) {
     return { messages: mappedTailMessages, preservedOlderMessages: false };
   }
@@ -1649,6 +1746,7 @@ export function syncThreadTailDetails(
 function prependOlderMessages(
   existing: Thread["messages"],
   incoming: OrchestrationThreadHistoryPage["messages"],
+  environmentId?: string,
 ): Thread["messages"] {
   if (incoming.length === 0) {
     return existing;
@@ -1658,7 +1756,7 @@ function prependOlderMessages(
   if (nextIncoming.length === 0) {
     return existing;
   }
-  return [...mapMessagesFromReadModel(nextIncoming, []), ...existing].toSorted(
+  return [...mapMessagesFromReadModel(nextIncoming, [], environmentId), ...existing].toSorted(
     (left, right) =>
       left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
@@ -1746,7 +1844,11 @@ export function prependOlderThreadHistoryPage(
     return state;
   }
 
-  const messages = prependOlderMessages(existingThread.messages, page.messages);
+  const messages = prependOlderMessages(
+    existingThread.messages,
+    page.messages,
+    existingThread.environmentId,
+  );
   const turnDiffSummaries = prependOlderTurnDiffSummaries(
     existingThread.turnDiffSummaries,
     page.checkpoints,
@@ -2373,11 +2475,18 @@ export const useStore = create<AppStore>((set) => ({
   ...readPersistedState(),
   invalidateThreadDetails: (options) => set((state) => invalidateThreadDetails(state, options)),
   evictThreadDetails: (threadIds) => set((state) => evictThreadDetails(state, threadIds)),
-  syncServerReadModel: (readModel) => set((state) => syncServerReadModel(state, readModel)),
+  syncServerReadModel: (readModel) =>
+    set((state) =>
+      updateEnvironment(state, "local", (scoped) => syncServerReadModel(scoped, readModel)),
+    ),
   setThreadRewindDrafts: (threadId, drafts, ticket) =>
     set((state) => setThreadRewindDrafts(state, threadId, drafts, ticket)),
   syncStartupSnapshot: (readModel, options) =>
-    set((state) => syncStartupSnapshot(state, readModel, options)),
+    set((state) =>
+      updateEnvironment(state, "local", (scoped) =>
+        syncStartupSnapshot(scoped, readModel, options),
+      ),
+    ),
   syncThreadTailDetails: (threadId, details) =>
     set((state) => syncThreadTailDetails(state, threadId, details)),
   prependOlderThreadHistoryPage: (threadId, page, expectedGeneration) =>
@@ -2424,6 +2533,8 @@ export const useStore = create<AppStore>((set) => ({
       // Keep the current sidebar as the reconciliation seed. The fresh snapshot
       // replaces its backend fields while retaining order/expansion by cwd.
       projects: state.projects,
+      threads: state.threads.filter((row) => row.environmentId && row.environmentId !== "local"),
+      environmentSequences: state.environmentSequences,
       changedFilesExpandedByThreadId: state.changedFilesExpandedByThreadId,
       backendIncarnation: incarnation,
       backendGeneration: (state.backendGeneration ?? 0) + 1,
@@ -2431,41 +2542,45 @@ export const useStore = create<AppStore>((set) => ({
   drainBufferedThreadDetailEvents: (threadId, detailSequence) =>
     set((state) => drainBufferedThreadDetailEvents(state, threadId, detailSequence)),
   applyDomainEvent: (event) =>
-    set((state) => {
-      const nextState = applyDomainEvent(state, event);
-      const nextLastAppliedSequence = Math.max(nextState.lastAppliedSequence, event.sequence);
-      return nextLastAppliedSequence === nextState.lastAppliedSequence
-        ? nextState
-        : { ...nextState, lastAppliedSequence: nextLastAppliedSequence };
-    }),
+    set((state) =>
+      updateEnvironment(state, "local", (state) => {
+        const nextState = applyDomainEvent(state, event);
+        const nextLastAppliedSequence = Math.max(nextState.lastAppliedSequence, event.sequence);
+        return nextLastAppliedSequence === nextState.lastAppliedSequence
+          ? nextState
+          : { ...nextState, lastAppliedSequence: nextLastAppliedSequence };
+      }),
+    ),
   applyDomainEventBatch: (events) =>
-    set((state) => {
-      if (events.length === 0) {
-        return state;
-      }
-      // Hydration never moves this cursor. Only committed stream batches and
-      // global snapshots can deduplicate an entire event across all entities.
-      const batch = createDomainEventBatch();
-      const committedBefore = state.lastAppliedSequence;
-      let nextState: AppState = state;
-      let maxSequence = committedBefore;
-      for (const event of events) {
-        if (event.sequence <= committedBefore) {
-          continue;
+    set((state) =>
+      updateEnvironment(state, "local", (state) => {
+        if (events.length === 0) {
+          return state;
         }
-        nextState = applyDomainEvent(nextState, event, batch);
-        if (event.sequence > maxSequence) {
-          maxSequence = event.sequence;
+        // Hydration never moves this cursor. Only committed stream batches and
+        // global snapshots can deduplicate an entire event across all entities.
+        const batch = createDomainEventBatch();
+        const committedBefore = state.lastAppliedSequence;
+        let nextState: AppState = state;
+        let maxSequence = committedBefore;
+        for (const event of events) {
+          if (event.sequence <= committedBefore) {
+            continue;
+          }
+          nextState = applyDomainEvent(nextState, event, batch);
+          if (event.sequence > maxSequence) {
+            maxSequence = event.sequence;
+          }
         }
-      }
-      const nextLastAppliedSequence = Math.max(nextState.lastAppliedSequence, maxSequence);
-      if (nextState === state && nextLastAppliedSequence === state.lastAppliedSequence) {
-        return state;
-      }
-      return nextLastAppliedSequence === nextState.lastAppliedSequence
-        ? nextState
-        : { ...nextState, lastAppliedSequence: nextLastAppliedSequence };
-    }),
+        const nextLastAppliedSequence = Math.max(nextState.lastAppliedSequence, maxSequence);
+        if (nextState === state && nextLastAppliedSequence === state.lastAppliedSequence) {
+          return state;
+        }
+        return nextLastAppliedSequence === nextState.lastAppliedSequence
+          ? nextState
+          : { ...nextState, lastAppliedSequence: nextLastAppliedSequence };
+      }),
+    ),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => persistReadStateChange(state, markThreadVisited(state, threadId, visitedAt))),
   markThreadsVisited: (threadIds, visitedAt) =>
@@ -2504,7 +2619,7 @@ useStore.subscribe((state, previous) => {
 });
 
 // Flush pending writes synchronously before page unload to prevent data loss.
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
     debouncedPersistState.flush();
   });

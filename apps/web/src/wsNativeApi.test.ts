@@ -491,6 +491,7 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.writeFile({
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
       condition: { type: "create" },
       contents: "# Plan\n",
@@ -498,6 +499,7 @@ describe("wsNativeApi", () => {
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsWriteFile, {
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
       condition: { type: "create" },
       contents: "# Plan\n",
@@ -511,10 +513,12 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.listEntries({
       cwd: "/tmp/project",
+      environmentId: "local",
     });
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsListEntries, {
       cwd: "/tmp/project",
+      environmentId: "local",
     });
   });
 
@@ -581,11 +585,13 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.readFile({
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
     });
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsReadFile, {
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
     });
   });

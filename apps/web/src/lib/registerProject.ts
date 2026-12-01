@@ -1,8 +1,15 @@
-import { type ProjectId } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_METHODS,
+  type ProjectId,
+  type ServerConfig,
+  type OrchestrationCommand,
+} from "@t3tools/contracts";
 import { ensureNativeApi } from "../nativeApi";
 import { useStore } from "../store";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
 import { newCommandId, newProjectId } from "./utils";
+import { phoneAccessTransport } from "../wsNativeApi";
 
 const pathKey = (cwd: string) => {
   const normalized = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -43,9 +50,19 @@ export function waitForRegisteredProject(
 }
 
 /** Register only the project. The caller decides which thread or PR action follows. */
-export function registerProjectFromPath(cwd: string, title?: string): Promise<Project> {
-  const key = pathKey(cwd);
-  const existing = useStore.getState().projects.find((project) => pathKey(project.cwd) === key);
+export function registerProjectFromPath(
+  cwd: string,
+  title?: string,
+  environmentId = "local",
+): Promise<Project> {
+  const key = environmentId + "\0" + pathKey(cwd);
+  const existing = useStore
+    .getState()
+    .projects.find(
+      (project) =>
+        (project.environmentId ?? "local") === environmentId &&
+        pathKey(project.cwd) === pathKey(cwd),
+    );
   if (existing) return Promise.resolve(existing);
   const pending = registrations.get(key);
   if (pending) return pending;
@@ -54,12 +71,18 @@ export function registerProjectFromPath(cwd: string, title?: string): Promise<Pr
     pendingProjectIds.add(projectId);
     try {
       const api = ensureNativeApi();
-      const config = await api.server.getConfig().catch(() => undefined);
+      const config = await (
+        environmentId === "local"
+          ? api.server.getConfig()
+          : phoneAccessTransport().request<ServerConfig>(WS_METHODS.serverGetConfig, {
+              environmentId,
+            })
+      ).catch(() => undefined);
       const defaultModelSelection = resolveDefaultProviderModelSelection(
         config?.providers ?? [],
         null,
       );
-      await api.orchestration.dispatchCommand({
+      const command: OrchestrationCommand = {
         type: "project.create",
         commandId: newCommandId(),
         projectId,
@@ -67,7 +90,13 @@ export function registerProjectFromPath(cwd: string, title?: string): Promise<Pr
         workspaceRoot: cwd,
         ...(defaultModelSelection ? { defaultModelSelection } : {}),
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (environmentId === "local") await api.orchestration.dispatchCommand(command);
+      else
+        await phoneAccessTransport().request(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+          environmentId,
+          command,
+        });
       return await waitForRegisteredProject(projectId, true);
     } finally {
       pendingProjectIds.delete(projectId);

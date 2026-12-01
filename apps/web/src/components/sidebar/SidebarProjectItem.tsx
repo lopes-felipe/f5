@@ -480,6 +480,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               onClick={(event) => projectActions.onTitleClick(event, project.id)}
               onContextMenu={(event) => {
                 event.preventDefault();
+                if (!environmentAllows(project.environmentId, "localPath")) return;
                 projectActions.onContextMenu(project.id, {
                   x: event.clientX,
                   y: event.clientY,
@@ -495,6 +496,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 }
                 event.preventDefault();
                 event.stopPropagation();
+                if (!environmentAllows(project.environmentId, "localPath")) return;
                 const rect = event.currentTarget.getBoundingClientRect();
                 projectActions.onContextMenu(project.id, {
                   x: rect.left,
@@ -531,6 +533,15 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               ) : (
                 <span className="flex-1 truncate">{project.name}</span>
               )}
+              {project.environmentId && project.environmentId !== "local" && (
+                <span
+                  className="max-w-24 truncate rounded border px-1 text-2xs text-muted-foreground"
+                  title={getEnvironmentName(project.environmentId)}
+                >
+                  {getEnvironmentName(project.environmentId)}
+                  {project.offlineAt && " · Offline"}
+                </span>
+              )}
               {project.pinned && !isScratchProject(project) ? (
                 <PinIcon
                   aria-label="Pinned"
@@ -545,37 +556,40 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 </span>
               ) : null}
             </SidebarMenuButton>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <SidebarMenuAction
-                    render={
-                      <button
-                        type="button"
-                        aria-label={`Project actions for ${project.name}`}
-                        data-sidebar-action-for={sidebarProjectRowId(project.id)}
-                      />
-                    }
-                    showOnHover
-                    className={cn(
-                      PROJECT_ACTION_CLASS_NAME,
-                      isScratchProject(project) ? "right-8" : "right-[3.75rem]",
-                    )}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
-                    }}
-                  >
-                    <EllipsisIcon className="size-4" />
-                  </SidebarMenuAction>
-                }
-              />
-              <TooltipPopup side="top">Project actions</TooltipPopup>
-            </Tooltip>
+            {environmentAllows(project.environmentId, "localPath") && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <SidebarMenuAction
+                      render={
+                        <button
+                          type="button"
+                          aria-label={`Project actions for ${project.name}`}
+                          data-sidebar-action-for={sidebarProjectRowId(project.id)}
+                        />
+                      }
+                      showOnHover
+                      className={cn(
+                        PROJECT_ACTION_CLASS_NAME,
+                        isScratchProject(project) ? "right-8" : "right-[3.75rem]",
+                      )}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
+                      }}
+                    >
+                      <EllipsisIcon className="size-4" />
+                    </SidebarMenuAction>
+                  }
+                />
+                <TooltipPopup side="top">Project actions</TooltipPopup>
+              </Tooltip>
+            )}
             {/* Workflows review and implement in a repository, which a thread without a project lacks. */}
-            {isScratchProject(project) ? null : (
+            {isScratchProject(project) ||
+            !environmentAllows(project.environmentId, "workflows") ? null : (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -796,3 +810,5 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     </ProjectItemWrapper>
   );
 }
+import { getEnvironmentName } from "../../environmentConnections";
+import { environmentAllows } from "../../environmentCapabilities";

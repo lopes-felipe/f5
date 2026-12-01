@@ -33,6 +33,8 @@ export interface ThreadSummary extends ThreadListItem {
 
 const LIST_ITEM_KEYS = [
   "sideChatOf",
+  "environmentId",
+  "offlineAt",
   "id",
   "projectId",
   "title",

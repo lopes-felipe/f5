@@ -46,6 +46,7 @@ import {
 import { switchConversationWorkspace } from "../lib/workspaceTransitions";
 import { cn } from "../lib/utils";
 import { ensureNativeApi, readNativeApi } from "../nativeApi";
+import { environmentForThreadId } from "../environmentCapabilities";
 import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { parsePullRequestReference } from "../pullRequestReference";
 import { useWorktreeRemovalDialogStore } from "../worktreeRemovalDialogStore";
@@ -177,6 +178,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     onComposerFocusRequest,
     onCheckoutPullRequestRequest,
   } = props;
+  const environmentId = environmentForThreadId(threadId);
   const refreshSeconds = useAppSettingsSelector(
     (settings) => settings.gitStatusAutoRefreshIntervalSeconds,
   );
@@ -203,11 +205,12 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
   useEffect(() => setCheckoutConflict(null), [context]);
 
   const branchesQuery = useQuery(
-    gitBranchesQueryOptions({ cwd: branchCwd, autoRefresh: refreshSeconds > 0 }),
+    gitBranchesQueryOptions({ cwd: branchCwd, environmentId, autoRefresh: refreshSeconds > 0 }),
   );
   const statusQuery = useQuery(
     gitStatusQueryOptions({
       cwd: branchCwd,
+      environmentId,
       autoRefresh: refreshSeconds > 0,
       refetchIntervalMs: refreshSeconds * 1000,
     }),
@@ -391,7 +394,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     close();
     runBranchAction(cwd, async () => {
       try {
-        if (isDraft) await api.git.checkout({ cwd, branch });
+        if (isDraft) await api.git.checkout({ cwd, branch, environmentId });
         else await switchConversationWorkspace(threadId, { intent: "checkout_branch", branch });
       } catch (error) {
         handleCheckoutError(error, { cwd, branch, creating: false });
@@ -399,7 +402,8 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
       }
       if (!isDraft) return;
       let next = isRemote ? deriveLocalBranchNameFromRemoteRef(branch) : branch;
-      if (isRemote) next = (await api.git.status({ cwd }).catch(() => null))?.branch ?? next;
+      if (isRemote)
+        next = (await api.git.status({ cwd, environmentId }).catch(() => null))?.branch ?? next;
       if (canApplyWorkspace()) onSetThreadBranch(next, worktreePath);
     });
   };
@@ -414,7 +418,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
       try {
         // The server creates the branch only once the switch is allowed, so a
         // refused switch leaves no stray branch behind.
-        if (isDraft) await api.git.checkout({ cwd, branch: name, create: true });
+        if (isDraft) await api.git.checkout({ cwd, branch: name, create: true, environmentId });
         else
           await switchConversationWorkspace(threadId, {
             intent: "create_branch_and_checkout",
@@ -626,9 +630,9 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         setMode("pick");
         return;
       }
-      void refreshCheckedOutGitBranch(queryClient, branchCwd);
+      void refreshCheckedOutGitBranch(queryClient, branchCwd, environmentId);
     },
-    [branchCwd, queryClient],
+    [branchCwd, environmentId, queryClient],
   );
 
   useEffect(() => {

@@ -21,6 +21,7 @@ import {
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { toastManager } from "../ui/toast";
 import { readNativeApi } from "~/nativeApi";
+import { visibleEnvironmentId } from "~/environmentCapabilities";
 
 export function MarkdownArtifactActions({
   markdown: planMarkdown,
@@ -91,6 +92,7 @@ export function MarkdownArtifactActions({
       .writeFile({
         condition: { type: "create" },
         cwd: workspaceRoot,
+        environmentId: visibleEnvironmentId(),
         relativePath,
         contents: saveContents,
       })

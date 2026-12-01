@@ -369,6 +369,7 @@ import { resolveThreadStatusPillForThread } from "../threadStatus";
 import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { wasBootstrapThreadRolledBack } from "~/lib/bootstrapErrors";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
+import { normalizeLocalPath } from "~/localPathBridge";
 import { useAppSettingsSelector } from "../appSettings";
 import {
   type ComposerImageAttachment,
@@ -544,7 +545,6 @@ import {
   collectUserMessageBlobPreviewUrls,
   createCachedAbsolutePathComparisonNormalizer,
   deriveComposerSendState,
-  identityAbsolutePathNormalizer,
   DISMISSED_PROVIDER_STATUS_KEY,
   DismissedProviderStatusSchema,
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
@@ -714,7 +714,14 @@ export default memo(function ChatView({
   const saveFavoritePresets = useStableCallback(
     (favorites: ReadonlyArray<FavoritePreset>) => void updateUnifiedSettings({ favorites }),
   );
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const environmentId = useStore(
+    (state) =>
+      state.threads.find((row) => row.id === threadId)?.environmentId ??
+      state.projects.find(
+        (row) => row.id === useComposerDraftStore.getState().getDraftThread(threadId)?.projectId,
+      )?.environmentId,
+  );
+  const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   const diskSpaceStatus = useDiskSpaceStatus();
   const timestampFormat = settings.timestampFormat;
   const tasksPanelAutoOpen = settings.tasksPanelAutoOpen;
@@ -2704,15 +2711,16 @@ export default memo(function ChatView({
     () =>
       gitStatusQueryOptions({
         cwd: gitCwd ?? null,
+        environmentId,
         autoRefresh: gitAutoRefreshEnabled,
         refetchIntervalMs: gitAutoRefreshIntervalMs,
       }),
-    [gitCwd, gitAutoRefreshEnabled, gitAutoRefreshIntervalMs],
+    [environmentId, gitCwd, gitAutoRefreshEnabled, gitAutoRefreshIntervalMs],
   );
   useEffect(() => {
-    if (gitCwd && !embedded)
+    if (gitCwd && !embedded && (!environmentId || environmentId === "local"))
       return observeChatGitCwd(threadId, gitCwd, repositoryQueryOptions.queryKey);
-  }, [embedded, gitCwd, repositoryQueryOptions.queryKey, threadId]);
+  }, [embedded, environmentId, gitCwd, repositoryQueryOptions.queryKey, threadId]);
   const repositoryStatus = useQuery({
     ...repositoryQueryOptions,
     select: selectChatRepositoryStatus,
@@ -2738,12 +2746,14 @@ export default memo(function ChatView({
   const branchesQuery = useQuery(
     gitBranchesQueryOptions({
       cwd: gitCwd,
+      environmentId,
       autoRefresh: gitAutoRefreshEnabled,
     }),
   );
   const workspaceEntriesQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd: workspaceCwd,
+      environmentId,
       query: effectivePathQuery,
       enabled: isPathTrigger,
       limit: 80,
@@ -4402,7 +4412,11 @@ export default memo(function ChatView({
           void (async () => {
             const api = readNativeApi();
             const status =
-              gitCwd && api ? await api.git.status({ cwd: gitCwd }).catch(() => null) : null;
+              gitCwd && api
+                ? await api.git
+                    .status({ cwd: gitCwd, environmentId: environmentId ?? "local" })
+                    .catch(() => null)
+                : null;
             await writeTextToClipboard(status?.pr?.url ?? threadLinkFor(activeThreadId));
             toastManager.add({
               type: "success",
@@ -4863,7 +4877,7 @@ export default memo(function ChatView({
 
     const workspaceRoots = threadAttachmentWorkspaceRoots(activeThread, activeProject);
     const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+      normalizeLocalPath(environmentId),
     );
     const {
       filePaths: paths,
@@ -5787,7 +5801,7 @@ export default memo(function ChatView({
     const preparingWorktree = Boolean(baseBranchForWorktree);
 
     const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+      normalizeLocalPath(environmentId),
     );
     const { filePaths: composerFilePathsSnapshot, invalidPathCount: invalidComposerFilePathCount } =
       sanitizeAttachedFileReferencePaths({
@@ -7728,7 +7742,7 @@ export default memo(function ChatView({
 
       const api = readNativeApi();
       if (workspaceRoot && api && isWorkspaceBasenameLookup(parsed.path)) {
-        void findWorkspaceBasenameFile(api, workspaceRoot, parsed.path)
+        void findWorkspaceBasenameFile(api, workspaceRoot, parsed.path, environmentId)
           .then((match) => openFile(match ?? parsed.path))
           .catch(() => openFile(parsed.path));
       } else openFile(parsed.path);
@@ -8520,7 +8534,10 @@ export default memo(function ChatView({
               terminalAvailable={workspaceRoot !== undefined}
               terminalOpen={terminalState.terminalOpen}
               workspaceFilesAvailable={workspaceRoot !== undefined}
-              previewAvailable={Boolean(window.desktopBridge?.preview)}
+              previewAvailable={
+                (!environmentId || environmentId === "local") &&
+                Boolean(window.desktopBridge?.preview)
+              }
               liveAgentCount={liveAgentCount}
               terminalToggleShortcutLabel={terminalToggleShortcutLabel}
               diffToggleShortcutLabel={diffPanelShortcutLabel}
@@ -8579,7 +8596,10 @@ export default memo(function ChatView({
                   previewEnabled: agentBrowserPolicyFromSettings(projectSettings, undefined)
                     .previewAutomation,
                   // Only the desktop app can host the preview agents drive.
-                  previewHostAvailable: isElectron && Boolean(window.desktopBridge?.preview),
+                  previewHostAvailable:
+                    (!environmentId || environmentId === "local") &&
+                    isElectron &&
+                    Boolean(window.desktopBridge?.preview),
                 }}
               />
             </div>

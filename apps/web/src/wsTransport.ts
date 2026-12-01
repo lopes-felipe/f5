@@ -349,7 +349,28 @@ export class WsTransport {
   };
 
   private unregisterResourceReader: (() => void) | undefined;
-  constructor(url?: string) {
+  private readonly environmentId: string | undefined;
+  private readonly routeRequest:
+    | (<T>(
+        method: string,
+        params: unknown,
+        options: RequestOptions | undefined,
+      ) => Promise<T> | undefined)
+    | undefined;
+  private remoteSynchronized = false;
+  constructor(
+    url?: string,
+    environment?: {
+      readonly id?: string;
+      readonly routeRequest?: <T>(
+        method: string,
+        params: unknown,
+        options: RequestOptions | undefined,
+      ) => Promise<T> | undefined;
+    },
+  ) {
+    this.environmentId = environment?.id;
+    this.routeRequest = environment?.routeRequest;
     this.unregisterResourceReader = registerBrowserResourceReader("transport", () => ({
       pendingRpcs: this.requests.size,
       queuedRequests: this.scheduler.queuedCount,
@@ -370,7 +391,8 @@ export class WsTransport {
     this.browserSessionAuth =
       url === undefined && !(bridgeUrl && bridgeUrl.length > 0) && !(envUrl && envUrl.length > 0);
 
-    this.unregisterReconnectHandler = registerWsTransportReconnectHandler(() => this.reconnect());
+    if (!this.environmentId)
+      this.unregisterReconnectHandler = registerWsTransportReconnectHandler(() => this.reconnect());
     window.addEventListener("focus", this.handleWindowFocus);
     window.addEventListener("online", this.handleWindowOnline);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
@@ -378,19 +400,35 @@ export class WsTransport {
       if (getProtocolState().upgradeRequired) this.stopForProtocolUpgrade();
     });
     // Mutations created during synchronization wait unsent until it finishes.
-    this.unsubscribeConnectionState = subscribeWsConnectionState(() => {
-      const connection = getWsConnectionState();
-      if (connection.synchronized) this.flushQueue();
-      else if (connection.synchronizationError !== null) {
-        for (const request of this.requests.values()) {
-          if (request.resend && request.state === "queued") {
-            this.scheduler.remove(request.id);
-            this.finishRequest(request, new UnconfirmedSubmissionError());
+    if (!this.environmentId)
+      this.unsubscribeConnectionState = subscribeWsConnectionState(() => {
+        const connection = getWsConnectionState();
+        if (connection.synchronized) this.flushQueue();
+        else if (connection.synchronizationError !== null) {
+          for (const request of this.requests.values()) {
+            if (request.resend && request.state === "queued") {
+              this.scheduler.remove(request.id);
+              this.finishRequest(request, new UnconfirmedSubmissionError());
+            }
           }
         }
-      }
-    });
+      });
     this.connect();
+  }
+
+  markEnvironmentSynchronized() {
+    if (!this.environmentId) return;
+    this.remoteSynchronized = true;
+    this.flushQueue();
+  }
+
+  private connectionState() {
+    if (!this.environmentId) return getWsConnectionState();
+    return {
+      phase:
+        this.ws?.readyState === WebSocket.OPEN ? ("connected" as const) : ("disconnected" as const),
+      synchronized: this.remoteSynchronized,
+    };
   }
 
   private stopForProtocolUpgrade(): void {
@@ -403,8 +441,10 @@ export class WsTransport {
     const socket = this.ws;
     this.detachAuthoritativeSocket();
     this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-    noteWsConnectionClosed();
-    noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+    if (!this.environmentId) {
+      noteWsConnectionClosed();
+      noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+    }
     if (socket && socket.readyState < WebSocket.CLOSING) {
       socket.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, "upgrade-required");
     }
@@ -415,6 +455,12 @@ export class WsTransport {
     params?: unknown,
     options?: RequestOptions,
   ): Promise<T> {
+    const routed = this.routeRequest?.<T>(method, params, options);
+    if (routed) return routed;
+    if (params && typeof params === "object" && "environmentId" in params) {
+      const { environmentId: _environmentId, ...body } = params;
+      params = body;
+    }
     const socketGeneration = this.socketGeneration;
     const startedAt = Date.now();
     // `null` (no execution deadline) is meaningful from both the caller and the
@@ -491,7 +537,7 @@ export class WsTransport {
     const kind = policy?.kind ?? "mutation";
     const lane = rpcLane({ ...(params as { command?: unknown } | undefined), _tag: method });
     const control = lane === "stop" || lane === "answer";
-    if (kind === "mutation" && getWsConnectionState().phase !== "connected") {
+    if (kind === "mutation" && this.connectionState().phase !== "connected") {
       // New mutations require a connection. One issued during synchronization
       // waits unsent below.
       countRpcDiagnostic("rpcConnectionNotReady");
@@ -736,7 +782,7 @@ export class WsTransport {
       return "open";
     }
 
-    const connectionState = getWsConnectionState();
+    const connectionState = this.connectionState();
     if (connectionState.phase === "disconnected") {
       return "closed";
     }
@@ -763,7 +809,7 @@ export class WsTransport {
     const previousSocket = this.ws;
     if (previousSocket) {
       this.failPendingRequests(WS_CONNECTION_CLOSED_MESSAGE, true);
-      noteWsConnectionClosed();
+      if (!this.environmentId) noteWsConnectionClosed();
       this.detachAuthoritativeSocket();
     }
 
@@ -833,13 +879,14 @@ export class WsTransport {
               return;
             this.authConnectInFlight = false;
             this.authController = null;
-            noteWsConnectionError(
-              controller.signal.aborted
-                ? "F5 authentication timed out."
-                : error instanceof Error
-                  ? error.message
-                  : "F5 authentication failed.",
-            );
+            if (!this.environmentId)
+              noteWsConnectionError(
+                controller.signal.aborted
+                  ? "F5 authentication timed out."
+                  : error instanceof Error
+                    ? error.message
+                    : "F5 authentication failed.",
+              );
             this.scheduleReconnect();
           },
         )
@@ -853,12 +900,13 @@ export class WsTransport {
   private openSocket() {
     if (this.disposed || getProtocolState().upgradeRequired) return;
 
-    noteWsConnectionAttempt();
+    if (!this.environmentId) noteWsConnectionAttempt();
 
     const url = new URL(
       (this.usesDesktopBridge ? window.desktopBridge?.getWsUrl() : undefined) || this.url,
       window.location.href,
     );
+    if (this.environmentId) url.pathname = "/env/" + this.environmentId + "/";
     url.searchParams.set(F5_PROTOCOL_QUERY, String(F5_PROTOCOL_VERSION));
     const ws = new WebSocket(url.toString());
     let openedAtMs: number | null = null;
@@ -871,8 +919,10 @@ export class WsTransport {
         return;
       this.detachAuthoritativeSocket();
       this.failPendingRequests(WS_CONNECTION_TIMED_OUT_MESSAGE, true);
-      noteWsConnectionError(WS_CONNECTION_TIMED_OUT_MESSAGE);
-      noteWsConnectionClosed();
+      if (!this.environmentId) {
+        noteWsConnectionError(WS_CONNECTION_TIMED_OUT_MESSAGE);
+        noteWsConnectionClosed();
+      }
       ws.close();
       this.scheduleReconnect();
     }, CONNECTION_TIMEOUT_MS);
@@ -891,7 +941,8 @@ export class WsTransport {
       // A new socket has fresh server admission and unknown runtime readiness.
       this.scheduler.resetAdmission();
       this.runtime = null;
-      noteWsConnectionOpened();
+      this.remoteSynchronized = false;
+      if (!this.environmentId) noteWsConnectionOpened();
       this.flushQueue();
     });
 
@@ -911,10 +962,12 @@ export class WsTransport {
 
       this.detachAuthoritativeSocket();
       if (event.code === F5_UPGRADE_REQUIRED_CLOSE_CODE) {
-        requireProtocolUpgrade();
+        if (!this.environmentId) requireProtocolUpgrade();
         this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-        noteWsConnectionClosed();
-        noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        if (!this.environmentId) {
+          noteWsConnectionClosed();
+          noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        }
         return;
       }
       this.failPendingRequests(WS_CONNECTION_CLOSED_MESSAGE, true);
@@ -922,7 +975,7 @@ export class WsTransport {
         return;
       }
 
-      noteWsConnectionClosed();
+      if (!this.environmentId) noteWsConnectionClosed();
       if (openedAtMs !== null && Date.now() - openedAtMs >= RECONNECT_BACKOFF_RESET_MS) {
         this.reconnectAttempt = 0;
       }
@@ -934,13 +987,16 @@ export class WsTransport {
         return;
       }
 
-      if (ws.readyState !== WebSocket.OPEN) {
+      if (!this.environmentId && ws.readyState !== WebSocket.OPEN) {
         noteWsConnectionError(INITIAL_CONNECTION_ERROR_MESSAGE);
-      } else {
+      } else if (!this.environmentId) {
         noteWsConnectionError("WebSocket connection error.");
       }
 
-      console.warn("WebSocket connection error", { type: event.type, url: this.url });
+      console.warn("WebSocket connection error", {
+        type: event.type,
+        environmentId: this.environmentId,
+      });
     });
   }
 
@@ -1006,9 +1062,10 @@ export class WsTransport {
         // So does any frame since the probe started, such as the late answer
         // to an orphaned probe whose health slot this one queued behind.
         if (this.inboundFrames !== inboundFramesAtStart) return;
-        noteWsConnectionError(
-          asError(error, "WebSocket foreground connectivity probe failed.").message,
-        );
+        if (!this.environmentId)
+          noteWsConnectionError(
+            asError(error, "WebSocket foreground connectivity probe failed.").message,
+          );
         this.reconnect();
       })
       .finally(() => {
@@ -1033,7 +1090,8 @@ export class WsTransport {
     const now = Date.now();
     for (const request of this.requests.values()) {
       this.clearTimer(request);
-      if (connectionLost && this.requeueLostSubmission(request, now)) continue;
+      if (!this.environmentId && connectionLost && this.requeueLostSubmission(request, now))
+        continue;
       this.requests.delete(request.id);
       failedIds.push(request.id);
       // A queued mutation (including after ServerStarting) is safe to mark unsent
@@ -1169,13 +1227,13 @@ export class WsTransport {
           !message.data.bootstrap ||
           message.data.bootstrap.protocolVersion !== F5_PROTOCOL_VERSION
         ) {
-          requireProtocolUpgrade();
+          if (!this.environmentId) requireProtocolUpgrade();
           this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-          noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+          if (!this.environmentId) noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
           this.ws?.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, "upgrade-required");
           return;
         }
-        setServerBootstrap(message.data.bootstrap);
+        if (!this.environmentId) setServerBootstrap(message.data.bootstrap);
         if (message.data.runtime) {
           // The welcome starts this socket's readiness history.
           this.runtime = null;
@@ -1301,7 +1359,7 @@ export class WsTransport {
     if (request.state !== "queued" || request.settled || request.resend?.waitingForSync)
       return false;
     if (request.kind === "mutation" && !request.control) {
-      const connection = getWsConnectionState();
+      const connection = this.connectionState();
       if (
         connection.phase !== "connected" ||
         !connection.synchronized ||
@@ -1331,7 +1389,7 @@ export class WsTransport {
     // Expire before admission: a deadline timer may not have run yet when a
     // released slot or a readiness change flushes the queue.
     const now = Date.now();
-    const synchronized = getWsConnectionState().synchronized;
+    const synchronized = this.connectionState().synchronized;
     for (const request of this.scheduler.queuedEntries()) {
       const resend = request.resend;
       if (resend?.waitingForSync && synchronized) {
