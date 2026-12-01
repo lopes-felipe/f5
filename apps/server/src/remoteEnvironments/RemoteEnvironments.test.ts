@@ -5,6 +5,37 @@ import { expect, it, vi } from "vitest";
 import { RemoteEnvironments } from "./RemoteEnvironments";
 import { RemoteRouteError } from "./sshRoute";
 
+it("invalidates queued and active connects when the user disconnects", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "f5-environments-"));
+  const connector = vi.fn(
+    async ({ signal }: Parameters<typeof import("./sshRoute").connectSshRoute>[0]) => {
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      return undefined;
+    },
+  );
+  const service = new RemoteEnvironments({
+    stateDir: directory,
+    installationRoot: directory,
+    profileId: "default",
+    connector,
+    publish: () => {},
+  });
+  try {
+    const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+    const first = service.connect(id);
+    await vi.waitFor(() => expect(connector).toHaveBeenCalledOnce());
+    const queued = service.connect(id);
+    await Promise.all([first, queued, service.disconnect(id)]);
+    expect(connector).toHaveBeenCalledOnce();
+    expect(service.list()[0]?.status).toBe("disconnected");
+  } finally {
+    await service.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
 it("keeps configured environments disconnected at startup and preserves unsupported routes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "f5-environments-"));
   const connector = vi.fn(async () => {

@@ -8,7 +8,10 @@ on:
       - "apps/server/src/wsServer/**"
       - "apps/server/integration/remoteEnvironments.ssh.integration.test.ts"
       - "packages/shared/src/ssh/**"
+      - "packages/shared/src/cliRelease.ts"
       - "packages/contracts/src/remoteEnvironments.ts"
+      - "packages/contracts/src/ws*.ts"
+      - "apps/desktop/src/main.ts"
   workflow_dispatch:
 
 jobs:

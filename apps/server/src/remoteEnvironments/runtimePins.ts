@@ -7,6 +7,21 @@ import { fetchRelease } from "../distribution/installation";
 
 type Target = "linux-arm64" | "linux-x64";
 
+async function fetchRuntime(address: string, signal: AbortSignal) {
+  let url = new URL(address);
+  for (let redirect = 0; redirect <= 5; redirect++) {
+    if (url.protocol !== "https:" || url.username || url.password)
+      throw new Error("Runtime downloads require HTTPS.");
+    const reply = await fetch(url, { signal, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(reply.status)) return reply;
+    await reply.body?.cancel();
+    const location = reply.headers.get("location");
+    if (!location) break;
+    url = new URL(location, url);
+  }
+  throw new Error("Runtime download redirect limit reached.");
+}
+
 export async function resolveRuntimePin(target: Target) {
   const packed = process.env.F5_REMOTE_RUNTIME_PINS;
   const release = packed
@@ -35,9 +50,10 @@ export async function cacheRuntime(
   if (cached?.isFile() && cached.size === pin.size && (await sha256File(file)) === pin.sha256)
     return file;
   const staging = file + "." + randomUUID();
-  const request = await fetch(pin.url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
-  });
+  const request = await fetchRuntime(
+    pin.url,
+    AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
+  );
   if (!request.ok || !request.body) throw new Error("Could not download the pinned runtime.");
   const handle = await fs.open(staging, "wx", 0o600);
   try {
