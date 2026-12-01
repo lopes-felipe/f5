@@ -15,10 +15,13 @@ import type {
   WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import { resolveWorktreeCleanupRules } from "@t3tools/shared/projectSettings";
-import { Cause, Effect, Layer, Option, Schedule, ServiceMap, Stream } from "effect";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { Cause, Effect, FileSystem, Layer, Option, Schedule, ServiceMap, Stream } from "effect";
 import type { Scope } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { collectRepositoryCheckpointRefs } from "../checkpointing/checkpointRefGc.ts";
+import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { ServerConfig } from "../config.ts";
 import { GitCore } from "../git/Services/GitCore.ts";
 import { GitManager } from "../git/Services/GitManager.ts";
@@ -32,6 +35,7 @@ import {
   withRepositoryLifecycleLock,
   withWorktreeLifecycleLock,
 } from "../project/Layers/WorktreeLifecycleCoordinator.ts";
+import { listWorkspaceRepositories } from "../project/discoverProjectRepositories.ts";
 import { readProjectSettings } from "../project/projectSettings.ts";
 import {
   evaluateWorktreeRemoval,
@@ -121,6 +125,8 @@ const EVENT_COMPACTION_BUDGET_MS = 60_000;
 const INCREMENTAL_VACUUM_BUDGET_MS = 15_000;
 /** A purge pauses command dispatch while it runs, so a backlog drains over several passes. */
 const PURGE_THREADS_PER_PASS = 10;
+/** Checkpoint-ref collection lists every project repository's refs, so it runs daily. */
+const CHECKPOINT_REF_GC_INTERVAL_MS = DAY_MS;
 
 export { blockingIgnoredEntries } from "../project/worktreeClaims.ts";
 
@@ -251,6 +257,9 @@ export const makeStorageCleanupWorker = Effect.gen(function* () {
   const gitManager = yield* Effect.serviceOption(GitManager);
   const storageMaintenance = yield* StorageMaintenance;
   const diskSpaceMonitor = yield* Effect.serviceOption(DiskSpaceMonitor);
+  const checkpointStore = yield* Effect.serviceOption(CheckpointStore);
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  let lastCheckpointRefGcAt = -Infinity;
 
   const canonical = (value: string) =>
     Effect.tryPromise(() => canonicalWorktreePath(value)).pipe(
@@ -829,6 +838,81 @@ export const makeStorageCleanupWorker = Effect.gen(function* () {
       );
     }).pipe(Effect.provideServices(services), logJobFailure("terminal thread log cleanup"));
 
+  /**
+   * Removes checkpoint refs of deleted threads and threads archived longer than
+   * the retention, in every repository of every live project. Refs of threads
+   * this profile does not know are kept (another profile may own them).
+   */
+  const collectCheckpointRefs = (operationId: string) =>
+    Effect.gen(function* () {
+      if (Option.isNone(checkpointStore) || Option.isNone(fileSystem)) return;
+      const store = checkpointStore.value;
+      const listCheckpointRefs = store.listCheckpointRefs;
+      if (!listCheckpointRefs) return;
+      if (Date.now() - lastCheckpointRefGcAt < CHECKPOINT_REF_GC_INTERVAL_MS) return;
+      lastCheckpointRefGcAt = Date.now();
+      const model = yield* engine.getReadModel();
+      const repositories = new Map<string, string>();
+      for (const project of model.projects) {
+        if (project.deletedAt !== null || isScratchProject(project)) continue;
+        const found = yield* listWorkspaceRepositories(project).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem.value),
+          Effect.orElseSucceed(() => []),
+        );
+        for (const repository of found) {
+          const commonDir = yield* git
+            .resolveCommonDir(repository.path)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (commonDir === null) continue;
+          const key = (yield* canonical(commonDir)) ?? commonDir;
+          if (!repositories.has(key)) repositories.set(key, repository.path);
+        }
+      }
+      const now = Date.now();
+      for (const cwd of repositories.values()) {
+        // Recorded under thread purge: the refs are retention leftovers of
+        // deleted and archived threads (the audit table constrains job names).
+        const target = `checkpoint refs: ${redactHomePath(cwd)}`;
+        const outcome = yield* collectRepositoryCheckpointRefs({
+          cwd,
+          threads: model.threads,
+          now,
+          store: { deleteCheckpointRefs: store.deleteCheckpointRefs, listCheckpointRefs },
+        }).pipe(Effect.result);
+        if (outcome._tag === "Failure") {
+          yield* Effect.logWarning("checkpoint ref collection skipped a repository", {
+            cwd,
+            error: outcome.failure,
+          });
+          yield* recordStorageAutomationAudit(
+            {
+              operationId,
+              job: "thread-purge",
+              target,
+              result: "skipped",
+              reason: "Git could not list the repository's checkpoint refs",
+            },
+            { skipIfRepeated: true },
+          );
+          continue;
+        }
+        const { removed, kept, failedBatches } = outcome.success;
+        // A refused batch retries on the next hourly pass instead of a day later.
+        if (failedBatches > 0) lastCheckpointRefGcAt = -Infinity;
+        if (removed === 0 && failedBatches === 0) continue;
+        if (removed > 0) yield* storageMaintenance.noteStorageMutated;
+        yield* recordStorageAutomationAudit({
+          operationId,
+          job: "thread-purge",
+          target,
+          result: failedBatches === 0 ? "removed" : "failed",
+          reason: `removed ${removed} checkpoint ref(s) of deleted or long-archived threads; kept ${kept}${
+            failedBatches > 0 ? `; ${failedBatches} batch(es) were refused and retry next pass` : ""
+          }`,
+        });
+      }
+    }).pipe(Effect.provideServices(services), logJobFailure("checkpoint ref collection"));
+
   /** Audit label: relative to the managed worktrees directory, else `~`-relative. */
   const worktreeAuditTarget = (path: string, settings: ServerSettings) => {
     const root =
@@ -1130,6 +1214,8 @@ export const makeStorageCleanupWorker = Effect.gen(function* () {
       yield* purgeThreads(operationId, global);
       yield* pruneTerminalThreadLogs(operationId, global);
     }
+    // Regardless of `enabled`: after purge, so it sees this pass's purged threads.
+    yield* collectCheckpointRefs(operationId);
     yield* compactDatabase(operationId);
     yield* pruneStorageAutomationAudit.pipe(Effect.provideServices(services));
     return results;

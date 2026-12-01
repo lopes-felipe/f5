@@ -27,6 +27,7 @@ import {
 } from "../Services/CheckpointStore.ts";
 import { CheckpointRef } from "@t3tools/contracts";
 import { batchLiteralPathspecs, isGitImport, parseNumstatPaths } from "../Diffs.ts";
+import { CHECKPOINT_REFS_PREFIX } from "../Utils.ts";
 
 // Path lists are small next to patches; a bound keeps a pathological history from hanging diffs.
 const AUTHORED_PATHS_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
@@ -795,6 +796,33 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       return resolved;
     });
 
+  const listCheckpointRefs: NonNullable<CheckpointStoreShape["listCheckpointRefs"]> = (input) =>
+    Effect.gen(function* () {
+      const result = yield* git.execute({
+        operation: "CheckpointStore.listCheckpointRefs",
+        cwd: input.cwd,
+        args: ["for-each-ref", "--format=%(refname)%09%(objectname)", `${CHECKPOINT_REFS_PREFIX}/`],
+        maxOutputBytes: 64 * 1024 * 1024,
+      });
+      const resolved: Record<string, string> = {};
+      for (const line of result.stdout.split("\n")) {
+        if (!line) continue;
+        const [ref, oid] = line.split("\t");
+        if (
+          !ref ||
+          !isSafeCheckpointRef(ref) ||
+          !oid ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid)
+        )
+          return yield* new CheckpointInvariantError({
+            operation: "CheckpointStore.listCheckpointRefs",
+            detail: "Git returned an invalid checkpoint ref listing.",
+          });
+        resolved[ref] = oid;
+      }
+      return resolved;
+    });
+
   const restoreCheckpoint: CheckpointStoreShape["restoreCheckpoint"] = (input) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.restoreCheckpoint";
@@ -1088,6 +1116,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
     reuseCheckpoint,
     hasCheckpointRef,
     readCheckpointRefs,
+    listCheckpointRefs,
     restoreCheckpoint,
     diffCheckpoints,
     streamCheckpointDiff: (input, onText) => diffCheckpoints(input, onText).pipe(Effect.asVoid),

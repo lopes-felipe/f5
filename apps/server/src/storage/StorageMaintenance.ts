@@ -103,6 +103,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import { checkpointRefsCollectible } from "../checkpointing/checkpointRefGc.ts";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { resolveProviderHomesDir, ServerConfig } from "../config.ts";
 import { getDatabaseDamage } from "../persistence/databaseHealth.ts";
@@ -3264,10 +3265,12 @@ const makeStorageMaintenance = Effect.gen(function* () {
               let cwd: string | undefined;
               let expectedOids: Readonly<Record<string, string>> = {};
               let selectedRepository: string | undefined;
+              let inspectedRepository = false;
               const refs = checkpointRows.map((row) => row.checkpointRef);
               for (const path of new Set([thread.worktreePath, thread.workspaceRoot])) {
                 if (!refs.length || !path || !(yield* Effect.promise(() => exists(path)))) continue;
                 if (!(yield* checkpointStore.isGitRepository(path))) continue;
+                inspectedRepository = true;
                 const found = yield* checkpointStore.readCheckpointRefs({
                   cwd: path,
                   checkpointRefs: refs,
@@ -3287,7 +3290,14 @@ const makeStorageMaintenance = Effect.gen(function* () {
                   );
                 }
               }
-              if (checkpointRows.length && !cwd)
+              // Checkpoint-ref collection removes the refs of deleted and
+              // long-archived threads from the recorded repository, so their
+              // absence there is expected. A missing repository still warns.
+              if (
+                checkpointRows.length &&
+                !cwd &&
+                !(inspectedRepository && checkpointRefsCollectible(thread, Date.now()))
+              )
                 warnings.push(
                   warningFor(
                     thread.threadId,

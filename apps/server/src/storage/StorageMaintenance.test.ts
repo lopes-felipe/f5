@@ -742,6 +742,43 @@ for (const mode of ["fallback", "another-copy", "remaining"] as const) {
   );
 }
 
+it.effect("does not warn about refs checkpoint-ref collection already removed", () =>
+  withHomeSandbox(
+    Effect.gen(function* () {
+      const checkpoints: CheckpointStoreShape = {
+        ...makeCheckpointStoreStub(),
+        isGitRepository: () => Effect.succeed(true),
+        readCheckpointRefs: () => Effect.succeed({}),
+        deleteCheckpointRefs: () => Effect.die("nothing to delete"),
+      };
+      return yield* Effect.gen(function* () {
+        const storage = yield* StorageMaintenance,
+          sql = yield* SqlClient.SqlClient,
+          config = yield* ServerConfig;
+        const threadId = ThreadId.makeUnsafe("purge-collected-refs");
+        const workspace = NodePath.join(config.baseDir, "collected-root");
+        yield* Effect.promise(() =>
+          NodeFS.mkdir(NodePath.join(workspace, ".git"), { recursive: true }),
+        );
+        yield* seedThread({ sql, threadId, deletedAt: daysAgo(10) });
+        yield* sql`UPDATE projection_projects SET workspace_root = ${workspace}`;
+        yield* sql`INSERT INTO projection_turns (thread_id, turn_id, state, requested_at, checkpoint_turn_count, checkpoint_ref, checkpoint_files_json)
+          VALUES (${threadId}, 'collected-turn', 'completed', ${daysAgo(10)}, 1, 'refs/t3/checkpoints/collected/1', '[]')`;
+        const result = yield* storage.purgeThreads({
+          operationId: "purge-collected",
+          deletedBefore: daysAgo(7),
+          archivedBefore: null,
+          maxThreads: 1,
+        });
+        assert.deepStrictEqual(result.purgedThreadIds, [threadId]);
+        assert.isFalse(
+          result.warnings.some((warning) => warning.reason.includes("moved repository")),
+        );
+      }).pipe(Effect.provide(makeStorageTestLayer({ checkpointStore: checkpoints })));
+    }),
+  ),
+);
+
 it.effect(
   "manual acceptance and automatic purge share lock order without holding attachment access during stop",
   () =>

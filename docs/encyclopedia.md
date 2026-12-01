@@ -158,7 +158,7 @@ A saved snapshot of a thread workspace at a particular turn. In practice it is a
 
 #### Checkpoint ref
 
-The durable identifier for a filesystem checkpoint, stored as a Git ref. It is typed in [the contracts][1], constructed in [Utils.ts][22], and used by [CheckpointStore.ts][19].
+The durable identifier for a filesystem checkpoint, stored as a Git ref. It is typed in [the contracts][1], constructed in [Utils.ts][22], and used by [CheckpointStore.ts][19]. Purge removes a thread's refs. Once a day, storage cleanup also removes the refs of deleted threads and threads archived more than 30 days ago (`checkpointRefGc.ts`). It keeps refs of threads the profile does not know, because another profile can share the repository.
 
 #### Checkpoint baseline
 

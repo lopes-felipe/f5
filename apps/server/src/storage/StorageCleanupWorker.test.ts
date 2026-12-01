@@ -5,15 +5,18 @@ import * as path from "node:path";
 import {
   DEFAULT_RUNTIME_MODE,
   ProviderInstanceId,
+  ThreadId,
   TurnId,
+  type OrchestrationThread,
   type ProjectId,
-  type ThreadId,
 } from "@t3tools/contracts";
 import { usageLimitFailureKey } from "@t3tools/shared/usageLimit";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CheckpointStoreLiveWithoutCredentials } from "../checkpointing/Layers/CheckpointStore.ts";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ServerConfig } from "../config.ts";
 import { customWorktreesDirectory } from "../worktreesDirectoryPaths.ts";
 import { createLargeIgnoredDependencyTree } from "../git/ignoredPaths.testUtils.ts";
@@ -862,6 +865,75 @@ describe("StorageCleanupWorker", { timeout: 60_000 }, () => {
         }),
       ),
     );
+  });
+});
+
+describe("StorageCleanupWorker checkpoint-ref collection", { timeout: 60_000 }, () => {
+  it("removes refs of deleted and long-archived threads even with cleanup off, and audits it", async () => {
+    const repo = await makeClonedRepo("f5-checkpoint-gc-");
+    try {
+      const head = git(repo.root, "rev-parse", "HEAD");
+      const refFor = (threadId: string, turn: number) =>
+        checkpointRefForThreadTurn(ThreadId.makeUnsafe(threadId), turn) as string;
+      const archivedAt = new Date(Date.now() - 45 * 24 * HOUR_MS).toISOString();
+      const kept = [refFor("active", 0), refFor("not-this-profile", 0)];
+      for (const ref of [
+        refFor("archived", 0),
+        refFor("archived", 1),
+        refFor("deleted", 0),
+        ...kept,
+      ])
+        git(repo.root, "update-ref", ref, head);
+      const world = makeWorld();
+      world.projects.push(project("project-1", repo.root));
+      world.threads.push(
+        thread({ id: "active", projectId: "project-1", worktreePath: null }),
+        {
+          ...thread({ id: "archived", projectId: "project-1", worktreePath: null }),
+          archivedAt,
+        } as OrchestrationThread,
+        thread({
+          id: "deleted",
+          projectId: "project-1",
+          worktreePath: null,
+          deletedAt: new Date().toISOString(),
+        }),
+      );
+      const layer = StorageCleanupWorkerLive.pipe(
+        Layer.provideMerge(CheckpointStoreLiveWithoutCredentials),
+        Layer.provideMerge(automationLayer(world, {}, "f5-checkpoint-gc-state-")),
+      );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const worker = yield* StorageCleanupWorker;
+          yield* worker.runOnce;
+          const remaining = git(
+            repo.root,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/t3/checkpoints/",
+          )
+            .split("\n")
+            .filter(Boolean);
+          expect(remaining.toSorted()).toEqual(kept.toSorted());
+          const audit = (yield* listStorageAutomationAudit(10)).filter((entry) =>
+            entry.target.startsWith("checkpoint refs: "),
+          );
+          expect(audit).toHaveLength(1);
+          expect(audit[0]).toMatchObject({ job: "thread-purge", result: "removed" });
+          expect(audit[0]!.reason).toContain("removed 3 checkpoint ref(s)");
+          expect(audit[0]!.reason).toContain("kept 2");
+          // Daily: a second pass in the same process does not list refs again.
+          git(repo.root, "update-ref", refFor("archived", 2), head);
+          yield* worker.runOnce;
+          expect(git(repo.root, "for-each-ref", "--format=%(refname)", refFor("archived", 2))).toBe(
+            refFor("archived", 2),
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped),
+      );
+    } finally {
+      await repo.cleanup();
+    }
   });
 });
 
