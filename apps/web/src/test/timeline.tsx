@@ -388,6 +388,9 @@ export function TimelineHarness(
                 };
               });
             }}
+            onShowAllWorkGroup={(groupId) => {
+              setExpandedWorkGroups((current) => ({ ...current, [groupId]: Infinity }));
+            }}
             workGroupCollapseOverrides={workGroupCollapseOverrides}
             onSetWorkGroupExpanded={(groupId, expanded) => {
               setWorkGroupCollapseOverrides((current) => ({ ...current, [groupId]: expanded }));

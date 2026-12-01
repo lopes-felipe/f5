@@ -279,6 +279,10 @@ import {
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  isWorkEntryDetailExpandable,
+  shouldShowWorkEntryDuration,
+  workEntryDurationMs,
+  workGroupDurationMs,
   type WorkEntryClassificationSource,
   normalizeCompactToolLabel,
   resolveActiveTurnRailIndex,
@@ -892,6 +896,76 @@ describe("summarizeWorkGroupIssues", () => {
     const first = summarizeWorkGroupIssues([{ tone: "tool", status: "completed" }]);
     expect(first).toEqual({ errorCount: 0, warningCount: 0 });
     expect(summarizeWorkGroupIssues([])).toBe(first);
+  });
+});
+
+describe("workEntryDurationMs", () => {
+  const at = (seconds: number) => new Date(Date.UTC(2026, 2, 4, 12, 0, seconds)).toISOString();
+
+  it("measures a completion snapshot from its recorded start", () => {
+    expect(workEntryDurationMs({ createdAt: at(5), startedAt: at(2), status: "completed" })).toBe(
+      3_000,
+    );
+  });
+
+  it("measures a coalesced call from its first snapshot to its finish", () => {
+    expect(workEntryDurationMs({ createdAt: at(1), completedAt: at(4), status: "failed" })).toBe(
+      3_000,
+    );
+  });
+
+  it("is unknown without a start, while running, or when the clock went backwards", () => {
+    expect(workEntryDurationMs({ createdAt: at(5), status: "completed" })).toBeUndefined();
+    expect(
+      workEntryDurationMs({ createdAt: at(5), startedAt: at(2), status: "inProgress" }),
+    ).toBeUndefined();
+    expect(
+      workEntryDurationMs({ createdAt: at(2), startedAt: at(5), status: "completed" }),
+    ).toBeUndefined();
+  });
+
+  it("shows durations of a second or more, and any failed call's", () => {
+    expect(shouldShowWorkEntryDuration({ status: "completed" }, 999)).toBe(false);
+    expect(shouldShowWorkEntryDuration({ status: "completed" }, 1_000)).toBe(true);
+    expect(shouldShowWorkEntryDuration({ status: "failed" }, 200)).toBe(true);
+    expect(shouldShowWorkEntryDuration({ status: "failed" }, undefined)).toBe(false);
+  });
+});
+
+describe("workGroupDurationMs", () => {
+  const at = (seconds: number) => new Date(Date.UTC(2026, 2, 4, 12, 0, seconds)).toISOString();
+
+  it("spans from the earliest start to the latest finish", () => {
+    expect(
+      workGroupDurationMs([
+        { createdAt: at(10), startedAt: at(4) },
+        { createdAt: at(6), completedAt: at(20) },
+        { createdAt: at(12) },
+      ]),
+    ).toBe(16_000);
+  });
+
+  it("is unknown for an empty group", () => {
+    expect(workGroupDurationMs([])).toBeUndefined();
+  });
+});
+
+describe("isWorkEntryDetailExpandable", () => {
+  it("opens failed rows, multi-line or long details, and asides", () => {
+    expect(isWorkEntryDetailExpandable({ tone: "tool", status: "failed", detail: "exit 2" })).toBe(
+      true,
+    );
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "line one\nline two" })).toBe(true);
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "x".repeat(121) })).toBe(true);
+    expect(
+      isWorkEntryDetailExpandable({ tone: "info", activityKind: "native.aside", detail: "Yes." }),
+    ).toBe(true);
+  });
+
+  it("keeps short single-line details and detail-less rows inline", () => {
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "src/a.ts" })).toBe(false);
+    expect(isWorkEntryDetailExpandable({ tone: "tool", status: "failed" })).toBe(false);
+    expect(isWorkEntryDetailExpandable({ tone: "error", detail: "   " })).toBe(false);
   });
 });
 

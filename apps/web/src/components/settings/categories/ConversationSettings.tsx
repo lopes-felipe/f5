@@ -380,7 +380,7 @@ export function ConversationSettings() {
             />
             <SettingsRow
               title="Work log category"
-              description="Show all work-log entries or limit every chat to one category."
+              description="The category every chat's work log starts on. Each chat can switch its own from the work log header."
               control={
                 <Select
                   value={settings.workLogFilter}

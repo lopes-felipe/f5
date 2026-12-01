@@ -898,6 +898,305 @@ describe("MessagesTimeline (LegendList)", () => {
     }
   });
 
+  describe("work log controls", () => {
+    const at = (seconds: number) =>
+      new Date(Date.parse("2026-03-04T12:00:00.000Z") + seconds * 1000).toISOString();
+    const workEntry = (
+      id: string,
+      seconds: number,
+      entry: Record<string, unknown>,
+    ): TimelineEntry =>
+      ({
+        id,
+        kind: "work",
+        createdAt: at(seconds),
+        entry: { id, createdAt: at(seconds), tone: "tool", category: "tool", ...entry },
+      }) as unknown as TimelineEntry;
+    const readEntry = (id: string, seconds: number, path: string) =>
+      workEntry(id, seconds, { label: "Read file", requestKind: "file-read", readPaths: [path] });
+    const failedEntry = (id: string, seconds: number, detail = "exit 2") =>
+      workEntry(id, seconds, {
+        label: "bun run typecheck",
+        itemType: "command_execution",
+        command: "bun run typecheck",
+        status: "failed",
+        isIssue: true,
+        detail,
+      });
+    const noteEntry = (id: string, seconds: number) =>
+      workEntry(id, seconds, { label: "Workspace note", tone: "info", category: "other" });
+    const buttonWithText = (host: HTMLElement, text: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === text,
+      );
+
+    it("filters this thread from the group header and resets on another thread", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          threadId={ThreadId.makeUnsafe("filter-thread-1")}
+          initialEntries={[
+            makeUserEntry("filter-user", "Check it", 0),
+            noteEntry("filter-note", 1),
+            readEntry("filter-read", 2, "src/a.ts"),
+            failedEntry("filter-failed", 3),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-log-filter"]')).not.toBeNull();
+        });
+        expect(host.textContent).toContain("src/a.ts");
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("src/a.ts");
+        });
+        expect(host.querySelector('[data-slot="work-log-filter-count"]')?.textContent).toBe(
+          "1 of 3",
+        );
+        expect(
+          host.querySelector('[data-slot="work-log-hidden-by-filter"]')?.textContent,
+        ).toContain("2 steps hidden by filter");
+        expect(host.textContent).toContain("bun run typecheck");
+        // Hooks never appear in this thread, so its chip is not offered.
+        expect(buttonWithText(host, "Hooks")).toBeUndefined();
+
+        host.querySelector<HTMLButtonElement>('[data-slot="work-log-clear-filter"]')!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("src/a.ts");
+        });
+        expect(host.querySelector('[data-slot="work-log-hidden-by-filter"]')).toBeNull();
+
+        buttonWithText(host, "Tools")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("Workspace note");
+        });
+        api!.setThreadId(ThreadId.makeUnsafe("filter-thread-2"));
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("Workspace note");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("folds a group the filter empties into one muted line", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("muted-user", "Check it", 0),
+            noteEntry("muted-note-1", 1),
+            readEntry("muted-read-1", 2, "src/first.ts"),
+            makeAssistantEntry("muted-assistant", "Looking further.", 3),
+            noteEntry("muted-note-2", 4),
+            failedEntry("muted-failed", 5),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelectorAll('[data-slot="work-log-filter"]').length).toBe(2);
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-filtered-out"]')).not.toBeNull();
+        });
+        const muted = host.querySelector('[data-slot="work-group-filtered-out"]')!;
+        expect(muted.textContent).toContain("Read 1 file");
+        expect(muted.textContent).toContain("hidden by filter");
+        expect(host.textContent).not.toContain("src/first.ts");
+        expect(host.textContent).toContain("bun run typecheck");
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("reveals every row of a long group with Show all", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const reads = Array.from({ length: 20 }, (_, index) =>
+        readEntry(`all-read-${index}`, index + 1, `src/file-${index}.ts`),
+      );
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[makeUserEntry("all-user", "Read everything", 0), ...reads]}
+          initialHeight={2400}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-show-all"]')?.textContent).toBe(
+            "Show all 14",
+          );
+        });
+        expect(host.textContent).not.toContain("src/file-0.ts");
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-show-all"]')!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("src/file-0.ts");
+        });
+        expect(host.textContent).toContain("src/file-19.ts");
+        expect(host.querySelector('[data-slot="work-group-show-all"]')).toBeNull();
+        expect(buttonWithText(host, "Show less")).toBeTruthy();
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("opens a failed row's output, copies it, and keeps it open across scrolling", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const output = "src/session-logic.ts(1988,7): error TS2322\nFound 1 error in 1 file.";
+      // Rows on both sides, so the failed row leaves LegendList's draw window either way.
+      const filler = (prefix: string, start: number) =>
+        Array.from({ length: 60 }, (_, index) =>
+          makeAssistantEntry(
+            `${prefix}-${index}`,
+            `Filler reply ${index} `.repeat(30),
+            start + index,
+          ),
+        );
+      const entries = [
+        ...filler("scroll-before", 0),
+        makeUserEntry("detail-user", "Typecheck", 100),
+        failedEntry("detail-failed", 101, output),
+        ...filler("scroll-after", 200),
+      ];
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries}
+          initialHeight={400}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        const viewport = await waitForScrollContainer(host);
+        const toggle = () =>
+          host.querySelector<HTMLButtonElement>('[data-slot="work-entry-detail-toggle"]');
+        // Walk down from the top until the row is drawn, and remember where that was.
+        let rowOffset = 0;
+        await vi.waitFor(
+          () => {
+            scrollContainerToOffset(viewport, rowOffset);
+            const found = toggle();
+            if (!found) rowOffset += 200;
+            expect(found).not.toBeNull();
+          },
+          { timeout: 15_000, interval: 50 },
+        );
+        expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+        toggle()!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-entry-detail"]')?.textContent).toContain(
+            "Found 1 error in 1 file.",
+          );
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-entry-detail-copy"]')!.click();
+        await vi.waitFor(() => {
+          expect(writeText).toHaveBeenCalledWith(output);
+          expect(host.querySelector('[data-slot="work-entry-detail-copy"]')?.textContent).toBe(
+            "Copied",
+          );
+        });
+
+        // LegendList parks containers off-screen instead of unmounting them, so this checks
+        // the round trip; the open state lives above the rows either way.
+        scrollContainerToOffset(viewport, viewport.scrollHeight);
+        await waitForTimelineLayout(() => viewport);
+        await vi.waitFor(
+          () => {
+            scrollContainerToOffset(viewport, rowOffset);
+            expect(toggle()).not.toBeNull();
+          },
+          { timeout: 4000 },
+        );
+        expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+        expect(host.querySelector('[data-slot="work-entry-detail"]')).not.toBeNull();
+        // A re-derived entry (a new object for the same row) stays open too.
+        api!.setEntries([
+          ...entries.slice(0, -61),
+          failedEntry("detail-failed", 101, output),
+          ...entries.slice(-60),
+        ]);
+        await waitForTimelineLayout(() => viewport);
+        expect(host.querySelector('[data-slot="work-entry-detail"]')).not.toBeNull();
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("shows a finished row's duration, hidden under the timestamp on hover", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("duration-user", "Test", 0),
+            workEntry("duration-slow", 20, {
+              label: "bun run test",
+              itemType: "command_execution",
+              command: "bun run test",
+              status: "completed",
+              startedAt: at(1),
+            }),
+            workEntry("duration-fast", 21, {
+              label: "ls",
+              itemType: "command_execution",
+              command: "ls",
+              status: "completed",
+              startedAt: at(20.5),
+            }),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelectorAll('[data-slot="work-entry-duration"]').length).toBe(1);
+        });
+        const duration = host.querySelector<HTMLElement>('[data-slot="work-entry-duration"]')!;
+        expect(duration.textContent).toBe("19s");
+        const row = duration.closest<HTMLElement>(".group\\/work-entry")!;
+        const time = row.querySelector<HTMLElement>("time")!;
+        expect(getComputedStyle(duration).opacity).toBe("1");
+        expect(getComputedStyle(time).opacity).toBe("0");
+        await userEvent.hover(row);
+        await vi.waitFor(() => {
+          expect(getComputedStyle(duration).opacity).toBe("0");
+          expect(getComputedStyle(time).opacity).toBe("1");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+  });
+
   it.each(["active stream", "pending send"] as const)(
     "preserves the work heading and tail following during a %s",
     async (mode) => {
@@ -958,9 +1257,13 @@ describe("MessagesTimeline (LegendList)", () => {
           return;
         }
         const top = summary()!.getBoundingClientRect().top;
-        const name = summary()!.textContent?.trim() ?? "";
-        await page.getByRole("button", { name, exact: true }).click();
-        const expanded = page.getByRole("button", { name, exact: true });
+        await page.elementLocator(summary()!).click();
+        await expect
+          .poll(() => document.querySelector('[data-slot="work-group-collapse"]'))
+          .not.toBeNull();
+        const expanded = page.elementLocator(
+          document.querySelector<HTMLButtonElement>('[data-slot="work-group-collapse"]')!,
+        );
         await expect.element(expanded).toHaveAttribute("aria-expanded", "true");
         await waitForTimelineLayout(viewport);
         // Wait past the 2-rAF expansion settle window to confirm LegendList does

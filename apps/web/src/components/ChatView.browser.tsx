@@ -4716,7 +4716,7 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("applies persisted worklog preferences without rendering per-chat controls", async () => {
+  it("starts each chat's work log on the persisted mode and filter", async () => {
     persistAppSettings({
       workLogMode: "diagnostics",
       workLogFilter: "hooks",
@@ -4777,10 +4777,12 @@ describe("ChatView timeline (full app)", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="worklog-controls"]')).toBeNull();
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
         expect(document.body.textContent).not.toContain("Read file tool");
+        // The chat's own filter starts on the Settings value.
+        const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
+        expect(pressed?.textContent).toBe("Hooks");
       });
     } finally {
       await mounted.cleanup();

@@ -634,6 +634,73 @@ export function formatWorkGroupIssueCount(count: number, kind: "error" | "warnin
   return plural(count, kind);
 }
 
+type WorkEntryTiming = Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt" | "status">;
+
+function isTerminalWorkStatus(status: WorkLogEntry["status"]): boolean {
+  return status === "completed" || status === "failed" || status === "declined";
+}
+
+/**
+ * How long a finished call ran. A call folded from several snapshots keeps its first
+ * snapshot's `createdAt` and records the finish in `completedAt`; a single completion
+ * snapshot carries its start in `startedAt`. Unknown while running or without a start.
+ */
+export function workEntryDurationMs(entry: WorkEntryTiming): number | undefined {
+  if (!isTerminalWorkStatus(entry.status)) return undefined;
+  const end = Date.parse(entry.completedAt ?? entry.createdAt);
+  const startIso = entry.startedAt ?? (entry.completedAt ? entry.createdAt : undefined);
+  if (!startIso) return undefined;
+  const start = Date.parse(startIso);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** A row shows its duration once it took at least this long, or whenever it failed. */
+export const WORK_ENTRY_DURATION_MIN_MS = 1_000;
+
+export function shouldShowWorkEntryDuration(
+  entry: Pick<WorkLogEntry, "status">,
+  durationMs: number | undefined,
+): durationMs is number {
+  return (
+    durationMs !== undefined &&
+    (durationMs >= WORK_ENTRY_DURATION_MIN_MS || entry.status === "failed")
+  );
+}
+
+/** From the group's first start to its last finish; unknown when that is negative. */
+export function workGroupDurationMs(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt">>,
+): number | undefined {
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const entryStart = Date.parse(entry.startedAt ?? entry.createdAt);
+    const entryEnd = Date.parse(entry.completedAt ?? entry.createdAt);
+    if (!Number.isNaN(entryStart)) start = Math.min(start, entryStart);
+    if (!Number.isNaN(entryEnd)) end = Math.max(end, entryEnd);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** Details longer than this, or spanning lines, expand under their row instead of truncating. */
+export const WORK_ENTRY_DETAIL_INLINE_MAX_CHARS = 120;
+
+/** Whether a plain row offers its full detail (output, error text, an aside's answer). */
+export function isWorkEntryDetailExpandable(
+  entry: Pick<WorkLogEntry, "detail" | "tone" | "status" | "activityKind">,
+): boolean {
+  const detail = entry.detail?.trim();
+  if (!detail) return false;
+  return (
+    entry.activityKind === "native.aside" ||
+    isWorkEntryError(entry) ||
+    detail.includes("\n") ||
+    detail.length > WORK_ENTRY_DETAIL_INLINE_MAX_CHARS
+  );
+}
+
 /**
  * Index of the newest user message row, or -1. Work groups above it belong to
  * finished turns and may collapse; the latest turn never collapses under the
