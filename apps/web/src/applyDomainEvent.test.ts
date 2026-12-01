@@ -173,6 +173,29 @@ function makeEvent<TType extends OrchestrationEvent["type"]>(
 }
 
 describe("applyDomainEvent", () => {
+  it("updates the import summary before thread details load and ignores covered removals", () => {
+    const thread = makeThread({ detailsLoaded: false, estimatedContextTokens: 50 });
+    const state = makeState({ threads: [thread] });
+    const event = makeEvent("thread.imported-messages-removed", {
+      threadId: thread.id,
+      messageIds: [MessageId.makeUnsafe("import:thread-1:1")],
+      estimatedContextTokens: 20,
+    });
+
+    expect(applyDomainEvent(state, event).threads[0]).toMatchObject({
+      estimatedContextTokens: 20,
+      lastInteractionAt: event.occurredAt,
+      messages: thread.messages,
+    });
+    const covered = {
+      ...state,
+      detailCoverageByThreadId: new Map([
+        [thread.id, { tailSequence: event.sequence, latestMutation: 0, entities: new Map() }],
+      ]),
+    };
+    expect(applyDomainEvent(covered, event).threads[0]).toBe(thread);
+  });
+
   it("replaces an imported message slot's role and timestamp in live state", () => {
     const { id: threadId } = makeThread();
     const messageId = MessageId.makeUnsafe("import:thread-1:0");
@@ -210,7 +233,10 @@ describe("applyDomainEvent", () => {
           createdAt: updated,
           updatedAt: updated,
         },
-        { sequence: 2, metadata: { source: "agent-history-import" } },
+        {
+          sequence: 2,
+          metadata: { source: "agent-history-import", importedHistoryEstimatedTokens: 11 },
+        },
       ),
     );
     expect(after.threads[0]?.messages).toEqual([
@@ -221,6 +247,7 @@ describe("applyDomainEvent", () => {
         createdAt: updated,
       }),
     ]);
+    expect(after.threads[0]?.estimatedContextTokens).toBe(11);
   });
   it("clears moderated text and reasoning in both live state and batch estimates", () => {
     const at = "2026-04-01T09:05:00.000Z";

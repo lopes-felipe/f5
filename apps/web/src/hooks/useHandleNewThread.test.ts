@@ -146,6 +146,41 @@ describe("seedDraftThreadFromModelPreferences", () => {
       model: "claude-opus-4-6",
     });
   });
+
+  it("clears the provisional instance and options when project settings resolve to a legacy model", () => {
+    const threadId = ThreadId.makeUnsafe("legacy-project");
+    const instanceId = ProviderInstanceId.makeUnsafe("codex-work");
+    const namedInstance = { driver: ProviderDriverKind.make("codex"), enabled: true };
+    useStore.setState({
+      projects: useStore.getState().projects.map((project) => ({
+        ...project,
+        defaultModel: "gpt-5.4-mini",
+        defaultModelSelection: {
+          instanceId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      })),
+    });
+    seedDraftThreadFromModelPreferences(threadId, PROJECT_ID, {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [instanceId]: namedInstance },
+    });
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toMatchObject({
+      providerInstanceId: instanceId,
+      modelOptions: { codex: { reasoningEffort: "high" } },
+    });
+    seedDraftThreadFromModelPreferences(threadId, PROJECT_ID, {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [instanceId]: { ...namedInstance, enabled: false } },
+    });
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toMatchObject({
+      provider: "codex",
+      providerInstanceId: null,
+      model: "gpt-5.4-mini",
+      modelOptions: null,
+    });
+  });
   it("hydrates a fresh draft thread from remembered provider, model, and options", () => {
     const threadId = ThreadId.makeUnsafe("thread-pref-seed");
     useModelPreferencesStore.setState({

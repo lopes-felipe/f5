@@ -6200,7 +6200,10 @@ describe("ChatView timeline (full app)", () => {
     { isRepo: false, send: "button" },
     { isRepo: true, send: "edit after sending" },
     { isRepo: true, send: "/clear" },
+    { isRepo: true, send: "/plan" },
+    { isRepo: true, send: "/usage-limits" },
     { isRepo: true, send: "worktree to local" },
+    { isRepo: true, send: "changed base branch" },
   ])("opens before project settings and handles $send (git: $isRepo)", async ({ isRepo, send }) => {
     const settings = createDeferred<WsRequestResolution>();
     const branches = createDeferred<WsRequestResolution>();
@@ -6213,7 +6216,12 @@ describe("ChatView timeline (full app)", () => {
       configureFixture: (next) => {
         next.resolveWsRequest = (body) => {
           if (body._tag === WS_METHODS.serverGetProjectSettings) return settings.promise;
-          if (!isRepo && body._tag === WS_METHODS.gitListBranches) return branches.promise;
+          if (body._tag === USAGE_WS_METHODS.getAccounts) return { type: "result", result: [] };
+          if (
+            (!isRepo || send === "changed base branch") &&
+            body._tag === WS_METHODS.gitListBranches
+          )
+            return branches.promise;
           return null;
         };
       },
@@ -6238,9 +6246,12 @@ describe("ChatView timeline (full app)", () => {
       await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${draftId}`));
       const editor = await waitForComposerEditor();
       expect(readDraft()?.envMode).toBe(send === "worktree to local" ? "worktree" : "local");
+      const localCommand = send.startsWith("/");
+      if (send === "changed base branch")
+        useComposerDraftStore.getState().setDraftThreadContext(draftId, { branch: "old-base" });
       useComposerDraftStore
         .getState()
-        .setPrompt(draftId, send === "/clear" ? "/clear" : "Continue in the right workspace");
+        .setPrompt(draftId, localCommand ? send : "Continue in the right workspace");
       const sendButton = await waitForSendButton();
       await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
       if (send === "Enter" || send === "/clear") {
@@ -6250,9 +6261,15 @@ describe("ChatView timeline (full app)", () => {
         sendButton.click();
       }
       expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
-      if (send === "/clear") {
+      if (localCommand) {
         await vi.waitFor(() => {
-          expect(useFreshSessionStore.getState().arms[draftId]).toBeDefined();
+          if (send === "/clear")
+            expect(useFreshSessionStore.getState().arms[draftId]).toBeDefined();
+          if (send === "/plan") expect(readDraft()?.interactionMode).toBe("plan");
+          if (send === "/usage-limits")
+            expect(wsRequests).toContainEqual(
+              expect.objectContaining({ _tag: USAGE_WS_METHODS.getAccounts }),
+            );
           expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt ?? "").toBe("");
         });
       }
@@ -6267,18 +6284,20 @@ describe("ChatView timeline (full app)", () => {
           sourceFile: "t3.json",
         }),
       });
-      if (!isRepo) {
+      if (!isRepo || send === "changed base branch") {
         await vi.waitFor(() =>
           expect(useComposerDraftStore.getState().getDraftThread(draftId)?.envMode).toBe(
             "worktree",
           ),
         );
+        if (send === "changed base branch")
+          useComposerDraftStore.getState().setDraftThreadContext(draftId, { branch: "new-base" });
         branches.resolve({
           type: "result",
-          result: { isRepo: false, hasOriginRemote: false, branches: [] },
+          result: { isRepo, hasOriginRemote: false, branches: [] },
         });
       }
-      if (send === "/clear") {
+      if (localCommand) {
         await vi.waitFor(() => expect(readDraft()?.envMode).toBe("worktree"));
         expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
         return;
@@ -6317,12 +6336,90 @@ describe("ChatView timeline (full app)", () => {
           };
           expect(command?.threadId).toBe(draftId);
           const bootstrap = command.bootstrap;
-          if (isRepo) expect(bootstrap?.prepareWorktree).toMatchObject({ baseBranch: "main" });
+          if (isRepo)
+            expect(bootstrap?.prepareWorktree).toMatchObject({
+              baseBranch: send === "changed base branch" ? "new-base" : "main",
+            });
           else expect(bootstrap?.prepareWorktree).toBeUndefined();
         },
         { timeout: 8_000, interval: 16 },
       );
     } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("blocks Enter and Send while a draft worktree pick checks inventory", async () => {
+    const inventory = createDeferred<WsRequestResolution>();
+    const worktreePath = "/repo/worktrees/ready";
+    useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, THREAD_ID, {
+      envMode: "local",
+      branch: "main",
+    });
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createDraftOnlySnapshot(),
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.worktreesList) return inventory.promise;
+          if (body._tag === WS_METHODS.gitListBranches)
+            return {
+              type: "result",
+              result: {
+                isRepo: true,
+                hasOriginRemote: true,
+                branches: [
+                  { name: "main", current: true, isDefault: true, worktreePath: null },
+                  { name: "ready", current: false, isDefault: false, worktreePath },
+                ],
+              },
+            };
+          return null;
+        };
+      },
+    });
+    try {
+      const editor = await waitForComposerEditor();
+      await page.getByLabelText("Workspace: Local · main", { exact: true }).click();
+      await page.getByRole("option", { name: /^ready/ }).click();
+      useComposerDraftStore.getState().setPrompt(THREAD_ID, "Continue in the selected worktree");
+      await vi.waitFor(() => expect(editor.textContent).toBe("Continue in the selected worktree"));
+      editor.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .element(page.getByText("The workspace is still being selected.", { exact: false }))
+        .toBeVisible();
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+
+      inventory.resolve({
+        type: "result",
+        result: {
+          projects: [
+            {
+              projectId: PROJECT_ID,
+              name: "Project",
+              workspaceRoot: "/repo/project",
+              error: null,
+              entries: [{ path: worktreePath, canonicalPath: worktreePath, linkedThreads: [] }],
+            },
+          ],
+        },
+      });
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().getDraftThread(THREAD_ID)?.worktreePath).toBe(
+          worktreePath,
+        ),
+      );
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(getDispatchCommandRequests("thread.turn.start")[0]?.command).toMatchObject({
+          bootstrap: { createThread: { worktreePath } },
+        }),
+      );
+    } finally {
+      inventory.resolve({ type: "result", result: { projects: [] } });
       await mounted.cleanup();
     }
   });

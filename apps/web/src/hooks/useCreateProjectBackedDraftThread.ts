@@ -83,10 +83,10 @@ export function seedDraftThreadFromModelPreferences(
   const project = useStore.getState().projects.find((entry) => entry.id === projectId);
   const preference = resolveNewThreadPreferences(project, serverSettings, getModelPreferences());
   const draft = useComposerDraftStore.getState();
-  if (preference.provider) draft.setProvider(threadId, preference.provider);
-  if (preference.instanceId) draft.setProviderInstance(threadId, preference.instanceId);
-  if (preference.model) draft.setModel(threadId, preference.model);
-  if (preference.options !== undefined) draft.setModelOptions(threadId, preference.options);
+  draft.setProvider(threadId, preference.provider);
+  draft.setProviderInstance(threadId, preference.instanceId);
+  draft.setModel(threadId, preference.model);
+  draft.setModelOptions(threadId, preference.options);
 }
 
 function maybeMarkOnboardingLiteCompleted(

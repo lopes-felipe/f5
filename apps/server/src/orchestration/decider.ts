@@ -294,11 +294,16 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       const estimatedContextTokens = roughTokenEstimateFromCharacters(
         command.messages.reduce((total, message) => total + message.text.length, 0),
       );
+      const occurredAt = command.messages.reduce(
+        (latest, message) =>
+          Date.parse(message.createdAt) > Date.parse(latest) ? message.createdAt : latest,
+        existing?.lastInteractionAt ?? command.createdAt,
+      );
       const messageEvents = changed.map(({ messageId, message, replace }, index) => ({
         ...withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
-          occurredAt: message.createdAt,
+          occurredAt,
           commandId: command.commandId,
           metadata: {
             source: "agent-history-import",
@@ -357,7 +362,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           ...withEventBase({
             aggregateKind: "thread",
             aggregateId: command.threadId,
-            occurredAt: command.messages.at(-1)?.createdAt ?? command.createdAt,
+            occurredAt,
             commandId: command.commandId,
           }),
           type: "thread.imported-messages-removed",
@@ -373,7 +378,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           ...withEventBase({
             aggregateKind: "thread",
             aggregateId: command.threadId,
-            occurredAt: command.messages.at(-1)?.createdAt ?? command.createdAt,
+            occurredAt,
             commandId: command.commandId,
           }),
           type: "thread.activity-appended",

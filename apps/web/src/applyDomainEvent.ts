@@ -1263,18 +1263,17 @@ function reduceDomainEvent(
 
     case "thread.imported-messages-removed": {
       const { threadId, messageIds, estimatedContextTokens } = event.payload;
+      if (detailEventIsCovered(state, threadId, event)) return state;
       const detailGate = gateThreadDetailMutations(state, threadId, event);
-      if (!detailGate.applyDetailMutations) return detailGate.state;
       const removed = new Set(messageIds);
-      const threads = updateThread(detailGate.state.threads, threadId, (thread) => {
-        const messages = thread.messages.filter((message) => !removed.has(message.id));
-        return {
-          ...thread,
-          messages,
-          estimatedContextTokens,
-          lastInteractionAt: event.occurredAt,
-        };
-      });
+      const threads = updateThread(detailGate.state.threads, threadId, (thread) => ({
+        ...thread,
+        messages: detailGate.applyDetailMutations
+          ? thread.messages.filter((message) => !removed.has(message.id))
+          : thread.messages,
+        estimatedContextTokens,
+        lastInteractionAt: event.occurredAt,
+      }));
       return { ...detailGate.state, threads };
     }
 
@@ -1319,9 +1318,8 @@ function reduceDomainEvent(
           !hasProviderTokenUsage && thread.estimatedContextTokens === null;
         const nextEstimatedContextTokens = hasProviderTokenUsage
           ? thread.estimatedContextTokens
-          : nextMessage === undefined
-            ? thread.estimatedContextTokens
-            : shouldRecomputeFromMessages && detailGate.applyDetailMutations
+          : (event.metadata.importedHistoryEstimatedTokens ??
+            (shouldRecomputeFromMessages && detailGate.applyDetailMutations
               ? roughTokenEstimateFromCharacters(totalMessageCharacters(messages))
               : estimateContextTokensAfterMessageUpdate({
                   previousEstimatedContextTokens: thread.estimatedContextTokens,
@@ -1332,7 +1330,7 @@ function reduceDomainEvent(
                   fallbackTotalCharacters: detailGate.applyDetailMutations
                     ? totalMessageCharacters(messages)
                     : undefined,
-                });
+                })));
         const nextSession = hasProviderTokenUsage
           ? thread.session
           : thread.session &&

@@ -212,6 +212,7 @@ describe("OrchestrationEngine", () => {
     const threadId = ThreadId.makeUnsafe("import:retry");
     const projectId = asProjectId("import-retry");
     const at = now();
+    const tailAt = new Date(Date.parse(at) + 1_000).toISOString();
     const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
       system.run(system.engine.dispatch(command));
     const importThread = {
@@ -241,7 +242,7 @@ describe("OrchestrationEngine", () => {
         commandId: CommandId.makeUnsafe("import-original"),
         messages: [
           { role: "user", text: "Original", createdAt: at },
-          { role: "assistant", text: "Old tail", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
         ],
       });
       await dispatch({
@@ -249,7 +250,7 @@ describe("OrchestrationEngine", () => {
         commandId: CommandId.makeUnsafe("import-role-change"),
         messages: [
           { role: "assistant", text: "Updated first message", createdAt: at },
-          { role: "assistant", text: "Old tail", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
         ],
       });
       expect(
@@ -257,6 +258,12 @@ describe("OrchestrationEngine", () => {
           system.sql`SELECT * FROM thread_message_authorship WHERE thread_id = ${threadId}`,
         ),
       ).toEqual([]);
+      expect(
+        (await system.run(system.snapshotQuery.getSnapshot())).threads[0]?.lastInteractionAt,
+      ).toBe(tailAt);
+      expect((await system.run(system.engine.getReadModel())).threads[0]?.lastInteractionAt).toBe(
+        tailAt,
+      );
       const replacement = {
         ...importThread,
         truncated: true,
