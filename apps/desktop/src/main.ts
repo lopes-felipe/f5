@@ -3313,7 +3313,7 @@ function secretStoreKeyHex(runtime: BackendRuntime): string | undefined {
 }
 
 function backendEnv(runtime: BackendRuntime = defaultBackend): NodeJS.ProcessEnv {
-  return buildDesktopBackendEnv(process.env, {
+  const env = buildDesktopBackendEnv(process.env, {
     backendPort: runtime.backendPort,
     profileSlug: runtime.profile.slug,
     stateDir: STATE_DIR,
@@ -3322,6 +3322,12 @@ function backendEnv(runtime: BackendRuntime = defaultBackend): NodeJS.ProcessEnv
     shellEnvironmentPrepared,
     secretStoreKey: secretStoreKeyHex(runtime),
   });
+  if (app.isPackaged) {
+    delete env.F5_REMOTE_RUNTIME_PINS;
+    const pins = Path.join(app.getAppPath(), "remote-runtime-pins.json");
+    if (FS.existsSync(pins)) env.F5_REMOTE_RUNTIME_PINS = FS.readFileSync(pins, "utf8");
+  }
+  return env;
 }
 
 function configureBackendRequestAuthentication(runtime: BackendRuntime = defaultBackend): void {

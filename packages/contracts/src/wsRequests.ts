@@ -1,4 +1,10 @@
 import * as Scheduled from "./scheduledTasks";
+import {
+  RemoteEnvironmentSettings,
+  RemoteEnvironmentTarget,
+  RemoteEnvironmentUninstall,
+  RemoteEnvironmentUpdate,
+} from "./remoteEnvironments";
 import { AgentSessionImportInput } from "./agentSessions";
 import { ServerCodexConfigurationInput } from "./codexConfiguration";
 import { ThreadSearchInput } from "./threadSearch";
@@ -430,6 +436,15 @@ const tagMcpAccountRequestBody = <
   );
 
 const WebSocketRequestBody = Schema.Union([
+  tagRequestBody(WS_METHODS.environmentsList, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.environmentsAdd, RemoteEnvironmentSettings),
+  tagRequestBody(WS_METHODS.environmentsUpdate, RemoteEnvironmentUpdate),
+  tagRequestBody(WS_METHODS.environmentsRemove, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsConnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsDisconnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsStopServer, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUpdateRuntime, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUninstall, RemoteEnvironmentUninstall),
   tagRequestBody(WS_METHODS.githubLoginStart, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginStatus, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginCancel, GithubLoginHandleInput),

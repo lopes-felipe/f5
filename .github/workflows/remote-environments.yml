@@ -1,0 +1,90 @@
+name: Remote environments
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/remote-environments.yml"
+      - "apps/server/src/distribution/**"
+      - "apps/server/src/remoteEnvironments/**"
+      - "apps/server/src/wsServer/**"
+      - "apps/server/integration/remoteEnvironments.ssh.integration.test.ts"
+      - "packages/shared/src/ssh/**"
+      - "packages/shared/src/cliRelease.ts"
+      - "packages/contracts/src/remoteEnvironments.ts"
+      - "packages/contracts/src/ws*.ts"
+      - "apps/desktop/src/main.ts"
+  workflow_dispatch:
+
+jobs:
+  openssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - id: runtime
+        run: echo "version=$(node --input-type=module -e 'import { CLI_NODE_VERSION } from "./scripts/build-cli-archive.ts"; console.log(CLI_NODE_VERSION)')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.runtime.outputs.version }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server netcat-openbsd busybox
+          bun run dist:cli:archive --target linux-x64 --output "$RUNNER_TEMP/f5-runtime"
+      - name: Exercise the authenticated gateway through OpenSSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d /tmp/f5-ssh-ci.XXXXXX)
+          chmod 755 "$fixture"
+          sudo useradd --create-home --home-dir "$fixture/home" --shell /bin/sh f5sshfixture
+          sudo usermod --password '*' f5sshfixture
+          ssh-keygen -q -t ed25519 -N '' -f "$fixture/host-key"
+          ssh-keygen -q -t ed25519 -N '' -f "$fixture/client-key"
+          sudo install -d -o f5sshfixture -m 700 "$fixture/home/.ssh"
+          sudo install -o f5sshfixture -m 600 "$fixture/client-key.pub" "$fixture/home/.ssh/authorized_keys"
+          sudo mkdir -p /run/sshd
+          printf 'fixture-key %s\n' "$(cat "$fixture/host-key.pub")" > "$fixture/known-hosts"
+          cat > "$fixture/sshd-config" <<EOF
+          ListenAddress 127.0.0.1
+          Port 54567
+          HostKey $fixture/host-key
+          PidFile $fixture/sshd.pid
+          UsePAM yes
+          PasswordAuthentication no
+          AuthenticationMethods publickey
+          AllowUsers f5sshfixture
+          EOF
+          sudo /usr/sbin/sshd -f "$fixture/sshd-config"
+          cat > "$fixture/config" <<EOF
+          Host fixture-direct fixture-proxy
+            HostName 127.0.0.1
+            Port 54567
+            HostKeyAlias fixture-key
+            User f5sshfixture
+            IdentityFile $fixture/client-key
+            UserKnownHostsFile $fixture/known-hosts
+            GlobalKnownHostsFile /dev/null
+            StrictHostKeyChecking yes
+            IdentitiesOnly yes
+          Host fixture-proxy
+            ProxyCommand /usr/bin/nc %h %p
+          EOF
+          mkdir "$fixture/bin"
+          cat > "$fixture/bin/ssh" <<'EOF'
+          #!/bin/sh
+          if [ "$1" = -F ]; then exec /usr/bin/ssh "$@"; fi
+          exec /usr/bin/ssh -F "$(dirname "$0")/../config" "$@"
+          EOF
+          chmod +x "$fixture/bin/ssh"
+          export PATH="$fixture/bin:$PATH"
+          export F5_TEST_SSH_CONFIG="$fixture/config"
+          export F5_TEST_REMOTE_SSH_ARCHIVE
+          F5_TEST_REMOTE_SSH_ARCHIVE=$(find "$RUNNER_TEMP/f5-runtime" -maxdepth 1 -name '*.tar.gz')
+          for route in fixture-direct fixture-proxy; do
+            F5_TEST_SSH_HOST="$route" bun run --cwd packages/shared test src/ssh/command.openssh.test.ts
+            F5_TEST_REMOTE_SSH_HOST="$route" bun run --cwd apps/server test:file integration/remoteEnvironments.ssh.integration.test.ts
+            sudo test ! -e "$fixture/home/.f5/remote"
+          done
+          bun run --cwd apps/server test:file src/distribution/remoteBootstrap.test.ts

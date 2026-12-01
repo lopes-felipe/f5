@@ -1,5 +1,14 @@
 import { SCHEDULED_TASK_WS_METHODS } from "./scheduledTasks";
 export const WS_METHODS = {
+  environmentsList: "environments.list",
+  environmentsAdd: "environments.add",
+  environmentsUpdate: "environments.update",
+  environmentsRemove: "environments.remove",
+  environmentsConnect: "environments.connect",
+  environmentsDisconnect: "environments.disconnect",
+  environmentsStopServer: "environments.stopServer",
+  environmentsUpdateRuntime: "environments.updateRuntime",
+  environmentsUninstall: "environments.uninstall",
   scheduledTasksList: SCHEDULED_TASK_WS_METHODS.list,
   scheduledTasksGet: SCHEDULED_TASK_WS_METHODS.get,
   scheduledTasksCreate: SCHEDULED_TASK_WS_METHODS.create,

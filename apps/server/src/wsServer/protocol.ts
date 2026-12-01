@@ -34,6 +34,10 @@ export const SERVER_BOOTSTRAP: ServerBootstrap = {
   protocolVersion: F5_PROTOCOL_VERSION,
   ...(updateBootstrapOutcome() ? { update: updateBootstrapOutcome() } : {}),
   capabilities: [
+    ...(process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
+    (process.platform === "darwin" || process.platform === "linux")
+      ? ["remote-environments"]
+      : []),
     "image-attachments",
     "custom-model-metadata",
     "assistant-quotes",

@@ -48,6 +48,12 @@ jobs:
           name: vm-backend-manifest-attempt-${{ github.run_attempt }}
           path: release-cli/f5-${{ inputs.version }}-linux-arm64.json
           retention-days: 30
+      - if: inputs.target == 'linux-arm64' || inputs.target == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-runtime-${{ inputs.target }}-attempt-${{ github.run_attempt }}
+          path: release-cli/f5-${{ inputs.version }}-${{ inputs.target }}.json
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: receipt-cli-${{ inputs.target }}-attempt-${{ github.run_attempt }}
