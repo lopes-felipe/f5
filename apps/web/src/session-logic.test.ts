@@ -36,6 +36,7 @@ import {
   type Thread,
 } from "./types";
 import { formatUsageResumeTime } from "./lib/usageLimits";
+import { summarizeWorkGroupIssues } from "./components/chat/MessagesTimeline.logic";
 
 function makeActivity(overrides: {
   id?: string;
@@ -1573,9 +1574,13 @@ describe("deriveWorkLogEntries", () => {
         ],
         TurnId.makeUnsafe("turn-4"),
       );
-      // turn-2's completed call is shown by its card; the failure and the
-      // request-less turn-4 call keep their rows.
-      expect(entries.map((entry) => entry.id)).toEqual(["q-requested", "ask-rejected"]);
+      // turn-2's completed call is shown by its card; the failure (kept in history like any
+      // failed call) and the request-less turn-4 call keep their rows.
+      expect(entries.map((entry) => entry.id)).toEqual([
+        "ask-failed",
+        "q-requested",
+        "ask-rejected",
+      ]);
       const currentTurn = deriveWorkLogEntries(
         [
           askTool("ask-failed", "turn-2", "failed"),
@@ -1873,6 +1878,51 @@ describe("deriveWorkLogEntries", () => {
       }),
     ];
     expect(deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))).toEqual([]);
+  });
+
+  it("keeps failed and declined historical calls for the issue pill", () => {
+    const activities = [
+      makeActivity({
+        id: "command-running",
+        kind: "tool.updated",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "inProgress",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "command-failed",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "failed",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "edit-declined",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "file_change", status: "declined", changedFiles: ["a.ts"] },
+      }),
+      makeActivity({
+        id: "read-done",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "dynamic_tool_call", status: "completed", detail: "Skill: x" },
+      }),
+    ];
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => [entry.id, entry.status])).toEqual([
+      ["command-failed", "failed"],
+      ["edit-declined", "declined"],
+    ]);
+    expect(summarizeWorkGroupIssues(entries)).toEqual({ errorCount: 1, warningCount: 1 });
   });
 
   it.each([
@@ -5031,6 +5081,28 @@ describe("deriveWorkLogEntries row identity", () => {
     const second = deriveWorkLogEntries([...activities, unrelated("later")], undefined);
     expect(first[0]).toMatchObject({ id: "collab", subagentPath: "/root/reviewer" });
     expect(second[0]).toBe(first[0]);
+
+    // More activity from the same subagent leaves the parent's correlation, and its row, alone.
+    const child = (id: string) =>
+      makeActivity({
+        id,
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: id,
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      });
+    const third = deriveWorkLogEntries([...activities, child("subagent-activity-2")], undefined);
+    const fourth = deriveWorkLogEntries(
+      [...activities, child("subagent-activity-2"), child("subagent-activity-3")],
+      undefined,
+    );
+    expect(third[0]).toBe(first[0]);
+    expect(fourth[0]).toBe(first[0]);
   });
 
   it("keeps an incomplete hook row when an unrelated activity arrives", () => {
