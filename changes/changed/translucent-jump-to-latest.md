@@ -1,0 +1,1 @@
+- The Jump to latest button is translucent, so you can still see the conversation behind it.

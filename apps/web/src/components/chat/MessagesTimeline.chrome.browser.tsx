@@ -322,6 +322,26 @@ describe("JumpToLatestButton", () => {
   });
   const dot = () => document.querySelector('[data-slot="jump-to-latest-new-content"]');
 
+  it("renders a translucent, blurred pill", async () => {
+    const screen = await render(
+      <JumpToLatestButton tail={tail()} shortcutLabel={null} onJump={() => {}} />,
+    );
+    try {
+      const button = screen.getByRole("button", { name: "Jump to latest" }).element();
+      const surface = getComputedStyle(button.parentElement!);
+      expect(surface.backdropFilter).toContain("blur(");
+
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.fillStyle = surface.backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      const alpha = context.getImageData(0, 0, 1, 1).data[3];
+      expect(alpha).toBeGreaterThan(0);
+      expect(alpha).toBeLessThan(255);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("places the new-content indicator to the right of the jump button", async () => {
     const props = {
       shortcutLabel: null,

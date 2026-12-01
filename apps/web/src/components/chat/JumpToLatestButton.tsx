@@ -77,14 +77,14 @@ export function JumpToLatestButton(props: {
     >
       <div
         ref={controlRef}
-        className="pointer-events-auto relative flex max-w-full items-center rounded-full border border-border bg-popover shadow-md"
+        className="pointer-events-auto relative flex max-w-full items-center rounded-full border border-border bg-popover shadow-md supports-backdrop-filter:bg-popover/80 supports-backdrop-filter:backdrop-blur-sm"
       >
         <button
           type="button"
           onClick={props.onJump}
           disabled={props.jumping}
           aria-busy={props.jumping || undefined}
-          className="relative flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-70"
+          className="relative flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-70 supports-backdrop-filter:hover:bg-accent/25"
         >
           {props.jumping ? (
             <LoaderIcon className="size-3.5 animate-spin" />
