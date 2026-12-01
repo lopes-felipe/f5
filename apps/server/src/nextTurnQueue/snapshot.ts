@@ -1,4 +1,4 @@
-import type { NextTurnQueueHold } from "@t3tools/contracts";
+import { QueueResumableHoldReason, type NextTurnQueueHold } from "@t3tools/contracts";
 import type { QueueHold } from "./Services/NextTurnQueueStore.ts";
 
 export function presentQueueHolds(
@@ -22,6 +22,8 @@ export function presentQueueHolds(
               : reasonCode === "dispatch_rejected"
                 ? []
                 : ["recheck_delivery"]
-            : ["resume"],
+            : QueueResumableHoldReason.literals.some((reason) => reason === reasonCode)
+              ? ["resume"]
+              : [],
   }));
 }

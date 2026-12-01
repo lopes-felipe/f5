@@ -392,7 +392,7 @@ export const makeConversationRewind = Effect.gen(function* () {
                 yield* sql`UPDATE rewind_operations SET state = 'prepared', error = ${parked}, updated_at = ${new Date().toISOString()} WHERE operation_id = ${op!.operation_id}`;
                 yield* queueHolds.placeHold({
                   threadId: request.threadId,
-                  kind: "lifecycle",
+                  kind: "rewind",
                   actor: "rewind",
                   reasonCode: "reconciliation_required",
                   token: request.operationId,
@@ -606,7 +606,7 @@ export const makeConversationRewind = Effect.gen(function* () {
               Effect.gen(function* () {
                 yield* queueHolds.releaseHold({
                   threadId: request.threadId,
-                  kind: "lifecycle",
+                  kind: "rewind",
                   actor: "rewind",
                   onlyIfReason: "reconciliation_required",
                   onlyIfToken: request.operationId,
@@ -617,7 +617,7 @@ export const makeConversationRewind = Effect.gen(function* () {
           } else if (op.state !== "completed") {
             yield* queueHolds.placeHold({
               threadId: request.threadId,
-              kind: "lifecycle",
+              kind: "rewind",
               actor: "rewind",
               reasonCode: "reconciliation_required",
               token: request.operationId,

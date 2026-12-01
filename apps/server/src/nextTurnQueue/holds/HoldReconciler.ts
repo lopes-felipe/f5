@@ -19,6 +19,7 @@ export function makeQueueHoldReconciler(input: {
     items: ReadonlyArray<NextTurnQueueItem>,
   ) => Effect.Effect<boolean, NextTurnQueueError>;
   readonly hasPendingStart: Check<NextTurnQueueError, boolean>;
+  readonly previousTurnSucceeded: Check<NextTurnQueueError, boolean>;
   readonly workspaceReady: (
     threadId: ThreadId,
     hold: QueueHold,
@@ -41,8 +42,15 @@ export function makeQueueHoldReconciler(input: {
         }
       }
       if (changed) queue = yield* store.listByThread(threadId);
-      if (!queue.state.holds.some((hold) => hold.kind === "delivery")) return changed;
-      if (queue.items.some((item) => item.status === "failed")) return changed;
+      const hold = queue.state.holds.find((hold) => hold.kind === "delivery");
+      if (!hold) return changed;
+      if (
+        hold.reasonCode === "dispatch_rejected" &&
+        queue.items.some(
+          (item) => item.status === "failed" && (hold.token === null || item.itemId === hold.token),
+        )
+      )
+        return changed;
       if (yield* input.hasBlockingDelivery(threadId, queue.items)) return changed;
       const released = yield* store
         .releaseHold({
@@ -74,7 +82,8 @@ export function makeQueueHoldReconciler(input: {
           emptyQueueHold ||
           (hold.kind === "item" &&
             (head?.itemId !== hold.token ||
-              head?.sendCondition?.kind !== "if_previous_succeeded")) ||
+              head?.sendCondition?.kind !== "if_previous_succeeded" ||
+              (yield* input.previousTurnSucceeded(threadId)))) ||
           (hold.reasonCode === "turn_never_started" && !(yield* input.hasPendingStart(threadId))) ||
           (hold.kind === "workspace" && (yield* input.workspaceReady(threadId, hold)));
         if (!release) continue;

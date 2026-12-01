@@ -89,7 +89,7 @@ export function resolveNextTurnQueueGate(input: {
     };
   }
   if (input.thread.archivedAt !== null) {
-    return { kind: "hold", holdKind: "lifecycle", reasonCode: "thread_archived" };
+    return { kind: "hold", holdKind: "archive", reasonCode: "thread_archived" };
   }
   if (input.thread.worktreePath !== null && input.worktreeExists === false) {
     return {

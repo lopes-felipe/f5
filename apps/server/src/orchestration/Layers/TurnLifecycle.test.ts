@@ -703,9 +703,9 @@ suite("durable turn lifecycle", (it) => {
         const operationId = `rewind:${name}`;
         const setState = (state: string) =>
           sql`INSERT INTO rewind_operations(operation_id, thread_id, target_message_id, provider_session_id, mode, expected_revision, state, relative_count, retained_count, boundary_json, draft_json, error, created_at, updated_at) VALUES (${operationId}, ${threadId}, 'prompt-1', 'session', 'conversation', 0, ${state}, 1, 0, '[]', '{"text":"Prompt","attachments":[]}', 'rejected', ${at}, ${at}) ON CONFLICT(operation_id) DO UPDATE SET state = ${state}`;
-        const pauseQueue = (reason: string) =>
+        const pauseQueue = (reason: "manual_pause" | "turn_failed" | "reconciliation_required") =>
           sql`INSERT INTO next_turn_queue_holds(thread_id, kind, reason_code, actor, token, placed_at)
-            VALUES (${threadId}, ${reason === "manual_pause" ? "user" : reason === "turn_failed" ? "turn" : "lifecycle"},
+            VALUES (${threadId}, ${reason === "manual_pause" ? "user" : reason === "turn_failed" ? "turn" : "rewind"},
               ${reason}, 'test', ${operationId}, ${at})`;
         const queue = sql<{ reason: string }>`SELECT reason_code AS reason
           FROM next_turn_queue_holds WHERE thread_id = ${threadId} ORDER BY kind`.pipe(

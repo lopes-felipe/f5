@@ -70,6 +70,7 @@ import {
   Schema,
 } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { reserveCheckpointTurnCount } from "../checkpointTurnNumbers.ts";
 import { clearAppContextDeliveries } from "../../mcpApps/McpAppContext.ts";
 import { enqueueBackgroundWork, makeBackgroundWorker } from "../../backgroundWorker.ts";
 import { isBlockingUserInput } from "@t3tools/shared/pendingUserInputs";
@@ -4848,10 +4849,12 @@ const make = Effect.gen(function* () {
             const assistantMessageId = MessageId.makeUnsafe(
               `assistant:${event.itemId ?? event.turnId ?? event.eventId}`,
             );
-            const maxTurnCount = thread.checkpoints.reduce(
-              (max, c) => Math.max(max, c.checkpointTurnCount),
-              0,
-            );
+            const checkpointTurnCount = Option.isSome(sqlOption)
+              ? yield* reserveCheckpointTurnCount(sqlOption.value, thread.id, turnId)
+              : Math.max(
+                  0,
+                  ...thread.checkpoints.map((checkpoint) => checkpoint.checkpointTurnCount),
+                ) + 1;
             yield* orchestrationEngine.dispatch({
               type: "thread.turn.diff.complete",
               commandId: providerCommandId(event, "thread-turn-diff-complete"),
@@ -4862,7 +4865,7 @@ const make = Effect.gen(function* () {
               status: "missing",
               files: [],
               assistantMessageId,
-              checkpointTurnCount: maxTurnCount + 1,
+              checkpointTurnCount,
               createdAt: now,
             });
           }

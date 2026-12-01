@@ -12,10 +12,10 @@ export const holdKindForReason = {
   worktree_setup_failed: "workspace",
   worktree_setup_cancelled: "workspace",
   worktree_setup_cancelled_kept: "workspace",
-  thread_archived: "lifecycle",
+  thread_archived: "archive",
   thread_reverted: "lifecycle",
   thread_compacted: "lifecycle",
-  reconciliation_required: "lifecycle",
+  reconciliation_required: "rewind",
   usage_limit_context_changed: "usage",
   condition_unmet: "item",
 } as const satisfies Record<QueueHoldReason, QueueHoldKind>;

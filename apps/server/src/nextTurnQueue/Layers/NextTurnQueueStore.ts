@@ -17,12 +17,12 @@ import { nextQueuedMessageId } from "@t3tools/shared/answerDelivery";
 
 import {
   CommandId,
+  isAdmittedDeliveryQueueItem,
   MAX_QUEUED_TURNS_PER_THREAD,
   NextTurnQueueSendCondition,
   MessageId,
   type NextTurnQueueItem,
   type NextTurnQueueSummary,
-  type QueueReasonCode,
   type QueueHoldReason,
   ThreadId,
   ThreadTurnStartCommand,
@@ -290,7 +290,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                       item_id, thread_id, command_json, detail, quarantined_at
                     ) VALUES (
                       ${row.itemId}, ${row.threadId}, ${row.commandJson},
-                      'Queued turn contains invalid command JSON.', ${quarantinedAt}
+                      'Queued turn contains invalid command or send condition JSON.', ${quarantinedAt}
                     )
                   `;
                   yield* sql`
@@ -997,11 +997,12 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             yield* sql`
               INSERT INTO next_turn_queue (
                 item_id, thread_id, submission_id, command_id, message_id, position,
-                status, attempt_count, command_json, created_at, updated_at, not_before, schedule_reason, schedule_limit_key, schedule_provider_instance_id
+                status, attempt_count, command_json, created_at, updated_at, not_before, send_condition_json, schedule_reason, schedule_limit_key, schedule_provider_instance_id
               ) VALUES (
                 ${input.itemId}, ${input.command.threadId}, ${input.submissionId},
                 ${input.command.commandId}, ${input.command.message.messageId}, ${position},
-                'queued', 0, ${JSON.stringify(input.command)}, ${at}, ${at}, ${input.notBefore ?? null}, ${input.scheduleReason ?? null}, ${input.scheduleLimitKey ?? null}, ${input.scheduleProviderInstanceId ?? null}
+                'queued', 0, ${JSON.stringify(input.command)}, ${at}, ${at}, ${input.notBefore ?? null},
+                ${input.sendCondition ? JSON.stringify(input.sendCondition) : null}, ${input.scheduleReason ?? null}, ${input.scheduleLimitKey ?? null}, ${input.scheduleProviderInstanceId ?? null}
               )
             `;
             yield* Effect.forEach(
@@ -1189,6 +1190,13 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                   last_error_code = NULL, last_error_detail = NULL, updated_at = ${at}
               WHERE item_id = ${input.itemId} AND deleted_at IS NULL AND status != 'dispatching'
             `;
+            yield* holds.releaseHold({
+              threadId: item.threadId,
+              kind: "delivery",
+              onlyIfReason: "dispatch_rejected",
+              onlyIfToken: item.itemId,
+              actor: "user",
+            });
             yield* bumpRevision(item.threadId, at);
             return yield* requireItem(input.itemId);
           }),
@@ -1237,6 +1245,51 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             if (input.clearScheduleItemId)
               yield* sql`UPDATE next_turn_queue SET not_before=NULL WHERE item_id=${input.clearScheduleItemId} AND thread_id=${input.threadId} AND status='queued' AND deleted_at IS NULL`;
             yield* bumpRevision(input.threadId, at);
+          }),
+        )
+        .pipe(Effect.mapError(normalizeError)),
+
+    promote: (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const item = yield* requireItem(input.itemId);
+            const { threadId } = item;
+            const state = yield* readState(threadId);
+            if (state.revision !== input.expectedRevision)
+              return yield* new NextTurnQueueConflictError({
+                message: "The queue changed in another client. Refresh and try again.",
+              });
+            if (item.status === "failed" && isAdmittedDeliveryQueueItem(item))
+              return yield* new NextTurnQueueConflictError({
+                message:
+                  "Resolve this provider delivery with Recheck, Retry, or Discard before running it.",
+              });
+            if (item.status === "failed")
+              yield* store.retry({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
+            const items = yield* readItems(threadId);
+            yield* store.replacePositions({
+              threadId,
+              orderedItemIds: [
+                item.itemId,
+                ...items
+                  .filter((entry) => entry.itemId !== item.itemId)
+                  .map((entry) => entry.itemId),
+              ],
+              expectedRevision: (yield* readState(threadId)).revision,
+              ...(item.scheduleReason === "usage_limit_reset"
+                ? { clearScheduleItemId: item.itemId }
+                : {}),
+            });
+            const remaining = yield* holds.resume({
+              threadId,
+              actor: "user",
+              expectedRevision: (yield* readState(threadId)).revision,
+            });
+            const interruptCommandId = remaining.length === 0 ? input.interruptCommandId : null;
+            if (interruptCommandId !== null)
+              yield* store.setInterruptSuppression({ threadId, commandId: interruptCommandId });
+            return { threadId, interruptCommandId };
           }),
         )
         .pipe(Effect.mapError(normalizeError)),
@@ -1372,6 +1425,15 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               values,
             );
             if (rows.length !== 1) return;
+            if (input.holdOnFailure)
+              yield* holds.placeHold({
+                threadId: item.threadId,
+                kind: "delivery",
+                reasonCode: "dispatch_rejected",
+                detail: input.errorDetail,
+                actor: "dispatcher",
+                token: item.itemId,
+              });
             if (input.rejectSubmission)
               yield* sql`
                 UPDATE turn_submissions
@@ -1786,6 +1848,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             itemId: duplicateId,
             command,
             atHead: false,
+            sendCondition: item.sendCondition,
           })
           .pipe(
             Effect.flatMap((result) =>

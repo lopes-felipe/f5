@@ -539,16 +539,31 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         yield* reconcileAcceptedPendingTurnStartsBestEffort(turns, threadId);
         return Option.isSome(yield* turns.getPendingTurnStartByThreadId({ threadId }));
       }).pipe(Effect.mapError(storageError)),
+    previousTurnSucceeded: (threadId) =>
+      turns.getLatestTerminalByThreadId({ threadId }).pipe(
+        Effect.map((turn) => Option.isSome(turn) && turn.value.state === "completed"),
+        Effect.mapError(storageError),
+      ),
     workspaceReady: (threadId, hold) =>
       Effect.gen(function* () {
         if (workspaceRestore.isRestoring(threadId) || (yield* transitionGate(threadId)))
           return false;
         const { state } = yield* store.listByThread(threadId);
-        if (state.worktreeBlockToken !== null) return false;
+        if (
+          state.worktreeBlockToken !== null ||
+          (yield* readWorktreeSetupGate(threadId, null)) !== "none"
+        )
+          return false;
         const model = yield* engine.getReadModel();
         const thread = model.threads.find((entry) => entry.id === threadId);
         if (!thread) return false;
-        if (thread.worktreePath === null) return hold.reasonCode === "worktree_missing";
+        if (thread.worktreePath === null)
+          return (
+            hold.reasonCode === "worktree_missing" ||
+            (hold.reasonCode === "worktree_setup_failed" &&
+              hold.actor === "dispatcher" &&
+              hold.token === null)
+          );
         const project = model.projects.find((entry) => entry.id === thread.projectId);
         if (!project) return false;
         if (hold.reasonCode !== "worktree_missing") {
@@ -649,24 +664,13 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
     outcome: NextTurnDispatchOutcome,
   ) =>
     outcome.kind === "failed"
-      ? store
-          .markFailed({
-            itemId: item.itemId,
-            leaseOwner,
-            errorCode: outcome.errorCode,
-            errorDetail: outcome.errorDetail,
-          })
-          .pipe(
-            Effect.andThen(
-              store.placeHold({
-                threadId: item.threadId,
-                kind: "delivery",
-                reasonCode: "dispatch_rejected",
-                detail: outcome.errorDetail,
-                actor: "dispatcher",
-              }),
-            ),
-          )
+      ? store.markFailed({
+          itemId: item.itemId,
+          leaseOwner,
+          errorCode: outcome.errorCode,
+          errorDetail: outcome.errorDetail,
+          holdOnFailure: true,
+        })
       : Effect.gen(function* () {
           const notBefore = new Date(Date.now() + outcome.delayMs).toISOString();
           yield* store.releaseLease({
@@ -710,6 +714,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           actor: "dispatcher",
           reasonCode: deliveryReason,
           detail: deliveryFailure.lastErrorDetail,
+          token: deliveryFailure.itemId,
         });
         yield* publishSnapshotIfChanged(threadId);
         return;
@@ -1773,72 +1778,29 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       }),
     promote: (input) =>
       Effect.gen(function* () {
-        let item = yield* store.getItem(input.itemId);
-        if (item === null) {
-          return yield* new NextTurnQueueStorageError({
-            message: "That queued turn no longer exists.",
-          });
-        }
-        let data = yield* store.listByThread(item.threadId);
-        if (item.status === "failed") {
-          if (isAdmittedDeliveryQueueItem(item)) {
-            return yield* new NextTurnQueueStorageError({
-              message:
-                "Resolve this provider delivery with Recheck, Retry, or Discard before running it.",
-            });
-          }
-          item = yield* store.retry({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
-          data = yield* store.listByThread(item.threadId);
-        } else if (data.state.revision !== input.expectedRevision) {
-          return yield* new NextTurnQueueStorageError({
-            message: "The queue changed in another client. Refresh and try again.",
-          });
-        }
-        const orderedItemIds = [
-          item.itemId,
-          ...data.items
-            .filter((candidate) => candidate.itemId !== item!.itemId)
-            .map((candidate) => candidate.itemId),
-        ];
-        yield* store.replacePositions({
-          threadId: item.threadId,
-          orderedItemIds,
-          expectedRevision: data.state.revision,
-          ...(item.scheduleReason === "usage_limit_reset"
-            ? { clearScheduleItemId: item.itemId }
-            : {}),
-        });
-        const interruptCommandId = input.interruptActive
-          ? CommandId.makeUnsafe(timeOrderedUuid())
-          : null;
-        if (interruptCommandId !== null) {
-          yield* store.setInterruptSuppression({
-            threadId: item.threadId,
-            commandId: interruptCommandId,
-          });
-        }
-        const state = (yield* store.listByThread(item.threadId)).state;
-        yield* store.resume({
-          threadId: item.threadId,
-          actor: "user",
-          expectedRevision: state.revision,
+        const { threadId, interruptCommandId } = yield* store.promote({
+          itemId: input.itemId,
+          expectedRevision: input.expectedRevision,
+          interruptCommandId: input.interruptActive
+            ? CommandId.makeUnsafe(timeOrderedUuid())
+            : null,
         });
         if (interruptCommandId !== null) {
           const interruptExit = yield* Effect.exit(
             engine.dispatch({
               type: "thread.turn.interrupt",
               commandId: interruptCommandId,
-              threadId: item.threadId,
+              threadId,
               createdAt: new Date().toISOString(),
             }),
           );
           if (interruptExit._tag === "Failure") {
-            yield* store.setInterruptSuppression({ threadId: item.threadId, commandId: null });
+            yield* store.setInterruptSuppression({ threadId, commandId: null });
           }
         }
-        yield* notify(item.threadId);
-        yield* publishChanged(item.threadId);
-        return yield* getSnapshot(item.threadId);
+        yield* notify(threadId);
+        yield* publishChanged(threadId);
+        return yield* getSnapshot(threadId);
       }),
     refreshGate: (threadId) =>
       Effect.gen(function* () {

@@ -133,12 +133,21 @@ export function makeCommitSideEffects({
           yield* queueHolds
             .placeHold({
               threadId,
-              kind: "lifecycle",
+              kind: "archive",
               reasonCode: "thread_archived",
               actor: "orchestration",
             })
             .pipe(Effect.orDie);
         }
+      }
+      if (savedEvent.type === "thread.unarchived") {
+        yield* queueHolds
+          .releaseHold({
+            threadId: savedEvent.payload.threadId,
+            kind: "archive",
+            actor: "orchestration",
+          })
+          .pipe(Effect.orDie);
       }
       if (savedEvent.type === "thread.message-sent") {
         yield* Effect.forEach(
@@ -266,7 +275,7 @@ export function makeCommitSideEffects({
           yield* queueHolds
             .releaseHold({
               threadId,
-              kind: "lifecycle",
+              kind: "rewind",
               actor: "rewind",
               onlyIfReason: "reconciliation_required",
               onlyIfToken: operationId,
@@ -286,20 +295,39 @@ export function makeCommitSideEffects({
           yield* sql`UPDATE rewind_operations SET draft_resolved_at = ${savedEvent.occurredAt} WHERE operation_id = ${operationId} AND thread_id = ${threadId} AND state = 'completed'`;
         }
       }
+      if (savedEvent.type === "thread.reverted") {
+        yield* sql`DELETE FROM checkpoint_capture_attempts AS attempt
+          WHERE attempt.thread_id = ${savedEvent.payload.threadId} AND NOT EXISTS (
+            SELECT 1 FROM projection_turns AS turn WHERE
+              turn.thread_id = attempt.thread_id AND turn.turn_id = attempt.turn_id
+          )`;
+      }
       if (savedEvent.type === "thread.reverted" && savedEvent.payload.removedTurnIds) {
         const { threadId } = savedEvent.payload;
         for (const turnId of savedEvent.payload.removedTurnIds)
           yield* sql`INSERT OR IGNORE INTO native_history_retired_turns(thread_id, turn_id, retired_at)
             VALUES (${threadId}, ${turnId}, ${savedEvent.occurredAt})`;
-        if (!savedEvent.payload.operationId)
-          yield* queueHolds
-            .placeHold({
-              threadId,
-              kind: "lifecycle",
-              actor: "rewind",
-              reasonCode: "thread_reverted",
-            })
-            .pipe(Effect.orDie);
+        if (!savedEvent.payload.operationId) {
+          const removed = new Set(savedEvent.payload.removedTurnIds);
+          const turnHold = (yield* queueHolds.listHolds(threadId)).find(
+            (hold) => hold.kind === "turn",
+          );
+          if (turnHold?.turnId && removed.has(turnHold.turnId))
+            yield* queueHolds
+              .releaseHold({ threadId, kind: "turn", actor: "rewind" })
+              .pipe(Effect.orDie);
+          const queued =
+            yield* sql`SELECT 1 FROM next_turn_queue WHERE thread_id = ${threadId} AND deleted_at IS NULL LIMIT 1`;
+          if (queued.length > 0)
+            yield* queueHolds
+              .placeHold({
+                threadId,
+                kind: "lifecycle",
+                actor: "rewind",
+                reasonCode: "thread_reverted",
+              })
+              .pipe(Effect.orDie);
+        }
         yield* sql`DELETE FROM restart_turn_markers WHERE thread_id = ${threadId}`;
       }
       if (savedEvent.type === "thread.reverted" && savedEvent.payload.operationId) {
@@ -310,7 +338,7 @@ export function makeCommitSideEffects({
         yield* queueHolds
           .releaseHold({
             threadId,
-            kind: "lifecycle",
+            kind: "rewind",
             actor: "rewind",
             onlyIfReason: "reconciliation_required",
             onlyIfToken: operationId,

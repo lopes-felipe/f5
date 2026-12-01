@@ -1,4 +1,4 @@
-import { ThreadId, TurnId } from "@t3tools/contracts";
+import { QueueResumableHoldReason, ThreadId, TurnId } from "@t3tools/contracts";
 import { Effect, Metric } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 
@@ -168,8 +168,15 @@ export function makeQueueHolds(sql: SqlClient) {
     sql.withTransaction(
       Effect.gen(function* () {
         yield* checkRevision(input.threadId, input.expectedRevision);
-        for (const kind of ["user", "turn", "lifecycle", "usage"] as const) {
-          yield* releaseHold({ threadId: input.threadId, kind, actor: input.actor });
+        for (const hold of yield* listHolds(input.threadId)) {
+          if (!QueueResumableHoldReason.literals.some((reason) => reason === hold.reasonCode))
+            continue;
+          yield* releaseHold({
+            threadId: input.threadId,
+            kind: hold.kind,
+            onlyIfReason: hold.reasonCode,
+            actor: input.actor,
+          });
         }
         yield* acknowledgeFailedTurn(input.threadId);
         return yield* listHolds(input.threadId);

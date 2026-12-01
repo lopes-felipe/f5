@@ -34,6 +34,8 @@ export const QueueHoldKind = Schema.Literals([
   "delivery",
   "workspace",
   "lifecycle",
+  "archive",
+  "rewind",
   "usage",
   "item",
 ]);
@@ -59,6 +61,16 @@ export const QueueHoldReason = Schema.Literals([
   "condition_unmet",
 ]);
 export type QueueHoldReason = typeof QueueHoldReason.Type;
+
+export const QueueResumableHoldReason = Schema.Literals([
+  "manual_pause",
+  "turn_failed",
+  "turn_interrupted",
+  "turn_never_started",
+  "thread_reverted",
+  "thread_compacted",
+  "usage_limit_context_changed",
+]);
 
 export const QueueWaitReason = Schema.Literals([
   "active_turn",

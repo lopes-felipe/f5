@@ -76,7 +76,7 @@ export function NextTurnQueueRow({
   readonly canRunNow: boolean;
   readonly onRunNow: (item: NextTurnQueueItem) => Promise<void>;
   readonly onSetSendCondition?:
-    | ((item: NextTurnQueueItem, condition: NextTurnQueueSendCondition | null) => Promise<void>)
+    | ((item: NextTurnQueueItem, condition: NextTurnQueueSendCondition | null) => Promise<boolean>)
     | undefined;
 }) {
   const admitted = isAdmittedDeliveryQueueItem(item);
@@ -349,8 +349,10 @@ export function NextTurnQueueRow({
                   event.preventDefault();
                   const at = Date.parse(sendAt);
                   if (!Number.isFinite(at)) return;
-                  void setCondition({ kind: "at", at: new Date(at).toISOString() })?.then(() =>
-                    setShowSendAt(false),
+                  void setCondition({ kind: "at", at: new Date(at).toISOString() })?.then(
+                    (saved) => {
+                      if (saved) setShowSendAt(false);
+                    },
                   );
                 }}
               >

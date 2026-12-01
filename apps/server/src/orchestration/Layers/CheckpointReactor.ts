@@ -45,6 +45,8 @@ import { RuntimeReceiptBus } from "../Services/RuntimeReceiptBus.ts";
 import { resolveTurnAssistantMessage } from "../turnAssistantMessage.ts";
 import { listWorkspaceRepositories } from "../../project/discoverProjectRepositories.ts";
 import { makeOperationGate } from "../../provider/operationGate.ts";
+import { reserveCheckpointTurnCount } from "../checkpointTurnNumbers.ts";
+import { checkpointCaptureTimeouts } from "../../checkpointing/captureTimeouts.ts";
 
 type ReactorInput =
   | {
@@ -82,8 +84,7 @@ interface CheckpointFingerprint {
 const CHECKPOINT_FINGERPRINT_CACHE_SIZE = 4_096;
 /** Full captures before a repository whose fingerprint was not worthwhile is measured again. */
 const CHECKPOINT_FINGERPRINT_REPROBE_AFTER = 20;
-const CHECKPOINT_REPOSITORY_TIMEOUT_MS = 30_000;
-const CHECKPOINT_CAPTURE_BUDGET_MS = 90_000;
+const captureTimeouts = checkpointCaptureTimeouts(process.platform);
 
 const serverCommandId = (tag: string): CommandId =>
   CommandId.makeUnsafe(`server:${tag}:${timeOrderedUuid()}`);
@@ -478,12 +479,12 @@ const make = Effect.gen(function* () {
     const targetCheckpointRef = checkpointRefForThreadTurn(input.threadId, input.turnCount);
 
     const startedAt = Date.now();
-    const deadline = startedAt + CHECKPOINT_CAPTURE_BUDGET_MS;
+    const deadline = startedAt + captureTimeouts.workspaceMs;
     const outcomes = yield* Effect.forEach(
       input.repositories,
       (repository) =>
         Effect.gen(function* () {
-          const remaining = Math.min(CHECKPOINT_REPOSITORY_TIMEOUT_MS, deadline - Date.now());
+          const remaining = Math.min(captureTimeouts.repositoryMs, deadline - Date.now());
           if (remaining <= 0)
             return {
               repository,
@@ -672,13 +673,17 @@ const make = Effect.gen(function* () {
     );
 
     const savedAt = new Date().toISOString();
+    const targetTurn = yield* turns.getByTurnId(input);
     const latestTurn = (yield* orchestrationEngine.getReadModel()).threads.find(
       (thread) => thread.id === input.threadId,
     )?.latestTurn;
     const checkpointOverlappedAt =
       latestTurn &&
       latestTurn.turnId !== input.turnId &&
-      (latestTurn.startedAt ?? latestTurn.requestedAt) >= input.createdAt
+      (latestTurn.startedAt ?? latestTurn.requestedAt) >=
+        (Option.isSome(targetTurn)
+          ? (targetTurn.value.startedAt ?? targetTurn.value.requestedAt)
+          : input.createdAt)
         ? savedAt
         : undefined;
     const assistantMessageId =
@@ -757,6 +762,7 @@ const make = Effect.gen(function* () {
     readonly createdAt: string;
     readonly status: "ready" | "missing" | "error";
     readonly explicitRetry?: boolean;
+    readonly startup?: boolean;
   }
 
   const captureInWorkspace = Effect.fnUntraced(function* (
@@ -770,6 +776,13 @@ const make = Effect.gen(function* () {
     if (!thread) {
       return;
     }
+    if (
+      input.startup &&
+      (thread.latestTurn?.turnId !== turnId ||
+        thread.session?.activeTurnId ||
+        Option.isSome(yield* turns.getPendingTurnStartByThreadId(input)))
+    )
+      return;
     if (input.explicitRetry) {
       const current = yield* turns.getByTurnId(input);
       const pending = yield* turns.getPendingTurnStartByThreadId({ threadId: input.threadId });
@@ -811,11 +824,15 @@ const make = Effect.gen(function* () {
       return captured.checkpointTurnCount;
     }
     if (Option.isSome(sqlOption)) {
-      const attempts =
-        yield* sqlOption.value`INSERT INTO checkpoint_capture_attempts(thread_id, turn_id, attempted_at)
+      const sql = sqlOption.value;
+      const attempts = yield* sql`
+        INSERT INTO checkpoint_capture_attempts(thread_id, turn_id, attempted_at)
         VALUES (${input.threadId}, ${input.turnId}, ${new Date().toISOString()})
-        ON CONFLICT(thread_id, turn_id) DO NOTHING RETURNING turn_id`;
-      if (attempts.length === 0 && !input.explicitRetry) return;
+        ON CONFLICT(thread_id, turn_id) DO UPDATE SET attempted_at = excluded.attempted_at, finished_at = NULL
+        WHERE checkpoint_capture_attempts.attempted_at IS NULL OR ${input.explicitRetry ? 1 : 0} = 1
+        RETURNING turn_id
+      `;
+      if (attempts.length === 0) return;
     } else {
       const key = `${input.threadId}:${input.turnId}`;
       if (processCaptureAttempts.has(key) && !input.explicitRetry) return;
@@ -831,16 +848,34 @@ const make = Effect.gen(function* () {
       (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
       0,
     );
-    const nextTurnCount = existingPlaceholder
-      ? existingPlaceholder.checkpointTurnCount
-      : currentTurnCount + 1;
+    const nextTurnCount = Option.isSome(sqlOption)
+      ? yield* reserveCheckpointTurnCount(sqlOption.value, input.threadId, turnId)
+      : (existingPlaceholder?.checkpointTurnCount ?? currentTurnCount + 1);
     const repositories = yield* resolveCheckpointRepositories({
       cwd: checkpointCwd,
       threadId: thread.id,
-      turnCount: nextTurnCount - 1,
+      turnCount: existingPlaceholder
+        ? existingPlaceholder.checkpointTurnCount - 1
+        : currentTurnCount,
       terminal: true,
       project: readModel.projects.find((project) => project.id === thread.projectId),
     });
+    const finishAttempt = Option.isSome(sqlOption)
+      ? sqlOption.value`UPDATE checkpoint_capture_attempts SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE thread_id = ${input.threadId} AND turn_id = ${input.turnId}`
+      : Effect.void;
+    if (repositories.length === 0) {
+      if (Option.isSome(sqlOption) && !existingPlaceholder) {
+        yield* sqlOption.value`UPDATE checkpoint_capture_attempts SET checkpoint_turn_count = NULL
+          WHERE thread_id = ${input.threadId} AND turn_id = ${turnId}
+            AND NOT EXISTS (
+              SELECT 1 FROM projection_turns
+              WHERE thread_id = ${input.threadId} AND turn_id = ${turnId} AND checkpoint_turn_count IS NOT NULL
+            )`;
+      }
+      yield* finishAttempt;
+      return;
+    }
 
     const supported = yield* captureAndDispatchCheckpoint({
       threadId: thread.id,
@@ -853,6 +888,7 @@ const make = Effect.gen(function* () {
       assistantMessageId: existingPlaceholder?.assistantMessageId ?? undefined,
       createdAt: input.createdAt,
     });
+    yield* finishAttempt;
     turnRepositories.delete(input.threadId);
     return supported ? nextTurnCount : undefined;
   });
@@ -879,6 +915,7 @@ const make = Effect.gen(function* () {
     readonly status: "ready" | "missing" | "error";
     readonly checkpointProcessed?: boolean | undefined;
     readonly checkpointTurnCount?: number | undefined;
+    readonly startup?: boolean;
   }
   // Fingerprint confirmations run after turn settlement.
   const settleTerminalTurnProcessing = (input: SettleTerminalTurnInput) =>
@@ -943,10 +980,10 @@ const make = Effect.gen(function* () {
     const readModel = yield* orchestrationEngine.getReadModel();
     const thread = readModel.threads.find((entry) => entry.id === threadId);
     if (!thread) return;
-    const turnCount = thread.checkpoints.reduce(
-      (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
-      0,
-    );
+    // A turn's ref describes its terminal capture, including any skipped repos.
+    // A later baseline cannot reconstruct that boundary.
+    if (thread.checkpoints.length > 0) return;
+    const turnCount = 0;
     const repositories = yield* resolveCheckpointRepositories({
       cwd,
       threadId,
@@ -1374,6 +1411,7 @@ const make = Effect.gen(function* () {
           turnId: turn.turnId,
           createdAt: turn.completedAt ?? new Date().toISOString(),
           status: turn.state === "error" ? "error" : "ready",
+          startup: true,
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("startup quiescence sweep failed", {
@@ -1388,6 +1426,19 @@ const make = Effect.gen(function* () {
   });
 
   const start: CheckpointReactorShape["start"] = Effect.gen(function* () {
+    // Take the recovery input before subscribing to this process's events.
+    const interruptedCaptures = Option.isSome(sqlOption)
+      ? yield* sqlOption.value<{ threadId: ThreadId; turnId: TurnId }>`
+          SELECT thread_id AS "threadId", turn_id AS "turnId" FROM checkpoint_capture_attempts
+          WHERE attempted_at IS NOT NULL AND finished_at IS NULL
+        `.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("failed to read interrupted checkpoint captures", { cause }).pipe(
+              Effect.as([]),
+            ),
+          ),
+        )
+      : [];
     yield* Effect.forkScoped(
       Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) => {
         if (
@@ -1433,7 +1484,44 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    yield* Effect.forkScoped(reconcileStartupQuiescence);
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        if (Option.isSome(sqlOption)) {
+          const sql = sqlOption.value;
+          for (const { threadId, turnId } of interruptedCaptures) {
+            const thread = (yield* orchestrationEngine.getReadModel()).threads.find(
+              (entry) => entry.id === threadId,
+            );
+            if (
+              thread?.latestTurn?.turnId === turnId &&
+              !thread.checkpoints.some(
+                (checkpoint) => checkpoint.turnId === turnId && checkpoint.status !== "missing",
+              ) &&
+              !thread.activities.some(
+                (activity) =>
+                  activity.turnId === turnId &&
+                  activity.kind === "checkpoint.capture.failed" &&
+                  activity.tone === "error",
+              )
+            ) {
+              yield* appendCaptureFailureActivity({
+                threadId,
+                turnId,
+                detail: "The server stopped before checkpoint capture finished.",
+                createdAt: new Date().toISOString(),
+              });
+            }
+            yield* sql`UPDATE checkpoint_capture_attempts SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE thread_id = ${threadId} AND turn_id = ${turnId} AND finished_at IS NULL`;
+          }
+        }
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to record interrupted checkpoint capture", { cause }),
+        ),
+        Effect.andThen(reconcileStartupQuiescence),
+      ),
+    );
   });
 
   return {

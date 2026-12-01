@@ -3012,7 +3012,7 @@ it("reconciles proven native rewind turns durably while preserving other provide
         reason: string;
       }>`SELECT 1 AS paused,reason_code AS reason FROM next_turn_queue_holds WHERE thread_id=${threadId}`,
     );
-    expect(queue).toEqual([{ paused: 1, reason: "thread_reverted" }]);
+    expect(queue).toEqual([]);
     await expect(
       run(
         engine.dispatch({

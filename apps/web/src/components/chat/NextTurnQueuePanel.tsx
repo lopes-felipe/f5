@@ -325,8 +325,9 @@ export function NextTurnQueuePanel({
     item: NextTurnQueueItem,
     condition: NextTurnQueueSendCondition | null,
     sendAnyway = false,
-  ) =>
-    runItemMutation(item, async () => {
+  ) => {
+    let saved = false;
+    await runItemMutation(item, async () => {
       const api = readNativeApi();
       if (!api) throw new Error("Server connection is unavailable.");
       applySnapshot(
@@ -338,7 +339,10 @@ export function NextTurnQueuePanel({
           ...(sendAnyway ? { sendAnyway } : {}),
         }),
       );
+      saved = true;
     });
+    return saved;
+  };
 
   const runDeliveryRecovery = async (action: "recheck" | "retry" | "discard"): Promise<void> => {
     const api = readNativeApi();
@@ -404,6 +408,9 @@ export function NextTurnQueuePanel({
             variant="ghost"
             size="icon-xs"
             aria-label={snapshot.paused ? "Resume queue" : "Pause queue"}
+            disabled={
+              snapshot.paused && !snapshot.holds.some((hold) => hold.actions.includes("resume"))
+            }
             onClick={() => void setPaused(!snapshot.paused)}
           >
             {snapshot.paused ? <PlayIcon /> : <PauseIcon />}

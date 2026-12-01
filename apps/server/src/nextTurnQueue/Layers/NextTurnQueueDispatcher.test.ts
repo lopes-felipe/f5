@@ -204,7 +204,7 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
       yield* seedThread(threadId);
       yield* store.placeHold({
         threadId,
-        kind: "lifecycle",
+        kind: "rewind",
         actor: "rewind",
         reasonCode: "reconciliation_required",
       });
@@ -222,7 +222,7 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
         actor: "test",
         detail: "User paused",
       });
-      yield* store.releaseHold({ threadId, kind: "lifecycle", actor: "rewind" });
+      yield* store.releaseHold({ threadId, kind: "rewind", actor: "rewind" });
       const at = new Date().toISOString();
       yield* Queue.offer(events, {
         sequence: 1,

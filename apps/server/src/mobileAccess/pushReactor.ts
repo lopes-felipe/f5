@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { OrchestrationEvent } from "@t3tools/contracts";
+import type { NextTurnQueueHoldPlacement, OrchestrationEvent } from "@t3tools/contracts";
 import {
   MobileNotificationPrefs,
   type MobileShell,
@@ -13,7 +13,9 @@ import { mobileEventAffectsShell } from "./mobileApi.ts";
 
 type Shell = typeof MobileThreadShell.Type;
 type Kind = Exclude<keyof MobileNotificationPrefs, "previews">;
-type Push = { threadId: string; kind: Kind; identity: string };
+type Push =
+  | { threadId: string; kind: Exclude<Kind, "queue">; identity: string }
+  | { threadId: string; kind: "queue"; identity: string; placement: NextTurnQueueHoldPlacement };
 type Store = Effect.Success<typeof makeMobileDeviceStore>;
 type Client = ReturnType<typeof makeApnsClient>;
 const RETRY_MS = [1000, 5000, 30_000];
@@ -59,7 +61,11 @@ function visible(thread: Shell) {
 
 function notifications(thread: Shell): Push[] {
   const { attention, id } = thread;
-  const make = (kind: Kind, identity: string): Push => ({ threadId: id, kind, identity });
+  const make = (kind: Exclude<Kind, "queue">, identity: string): Push => ({
+    threadId: id,
+    kind,
+    identity,
+  });
   return [
     ...attention.pendingApprovalRequestIds.map((request) => make("approval", request)),
     ...attention.pendingInputRequestIds.map((request) => make("input", request)),
@@ -84,6 +90,7 @@ export function makeMobilePushReactor(options: {
   readShell: (ids?: readonly string[]) => Promise<typeof MobileShell.Type>;
   store: Pick<Store, "active" | "devices" | "clearPush">;
   client: () => { client: Client; baseBundleId: string } | null;
+  isQueueHoldCurrent: (placement: NextTurnQueueHoldPlacement) => Promise<boolean>;
 }) {
   const dirty = new Set<string>();
   const previous = new Map<string, Shell>();
@@ -136,6 +143,7 @@ export function makeMobilePushReactor(options: {
         return;
       thread = current;
     }
+    if (push.kind === "queue" && !(await options.isQueueHoldCurrent(push.placement))) return;
     const now = Date.now();
     for (const [peer, lease] of leases) {
       if (lease.expiresAt <= now) leases.delete(peer);
@@ -151,6 +159,10 @@ export function makeMobilePushReactor(options: {
       !options.store.active(device) ||
       device.push_token !== originalToken ||
       !preference[push.kind] ||
+      (push.kind === "queue" &&
+        push.placement.reasonCode === "turn_failed" &&
+        preference.failed &&
+        notifications(thread).some((entry) => entry.kind === "failed")) ||
       !acceptsPushBundle(config.baseBundleId, device.bundle_id) ||
       (environment !== "sandbox" && environment !== "production")
     )
@@ -158,7 +170,7 @@ export function makeMobilePushReactor(options: {
     const projectName = thread.projectId ? projects.get(thread.projectId) : undefined;
     const preview = [projectName, thread.title].filter(Boolean).join(" · ").slice(0, 120);
     const collapseId = createHash("sha256")
-      .update(JSON.stringify(push))
+      .update(JSON.stringify({ threadId: push.threadId, kind: push.kind, identity: push.identity }))
       .digest("base64url")
       .slice(0, 32);
     const payload = JSON.stringify({
@@ -279,15 +291,20 @@ export function makeMobilePushReactor(options: {
       else dirty.add(event.aggregateId);
       schedule(250);
     },
-    async queueHold(threadId: string, identity: string) {
+    async queueHold(placement: NextTurnQueueHoldPlacement) {
       if (!enabled) return;
+      const { threadId, id, at } = placement;
       const currentGeneration = generation;
       const thread = (await options.readShell([threadId])).threads.find(
         (entry) => entry.id === threadId,
       );
       if (!enabled || generation !== currentGeneration || !thread || !visible(thread)) return;
       for (const device of options.store.devices())
-        void deliver(device, { threadId, kind: "queue", identity }, thread).catch(() => {});
+        void deliver(
+          device,
+          { threadId, kind: "queue", identity: `${id}:${at}`, placement },
+          thread,
+        ).catch(() => {});
     },
     presence(peer: MobilePeer, foreground: boolean, viewingThreadId: string | null) {
       if (!foreground || !viewingThreadId) {

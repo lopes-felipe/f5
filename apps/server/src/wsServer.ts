@@ -412,7 +412,10 @@ import { workflowRoutes } from "./wsServer/routes/workflowRoutes.ts";
 import { worktreeRoutes } from "./wsServer/routes/worktreeRoutes.ts";
 import { nextTurnQueueRoutes } from "./wsServer/routes/nextTurnQueueRoutes.ts";
 import { presentQueueHolds } from "./nextTurnQueue/snapshot.ts";
-import { makeHoldPlacementReader } from "./nextTurnQueue/holds/holdPlacements.ts";
+import {
+  isCurrentQueueHoldPlacement,
+  makeHoldPlacementReader,
+} from "./nextTurnQueue/holds/holdPlacements.ts";
 import { createHttpRequestListener } from "./wsServer/http/httpRequestHandler.ts";
 import { DESKTOP_RENDERER_ORIGIN } from "./wsServer/http/staticAssets.ts";
 import {
@@ -3075,7 +3078,8 @@ export const createServer = Effect.fn(function* (
           Effect.andThen(
             Effect.gen(function* () {
               for (const placement of yield* readHoldPlacements) {
-                mobileAccess.queueHold(placement.threadId, `${placement.id}:${placement.at}`);
+                if (!(yield* isCurrentQueueHoldPlacement(sql, placement))) continue;
+                mobileAccess.queueHold(placement);
                 yield* pushBus.publishAll(WS_CHANNELS.nextTurnQueueHoldPlaced, placement);
               }
             }),

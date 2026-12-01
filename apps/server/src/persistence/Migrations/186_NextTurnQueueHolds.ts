@@ -68,15 +68,17 @@ export default Effect.gen(function* () {
       LEFT JOIN latest_rewind rewind ON rewind.thread_id = state.thread_id AND rewind.position = 1
       WHERE state.paused = 1
     )
-    SELECT thread_id, updated_at, worktree_block_token, reason_code, detail FROM legacy
+    SELECT thread_id, updated_at, worktree_block_token,
+      CASE WHEN reason_code = 'post_processing_stalled' THEN 'turn_never_started' ELSE reason_code END AS reason_code,
+      detail
+    FROM legacy WHERE reason_code <> 'reconciliation_required'
     UNION ALL
     SELECT thread_id, updated_at, operation_id, current_reason, current_detail FROM legacy
-    WHERE current_reason = 'reconciliation_required' AND
-      (reason_code IS NULL OR reason_code <> current_reason OR operation_id IS NOT NULL)
+    WHERE current_reason = 'reconciliation_required' AND operation_id IS NOT NULL
   `;
   for (const [reason, kind] of Object.entries(holdKindForReason)) {
     yield* sql`
-      INSERT OR REPLACE INTO next_turn_queue_holds(thread_id, kind, reason_code, detail, actor, turn_id, token, placed_at)
+      INSERT INTO next_turn_queue_holds(thread_id, kind, reason_code, detail, actor, turn_id, token, placed_at)
       SELECT legacy.thread_id, ${kind}, ${reason}, legacy.detail, 'migration',
         CASE WHEN ${reason} = 'turn_failed' THEN (
           SELECT turn_id FROM projection_turns AS turn WHERE turn.thread_id = legacy.thread_id
@@ -86,7 +88,10 @@ export default Effect.gen(function* () {
         CASE WHEN ${kind} = 'workspace' OR ${reason} = 'reconciliation_required'
           THEN legacy.worktree_block_token END,
         legacy.updated_at
-      FROM legacy_queue_holds legacy WHERE legacy.reason_code = ${reason}
+      FROM legacy_queue_holds legacy
+      JOIN projection_threads thread ON thread.thread_id = legacy.thread_id
+      WHERE legacy.reason_code = ${reason}
+        AND (${kind} <> 'archive' OR thread.archived_at IS NOT NULL)
     `;
   }
   yield* sql`DROP TABLE legacy_queue_holds`;
@@ -107,6 +112,7 @@ export default Effect.gen(function* () {
       state.interrupt_suppression_command_id, state.worktree_block_token, state.last_human_send_sequence,
       state.revision, state.updated_at
     FROM next_turn_queue_state state
+    JOIN projection_threads thread ON thread.thread_id = state.thread_id
   `;
   yield* sql`DROP TABLE next_turn_queue_state`;
   yield* sql`

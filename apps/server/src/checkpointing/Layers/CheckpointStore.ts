@@ -27,6 +27,7 @@ import {
 } from "../Services/CheckpointStore.ts";
 import { CheckpointRef } from "@t3tools/contracts";
 import { batchLiteralPathspecs, isGitImport, parseNumstatPaths } from "../Diffs.ts";
+import { checkpointStagingTimeoutMs } from "../captureTimeouts.ts";
 
 // Path lists are small next to patches; a bound keeps a pathological history from hanging diffs.
 const AUTHORED_PATHS_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
@@ -130,6 +131,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
   const git = yield* GitService;
   /** The git-import filter's answer per checkpoint pair, oldest first. */
   const authoredPathsCache = new Map<string, ReadonlyArray<ReadonlyArray<string>> | null>();
+  const untrackedCacheSupport = new Map<string, boolean>();
 
   // Set fsync first: Git 2.36 ignores an unknown batch without resetting the method.
   // Git documents batch/fsync equivalence on macOS HFS+/APFS and Windows NTFS/ReFS;
@@ -467,6 +469,23 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
               });
             }
 
+            let useUntrackedCache = untrackedCacheSupport.get(input.cwd);
+            if (useUntrackedCache === undefined) {
+              useUntrackedCache = yield* executeCaptureOnce({
+                operation,
+                cwd: input.cwd,
+                args: ["update-index", "--test-untracked-cache"],
+                env: commitEnv,
+                allowNonZeroExit: true,
+                timeoutMs: 5_000,
+              }).pipe(
+                Effect.map((result) => result.code === 0),
+                Effect.orElseSucceed(() => false),
+              );
+              if (untrackedCacheSupport.size >= 256)
+                untrackedCacheSupport.delete(untrackedCacheSupport.keys().next().value!);
+              untrackedCacheSupport.set(input.cwd, useUntrackedCache);
+            }
             const stageFiles = (exclusions: ReadonlyArray<string>) =>
               executeCapture({
                 operation,
@@ -475,7 +494,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                   ...durableWrite,
                   ...indexConfig,
                   "-c",
-                  "core.untrackedCache=true",
+                  useUntrackedCache ? "core.untrackedCache=true" : "core.untrackedCache=false",
                   "add",
                   ...(sparse ? ["--sparse"] : []),
                   // add -A rejects an ignored directory even when it holds tracked files.
@@ -488,7 +507,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                 // Durable object writes on NTFS can exceed the normal command
                 // deadline for large checkpoints. Keep staging bounded without
                 // weakening fsync or changing deadlines for other Git commands.
-                timeoutMs: platform === "win32" ? 120_000 : 30_000,
+                timeoutMs: checkpointStagingTimeoutMs(platform),
               });
             const excluded = (input.excludePaths ?? []).map(
               (entry) => ":(exclude,literal)" + entry,

@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { QueueResumableHoldReason, type ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
 import { readNativeApi } from "../../nativeApi";
 import { useNextTurnQueueStore } from "../../nextTurnQueueStore";
@@ -23,33 +23,44 @@ export function HomeQueuedTurns({
     const api = readNativeApi();
     if (!api) return;
     setBusy(true);
+    const failures: string[] = [];
     try {
       for (const threadId of ids) {
-        const snapshot = await api.nextTurnQueue.list({ threadId });
-        const resumed = await api.nextTurnQueue.setPaused({
-          threadId,
-          paused: false,
-          expectedRevision: snapshot.revision,
-          ...(userOnly ? { userOnly: true } : {}),
-        });
-        useNextTurnQueueStore.getState().applySnapshot(resumed);
-        if (!userOnly && resumed.holds.length > 0)
-          toastManager.add({
-            title: "Queue still held",
-            type: "info",
-            description: resumed.holds
-              .map((hold) => describeQueueReason(hold.reasonCode, hold.detail))
-              .join(" "),
+        try {
+          const snapshot = await api.nextTurnQueue.list({ threadId });
+          const resumed = await api.nextTurnQueue.setPaused({
+            threadId,
+            paused: false,
+            expectedRevision: snapshot.revision,
+            ...(userOnly ? { userOnly: true } : {}),
           });
+          useNextTurnQueueStore.getState().applySnapshot(resumed);
+          if (!userOnly && resumed.holds.length > 0)
+            toastManager.add({
+              title: "Queue still held",
+              type: "info",
+              description: resumed.holds
+                .map((hold) => describeQueueReason(hold.reasonCode, hold.detail))
+                .join(" "),
+            });
+        } catch (error) {
+          failures.push(
+            `${titles.get(threadId) ?? "Conversation"} — ${error instanceof Error ? error.message : "Could not resume the queue."}`,
+          );
+        }
       }
-    } catch (error) {
-      toastManager.add({
-        title: error instanceof Error ? error.message : "Could not resume the queue.",
-        type: "error",
-      });
     } finally {
       setBusy(false);
     }
+    if (failures.length > 0)
+      toastManager.add({
+        title:
+          failures.length === 1
+            ? "One queue could not be resumed"
+            : `${failures.length} queues could not be resumed`,
+        description: failures.join("\n"),
+        type: "error",
+      });
   };
 
   return (
@@ -87,14 +98,20 @@ export function HomeQueuedTurns({
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">{titles.get(row.threadId) ?? "Conversation"}</p>
                 <p className="text-muted-foreground">
-                  {count} queued
-                  {row.holdReasons[0] ? ` · ${describeQueueReason(row.holdReasons[0])}` : ""}
+                  {count > 0 ? `${count} queued` : "No queued turns"}
+                  {count === 0 && row.holdReasons.includes("manual_pause")
+                    ? " · Paused for new turns"
+                    : row.holdReasons[0]
+                      ? ` · ${describeQueueReason(row.holdReasons[0])}`
+                      : ""}
                 </p>
               </div>
               <Button size="xs" variant="ghost" onClick={() => openThread(row.threadId)}>
                 Open
               </Button>
-              {row.paused && (
+              {QueueResumableHoldReason.literals.some((reason) =>
+                row.holdReasons.includes(reason),
+              ) && (
                 <Button
                   size="xs"
                   variant="outline"

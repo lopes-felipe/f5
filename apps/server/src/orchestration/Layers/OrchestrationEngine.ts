@@ -979,16 +979,18 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                       "worktree_setup_failed",
                       "worktree_setup_cancelled",
                       "worktree_setup_cancelled_kept",
-                    ] as const)
-                      yield* queueHolds
-                        .releaseHold({
-                          threadId: record.threadId,
-                          kind: "workspace",
-                          onlyIfReason: reason,
-                          onlyIfToken: record.setupOwnerOperationId,
-                          actor: "workspace-transition",
-                        })
-                        .pipe(Effect.orDie);
+                    ] as const) {
+                      for (const token of [record.setupOwnerOperationId, null])
+                        yield* queueHolds
+                          .releaseHold({
+                            threadId: record.threadId,
+                            kind: "workspace",
+                            onlyIfReason: reason,
+                            onlyIfToken: token,
+                            actor: "workspace-transition",
+                          })
+                          .pipe(Effect.orDie);
+                    }
                   }
                 }
                 yield* transitions.value

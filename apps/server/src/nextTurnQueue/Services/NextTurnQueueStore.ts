@@ -211,6 +211,7 @@ export interface NextTurnQueueStoreShape {
     readonly command: ThreadTurnStartCommand;
     readonly atHead: boolean;
     readonly notBefore?: string | undefined;
+    readonly sendCondition?: NextTurnQueueItem["sendCondition"];
     readonly scheduleReason?: "usage_limit_reset" | "pull_request_watch" | undefined;
     readonly scheduleLimitKey?: string | undefined;
     readonly scheduleProviderInstanceId?: string | undefined;
@@ -259,6 +260,14 @@ export interface NextTurnQueueStoreShape {
     readonly clearScheduleItemId?: CommandId | undefined;
     readonly expectedRevision: number;
   }) => Effect.Effect<void, NextTurnQueueError>;
+  readonly promote: (input: {
+    readonly itemId: CommandId;
+    readonly expectedRevision: number;
+    readonly interruptCommandId: CommandId | null;
+  }) => Effect.Effect<
+    { threadId: ThreadId; interruptCommandId: CommandId | null },
+    NextTurnQueueError
+  >;
   /**
    * Writes (or clears, with null) the worktree setup block token. With
    * `expectedToken`, only replaces a token that still matches.
@@ -312,6 +321,7 @@ export interface NextTurnQueueStoreShape {
     readonly errorCode: string;
     readonly errorDetail: string;
     readonly rejectSubmission?: true;
+    readonly holdOnFailure?: true;
   }) => Effect.Effect<void, NextTurnQueueError>;
   readonly complete: (input: {
     readonly itemId: CommandId;

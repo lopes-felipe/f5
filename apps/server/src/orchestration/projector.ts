@@ -1505,8 +1505,8 @@ export function projectEvent(
           threads: updateThread(nextBase.threads, payload.threadId, {
             checkpoints,
             latestTurn:
-              payload.checkpointOverlappedAt && thread.latestTurn?.turnId !== payload.turnId
-                ? (thread.latestTurn ?? nextLatestTurn)
+              thread.latestTurn && thread.latestTurn.turnId !== payload.turnId
+                ? thread.latestTurn
                 : nextLatestTurn,
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,

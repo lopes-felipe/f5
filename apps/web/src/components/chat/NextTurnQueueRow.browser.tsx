@@ -208,6 +208,28 @@ describe("NextTurnQueueRow editing", () => {
     sizeBytes: 10,
   };
 
+  it("keeps a send time editable after a rejected save", async () => {
+    const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    active = await render(
+      <NextTurnQueueRow
+        {...props}
+        item={editable("schedule", "Schedule this", [])}
+        onSetSendCondition={save}
+      />,
+    );
+    await page.getByRole("button", { name: "Queued turn send conditions" }).click();
+    await page.getByRole("menuitem", { name: "Send at…" }).click();
+    const date = page.getByLabelText("Send date and time");
+    const value = "2029-01-21T12:15";
+    await date.fill(value);
+    const schedule = page.getByRole("button", { name: "Schedule", exact: true });
+    await schedule.click();
+    await expect.element(date).toHaveValue(value);
+    expect(save).toHaveBeenCalledOnce();
+    await schedule.click();
+    await expect.element(date).not.toBeInTheDocument();
+  });
+
   it("saves a mode change on a file-only turn without asking for words", async () => {
     const onUpdate = vi.fn(async () => {});
     active = await render(
