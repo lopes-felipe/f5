@@ -1,6 +1,20 @@
-import type { WorkflowBranch } from "@t3tools/contracts";
+import type { PlanningWorkflowSummary, WorkflowBranch } from "@t3tools/contracts";
+import { planningBranches } from "./workflowParticipants";
 
 export type PlanningWorkflowBranchFailureStage = "authoring" | "reviews" | "revision";
+
+export function canRetryFailedPlanningWorkflow(workflow: PlanningWorkflowSummary): boolean {
+  return (
+    workflow.readerPass?.status === "error" ||
+    workflow.merge.status === "error" ||
+    workflow.implementation?.status === "error" ||
+    planningBranches(workflow).some(
+      (branch) =>
+        (branch.status === "error" && !!branch.error) ||
+        branch.reviews.some((review) => review.status === "error"),
+    )
+  );
+}
 
 /**
  * Infers the owner of a legacy branch-level error. New records persist

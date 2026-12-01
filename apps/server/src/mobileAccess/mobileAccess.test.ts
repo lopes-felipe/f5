@@ -384,6 +384,14 @@ describe("Phone access", () => {
         ),
       );
     }
+    expect(await rpc("getWorkflows", {})).toMatchObject({ ok: true, body: { workflows: [] } });
+    expect(
+      await rpc("retryWorkflow", {
+        workflowId: "missing-workflow",
+        kind: "planning",
+        updatedAt: new Date().toISOString(),
+      }),
+    ).toMatchObject({ ok: false, error: { code: "stale-action" } });
     const tail = await rpc("getThreadTail", { threadId, messageLimit: 50, additiveField: true });
     expect(tail).toMatchObject({
       ok: true,

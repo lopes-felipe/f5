@@ -102,13 +102,4 @@ export function statusLabel(workflow: CodeReviewWorkflow): string {
   }
 }
 
-export function canRetryFailedReviewers(workflow: CodeReviewWorkflow): boolean {
-  return codeReviewReviewers(workflow).some(({ reviewer }) => reviewer.status === "error");
-}
-
-export function canRetryConsolidation(workflow: CodeReviewWorkflow): boolean {
-  return (
-    codeReviewReviewers(workflow).every(({ reviewer }) => reviewer.status === "completed") &&
-    workflow.consolidation.status === "error"
-  );
-}
+export { canRetryConsolidation, canRetryFailedReviewers } from "@t3tools/shared/workflowStatus";

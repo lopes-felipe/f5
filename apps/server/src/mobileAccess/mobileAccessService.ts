@@ -96,6 +96,7 @@ export const makeMobileAccessService = (options: {
         backendIncarnation: options.incarnation,
         ready: options.isReady(),
         newConversations: true,
+        workflows: true,
         devicePreferences: true,
         health: options.healthy() ? "ok" : "degraded",
         attachmentLimits: {
