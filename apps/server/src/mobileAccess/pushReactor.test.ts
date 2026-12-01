@@ -35,9 +35,11 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
   const sent = vi.fn(async (value: { token: string; payload: string }) => ({
     status: value.token === "first" ? 429 : 200,
   }));
+  const action = { category: "F5_APPROVAL", preview: "Private action" };
+  let actionLookup = Promise.resolve(action);
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
-    notificationAction: async () => ({ category: "F5_APPROVAL", preview: "Private action" }),
+    notificationAction: () => actionLookup,
     isQueueHoldCurrent: async () => true,
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
@@ -102,6 +104,15 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
     approvalIds = [];
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toHaveBeenCalledTimes(2);
+    const pending = Promise.withResolvers<typeof action>();
+    actionLookup = pending.promise;
+    approvalIds = ["another-approval"];
+    reactor.event(activity);
+    await vi.advanceTimersByTimeAsync(250);
+    reactor.presence(peer, true, original.id);
+    pending.resolve(action);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["first", "second", "first"]);
   } finally {
     reactor.enabled(false);
   }

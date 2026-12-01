@@ -16,7 +16,9 @@ export function targetFromNotification(request: {
   return notificationTarget(request.content.data?.f5) ?? notificationTarget(raw);
 }
 
-let draft: { deviceId: string; threadId: string; requestId: string; text: string } | undefined;
+const drafts = new Map<string, string>();
+const draftKey = (deviceId: string | undefined, threadId: string, requestId: string) =>
+  JSON.stringify([deviceId, threadId, requestId]);
 const draftListeners = new Set<() => void>();
 export function subscribeNotificationDraft(listener: () => void) {
   draftListeners.add(listener);
@@ -30,7 +32,10 @@ export function saveNotificationDraft(
   requestId: string,
   text: string,
 ) {
-  draft = { deviceId, threadId, requestId, text };
+  const key = draftKey(deviceId, threadId, requestId);
+  drafts.delete(key);
+  if (drafts.size >= 16) drafts.delete(drafts.keys().next().value!);
+  drafts.set(key, text);
   for (const listener of draftListeners) listener();
 }
 export function readNotificationDraft(
@@ -38,20 +43,14 @@ export function readNotificationDraft(
   threadId: string,
   requestId: string,
 ) {
-  if (
-    draft?.deviceId === deviceId &&
-    draft?.threadId === threadId &&
-    draft?.requestId === requestId
-  )
-    return draft.text;
+  return drafts.get(draftKey(deviceId, threadId, requestId));
 }
 export function clearNotificationDraft(
   deviceId: string | undefined,
   threadId: string,
   requestId: string,
 ) {
-  if (readNotificationDraft(deviceId, threadId, requestId) !== undefined) {
-    draft = undefined;
+  if (drafts.delete(draftKey(deviceId, threadId, requestId))) {
     for (const listener of draftListeners) listener();
   }
 }

@@ -1,7 +1,7 @@
 # Privacy
 
-F5 has no product analytics, usage telemetry or crash reporting, and no identifier that leaves
-your machine. This page lists every request F5 makes on its own, what `DO_NOT_TRACK` turns off,
+F5 has no product analytics, usage telemetry, crash reporting, or installation-wide analytics
+identifier. This page lists every request F5 makes on its own, what `DO_NOT_TRACK` turns off,
 and what F5 keeps on disk.
 
 Requests you start yourself are not listed: sending a prompt to a provider, opening a pull

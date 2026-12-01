@@ -87,6 +87,11 @@ export default function RootLayout() {
       if (answering.current) {
         preserveDraft();
         showThread();
+        if (response.actionIdentifier === "F5_DENY")
+          Alert.alert(
+            "Deny was not sent",
+            "Another response is sending. Deny this request in the conversation.",
+          );
         return;
       }
       answering.current = true;

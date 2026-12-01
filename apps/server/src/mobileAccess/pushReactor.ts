@@ -122,6 +122,15 @@ export function makeMobilePushReactor(options: {
     }, delay);
   }
 
+  function viewing(device: MobileDevice, threadId: string) {
+    const now = Date.now();
+    for (const [peer, lease] of leases) {
+      if (lease.expiresAt <= now) leases.delete(peer);
+      else if (peer.device === device && lease.threadId === threadId) return true;
+    }
+    return false;
+  }
+
   async function deliver(
     device: MobileDevice,
     push: Push,
@@ -154,10 +163,7 @@ export function makeMobilePushReactor(options: {
     }
     if (push.kind === "queue" && !(await options.isQueueHoldCurrent(push.placement))) return;
     const now = Date.now();
-    for (const [peer, lease] of leases) {
-      if (lease.expiresAt <= now) leases.delete(peer);
-      else if (peer.device === device && lease.threadId === push.threadId) return;
-    }
+    if (viewing(device, push.threadId)) return;
     const config = options.client();
     const environment = device.push_environment;
     const preference = deviceNotificationPrefs(device);
@@ -205,6 +211,7 @@ export function makeMobilePushReactor(options: {
       !options.store.active(device) ||
       device.push_token !== originalToken ||
       currentPrefs[push.kind] !== true ||
+      viewing(device, push.threadId) ||
       preference.previews !== currentPrefs.previews ||
       preference.requestDetails !== currentPrefs.requestDetails
     )

@@ -1,7 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   answerNotification,
+  clearNotificationDraft,
   notificationTarget,
+  readNotificationDraft,
+  saveNotificationDraft,
   targetFromNotification,
 } from "./notificationActions";
 
@@ -33,6 +36,16 @@ const approval = {
   decisions: ["accept", "decline"],
 };
 const preview = "Command · Read a file";
+
+it("keeps answers to different notification requests separate", () => {
+  saveNotificationDraft("device", "thread", "first", "First answer");
+  saveNotificationDraft("device", "thread", "second", "Second answer");
+  expect(readNotificationDraft("another", "thread", "second")).toBeUndefined();
+  expect(readNotificationDraft("device", "thread", "first")).toBe("First answer");
+  clearNotificationDraft("device", "thread", "first");
+  expect(readNotificationDraft("device", "thread", "second")).toBe("Second answer");
+  clearNotificationDraft("device", "thread", "second");
+});
 
 beforeEach(() => {
   mocks.connect.mockReset().mockResolvedValue({ rpc: mocks.rpc });
