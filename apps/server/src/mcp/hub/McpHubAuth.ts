@@ -238,7 +238,7 @@ export class McpHubAuthManager {
     // Shares token refreshes with the hub's connections, which may hold the same grant.
     const fetchFn = mcpOAuthFetch(
       serverUrl,
-      definition.type === "stdio" ? [] : Object.keys(mcpRemoteHeaders(definition, environment)),
+      definition.type === "stdio" ? [] : Object.keys(mcpRemoteHeaders(definition, environment) ?? {}),
       this.options.fetchFn,
       deadline.signal,
       definition.type === "stdio" ? undefined : definition.allowPrivateNetwork,
