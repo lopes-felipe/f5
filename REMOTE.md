@@ -17,8 +17,8 @@ To use the F5 iPhone companion, open **Settings → Phone access** on the host. 
 
 To keep the F5 interface on this computer and run selected projects elsewhere,
 add an SSH host under **Settings → Environments**. See the
-[remote environments guide](docs/remote-environments.md) for experimental setup
-and host requirements.
+[remote environments guide](docs/remote-environments.md) for setup and host
+requirements. SSH environments are on by default on macOS and still experimental on Linux.
 
 ## Remote web access
 

@@ -5,17 +5,20 @@ remote project runs against an F5 server on its host. The profile backend
 authenticates the local client and forwards traffic over SSH. Provider CLIs use
 the remote user's own logins.
 
-## Try the experimental route
+## Add a remote
 
-1. Start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1` on macOS or Linux.
-2. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
+SSH environments are available in F5 on macOS. On a Linux workstation they are still
+experimental: start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1`. Setting the variable
+to `0` turns them off on macOS.
+
+1. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
    later, a non-interactive login, and permission to forward Unix sockets.
-3. Open **Settings → Environments** and choose **Add remote**. The host field
+2. Open **Settings → Environments** and choose **Add remote**. The host field
    suggests the aliases in `~/.ssh/config`. **Test connection** checks OpenSSH,
    the host key, sign-in, platform, glibc, disk space and the installed runtime
    without installing anything. This route supports Linux ARM64 and x64 with
    glibc 2.28 or later.
-4. Open **Add project** and choose the host under **Location**, which shows each
+3. Open **Add project** and choose the host under **Location**, which shows each
    remote's status. **Add remote…** opens the same dialog in place. Enter a path on
    that host or browse its directories.
 
@@ -100,9 +103,9 @@ index contains project and thread metadata.
 
 The shared SSH argument and socket handling lives in `packages/shared/src/ssh`.
 The profile-scoped connector, lifecycle management and gateway live in
-`apps/server/src/remoteEnvironments`. Keep the flag on the experimental path
-until the [real-host acceptance checks](computer-certification/2026-12-01-remote-environment-gate.json)
-are complete.
+`apps/server/src/remoteEnvironments`. `remoteEnvironmentsEnabled` in `enabled.ts` decides
+where the feature is on. A Linux workstation needs its own real-host gate before it
+leaves the experimental flag.
 
 ## Release gate
 

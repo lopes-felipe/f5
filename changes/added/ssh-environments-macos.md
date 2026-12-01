@@ -1,0 +1,1 @@
+- On macOS, projects can run on Linux SSH hosts. Add a host under **Settings → Environments**, test the connection, and pick it as the location in **Add project**. F5 installs and updates its runtime on the host and keeps working across F5 updates inside the protocol compatibility window. Remote projects show their connection status in the sidebar and thread header.

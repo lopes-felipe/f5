@@ -61,6 +61,7 @@ import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
 import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
 import { remoteEnvironmentEffect } from "./remoteEnvironments/observability";
 import { remoteEnvironmentDoctorChecks } from "./remoteEnvironments/doctor";
+import { remoteEnvironmentsEnabled } from "./remoteEnvironments/enabled";
 import { runProcess } from "./processRunner";
 import { sshChildEnvironment } from "@t3tools/shared/ssh/command";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
@@ -1342,21 +1343,19 @@ export const createServer = Effect.fn(function* (
   // Only the remote-host launcher serves the private Unix socket, so it marks the managed remote
   // runtime: the one server that admits clients from other builds inside the protocol window.
   const protocolWindow = serverConfig.localSocket !== undefined;
-  const remoteEnvironments =
-    process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
-    (process.platform === "darwin" || process.platform === "linux")
-      ? new RemoteEnvironments({
-          stateDir: serverConfig.stateDir,
-          installationRoot: defaultProfileStateDir,
-          profileId: activeProfile.id,
-          publish: (view) => {
-            void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
-          },
-          observe: (event) => {
-            runRemoteObservation(remoteEnvironmentEffect(event));
-          },
-        })
-      : undefined;
+  const remoteEnvironments = remoteEnvironmentsEnabled()
+    ? new RemoteEnvironments({
+        stateDir: serverConfig.stateDir,
+        installationRoot: defaultProfileStateDir,
+        profileId: activeProfile.id,
+        publish: (view) => {
+          void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+        },
+        observe: (event) => {
+          runRemoteObservation(remoteEnvironmentEffect(event));
+        },
+      })
+    : undefined;
   if (remoteEnvironments) {
     yield* Effect.tryPromise({
       try: () => remoteEnvironments.load(),

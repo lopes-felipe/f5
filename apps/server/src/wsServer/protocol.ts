@@ -1,4 +1,5 @@
 import { updateBootstrapOutcome } from "../distribution/activation";
+import { remoteEnvironmentsEnabled } from "../remoteEnvironments/enabled";
 import {
   ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_IMAGE_BYTES,
@@ -37,10 +38,7 @@ export const SERVER_BOOTSTRAP: ServerBootstrap = {
   minClientProtocolVersion: F5_PROTOCOL_MIN_CLIENT,
   ...(updateBootstrapOutcome() ? { update: updateBootstrapOutcome() } : {}),
   capabilities: [
-    ...(process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
-    (process.platform === "darwin" || process.platform === "linux")
-      ? ["remote-environments"]
-      : []),
+    ...(remoteEnvironmentsEnabled() ? ["remote-environments"] : []),
     "image-attachments",
     "custom-model-metadata",
     "assistant-quotes",
