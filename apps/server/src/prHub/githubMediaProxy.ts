@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isGitHubAttachmentUrl, isGitHubPublicMediaUrl } from "@t3tools/shared/sourceControl";
 
 export const GITHUB_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 
@@ -12,20 +13,10 @@ export function isAllowedGitHubMediaUrl(
   url: URL,
   configuredHosts: readonly string[] = [],
 ): boolean {
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    (url.port && url.port !== "443")
-  ) {
-    return false;
-  }
   return (
-    (url.hostname === "github.com" && url.pathname.startsWith("/user-attachments/")) ||
-    url.hostname.endsWith(".githubusercontent.com") ||
-    configuredHosts.some(
-      (host) => host.toLowerCase() !== "github.com" && host.toLowerCase() === url.hostname,
-    )
+    isGitHubPublicMediaUrl(url) ||
+    isGitHubAttachmentUrl(url, "github.com") ||
+    configuredHosts.some((host) => isGitHubAttachmentUrl(url, host))
   );
 }
 
@@ -69,7 +60,8 @@ export function createGitHubMediaProxy(options: GitHubMediaProxyOptions) {
         fail(400, "Unknown GitHub host");
         return;
       }
-      if (!isAllowedGitHubMediaUrl(url, hosts)) {
+      let credentialEligible = isGitHubAttachmentUrl(url, host);
+      if (!credentialEligible && !isGitHubPublicMediaUrl(url)) {
         fail(400, "Media URL is not allowed");
         return;
       }
@@ -78,7 +70,7 @@ export function createGitHubMediaProxy(options: GitHubMediaProxyOptions) {
         fail(416, "Unsupported media range");
         return;
       }
-      const token = await options.resolveToken(host);
+      const token = credentialEligible ? await options.resolveToken(host) : undefined;
       let upstream: Response | undefined;
       for (let redirects = 0; redirects <= 5; redirects++) {
         const headers: Record<string, string> = {
@@ -86,7 +78,7 @@ export function createGitHubMediaProxy(options: GitHubMediaProxyOptions) {
           "Accept-Encoding": "identity",
         };
         if (range) headers.Range = range;
-        if (token && url.hostname === host) headers.Authorization = `Bearer ${token}`;
+        if (token && credentialEligible) headers.Authorization = `Bearer ${token}`;
         upstream = await fetchMedia(url, {
           headers,
           redirect: "manual",
@@ -99,11 +91,19 @@ export function createGitHubMediaProxy(options: GitHubMediaProxyOptions) {
           fail(502, "Invalid media redirect");
           return;
         }
-        url = new URL(location, url);
-        if (!isAllowedGitHubMediaUrl(url, hosts)) {
+        let next: URL;
+        try {
+          next = new URL(location, url);
+        } catch {
+          fail(502, "Invalid media redirect");
+          return;
+        }
+        credentialEligible &&= next.origin === url.origin && isGitHubAttachmentUrl(next, host);
+        if (!credentialEligible && !isGitHubPublicMediaUrl(next)) {
           fail(502, "Media redirect is not allowed");
           return;
         }
+        url = next;
       }
       if (!upstream) {
         fail(502, "Media unavailable");

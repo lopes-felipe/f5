@@ -154,6 +154,13 @@ describe("GitHub media proxy", () => {
         (await request("https://github.com/user-attachments/a", "unknown.example.com")).status,
       ).toBe(400);
       expect((await request("https://example.com/a")).status).toBe(400);
+      expect((await request("https://git.example.com/api/v3/user", "git.example.com")).status).toBe(
+        400,
+      );
+      expect((await request("https://git.example.com/uploads/a", "github.com")).status).toBe(400);
+      expect(
+        (await request("https://git.example.com/uploads/a%2fother", "git.example.com")).status,
+      ).toBe(400);
     });
     expect(fetchMedia).not.toHaveBeenCalled();
   });

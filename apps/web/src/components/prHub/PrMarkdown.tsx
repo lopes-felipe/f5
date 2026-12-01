@@ -5,9 +5,13 @@ import { getServerHttpOrigin } from "../../lib/serverHttpOrigin";
 import { getPrHubSelectedAccountId } from "../../lib/prHubAccount";
 import { PrLinkPreview } from "./PrLinkPreview";
 import type { SourceControlProviderKind } from "@t3tools/contracts";
-import { SOURCE_CONTROL_MARKDOWN } from "@t3tools/shared/sourceControl";
+import {
+  isGitHubAttachmentUrl,
+  isGitHubPublicMediaUrl,
+  SOURCE_CONTROL_MARKDOWN,
+} from "@t3tools/shared/sourceControl";
 import { remarkHardLineBreaks } from "./remarkHardLineBreaks";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import { taskMarkerOffset } from "./markdownTasks";
 
 const TaskOffset = createContext<number | null>(null);
@@ -32,23 +36,48 @@ function TaskCheckbox({
   );
 }
 
-export function prMediaUrl(src: string, host: string): string {
+function prMediaSource(src: string, host: string): { url: string; consentHost?: string } | null {
   try {
     const url = new URL(src);
-    if (url.protocol !== "https:") return "";
-    if (
-      !["github.com", "githubusercontent.com"].some(
-        (domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`),
-      )
-    )
-      return url.href;
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    if (!isGitHubAttachmentUrl(url, host) && !isGitHubPublicMediaUrl(url))
+      return { url: url.href, consentHost: url.hostname };
   } catch {
-    return "";
+    return null;
   }
   const params = new URLSearchParams({ url: src, host });
   const accountId = getPrHubSelectedAccountId();
   if (accountId) params.set("accountId", accountId);
-  return `${getServerHttpOrigin()}/api/prhub/media?${params}`;
+  return { url: `${getServerHttpOrigin()}/api/prhub/media?${params}` };
+}
+
+function PrMedia({
+  src,
+  host,
+  alt,
+  video = false,
+}: {
+  src: string;
+  host: string;
+  alt: string;
+  video?: boolean;
+}) {
+  const [consented, setConsented] = useState(false);
+  const media = prMediaSource(src, host);
+  if (!media) return alt || null;
+  const { url, consentHost } = media;
+  if (consentHost && !consented) {
+    return (
+      <button type="button" className="underline" onClick={() => setConsented(true)}>
+        Load {video ? "video" : "image"} from {consentHost}
+      </button>
+    );
+  }
+  return video ? (
+    <video controls preload="none" src={url} aria-label={alt} />
+  ) : (
+    <img referrerPolicy="no-referrer" loading="lazy" src={url} alt={alt} />
+  );
 }
 export function PrMarkdown({
   body,
@@ -102,12 +131,7 @@ export function PrMarkdown({
           ),
           img: ({ src, alt }) =>
             typeof src === "string" ? (
-              <img
-                referrerPolicy="no-referrer"
-                loading="lazy"
-                src={prMediaUrl(src, host)}
-                alt={alt ?? ""}
-              />
+              <PrMedia key={src} src={src} host={host} alt={alt ?? ""} />
             ) : null,
           a: ({ href, children }) => {
             if (!href) return <span>{children}</span>;
@@ -117,14 +141,7 @@ export function PrMarkdown({
               );
             if (isPr) return <PrLinkPreview url={href}>{children}</PrLinkPreview>;
             if (videos.has(href) || /\.(mp4|webm|mov)(?:[?#]|$)/i.test(href))
-              return (
-                <video
-                  controls
-                  preload="none"
-                  src={prMediaUrl(href, host)}
-                  aria-label="Pull request video"
-                />
-              );
+              return <PrMedia key={href} src={href} host={host} alt="Pull request video" video />;
             return (
               <OpenLinkAnchor href={href} target="_blank" rel="noreferrer">
                 {children}
