@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { Effect, Metric } from "effect";
+import { ConfigProvider, Effect, Layer, Metric } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { makeOtlpTraceSink, otlpMetricsLayer, otlpResource } from "./OtlpExport.ts";
@@ -20,6 +20,60 @@ const record: TraceRecord = {
   links: [],
   exit: { _tag: "Success" },
 };
+
+// The OTLP resource envelopes and string attributes use length-delimited fields.
+// Varints can also appear in Resource as the dropped attribute count.
+function protobufFields(message: Buffer, fieldNumber: number): Buffer[] {
+  let offset = 0;
+  const readVarint = () => {
+    let value = 0;
+    for (let shift = 0; shift <= 28; shift += 7) {
+      const byte = message.readUInt8(offset++);
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+    throw new Error("Unexpected OTLP varint");
+  };
+  const fields: Buffer[] = [];
+  while (offset < message.length) {
+    const tag = readVarint();
+    const wireType = tag & 7;
+    if (wireType === 0) {
+      readVarint();
+      continue;
+    }
+    if (wireType !== 2) throw new Error("Unexpected OTLP wire type");
+    const size = readVarint();
+    const end = offset + size;
+    if (end > message.length) throw new Error("Truncated OTLP message");
+    if (tag >>> 3 === fieldNumber) fields.push(message.subarray(offset, end));
+    offset = end;
+  }
+  return fields;
+}
+
+function resourceAttributes(body: Buffer, format: string, signal: "traces" | "metrics") {
+  if (format === "http/json") {
+    const payload = JSON.parse(body.toString()) as Record<
+      "resourceSpans" | "resourceMetrics",
+      Array<{ resource: { attributes: Array<{ key: string; value: { stringValue: string } }> } }>
+    >;
+    return payload[signal === "traces" ? "resourceSpans" : "resourceMetrics"].flatMap((envelope) =>
+      envelope.resource.attributes.map(({ key, value }) => [key, value.stringValue] as const),
+    );
+  }
+  // Field 1 at each level is resourceSpans/resourceMetrics, then resource, then attributes.
+  return protobufFields(body, 1)
+    .flatMap((envelope) => protobufFields(envelope, 1))
+    .flatMap((resource) => protobufFields(resource, 1))
+    .map((attribute) => {
+      const [key] = protobufFields(attribute, 1);
+      const [anyValue] = protobufFields(attribute, 2);
+      const [value] = anyValue ? protobufFields(anyValue, 1) : [];
+      return [key?.toString(), value?.toString()] as const;
+    });
+}
+
 describe("otlpResource", () => {
   it("names the host and build, unless the given attributes already name the host", () => {
     const resource = (attributes: Record<string, string>) =>
@@ -27,15 +81,25 @@ describe("otlpResource", () => {
     expect(resource({})).toMatchObject({
       serviceName: "f5-server",
       serviceVersion: "1.2.3",
-      attributes: { "host.name": "box-1", "f5.profile.id": "profile" },
+      attributes: { "service.namespace": "f5", "host.name": "box-1", "f5.profile.id": "profile" },
     });
     expect(resource({ "host.name": "from-env" }).attributes["host.name"]).toBe("from-env");
     expect(resource({ "host.name": "" }).attributes["host.name"]).toBe("box-1");
   });
+
+  it("uses the application identity when resource attributes specify another service", () => {
+    const resource = otlpResource("1.2.3", undefined, {
+      "service.name": "renamed-service",
+      "service.namespace": "renamed-namespace",
+    });
+    expect(resource.serviceName).toBe("f5-server");
+    expect(resource.attributes["service.namespace"]).toBe("f5");
+    expect(resource.attributes).not.toHaveProperty(["service.name"]);
+  });
 });
-describe("bounded OTLP traces", () => {
+describe("OTLP export", () => {
   it.each(["http/json", "http/protobuf"])(
-    "sends %s to a fake collector with resource metadata",
+    "sends %s traces and metrics with a fixed service identity and custom resource labels",
     async (protocol) => {
       const received: {
         body: Buffer;
@@ -60,24 +124,24 @@ describe("bounded OTLP traces", () => {
       try {
         const address = server.address();
         if (!address || typeof address === "string") throw new Error("No collector address");
+        const env = {
+          OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+          OTEL_SERVICE_NAME: "renamed-service",
+          OTEL_RESOURCE_ATTRIBUTES:
+            "service.name=renamed-service,service.namespace=renamed-namespace,deployment.environment.name=development",
+        };
         const configuration = resolveOtlpConfiguration(
           {
             otlpTracesUrl: `http://127.0.0.1:${address.port}/v1/traces`,
             otlpMetricsUrl: `http://127.0.0.1:${address.port}/v1/metrics`,
             otlpHeaders: [{ name: "Authorization", value: "Bearer private" }],
           },
-          { OTEL_EXPORTER_OTLP_PROTOCOL: protocol },
+          env,
         );
+        const resource = otlpResource("test", "profile", configuration.attributes);
         await Effect.runPromise(
           Effect.gen(function* () {
-            const config = resolveOtlpConfiguration(
-              {
-                otlpTracesUrl: `http://127.0.0.1:${address.port}/v1/traces`,
-                otlpHeaders: [{ name: "Authorization", value: "Bearer private" }],
-              },
-              { OTEL_EXPORTER_OTLP_PROTOCOL: protocol },
-            ).traces;
-            const sink = yield* makeOtlpTraceSink(config, otlpResource("test", "profile", {}));
+            const sink = yield* makeOtlpTraceSink(configuration.traces, resource);
             sink.push(record);
             yield* sink.flush;
             expect(sink.statistics().writeFailures).toBe(0);
@@ -94,20 +158,38 @@ describe("bounded OTLP traces", () => {
             );
           }).pipe(
             Effect.provide(
-              otlpMetricsLayer(configuration.metrics, otlpResource("test", "profile", {}), {
+              otlpMetricsLayer(configuration.metrics, resource, {
                 exportInterval: "10 millis",
-              }),
+              }).pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
             ),
             Effect.scoped,
           ),
         );
-        expect(received.filter((entry) => entry.path === "/v1/traces")).toHaveLength(1);
-        expect(received[0]!.type).toContain(
-          protocol === "http/json" ? "application/json" : "application/x-protobuf",
-        );
-        expect(received[0]!.authorization).toBe("Bearer private");
-        for (const text of ["bounded-trace", "f5-server", "f5.profile.id", "profile"])
-          expect(received[0]!.body.includes(text)).toBe(true);
+        const traces = received.filter((entry) => entry.path === "/v1/traces");
+        const metrics = received.filter((entry) => entry.path === "/v1/metrics");
+        expect(traces).toHaveLength(1);
+        expect(metrics.length).toBeGreaterThan(0);
+        expect(traces[0]?.body.includes("bounded-trace")).toBe(true);
+        for (const [signal, requests] of [
+          ["traces", traces],
+          ["metrics", metrics],
+        ] as const) {
+          for (const { body, type, authorization } of requests) {
+            expect(type).toContain(
+              protocol === "http/json" ? "application/json" : "application/x-protobuf",
+            );
+            expect(authorization).toBe("Bearer private");
+            const attributes = resourceAttributes(body, protocol, signal);
+            for (const [key, value] of [
+              ["service.name", "f5-server"],
+              ["service.namespace", "f5"],
+              ["f5.profile.id", "profile"],
+              ["deployment.environment.name", "development"],
+            ] as const) {
+              expect(attributes.filter(([attribute]) => attribute === key)).toEqual([[key, value]]);
+            }
+          }
+        }
       } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
