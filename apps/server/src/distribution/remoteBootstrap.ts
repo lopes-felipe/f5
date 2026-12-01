@@ -98,6 +98,15 @@ if [ "$action" = uninstall ]; then
   exit
 fi
 
+# BusyBox ash may select its tar applet even with GNU tar on PATH.
+tar_bin=/usr/bin/tar
+[ -x "$tar_bin" ] || tar_bin=/bin/tar
+"$tar_bin" --version 2>/dev/null | grep -q 'GNU tar' ||
+  fail "Remote runtime installation requires GNU tar."
+if [ -f "$cli/current.json" ] && [ ! -f "$cli/launcher.json" ]; then
+  fail "Start the managed remote server before uploading a runtime update."
+fi
+
 version=$2
 sha=$3
 size=$4
@@ -123,6 +132,9 @@ if [ "$action" = chunk ]; then
   [ "$remaining" -ge "$length" ] || length=$remaining
   head -c "$((length + 1))" > "$archive"
   verified "$archive" "$length" "$digest" || fail "Chunk integrity verification failed."
+  for previous in "$run"/upload-*; do
+    [ "$previous" = "$upload" ] || [ ! -d "$previous" ] || rm -rf -- "$previous"
+  done
   private_dir "$upload"
   mv -f -- "$archive" "$upload/$index"
   exit
@@ -133,7 +145,7 @@ case "$action" in
   fetch)
     case "$4" in https://*) ;; *) fail "Runtime URLs require HTTPS." ;; esac
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --max-filesize "$size" --max-time 300 --output "$archive" -- "$4" || exit 3
+      --max-filesize "$size" --connect-timeout 15 --max-time 300 --output "$archive" -- "$4" || exit 3
     ;;
   finish)
     private_dir "$upload"
@@ -148,8 +160,8 @@ esac
 verified "$archive" "$size" "$sha" || fail "Archive integrity verification failed."
 
 stem=f5-$version-$target
-tar --quoting-style=escape -tzf "$archive" > "$stage/paths"
-tar --quoting-style=escape -tvzf "$archive" > "$stage/types"
+"$tar_bin" --quoting-style=escape -tzf "$archive" > "$stage/paths"
+"$tar_bin" --quoting-style=escape -tvzf "$archive" > "$stage/types"
 [ "$(wc -l < "$stage/paths")" -eq "$(wc -l < "$stage/types")" ] ||
   fail "Invalid archive listing."
 awk -v stem="$stem" '
@@ -162,7 +174,7 @@ awk '
     $3 !~ /^[0-9]+$/ || $3 > 805306368 { exit 1 }
   { total += $3; if (total > 2147483648) exit 1 }
 ' "$stage/types" || fail "Runtime archive entry type or expanded size is invalid."
-tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage"
+"$tar_bin" --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage"
 verb=install
 [ ! -f "$cli/current.json" ] || verb=update
 "$stage/$stem/f5" "$verb" --install-dir "$cli" --archive "$archive" --sha256 "$sha" --size "$size" 9<&-

@@ -7,6 +7,7 @@ const MASTER_OPTIONS = [
   "ControlMaster=yes",
   "ControlPersist=no",
   "ClearAllForwardings=yes",
+  "StreamLocalBindUnlink=yes",
   "ForkAfterAuthentication=no",
   "SessionType=none",
   "ForwardAgent=no",
@@ -37,8 +38,10 @@ export function resolveSshHostPolicy(output: string, allowUnverifiedHostKey = fa
     const [, key, value] = /^(\S+)\s+(.+)$/u.exec(line.trim()) ?? [];
     if (key && value && !config.has(key)) config.set(key, value);
   }
-  const proxy = config.get("proxycommand");
-  const hasProxyCommand = proxy !== undefined && proxy !== "none";
+  const hasProxyCommand = ["proxycommand", "proxyjump"].some((key) => {
+    const value = config.get(key);
+    return value !== undefined && value.toLowerCase() !== "none";
+  });
   switch (config.get("stricthostkeychecking")) {
     case "yes":
     case "true":
@@ -133,8 +136,6 @@ export function sshForwardArgs(
     ...controlArgs(control),
     "-O",
     "forward",
-    "-o",
-    "StreamLocalBindUnlink=yes",
     "-L",
     forward + ":" + remote,
     "--",

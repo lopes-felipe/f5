@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -70,6 +70,7 @@ it.skipIf(!fixtureHost || !fixtureConfig || process.platform === "win32")(
       const address = await lines[Symbol.asyncIterator]().next();
       lines.close();
       if (address.done) throw new Error("SSH fixture exited before publishing its socket.");
+      await writeFile(forward, "", { flag: "wx" });
       await run(sshForwardArgs(host, control, forward, address.value));
       const payload = await new Promise<string>((resolve, reject) => {
         const client = createConnection(forward);
