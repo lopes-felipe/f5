@@ -188,10 +188,11 @@ import {
 import { selectNestedWorktreeRepositories } from "./project/worktreeRepositoryPaths.ts";
 import { makeProjectCloneTracker } from "./project/ProjectCloneTracker.ts";
 import { guardHttpResponseWriteErrors } from "./httpResponseErrorGuard.ts";
-import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "./wsServer/protocol";
+import { protocolAccepted, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "./wsServer/protocol";
 import {
   BOOTSTRAP_THREAD_DELETED_ERROR_CODE,
   BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_QUERY,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   type ServerRuntimeReadiness,
@@ -6470,7 +6471,11 @@ export const createServer = Effect.fn(function* (
       webSocketSessionActive.set(ws, access.isActive);
       if (
         url.searchParams.getAll(F5_PROTOCOL_QUERY).length !== 1 ||
-        !protocolMatches(url.searchParams.get(F5_PROTOCOL_QUERY))
+        url.searchParams.getAll(F5_PROTOCOL_MIN_SERVER_QUERY).length > 1 ||
+        !protocolAccepted(
+          url.searchParams.get(F5_PROTOCOL_QUERY),
+          url.searchParams.get(F5_PROTOCOL_MIN_SERVER_QUERY) ?? undefined,
+        )
       ) {
         ws.on("error", () => {});
         ws.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, JSON.stringify(UPGRADE_REQUIRED));

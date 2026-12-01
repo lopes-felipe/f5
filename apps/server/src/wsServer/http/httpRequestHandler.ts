@@ -8,6 +8,7 @@ import { gzip } from "node:zlib";
 import Mime from "@effect/platform-node/Mime";
 import {
   F5_PROTOCOL_HEADER,
+  F5_PROTOCOL_MIN_SERVER_HEADER,
   type OrchestrationGetStartupSnapshotInput,
   type ServerRuntimeReadiness,
   ThreadId,
@@ -44,7 +45,7 @@ import {
 import type { ServerSettingsService } from "../../serverSettings.ts";
 import type { ForgeAccounts } from "../../sourceControl/accountRouting.ts";
 import type { makeWorkspaceAssetAuthorizer } from "../../WorkspaceAssetAuthorizer.ts";
-import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "../protocol.ts";
+import { protocolAccepted, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "../protocol.ts";
 import {
   buildStaticAssetResponseHeaders,
   readImmutableBuildAssets,
@@ -295,7 +296,10 @@ export function createHttpRequestListener(
         if (
           isPrivatePath &&
           !["GET", "HEAD", "OPTIONS"].includes(req.method ?? "") &&
-          !protocolMatches(req.headers[F5_PROTOCOL_HEADER.toLowerCase()])
+          !protocolAccepted(
+            req.headers[F5_PROTOCOL_HEADER.toLowerCase()],
+            req.headers[F5_PROTOCOL_MIN_SERVER_HEADER.toLowerCase()],
+          )
         ) {
           respond(
             426,

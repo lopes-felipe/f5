@@ -17,8 +17,11 @@ import {
   subscribeProtocolState,
 } from "./protocolState";
 import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_VERSION,
   F5_PROTOCOL_QUERY,
+  protocolsCompatible,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   F5_UPGRADE_REQUIRED_MESSAGE,
   WS_CHANNELS,
@@ -389,6 +392,11 @@ export class WsTransport {
       ) => Promise<T> | undefined)
     | undefined;
   private remoteSynchronized = false;
+  /** The protocol a remote environment's server reported; local servers always match. */
+  private serverProtocol: number = F5_PROTOCOL_VERSION;
+  get serverProtocolVersion(): number {
+    return this.serverProtocol;
+  }
   constructor(
     url?: string,
     environment?: {
@@ -949,6 +957,7 @@ export class WsTransport {
     );
     if (this.environmentId) url.pathname = "/env/" + this.environmentId + "/";
     url.searchParams.set(F5_PROTOCOL_QUERY, String(F5_PROTOCOL_VERSION));
+    url.searchParams.set(F5_PROTOCOL_MIN_SERVER_QUERY, String(F5_PROTOCOL_MIN_SERVER));
     const ws = session
       ? new WebSocket(url.toString(), [BROWSER_SESSION_PROTOCOL, session])
       : new WebSocket(url.toString());
@@ -1266,17 +1275,28 @@ export class WsTransport {
     const message = result.success;
     if (isWsPushMessage(message)) {
       if (message.channel === WS_CHANNELS.serverWelcome) {
-        if (
-          !message.data.bootstrap ||
-          message.data.bootstrap.protocolVersion !== F5_PROTOCOL_VERSION
-        ) {
+        const bootstrap = message.data.bootstrap;
+        // The local server is the same build, so a mismatch means a stale renderer. A remote
+        // environment may run another build inside the compatibility window.
+        const compatible =
+          bootstrap !== undefined &&
+          (this.environmentId
+            ? protocolsCompatible({
+                client: F5_PROTOCOL_VERSION,
+                clientMinServer: F5_PROTOCOL_MIN_SERVER,
+                server: bootstrap.protocolVersion,
+                serverMinClient: bootstrap.minClientProtocolVersion ?? bootstrap.protocolVersion,
+              })
+            : bootstrap.protocolVersion === F5_PROTOCOL_VERSION);
+        if (!compatible) {
           if (!this.environmentId) requireProtocolUpgrade();
           this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
           if (!this.environmentId) noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
           this.ws?.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, "upgrade-required");
           return;
         }
-        if (!this.environmentId) setServerBootstrap(message.data.bootstrap);
+        this.serverProtocol = bootstrap.protocolVersion;
+        if (!this.environmentId) setServerBootstrap(bootstrap);
         if (message.data.runtime) {
           // The welcome starts this socket's readiness history.
           this.runtime = null;

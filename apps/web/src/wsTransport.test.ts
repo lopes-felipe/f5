@@ -4,7 +4,11 @@ import {
   noteWsSynchronizationError,
 } from "./wsConnectionState";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
-import { F5_PROTOCOL_VERSION, F5_UPGRADE_REQUIRED_CLOSE_CODE } from "@t3tools/contracts";
+import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_VERSION,
+  F5_UPGRADE_REQUIRED_CLOSE_CODE,
+} from "@t3tools/contracts";
 import {
   getProtocolState,
   getServerSendLimits,
@@ -888,6 +892,46 @@ it.each([undefined, { ...serverBootstrapFixture, protocolVersion: F5_PROTOCOL_VE
   },
 );
 
+it("accepts a remote environment's server inside the window but keeps local exact", () => {
+  const welcome = (protocolVersion: number, minClientProtocolVersion?: number) =>
+    JSON.stringify({
+      type: "push",
+      sequence: 1,
+      channel: WS_CHANNELS.serverWelcome,
+      data: {
+        cwd: "/repo",
+        projectName: "repo",
+        bootstrap: {
+          ...serverBootstrapFixture,
+          protocolVersion,
+          ...(minClientProtocolVersion === undefined ? {} : { minClientProtocolVersion }),
+        },
+      },
+    });
+  const remote = new WsTransport("ws://localhost:3020/", { id: "a".repeat(32) });
+  const remoteSocket = getSocket();
+  expect(new URL(remoteSocket.url).pathname).toBe("/env/" + "a".repeat(32) + "/");
+  expect(new URL(remoteSocket.url).searchParams.get("minServerProtocol")).toBe(
+    String(F5_PROTOCOL_MIN_SERVER),
+  );
+  remoteSocket.open();
+  // A newer remote that still accepts this client stays open and reports its protocol.
+  remoteSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2, F5_PROTOCOL_VERSION));
+  expect(remoteSocket.readyState).toBe(MockWebSocket.OPEN);
+  expect(remote.serverProtocolVersion).toBe(F5_PROTOCOL_VERSION + 2);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  remote.dispose();
+
+  const refused = new WsTransport("ws://localhost:3020/", { id: "b".repeat(32) });
+  const refusedSocket = getSocket();
+  refusedSocket.open();
+  refusedSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2));
+  expect(refusedSocket.readyState).toBe(MockWebSocket.CLOSED);
+  // A remote mismatch never asks the local renderer to reload.
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  refused.dispose();
+});
+
 it.each([
   "/ws?token=secret",
   "./ws?token=secret",
@@ -896,6 +940,7 @@ it.each([
 ])("resolves %s and preserves authentication on reconnect", (input) => {
   const expected = new URL(input, window.location.href);
   expected.searchParams.set("protocol", String(F5_PROTOCOL_VERSION));
+  expected.searchParams.set("minServerProtocol", String(F5_PROTOCOL_MIN_SERVER));
   const transport = new WsTransport(input);
   expect(getSocket().url).toBe(expected.href);
   getSocket().open();

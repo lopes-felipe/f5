@@ -1,4 +1,4 @@
-import { F5_PROTOCOL_VERSION } from "@t3tools/contracts";
+import { F5_PROTOCOL_MIN_CLIENT, F5_PROTOCOL_VERSION } from "@t3tools/contracts";
 import { assertPrivateDirectory, assertSshSocketPath } from "@t3tools/shared/ssh/socketPaths";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -435,6 +435,7 @@ export async function runRemoteHostCommand(
       environmentId: await readOrCreateEnvironmentId(state),
       version: installed.version,
       protocolVersion: F5_PROTOCOL_VERSION,
+      minClientProtocolVersion: F5_PROTOCOL_MIN_CLIENT,
       platform: installed.target,
       socket,
       token,

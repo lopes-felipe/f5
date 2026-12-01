@@ -13,7 +13,9 @@ import {
 import { providerMaxImages, providerMaxAttachmentBytes } from "@t3tools/shared/attachmentLimits";
 import { KNOWN_PROVIDER_KINDS } from "@t3tools/contracts";
 import {
+  F5_PROTOCOL_MIN_CLIENT,
   F5_PROTOCOL_VERSION,
+  protocolsCompatible,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS,
@@ -32,6 +34,7 @@ const sendLimits = {
 
 export const SERVER_BOOTSTRAP: ServerBootstrap = {
   protocolVersion: F5_PROTOCOL_VERSION,
+  minClientProtocolVersion: F5_PROTOCOL_MIN_CLIENT,
   ...(updateBootstrapOutcome() ? { update: updateBootstrapOutcome() } : {}),
   capabilities: [
     ...(process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
@@ -82,4 +85,22 @@ export const UPGRADE_REQUIRED = {
   error: "upgrade-required",
   protocolVersion: F5_PROTOCOL_VERSION,
 } as const;
-export const protocolMatches = (value: unknown): boolean => value === String(F5_PROTOCOL_VERSION);
+const parseProtocol = (value: unknown): number | undefined =>
+  typeof value === "string" && /^\d{1,6}$/u.test(value) ? Number(value) : undefined;
+
+/**
+ * Accepts a client inside the compatibility window. A client that sends no minimum server
+ * protocol predates the window and only works with an exactly matching server.
+ */
+export const protocolAccepted = (protocol: unknown, minServer?: unknown): boolean => {
+  const client = parseProtocol(protocol);
+  if (client === undefined) return false;
+  const clientMinServer = minServer === undefined ? client : parseProtocol(minServer);
+  if (clientMinServer === undefined) return false;
+  return protocolsCompatible({
+    client,
+    clientMinServer,
+    server: F5_PROTOCOL_VERSION,
+    serverMinClient: F5_PROTOCOL_MIN_CLIENT,
+  });
+};

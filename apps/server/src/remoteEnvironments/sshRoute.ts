@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { request } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { EnvironmentId, F5_PROTOCOL_VERSION } from "@t3tools/contracts";
+import { EnvironmentId, F5_PROTOCOL_MIN_SERVER, F5_PROTOCOL_VERSION } from "@t3tools/contracts";
 import type { RemoteEnvironmentRecord, RemoteEnvironmentView } from "@t3tools/contracts";
 import { compareCliReleaseVersions, versionToken } from "@t3tools/shared/cliRelease";
 import {
@@ -100,15 +100,42 @@ function descriptor(raw: string) {
   )
     throw refused("The host returned an invalid F5 server descriptor.", "runtime");
   assertSshSocketPath(item.socket, "remote");
+  // Runtimes from before the compatibility window only talk to an exactly matching client.
+  const minClient =
+    "minClientProtocolVersion" in item &&
+    typeof item.minClientProtocolVersion === "number" &&
+    Number.isSafeInteger(item.minClientProtocolVersion) &&
+    item.minClientProtocolVersion >= 0 &&
+    item.minClientProtocolVersion <= item.protocolVersion
+      ? item.minClientProtocolVersion
+      : item.protocolVersion;
   return {
     environmentId: EnvironmentId.makeUnsafe(item.environmentId),
     version: versionToken(item.version),
     protocolVersion: item.protocolVersion,
+    minClientProtocolVersion: minClient,
     socket: item.socket,
     token: item.token,
     platform: item.platform,
     activeTurns: item.activeTurns,
   };
+}
+
+/**
+ * The version policy inside the compatibility window. A remote below this client's minimum
+ * server protocol needs a runtime update; a remote whose minimum client protocol is above this
+ * client needs F5 on this computer updated. Everything between connects.
+ */
+export function remoteVersionPolicy(
+  remote: { readonly protocolVersion: number; readonly minClientProtocolVersion: number },
+  local: { readonly protocolVersion: number; readonly minServerProtocolVersion: number } = {
+    protocolVersion: F5_PROTOCOL_VERSION,
+    minServerProtocolVersion: F5_PROTOCOL_MIN_SERVER,
+  },
+): "compatible" | "update-required" | "client-outdated" {
+  if (remote.protocolVersion < local.minServerProtocolVersion) return "update-required";
+  if (local.protocolVersion < remote.minClientProtocolVersion) return "client-outdated";
+  return "compatible";
 }
 
 function probe(socket: string, token: string, signal: AbortSignal) {
@@ -160,7 +187,7 @@ export interface RemoteConnection {
    */
   check(): Promise<boolean>;
   stopServer(): Promise<void>;
-  installLatest(): Promise<void>;
+  installLatest(): Promise<string>;
   uninstall(): Promise<void>;
   close(): Promise<void>;
 }
@@ -326,7 +353,7 @@ export async function connectSshRoute(input: {
         );
     };
     verifyIdentity(installed.environmentId);
-    const installLatest = async () => {
+    const installLatest = async (): Promise<string> => {
       const pin = await (input.runtime?.resolve ?? resolveRuntimePin)(target);
       if (
         installed.version !== null &&
@@ -351,7 +378,7 @@ export async function connectSshRoute(input: {
             fetched,
             "The remote runtime download failed verification or installation.",
           );
-          return;
+          return pin.version;
         }
       }
       const cached = await (input.runtime?.cache ?? cacheRuntime)(input.cacheRoot, pin, signal);
@@ -398,6 +425,7 @@ export async function connectSshRoute(input: {
       } finally {
         if (file !== cached) await fs.rm(file, { force: true });
       }
+      return pin.version;
     };
     const stopServer = async () => {
       if (installed.version === null) throw new RemoteNothingInstalledError();
@@ -430,25 +458,24 @@ export async function connectSshRoute(input: {
     verifyIdentity(server.environmentId);
     installed.version = server.version;
     if (input.action === "update") {
-      if (server.protocolVersion >= F5_PROTOCOL_VERSION)
-        throw new Error("This remote protocol does not require an update.");
-      await installLatest();
+      // installLatest refuses unless the pinned runtime is newer, so F5 never downgrades.
+      const target = await installLatest();
       const deadline = Date.now() + 90_000;
-      while (server.protocolVersion !== F5_PROTOCOL_VERSION && Date.now() < deadline) {
+      while (server.version !== target && Date.now() < deadline) {
         await delay(500, undefined, { signal });
         const result = await command(runtimeCommand(["ensure", "--json"]), undefined, 10_000);
         if (result.code === 0) server = descriptor(result.stdout.trim());
       }
       verifyIdentity(server.environmentId);
     }
-    if (server.protocolVersion !== F5_PROTOCOL_VERSION)
+    const policyResult = remoteVersionPolicy(server);
+    if (policyResult !== "compatible")
       throw new RemoteRouteError({
         outcomeClass: "version",
         installed: true,
-        status:
-          server.protocolVersion < F5_PROTOCOL_VERSION ? "update-required" : "client-outdated",
+        status: policyResult,
         reason:
-          server.protocolVersion < F5_PROTOCOL_VERSION
+          policyResult === "update-required"
             ? "Update the remote runtime to connect."
             : "Update F5 on this computer to connect.",
         version: server.version,
