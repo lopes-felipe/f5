@@ -41,7 +41,7 @@ import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "../../../appSettings";
 import { formatTimestamp } from "../../../timestampFormat";
 import { NestedDiagnosticList } from "./DiagnosticRows";
-import { useTimelineRowContext } from "./timelineRowContext";
+import { useTimelineRowContext } from "../timelineRowContext";
 
 // The theme's one six-hue palette; status colors would read as call outcomes.
 const MCP_SERVER_TINT_CLASS_NAMES: Record<number, string> = {
@@ -140,7 +140,7 @@ const MCP_CALL_STATUS_PRESENTATION: Record<
   },
 };
 
-export function mcpCallDisplayStatus(
+function mcpCallDisplayStatus(
   entry: TimelineWorkEntry,
   threadWorking: boolean,
 ): McpCallDisplayStatus {

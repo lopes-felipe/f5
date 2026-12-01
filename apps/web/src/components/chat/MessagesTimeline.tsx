@@ -2,13 +2,11 @@ import { settleListScroll } from "./settleListScroll";
 import { AttachmentImage } from "../AttachmentImage";
 import { ThreadFindContext } from "./threadFindContext";
 import { watchThreadFindHighlights } from "./threadFindHighlights";
-
 import {
   HtmlRenderVersionsContext,
   newestHtmlRenderVersions,
   type HtmlRenderVersions,
 } from "./htmlRenderVersions";
-
 import { recordTimelineRowRender } from "../../lib/performanceCounters";
 import { messageTextRevision, messageReasoningContent } from "../../lib/streamingTextRevision";
 import {
@@ -16,11 +14,9 @@ import {
   classifyAutomationEntry,
   summarizeAutomationRun,
 } from "./AutomationSessionCard.logic";
-
 import { NativeFilePreview } from "./NativeFilePreview";
 import { AttachmentFileChip } from "./AttachmentFileChip";
 import { videoPreviewMimeType } from "@t3tools/shared/filePreview";
-
 import { readTimelineScrollAnchor, timelineScrollAnchors } from "./timelineScrollAnchors";
 import {
   type MessageId,
@@ -44,14 +40,12 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from "react";
-
 import { LegendList, type LegendListRef, type OnViewableItemsChanged } from "@legendapp/list/react";
 import {
   timelineEntriesStructure,
   formatElapsed,
   type LiveWorkActivity,
 } from "../../session-logic";
-
 import { type TurnDiffSummary } from "../../types";
 import { changedLineCount, summarizeTurnDiffStats } from "../../lib/turnDiffTree";
 import ChatMarkdown from "../ChatMarkdown";
@@ -62,16 +56,13 @@ import {
   LoaderCircleIcon,
   MessageSquarePlusIcon,
 } from "lucide-react";
-
 import { SectionLabel } from "../ui/section-label";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { FileChip } from "./FileChip";
 import { ComposerDockSpacer } from "./composer/ComposerDock";
 import { CHAT_CONTENT_GUTTERS_CLASS_NAME } from "./chatLayout";
-
 import { Button } from "../ui/button";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
-
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import type { ImageAttachmentActionItem } from "./imageAttachmentActions";
 import { findSnapshotContext } from "../../lib/snapshotClipboard";
@@ -83,7 +74,6 @@ import { ChangedFilesTree } from "./ChangedFilesTree";
 import { DiffStatLabel, hasNonZeroStat } from "./DiffStatLabel";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { PromptLinkCopyButton } from "../promptLinks/PromptLinkCopyButton";
-
 import { UserMessageRevertPopover } from "./UserMessageRevertPopover";
 import { computeRevertImpact } from "./revertImpact";
 import { AssistantMessageActions } from "./AssistantMessageActions";
@@ -101,6 +91,7 @@ import type { TurnCacheSummary } from "./cacheIndicator.logic";
 import {
   buildTimelineEntryRowIndexMap,
   computeMessageDurationStart,
+  isInlineFileChangeDiffExpanded,
   deriveTimelineTurnRailItems,
   deriveTimelineAssistantRailItems,
   findNearestMinimapMarkerIndex,
@@ -164,7 +155,6 @@ import {
   type WorkLogFilter,
   useAppSettingsSelector,
 } from "../../appSettings";
-
 import { formatTimestamp } from "../../timestampFormat";
 import {
   buildInlineTerminalContextText,
@@ -182,7 +172,6 @@ import {
 import { ReasoningSection } from "./ReasoningSection";
 import { MessageTokenUsage } from "./MessageTokenUsage";
 import { COMPOSER_INLINE_CHIP_CLASS_NAME } from "../composerInlineChip";
-
 import { SurfaceErrorBoundary, type SurfaceErrorFallbackProps } from "../ui/SurfaceErrorBoundary";
 import { copyErrorReport } from "../../lib/errorReport";
 import { useTestRenderCountProps } from "../../lib/testRenderCount";
@@ -195,7 +184,6 @@ import {
   type ChangedFilesPresentation,
 } from "./changedFilesPresentation";
 import { NestedDiagnosticList } from "./workLog/DiagnosticRows";
-import { isInlineFileChangeDiffExpanded } from "./workLog/lazyInlineDiff";
 import {
   TimelineRowContext,
   useTimelineRowContext,
@@ -213,11 +201,11 @@ import {
   type TimelineRowExternalsOf,
   type WorkingTimelineRow,
   type WorkTimelineRow,
-} from "./workLog/timelineRowContext";
+} from "./timelineRowContext";
 import { WorkGroupRowContent } from "./workLog/WorkGroupRowContent";
 export { changedFilesForPreview, toolWorkEntryHeading };
 export { preloadInlineDiffComponents } from "./workLog/lazyInlineDiff";
-export type { ChatDiffContext } from "./workLog/timelineRowContext";
+export type { ChatDiffContext } from "./timelineRowContext";
 export interface MessagesTimelineEmptyState {
   projectName: string | null;
   envMode: "local" | "worktree";
@@ -2640,6 +2628,7 @@ function workingActivityLabel(
   return liveActivity.title || null;
 }
 
+// Live clocks are leaves on the shared 1 Hz ticker so a tick re-renders only
 // the text that shows elapsed time, never the timeline or its rows.
 function LiveMessageMeta(props: {
   durationStart: string | undefined;

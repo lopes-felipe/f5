@@ -28,7 +28,7 @@ import {
   useTimelineRowContext,
   type TimelineRowExternalsOf,
   type WorkTimelineRow,
-} from "./timelineRowContext";
+} from "../timelineRowContext";
 import { WorkEntryRow } from "./WorkEntryRows";
 
 function resolveStandaloneExpandedMcpWorkEntry(
@@ -80,8 +80,6 @@ function resolveWorkGroupRenderState(
     visibleEntries,
   };
 }
-
-// Live clocks are leaves on the shared 1 Hz ticker so a tick re-renders only
 
 // Session cards fold their calls' rows, so correlated hook and review results move into the card.
 const renderAutomationDiagnostics = (diagnostics: ReadonlyArray<TimelineWorkEntry>) => (

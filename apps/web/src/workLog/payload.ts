@@ -46,8 +46,6 @@ export function asPayloadRecord(payload: unknown): Record<string, unknown> | nul
   return payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
 }
 
-/** A provider error it will retry, such as Codex's "Reconnecting... 2/5". */
-
 export function asTrimmedString(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { correlateSubagentActivities } from "./subagents";
-import { item, makeEntry } from "./testFixtures";
+import { item, makeEntry } from "../test/workLogFixtures";
 
 describe("correlateSubagentActivities", () => {
   it("moves a child's thread onto the call that spawned it and hides the child row", () => {

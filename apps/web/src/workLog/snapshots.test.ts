@@ -5,7 +5,7 @@ import {
   dedupeProviderItemWorkLogEntries,
   stripDeliveredDraft,
 } from "./snapshots";
-import { item, makeEntry, turn } from "./testFixtures";
+import { item, makeEntry, turn } from "../test/workLogFixtures";
 
 describe("dedupeProviderItemWorkLogEntries", () => {
   it("keeps the latest of identical snapshots and every snapshot that looks different", () => {

@@ -39,6 +39,8 @@ import {
   isWorkEntryDetailExpandable,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
+  formatInlineDiffFileCountLabel,
+  isInlineFileChangeDiffExpanded,
 } from "../MessagesTimeline.logic";
 import { UserInputCard } from "../UserInputCard";
 import { cn } from "~/lib/utils";
@@ -48,14 +50,12 @@ import { formatTimestamp } from "../../../timestampFormat";
 import { DiffSurfaceBoundary } from "../../DiffSurfaceBoundary";
 import { DiagnosticWorkEntryRow, NestedDiagnosticList } from "./DiagnosticRows";
 import {
-  formatInlineDiffFileCountLabel,
   InlineExactFileChangeDiff,
   InlineFileChangeDiff,
-  isInlineFileChangeDiffExpanded,
   preloadInlineDiffComponents,
 } from "./lazyInlineDiff";
 import { McpToolCallGroupCard } from "./McpCards";
-import { useTimelineRowContext, type ChatDiffContext } from "./timelineRowContext";
+import { useTimelineRowContext, type ChatDiffContext } from "../timelineRowContext";
 
 const TimelinePendingApprovalRow = lazy(() =>
   import("../TimelinePendingApprovalRow").then((module) => ({

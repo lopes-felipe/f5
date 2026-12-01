@@ -1,4 +1,4 @@
-import { type AutomationSurface } from "../AutomationSessionCard.logic";
+import { type AutomationSurface } from "./AutomationSessionCard.logic";
 import type { PromptLinkRepository } from "@t3tools/shared/promptLinks";
 import {
   type MessageId,
@@ -15,17 +15,17 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from "react";
-import { type TurnDiffSummary } from "../../../types";
-import { type ExpandedImagePreview } from "../ExpandedImagePreview";
-import type { ImageAttachmentActionItem } from "../imageAttachmentActions";
-import type { computeRevertImpact } from "../revertImpact";
-import type { TimelineApprovalActions } from "../TimelinePendingApprovalRow";
-import { type TimelineEntry, type TimelineWorkEntry } from "../timeline/timelineWorkEntryHelpers";
-import type { TurnCacheSummary } from "../cacheIndicator.logic";
-import { type WorkGroupIssues } from "../MessagesTimeline.logic";
-import type { RibbonPoint } from "../WorkingRibbon.logic";
-import { type TimestampFormat, type WorkLogFilter } from "../../../appSettings";
-import { type ChangedFilesPresentation } from "../changedFilesPresentation";
+import { type TurnDiffSummary } from "../../types";
+import { type ExpandedImagePreview } from "./ExpandedImagePreview";
+import type { ImageAttachmentActionItem } from "./imageAttachmentActions";
+import type { computeRevertImpact } from "./revertImpact";
+import type { TimelineApprovalActions } from "./TimelinePendingApprovalRow";
+import { type TimelineEntry, type TimelineWorkEntry } from "./timeline/timelineWorkEntryHelpers";
+import type { TurnCacheSummary } from "./cacheIndicator.logic";
+import { type WorkGroupIssues } from "./MessagesTimeline.logic";
+import type { RibbonPoint } from "./WorkingRibbon.logic";
+import { type TimestampFormat, type WorkLogFilter } from "../../appSettings";
+import { type ChangedFilesPresentation } from "./changedFilesPresentation";
 
 export interface ChatDiffContext {
   threadId: ThreadId | null;
@@ -42,17 +42,14 @@ export interface ChatDiffContext {
 }
 
 export type TimelineMessage = Extract<TimelineEntry, { kind: "message" }>["message"];
-export type TimelineMessageUserInput = NonNullable<
+type TimelineMessageUserInput = NonNullable<
   Extract<TimelineEntry, { kind: "message" }>["userInput"]
 >;
 export type TimelineProposedPlan = Extract<
   TimelineEntry,
   { kind: "proposed-plan" }
 >["proposedPlan"];
-export type TimelineCommandExecution = Extract<
-  TimelineEntry,
-  { kind: "command" }
->["commandExecution"];
+type TimelineCommandExecution = Extract<TimelineEntry, { kind: "command" }>["commandExecution"];
 
 export type TimelineRow =
   | {

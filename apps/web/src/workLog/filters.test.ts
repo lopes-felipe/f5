@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { matchesWorkLogFilter, matchesWorkLogMode } from "./filters";
-import { makeEntry } from "./testFixtures";
+import { makeEntry } from "../test/workLogFixtures";
 
 describe("matchesWorkLogMode", () => {
   const hook = (activityKind: string, status: string, outcome?: "success" | "error") =>
@@ -25,6 +25,37 @@ describe("matchesWorkLogMode", () => {
     expect([started, ok, failed, read].every((e) => matchesWorkLogMode(e, "diagnostics"))).toBe(
       true,
     );
+  });
+
+  it("keeps starts that never completed in essential mode", () => {
+    // Shaped like the copies pairDiagnosticLifecycles makes for unmatched starts.
+    const hookStart = makeEntry({
+      id: "hook-start",
+      activityKind: "hook.started",
+      diagnostic: { type: "hook", id: "h", status: "incomplete", incomplete: true },
+    });
+    const reviewStart = makeEntry({
+      id: "review-start",
+      activityKind: "approval-review.started",
+      diagnostic: { type: "approval-review", id: "r", status: "incomplete", incomplete: true },
+    });
+    expect(matchesWorkLogMode(hookStart, "essential")).toBe(true);
+    expect(matchesWorkLogMode(reviewStart, "essential")).toBe(true);
+  });
+
+  it("shows approval reviews in essential mode only when they did not approve", () => {
+    const review = (status: string) =>
+      makeEntry({
+        id: status,
+        activityKind: "approval-review.completed",
+        diagnostic: { type: "approval-review", id: "r", status },
+      });
+    expect(
+      ["approved", "denied", "timedOut", "aborted"].map((status) =>
+        matchesWorkLogMode(review(status), "essential"),
+      ),
+    ).toEqual([false, true, true, true]);
+    expect(matchesWorkLogMode(review("approved"), "diagnostics")).toBe(true);
   });
 });
 

@@ -5,7 +5,7 @@ import {
   hookPluginIdFromSourcePath,
   isHookApprovalRequired,
 } from "./hookApproval";
-import { makeEntry, turn } from "./testFixtures";
+import { makeEntry, turn } from "../test/workLogFixtures";
 
 const refusal = (
   id: string,

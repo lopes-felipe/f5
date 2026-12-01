@@ -44,14 +44,3 @@ export function InlineFileChangeDiff(props: InlineFileChangeDiffProps) {
   if (!Component) throw loadInlineFileChangeDiff();
   return <Component {...props} />;
 }
-
-export function isInlineFileChangeDiffExpanded(
-  workEntryId: string,
-  expandedFileChangeDiffs: Record<string, boolean>,
-): boolean {
-  return expandedFileChangeDiffs[workEntryId] ?? true;
-}
-
-export function formatInlineDiffFileCountLabel(fileCount: number): string {
-  return fileCount === 1 ? "1 file" : `${fileCount} files`;
-}

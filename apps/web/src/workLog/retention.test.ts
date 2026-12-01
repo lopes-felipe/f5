@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { providerCallKey } from "./callKeys";
 import { settleEarlierTurnEntry, shouldKeepHistoricalWorkEntry } from "./retention";
-import { makeActivity, makeEntry, turn } from "./testFixtures";
+import { makeActivity, makeEntry, turn } from "../test/workLogFixtures";
 
 describe("shouldKeepHistoricalWorkEntry", () => {
   const latest = turn("t2");

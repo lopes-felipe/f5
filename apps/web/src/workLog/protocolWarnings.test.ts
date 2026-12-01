@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { coalesceProtocolWarnings } from "./protocolWarnings";
-import { makeEntry, turn } from "./testFixtures";
+import { makeEntry, turn } from "../test/workLogFixtures";
 
 const warning = (id: string, detail = "unknown item") =>
   makeEntry({

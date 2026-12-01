@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { diagnosticCallKeyResolver, providerCallKey } from "./callKeys";
-import { item, makeEntry, turn } from "./testFixtures";
+import { item, makeEntry, turn } from "../test/workLogFixtures";
 
 describe("diagnosticCallKeyResolver", () => {
   const diagnostic = (turnId?: string) =>

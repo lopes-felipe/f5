@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { preserveAutomationRunBoundaries } from "./automationRuns";
-import { item, makeEntry, turn } from "./testFixtures";
+import { item, makeEntry, turn } from "../test/workLogFixtures";
 
 const computer = (id: string) =>
   makeEntry({

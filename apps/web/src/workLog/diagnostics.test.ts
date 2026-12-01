@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { pairDiagnosticLifecycles } from "./diagnostics";
-import { makeEntry, turn } from "./testFixtures";
+import { makeEntry, turn } from "../test/workLogFixtures";
 
 const hook = (activityKind: "hook.started" | "hook.completed", status: string) =>
   makeEntry({

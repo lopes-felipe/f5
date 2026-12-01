@@ -2,7 +2,7 @@ import type { OrchestrationThreadActivity } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 
 import { workLogEntryFromActivity, type WorkLogEntryContext } from "./entry";
-import { makeActivity } from "./testFixtures";
+import { makeActivity } from "../test/workLogFixtures";
 
 function context(overrides: Partial<WorkLogEntryContext> = {}): WorkLogEntryContext {
   return {

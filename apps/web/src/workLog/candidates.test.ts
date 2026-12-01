@@ -2,7 +2,7 @@ import type { OrchestrationThreadActivity, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 
 import { isWorkLogCandidate, type WorkLogCandidateContext } from "./candidates";
-import { makeActivity, turn } from "./testFixtures";
+import { makeActivity, turn } from "../test/workLogFixtures";
 
 function context(overrides: Partial<WorkLogCandidateContext> = {}): WorkLogCandidateContext {
   return {
@@ -86,6 +86,38 @@ describe("isWorkLogCandidate", () => {
       true,
     );
     expect(isWorkLogCandidate(warning({ message: "x", actionable: true }), context())).toBe(true);
+    for (const category of ["guardian", "verification"]) {
+      expect(isWorkLogCandidate(warning({ message: "check", category }), context())).toBe(true);
+    }
+  });
+
+  it("drops benign Codex stderr even when warnings are visible", () => {
+    const stderr = makeActivity({
+      kind: "runtime.warning",
+      tone: "info",
+      payload: { message: "state db missing rollout path for thread abc", category: "protocol" },
+    });
+    expect(isWorkLogCandidate(stderr, context({ runtimeWarningVisibility: "summarized" }))).toBe(
+      false,
+    );
+  });
+
+  it("drops an automation call's start that has no provider item id", () => {
+    expect(
+      isWorkLogCandidate(
+        makeActivity({
+          kind: "tool.started",
+          payload: {
+            itemType: "mcp_tool_call",
+            status: "inProgress",
+            mcpServerName: "f5_computer",
+            computerTool: true,
+            mcpToolName: "computer_click",
+          },
+        }),
+        context(),
+      ),
+    ).toBe(false);
   });
 
   it("drops command tool lifecycles when command rows replace them", () => {
@@ -154,5 +186,23 @@ describe("isWorkLogCandidate", () => {
     expect(isWorkLogCandidate(askTool("completed"), context())).toBe(true);
     expect(isWorkLogCandidate(askTool("completed"), withCard)).toBe(false);
     expect(isWorkLogCandidate(askTool("failed"), withCard)).toBe(true);
+  });
+
+  it("keeps a question tool row with no turn or an error tone", () => {
+    const withCard = context({ questionRequestTurnIds: new Set([turn("t1")]) });
+    const payload = {
+      itemType: "dynamic_tool_call",
+      detail: "AskUserQuestion: Pick one",
+      status: "completed",
+    };
+    expect(isWorkLogCandidate(makeActivity({ kind: "tool.completed", payload }), withCard)).toBe(
+      true,
+    );
+    expect(
+      isWorkLogCandidate(
+        makeActivity({ kind: "tool.completed", turnId: "t1", tone: "error", payload }),
+        withCard,
+      ),
+    ).toBe(true);
   });
 });

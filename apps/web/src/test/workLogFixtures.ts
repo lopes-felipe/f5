@@ -5,7 +5,7 @@ import {
   type OrchestrationThreadActivity,
 } from "@t3tools/contracts";
 
-import type { WorkLogEntry } from "./types";
+import type { WorkLogEntry } from "../workLog/types";
 
 export const turn = (id: string): TurnId => TurnId.makeUnsafe(id);
 export const item = (id: string): ProviderItemId => ProviderItemId.makeUnsafe(id);

@@ -432,6 +432,7 @@ function isTerminalItemStatus(status: RuntimeItemStatus | undefined): boolean {
   return status === "completed" || status === "failed" || status === "declined";
 }
 
+/** A provider error it will retry, such as Codex's "Reconnecting... 2/5". */
 function isRetryingWarning(activity: OrchestrationThreadActivity): boolean {
   return (
     activity.kind === "runtime.warning" &&

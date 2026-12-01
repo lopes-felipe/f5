@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { compareActivitiesByOrder, inferWorkLogStatus } from "./payload";
-import { makeActivity } from "./testFixtures";
+import { makeActivity } from "../test/workLogFixtures";
 
 describe("compareActivitiesByOrder", () => {
   it("orders by sequence, puts unsequenced activities first, then falls back to time and id", () => {
