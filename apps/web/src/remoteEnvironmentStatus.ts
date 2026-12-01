@@ -145,3 +145,52 @@ export function environmentActions(
   menu.push("uninstall");
   return { primary, menu };
 }
+
+export type RemoteEnvironmentPaletteAction =
+  | {
+      readonly kind: "connect" | "disconnect";
+      readonly id: string;
+      readonly name: string;
+      readonly value: string;
+      readonly title: string;
+      readonly searchTerms: readonly string[];
+    }
+  | {
+      readonly kind: "add" | "settings";
+      readonly value: string;
+      readonly title: string;
+      readonly searchTerms: readonly string[];
+    };
+
+/** Command palette entries: connect or disconnect each remote, add one, open Environments. */
+export function remoteEnvironmentPaletteActions(
+  rows: readonly Pick<RemoteEnvironmentView, "id" | "name" | "status">[],
+): RemoteEnvironmentPaletteAction[] {
+  const actions: RemoteEnvironmentPaletteAction[] = rows.map((row) => {
+    const connected =
+      row.status === "connected" || row.status === "connecting" || row.status === "installing";
+    return {
+      kind: connected ? "disconnect" : "connect",
+      id: row.id,
+      name: row.name,
+      value: `action:remote-${connected ? "disconnect" : "connect"}:${row.id}`,
+      title: `${connected ? "Disconnect from" : "Connect to"} ${row.name}`,
+      searchTerms: ["remote", "ssh", "environment", connected ? "disconnect" : "connect", row.name],
+    };
+  });
+  actions.push(
+    {
+      kind: "add",
+      value: "action:remote-add",
+      title: "Add remote",
+      searchTerms: ["add remote", "ssh", "host", "environment"],
+    },
+    {
+      kind: "settings",
+      value: "action:remote-settings",
+      title: "Open Environments settings",
+      searchTerms: ["environments", "remote", "ssh", "settings"],
+    },
+  );
+  return actions;
+}

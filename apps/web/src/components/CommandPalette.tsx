@@ -21,6 +21,7 @@ import {
   type ProjectContentMatch,
   type ProjectId,
   type ProjectEntry,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -49,6 +50,7 @@ import {
   RocketIcon,
   RotateCcwIcon,
   SearchIcon,
+  ServerIcon,
   SettingsIcon,
   SquarePenIcon,
   StarIcon,
@@ -148,6 +150,9 @@ import { Button } from "./ui/button";
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toastManager } from "./ui/toast";
+import { remoteEnvironmentRequest, useRemoteEnvironments } from "../remoteEnvironments";
+import { remoteEnvironmentPaletteActions } from "../remoteEnvironmentStatus";
+import { openAddRemoteDialog } from "./RemoteEnvironmentDialogHost";
 import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { HighlightedText } from "./HighlightedText";
 import { ProjectIcon } from "./ProjectIcon";
@@ -324,6 +329,7 @@ function OpenCommandPaletteDialog(props: {
   const openIntent = useCommandPaletteStore((store) => store.openIntent);
   const clearOpenIntent = useCommandPaletteStore((store) => store.clearOpenIntent);
   const openWorkflowCreateDialog = useWorkflowCreateDialogStore((store) => store.open);
+  const remoteEnvironments = useRemoteEnvironments();
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const isContentPrefix = props.surfaceMode === "command" && deferredQuery.startsWith("?");
@@ -1142,6 +1148,42 @@ function OpenCommandPaletteDialog(props: {
       openProjectCreateNewDialog();
     },
   });
+
+  if (remoteEnvironments.enabled)
+    for (const action of remoteEnvironmentPaletteActions(remoteEnvironments.rows))
+      actionItems.push({
+        kind: "action",
+        value: action.value,
+        title: action.title,
+        searchTerms: action.searchTerms,
+        icon:
+          action.kind === "settings" ? (
+            <SettingsIcon className={ITEM_ICON_CLASS} />
+          ) : (
+            <ServerIcon className={ITEM_ICON_CLASS} />
+          ),
+        run: async () => {
+          if (action.kind === "add") {
+            openAddRemoteDialog();
+            return;
+          }
+          if (!("id" in action)) {
+            await navigate({ to: "/settings", search: { category: "environments" } });
+            return;
+          }
+          const { kind, id, name } = action;
+          await remoteEnvironmentRequest(
+            kind === "connect" ? WS_METHODS.environmentsConnect : WS_METHODS.environmentsDisconnect,
+            { id },
+          ).catch((error: unknown) =>
+            toastManager.add({
+              type: "error",
+              title: `Could not ${kind} ${name}`,
+              description: error instanceof Error ? error.message : undefined,
+            }),
+          );
+        },
+      });
 
   if (activeThread && activeQueueSnapshot && activeQueueSnapshot.items.length > 0) {
     actionItems.push(

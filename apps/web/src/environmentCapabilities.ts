@@ -4,18 +4,41 @@ import { useComposerDraftStore } from "./composerDraftStore";
 import { visibleEnvironmentPath } from "./environmentRoutePath";
 import type { ThreadId } from "@t3tools/contracts";
 
-type Surface =
+/**
+ * Surfaces that act on a project or thread. Remote projects support only the ones in
+ * `remoteSurfaces`; Phase 3 adds preview, provider sign-in, workflows, PR hub, scheduled tasks
+ * and search as they learn to route by environment.
+ */
+export type EnvironmentSurface =
   | "localPath"
   | "preview"
   | "workflows"
   | "computer"
   | "providers"
+  | "providerSignIn"
   | "terminal"
   | "files"
-  | "git";
-const remoteSurfaces = new Set<Surface>(["providers", "terminal", "files", "git"]);
-export function environmentAllows(id: string | undefined, surface: Surface) {
+  | "git"
+  | "prHub"
+  | "scheduledTasks"
+  | "search"
+  | "storage"
+  | "sessionImport"
+  | "phone";
+const remoteSurfaces = new Set<EnvironmentSurface>(["providers", "terminal", "files", "git"]);
+export function environmentAllows(id: string | undefined, surface: EnvironmentSurface) {
   return id === undefined || id === LOCAL_ENVIRONMENT_ID || remoteSurfaces.has(surface);
+}
+
+/** Tooltip for toolbar and primary buttons that a remote project cannot use yet. */
+export const REMOTE_SURFACE_UNAVAILABLE = "Not available for projects on remote hosts yet";
+
+/** Why a surface is unavailable for this environment, or undefined when it is available. */
+export function environmentUnavailableReason(
+  id: string | undefined,
+  surface: EnvironmentSurface,
+): string | undefined {
+  return environmentAllows(id, surface) ? undefined : REMOTE_SURFACE_UNAVAILABLE;
 }
 
 export function visibleEnvironmentId(): string {

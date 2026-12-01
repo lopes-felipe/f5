@@ -8781,6 +8781,7 @@ export default memo(function ChatView({
               activeProjectIcon={activeProject?.icon}
               activeProjectName={activeProject?.name}
               activeProjectCwd={activeProject?.cwd}
+              activeEnvironmentId={environmentId}
               projectPicker={draftProjectPicker}
               onNewThreadInProject={projectBreadcrumbActions.createThread}
               onOpenProjectSettings={

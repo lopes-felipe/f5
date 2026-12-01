@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  remoteEnvironmentPaletteActions,
   environmentActions,
   environmentStatusPill,
   environmentVersionLine,
@@ -125,5 +126,21 @@ describe("environmentActions", () => {
       "remove",
       "uninstall",
     ]);
+  });
+});
+
+describe("remoteEnvironmentPaletteActions", () => {
+  it("connects offline remotes, disconnects live ones and always offers add and settings", () => {
+    const actions = remoteEnvironmentPaletteActions([
+      { id: "a", name: "devbox", status: "connected" },
+      { id: "b", name: "arm-vm", status: "refused" },
+    ]);
+    expect(actions.map((action) => action.title)).toEqual([
+      "Disconnect from devbox",
+      "Connect to arm-vm",
+      "Add remote",
+      "Open Environments settings",
+    ]);
+    expect(new Set(actions.map((action) => action.value)).size).toBe(actions.length);
   });
 });

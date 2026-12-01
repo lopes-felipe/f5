@@ -64,6 +64,7 @@ import { Input } from "../ui/input";
 import { NativeSelect } from "../ui/select";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
+import { environmentUnavailableReason } from "../../environmentCapabilities";
 import {
   isMetadataOnlyScheduleEdit,
   confirmedSchedule,
@@ -177,6 +178,7 @@ export function ScheduledTaskDialog(props: {
     ),
   );
   const project = useStore((s) => s.projects.find((p) => p.id === projectId));
+  const remoteUnavailable = environmentUnavailableReason(project?.environmentId, "scheduledTasks");
   const config = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
   const settings = useSettings(undefined, projectId);
   const projectSettings = useQuery(projectSettingsQueryOptions(projectId));
@@ -497,11 +499,17 @@ export function ScheduledTaskDialog(props: {
                       {project.name} (archived)
                     </option>
                   )}
-                  {projectChoices(projects).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
+                  {projectChoices(projects).map((p) => {
+                    const unavailable = environmentUnavailableReason(
+                      p.environmentId,
+                      "scheduledTasks",
+                    );
+                    return (
+                      <option key={p.id} value={p.id} disabled={Boolean(unavailable)}>
+                        {unavailable ? `${p.name} (remote host, not available yet)` : p.name}
+                      </option>
+                    );
+                  })}
                 </NativeSelect>
               </label>
             )}
@@ -842,7 +850,11 @@ export function ScheduledTaskDialog(props: {
           <Button variant="ghost" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button disabled={saveDisabled} onClick={() => void save()}>
+          <Button
+            disabled={saveDisabled || Boolean(remoteUnavailable)}
+            title={remoteUnavailable}
+            onClick={() => void save()}
+          >
             {saving ? "Saving…" : "Save task"}
           </Button>
         </DialogFooter>

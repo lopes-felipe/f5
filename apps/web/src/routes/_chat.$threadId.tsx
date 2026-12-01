@@ -49,6 +49,7 @@ import {
   type DiffPanelMode,
 } from "../components/DiffPanelShell";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
 import { workspaceIdentityForRoot } from "../components/fileTreeDragMention";
 import { useThreadLinkPrompt } from "../components/promptLinks/useThreadLinkPrompt";
@@ -1041,32 +1042,46 @@ function ChatThreadRouteView() {
   }
 
   if (thread?.offlineAt || (environmentId && environmentId !== "local" && remoteError)) {
+    const syncedAt = remote ? remote.index?.updatedAt : undefined;
+    const synced = syncedAt ?? thread?.offlineAt;
     return (
       <SidebarInset className="flex h-dvh items-center justify-center bg-background text-foreground">
-        <div className="space-y-2 p-6 text-sm">
-          <p className="font-medium">{thread?.title ?? "Remote thread"}</p>
-          <p>
-            {remoteError ??
-              (remote ? remote.reason : undefined) ??
-              (remoteConnecting
-                ? "Connecting to the remote environment…"
-                : "Remote environment offline.")}
-          </p>
-          {thread?.offlineAt && (
-            <p className="text-muted-foreground">
-              {thread.offlineTurnActive ? "Turn was active" : "No active turn"} as of{" "}
-              {new Date(thread.offlineAt).toLocaleString()}
-            </p>
-          )}
-          {!remoteConnecting && (
-            <button
-              type="button"
-              className="underline"
-              onClick={() => setRemoteAttempt((attempt) => attempt + 1)}
-            >
-              Reconnect
-            </button>
-          )}
+        <div className="w-full max-w-md space-y-3 p-6" data-testid="remote-thread-offline">
+          <p className="truncate text-sm font-medium">{thread?.title ?? "Remote thread"}</p>
+          <div className="space-y-2 rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm">
+                {remoteConnecting ? "Connecting" : "Offline"}
+                {remote ? ` · ${remote.name}` : ""}
+                {synced
+                  ? ` · last synced ${new Date(synced).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`
+                  : ""}
+              </p>
+              <Button
+                size="sm"
+                disabled={Boolean(remoteConnecting)}
+                onClick={() => setRemoteAttempt((attempt) => attempt + 1)}
+              >
+                {remoteConnecting ? <Spinner className="size-3.5" /> : null}
+                {remoteConnecting ? "Connecting…" : "Connect"}
+              </Button>
+            </div>
+            {(remoteError ?? (remote ? remote.reason : undefined)) ? (
+              <p className="text-ui text-muted-foreground">
+                {remoteError ?? (remote ? remote.reason : undefined)}
+              </p>
+            ) : null}
+            {thread?.offlineAt ? (
+              <p className="text-ui text-muted-foreground">
+                {thread.offlineTurnActive
+                  ? "A turn was running when F5 last synced. Remotes that keep agents running finish it while disconnected."
+                  : "No turn was running when F5 last synced."}
+              </p>
+            ) : null}
+          </div>
         </div>
       </SidebarInset>
     );
