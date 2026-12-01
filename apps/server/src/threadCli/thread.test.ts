@@ -259,8 +259,17 @@ function setSubmittedStatus(
           if (state === "paused" || state === "error")
             host.queues.set("legacy", {
               ...emptyQueue("legacy"),
-              blockedKind: state,
-              reasonDetail: state === "paused" ? "Paused by you" : "Queue error",
+              paused: true,
+              holds: [
+                {
+                  kind: state === "paused" ? "user" : "delivery",
+                  reasonCode: state === "paused" ? "manual_pause" : "dispatch_rejected",
+                  detail: state === "paused" ? "Paused by you" : "Queue error",
+                  actor: "user",
+                  since: "2026-01-01T00:00:00.000Z",
+                  actions: ["resume"],
+                },
+              ],
               items: [{ submissionId: body.submissionId, status: "pending" }] as never,
             });
           if (state === "interrupted") {

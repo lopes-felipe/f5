@@ -4,6 +4,7 @@ import type {
   NextTurnQueueResendAuthFailedTurnInput,
   NextTurnQueueResendAuthFailedTurnResult,
   NextTurnQueueSnapshot,
+  NextTurnQueueDiagnostics,
   NextTurnQueueSummary,
   ThreadId,
   ThreadWorkspaceStatus,
@@ -62,6 +63,9 @@ export interface NextTurnQueueDispatcherShape {
   readonly getSnapshot: (
     threadId: ThreadId,
   ) => Effect.Effect<NextTurnQueueSnapshot, NextTurnQueueError>;
+  readonly diagnostics: (
+    threadId: ThreadId,
+  ) => Effect.Effect<NextTurnQueueDiagnostics, NextTurnQueueError>;
   /** The status the snapshot carries as `workspace`; null when the thread or its project is gone. */
   readonly getWorkspaceStatus: (
     threadId: ThreadId,

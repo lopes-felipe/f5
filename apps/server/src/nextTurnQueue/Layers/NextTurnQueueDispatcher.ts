@@ -2,6 +2,12 @@ import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { isBoundScheduledSubmission, scheduledSendGate } from "../../scheduledTasks/sendGate.ts";
 import { registerShutdown } from "../../shutdown.ts";
 import { makeQueueRetryScheduler } from "../retryScheduler.ts";
+import { readQueueLifecycle } from "../gateInputs.ts";
+import { presentQueueHolds } from "../snapshot.ts";
+import { makeDeliveryRecovery } from "../deliveryRecovery.ts";
+import { makeWorkspaceRestore } from "../workspaceRestore.ts";
+import { makeQueueHoldReconciler } from "../holds/HoldReconciler.ts";
+import { queueHeldThreads, queueStuckThreads } from "../../observability/Metrics.ts";
 import { WorkspaceTransitions } from "../../persistence/Services/WorkspaceTransitions.ts";
 import { WorktreePreparation } from "../../project/Services/WorktreePreparation.ts";
 import {
@@ -50,12 +56,13 @@ import {
   MAX_QUEUED_TURNS_PER_THREAD,
   isAdmittedDeliveryQueueItem,
   ThreadId,
-  type NextTurnQueueBlockedKind,
+  type NextTurnQueueWait,
   type NextTurnQueueItem,
   type NextTurnQueueSnapshot,
   type OrchestrationEvent,
   type OrchestrationThread,
   type QueueReasonCode,
+  type QueueHoldReason,
   type ServerSettings,
   type TurnSubmissionResult,
 } from "@t3tools/contracts";
@@ -72,6 +79,7 @@ import {
   Scope,
   FileSystem,
   Layer,
+  Metric,
   Option,
   PubSub,
   Ref,
@@ -86,10 +94,7 @@ import { ProjectionThreadRepository } from "../../persistence/Services/Projectio
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { RuntimeReceiptBus } from "../../orchestration/Services/RuntimeReceiptBus.ts";
-import {
-  ProviderTurnDeliveryRepository,
-  type ProviderTurnDelivery,
-} from "../../orchestration/Services/ProviderTurnDeliveryRepository.ts";
+import { ProviderTurnDeliveryRepository } from "../../orchestration/Services/ProviderTurnDeliveryRepository.ts";
 import {
   NextTurnQueueStorageError,
   NextTurnQueueConflictError,
@@ -98,10 +103,10 @@ import {
 } from "../Errors.ts";
 import {
   NextTurnQueueDispatcher,
-  WorkspaceRestoreCancelledError,
   type NextTurnQueueDispatcherShape,
 } from "../Services/NextTurnQueueDispatcher.ts";
 import { NextTurnQueueStore } from "../Services/NextTurnQueueStore.ts";
+import { holdKindForReason } from "../holdReasons.ts";
 import { DISPATCH_LEASE_TTL_MS, QUEUE_WORKER_SHARDS } from "../constants.ts";
 import {
   classifyNextTurnDispatchFailure,
@@ -117,22 +122,6 @@ function shardFor(threadId: ThreadId): number {
     hash = Math.imul(hash, 16777619);
   }
   return Math.abs(hash) % QUEUE_WORKER_SHARDS;
-}
-
-function blockedKindFor(reasonCode: QueueReasonCode, paused: boolean): NextTurnQueueBlockedKind {
-  if (!paused) return "waiting";
-  return reasonCode === "turn_failed" ||
-    reasonCode === "turn_never_started" ||
-    reasonCode === "post_processing_stalled" ||
-    reasonCode === "delivery_rejected" ||
-    reasonCode === "delivery_ambiguous" ||
-    reasonCode === "dispatch_rejected"
-    ? "error"
-    : "paused";
-}
-
-function isDeliveryFailureCode(code: string | null | undefined): boolean {
-  return code === "delivery_rejected" || code === "delivery_ambiguous";
 }
 
 const isFailedDeliveryItem = isAdmittedDeliveryQueueItem;
@@ -207,13 +196,14 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
 
   // Brings a missing worktree back when a send stops on it. Registered by the
   // worktree manager, which itself depends on this dispatcher.
-  let workspaceRestorer: ((threadId: ThreadId) => Effect.Effect<boolean, Error>) | null = null;
+  const workspaceRestore = makeWorkspaceRestore({
+    store,
+    sourceScope,
+    publishChanged: (id) => publishChanged(id),
+    notify: (id) => notify(id),
+  });
   // Says which folders this profile manages, for the status of a branch held elsewhere.
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
-  /** Threads whose automatic restore is running, so their status says so at once. */
-  const restoringThreads = new Set<ThreadId>();
-  /** One automatic restore per queued message: a second stop on it is the user's to resolve. */
-  const restoredFor = new Map<ThreadId, CommandId>();
   const readWorkspaceStatus = (
     threadId: ThreadId,
     state: {
@@ -245,7 +235,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           threads: model.threads ?? [],
         }),
         switching: running?.intent ?? null,
-        restoring: restoringThreads.has(threadId),
+        restoring: workspaceRestore.isRestoring(threadId),
         setup: yield* readWorktreeSetupGate(threadId, state.worktreeBlockToken),
         setupToken: state.worktreeBlockToken,
         queue: state,
@@ -262,6 +252,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => Effect.sync(() => retries.dispose()));
   yield* registerShutdown("queue-retries", "admission", () => Effect.sync(() => retries.dispose()));
   const activeDispatches = yield* Ref.make(new Set<CommandId>());
+  const readyHeads = new Map<ThreadId, { itemId: CommandId; since: number; reported: boolean }>();
   const automaticCompacting = yield* Ref.make(new Map<ThreadId, number>());
   const waiters = yield* Ref.make(
     new Map<CommandId, Deferred.Deferred<TurnSubmissionResult, NextTurnQueueError>>(),
@@ -306,18 +297,17 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       // Read lifecycle barriers after repair: a newly projected turn may have
       // supplied the message association that allowed cleanup to succeed.
       const queue = yield* store.listByThread(item.threadId);
-      const [threadOption, sessionOption, pendingOption, runningOption, terminalOption] =
-        yield* Effect.all(
-          [
-            threads.getById({ threadId: item.threadId }),
-            sessions.getByThreadId({ threadId: item.threadId }),
-            turns.getPendingTurnStartByThreadId({ threadId: item.threadId }),
-            turns.getLatestRunningByThreadId({ threadId: item.threadId }),
-            turns.getLatestTerminalByThreadId({ threadId: item.threadId }),
-          ],
-          { concurrency: 4 },
-        ).pipe(Effect.mapError(storageError));
-      const thread = Option.getOrNull(threadOption);
+      if (queue.state.holds.length > 0) return { kind: "held" as const };
+      if (Option.isSome(sqlOption)) {
+        const rewind = yield* sqlOption.value`SELECT 1 FROM rewind_requests
+          WHERE thread_id = ${item.threadId} LIMIT 1`.pipe(Effect.mapError(storageError));
+        if (rewind.length > 0)
+          return { kind: "wait" as const, reasonCode: "rewind_in_progress" as const };
+      }
+      const { thread, session, pendingTurnStart, runningTurn, terminalTurn } =
+        yield* readQueueLifecycle(item.threadId, { threads, sessions, turns }).pipe(
+          Effect.mapError(storageError),
+        );
       const worktreeExists =
         thread?.worktreePath == null
           ? null
@@ -333,7 +323,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       // steers, unclaimed starts, mismatched turns and ambiguous deliveries.
       const canSteerAlongsideStart =
         expectedTurnId !== undefined &&
-        Option.getOrNull(sessionOption)?.activeTurnId === expectedTurnId &&
+        session?.activeTurnId === expectedTurnId &&
         (yield* Effect.forEach(dispatching, (candidate) =>
           deliveries.getByCommandId(candidate.command.commandId).pipe(
             Effect.map(
@@ -397,10 +387,10 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         item,
         state: queue.state,
         thread,
-        session: Option.getOrNull(sessionOption),
-        pendingTurnStart: Option.getOrNull(pendingOption),
-        runningTurn: Option.getOrNull(runningOption),
-        terminalTurn: Option.getOrNull(terminalOption),
+        session: session,
+        pendingTurnStart,
+        runningTurn,
+        terminalTurn,
         hasDispatchingItem: dispatching.length > 0 && !canSteerAlongsideStart,
         automaticCompaction: compacting.has(item.threadId),
         worktreeExists: thread?.branch ? null : worktreeExists,
@@ -433,7 +423,12 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       }
       const model = yield* engine.getReadModel();
       const project = model.projects.find((entry) => entry.id === thread.projectId);
-      if (!project) return { kind: "autoPause" as const, reasonCode: "worktree_missing" as const };
+      if (!project)
+        return {
+          kind: "hold" as const,
+          holdKind: "workspace" as const,
+          reasonCode: "worktree_missing" as const,
+        };
       return yield* Effect.gen(function* () {
         // Fails only when the folder is gone and cannot be recreated, or holds
         // something that is not this repository's worktree. The branch the
@@ -510,12 +505,13 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
             retryable && count < 5
               ? {
                   kind: "wait" as const,
-                  reasonCode: "worktree_missing" as const,
+                  reasonCode: "worktree_setup" as const,
                   detail: error.message,
                   retryAfterMs: nextTurnDispatchBackoffMs(Math.max(1, count)),
                 }
               : {
-                  kind: "autoPause" as const,
+                  kind: "hold" as const,
+                  holdKind: "workspace" as const,
                   reasonCode: "worktree_missing" as const,
                   detail: error.message,
                 },
@@ -524,122 +520,78 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       );
     });
 
-  // The delivery that Recheck, Retry and Discard act on: a failed queue item's
-  // own delivery first (it may be superseded by a newer delivery on the
-  // thread), then the thread's unresolved delivery from a direct send.
-  const findBlockingDelivery = (
-    threadId: ThreadId,
-    items: ReadonlyArray<NextTurnQueueItem>,
-  ): Effect.Effect<ProviderTurnDelivery | null, NextTurnQueueError> =>
-    Effect.gen(function* () {
-      for (const item of items) {
-        if (!isFailedDeliveryItem(item)) continue;
-        const delivery = yield* deliveries
-          .getByCommandId(item.command.commandId)
-          .pipe(Effect.mapError(storageError));
-        if (delivery?.state === "rejected" || delivery?.state === "ambiguous") return delivery;
-      }
-      const unresolved = yield* deliveries
-        .getUnresolvedByThread(threadId)
-        .pipe(Effect.mapError(storageError));
-      return unresolved?.state === "rejected" || unresolved?.state === "ambiguous"
-        ? unresolved
-        : null;
-    });
+  const { findBlockingDelivery, readBlockingDelivery } = makeDeliveryRecovery(
+    deliveries,
+    storageError,
+  );
 
-  // Only threads paused for a delivery failure, or holding a failed delivery
-  // item, can have a blocking delivery. Skip the lookups for everything else.
-  const readBlockingDelivery = (
-    data: {
-      readonly state: {
-        readonly paused: boolean;
-        readonly pauseReasonCode: QueueReasonCode | null;
-      };
-      readonly items: ReadonlyArray<NextTurnQueueItem>;
-    },
-    threadId: ThreadId,
-  ) =>
-    (data.state.paused && isDeliveryFailureCode(data.state.pauseReasonCode)) ||
-    data.items.some(isFailedDeliveryItem)
-      ? findBlockingDelivery(threadId, data.items)
-      : Effect.succeed(null);
-
-  /**
-   * Settles failed delivery items whose delivery was already resolved, then
-   * clears a delivery pause once no rejected or ambiguous delivery remains.
-   * A newer accepted delivery supersedes the one that paused the queue, which
-   * otherwise leaves Recheck, Retry and Discard with nothing to act on.
-   * Returns true when the queue changed.
-   */
-  const reconcileDeliveryPause = (threadId: ThreadId): Effect.Effect<boolean, NextTurnQueueError> =>
-    Effect.gen(function* () {
-      let data = yield* store.listByThread(threadId);
-      let changed = false;
-      for (const item of data.items) {
-        if (!isFailedDeliveryItem(item)) continue;
-        const delivery = yield* deliveries
-          .getByCommandId(item.command.commandId)
-          .pipe(Effect.mapError(storageError));
-        if (delivery?.state === "accepted") {
-          yield* store.completeDelivery({ commandId: item.command.commandId });
-          changed = true;
-        } else if (delivery?.state === "abandoned") {
-          yield* store.discardDelivery({ commandId: item.command.commandId });
-          changed = true;
+  const holdReconciler = makeQueueHoldReconciler({
+    store,
+    deliveryState: (item) =>
+      deliveries.getByCommandId(item.command.commandId).pipe(
+        Effect.map((delivery) => delivery?.state),
+        Effect.mapError(storageError),
+      ),
+    hasBlockingDelivery: (threadId, items) =>
+      findBlockingDelivery(threadId, items).pipe(Effect.map((delivery) => delivery !== null)),
+    hasPendingStart: (threadId) =>
+      Effect.gen(function* () {
+        yield* reconcileAcceptedPendingTurnStartsBestEffort(turns, threadId);
+        return Option.isSome(yield* turns.getPendingTurnStartByThreadId({ threadId }));
+      }).pipe(Effect.mapError(storageError)),
+    workspaceReady: (threadId, hold) =>
+      Effect.gen(function* () {
+        if (workspaceRestore.isRestoring(threadId) || (yield* transitionGate(threadId)))
+          return false;
+        const { state } = yield* store.listByThread(threadId);
+        if (state.worktreeBlockToken !== null) return false;
+        const model = yield* engine.getReadModel();
+        const thread = model.threads.find((entry) => entry.id === threadId);
+        if (!thread) return false;
+        if (thread.worktreePath === null) return hold.reasonCode === "worktree_missing";
+        const project = model.projects.find((entry) => entry.id === thread.projectId);
+        if (!project) return false;
+        if (hold.reasonCode !== "worktree_missing") {
+          const receipt = yield* git.readWorktreePreparation(thread.worktreePath);
+          if (hold.actor !== "worktree-preparation" || receipt?.phase !== "completed") return false;
         }
-      }
-      if (changed) data = yield* store.listByThread(threadId);
-      if (!data.state.paused || !isDeliveryFailureCode(data.state.pauseReasonCode)) return changed;
-      if (data.items.some(isFailedDeliveryItem)) return changed;
-      if ((yield* findBlockingDelivery(threadId, data.items)) !== null) return changed;
-      const cleared = yield* store
-        .setPaused({ threadId, paused: false, expectedRevision: data.state.revision })
-        .pipe(
-          Effect.as(true),
-          Effect.catchTag("NextTurnQueueConflictError", () => Effect.succeed(false)),
+        yield* assertWorktreeReady(
+          git,
+          {
+            projectCwd: project.workspaceRoot,
+            worktreePath: thread.worktreePath,
+            branch: thread.branch,
+          },
+          false,
         );
-      if (cleared)
-        yield* Effect.logInfo("cleared stale provider delivery pause", {
-          threadId,
-          reasonCode: data.state.pauseReasonCode,
-        });
-      return changed || cleared;
-    });
+        return true;
+      }).pipe(Effect.orElseSucceed(() => false)),
+  });
+  const reconcileDeliveryPause = holdReconciler.delivery;
 
   const getSnapshot = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const data = yield* store.listByThread(threadId);
       const firstRunnable = data.items.find((item) => item.status !== "failed") ?? null;
-      let reasonCode = data.state.pauseReasonCode;
-      let reasonDetail = data.state.pauseDetail;
-      let blockedKind: NextTurnQueueBlockedKind | null = data.state.paused
-        ? blockedKindFor(reasonCode ?? "manual_pause", true)
+      const gate = !data.state.paused
+        ? firstRunnable
+          ? yield* readGate(firstRunnable)
+          : yield* transitionGate(threadId)
         : null;
-
-      if (firstRunnable !== null && !data.state.paused) {
-        const gate = yield* readGate(firstRunnable);
-        if (gate.kind !== "ready" && gate.kind !== "drop") {
-          reasonCode = gate.reasonCode;
-          reasonDetail = gate.detail ?? null;
-          blockedKind = blockedKindFor(gate.reasonCode, gate.kind === "autoPause");
-        }
-      } else if (
-        firstRunnable === null &&
-        data.items.some((item) => item.status === "failed") &&
-        !data.state.paused
-      ) {
-        const failed = data.items.find((item) => item.status === "failed") ?? null;
-        reasonCode = "dispatch_rejected";
-        reasonDetail = failed?.lastErrorDetail ?? null;
-        blockedKind = "error";
-      }
-
-      const switching = yield* transitionGate(threadId);
-      if (switching) {
-        reasonCode = switching.reasonCode;
-        reasonDetail = switching.detail;
-        blockedKind = "waiting";
-      }
+      const wait: NextTurnQueueWait | null =
+        gate?.kind === "wait"
+          ? {
+              reasonCode: gate.reasonCode,
+              detail: gate.detail ?? null,
+              retryAt:
+                gate.reasonCode === "scheduled_send" && firstRunnable?.sendCondition?.kind === "at"
+                  ? firstRunnable.sendCondition.at
+                  : gate.reasonCode === "usage_limit_reset" ||
+                      gate.reasonCode === "delivery_retrying"
+                    ? (firstRunnable?.notBefore ?? null)
+                    : null,
+            }
+          : null;
       const session = ((yield* engine.getReadModel()).threads ?? []).find(
         (entry) => entry.id === threadId,
       )?.session;
@@ -650,9 +602,8 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         items: [...data.items],
         revision: data.state.revision,
         paused: data.state.paused,
-        blockedKind,
-        reasonCode,
-        reasonDetail,
+        holds: presentQueueHolds(data.state.holds, blockingDelivery !== null),
+        wait,
         maxItems: MAX_QUEUED_TURNS_PER_THREAD,
         quarantinedCount: data.quarantinedCount,
         unresolvedDelivery:
@@ -698,12 +649,24 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
     outcome: NextTurnDispatchOutcome,
   ) =>
     outcome.kind === "failed"
-      ? store.markFailed({
-          itemId: item.itemId,
-          leaseOwner,
-          errorCode: outcome.errorCode,
-          errorDetail: outcome.errorDetail,
-        })
+      ? store
+          .markFailed({
+            itemId: item.itemId,
+            leaseOwner,
+            errorCode: outcome.errorCode,
+            errorDetail: outcome.errorDetail,
+          })
+          .pipe(
+            Effect.andThen(
+              store.placeHold({
+                threadId: item.threadId,
+                kind: "delivery",
+                reasonCode: "dispatch_rejected",
+                detail: outcome.errorDetail,
+                actor: "dispatcher",
+              }),
+            ),
+          )
       : Effect.gen(function* () {
           const notBefore = new Date(Date.now() + outcome.delayMs).toISOString();
           yield* store.releaseLease({
@@ -721,13 +684,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
   const processThread = (threadId: ThreadId): Effect.Effect<void, NextTurnQueueError> =>
     Effect.gen(function* () {
       if (stopping) return;
-      let queue = yield* store.listByThread(threadId);
-      if (
-        (queue.state.paused && isDeliveryFailureCode(queue.state.pauseReasonCode)) ||
-        queue.items.some(isFailedDeliveryItem)
-      ) {
-        if (yield* reconcileDeliveryPause(threadId)) queue = yield* store.listByThread(threadId);
-      }
+      const queue = yield* holdReconciler.reconcile(threadId);
       let deliveryFailure = queue.items.find(isFailedDeliveryItem);
       if (deliveryFailure?.lastErrorCode === "delivery_rejected") {
         const delivery = yield* deliveries
@@ -747,9 +704,10 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           deliveryFailure.lastErrorCode === "delivery_ambiguous"
             ? "delivery_ambiguous"
             : "delivery_rejected";
-        yield* store.setPaused({
+        yield* store.placeHold({
           threadId,
-          paused: true,
+          kind: "delivery",
+          actor: "dispatcher",
           reasonCode: deliveryReason,
           detail: deliveryFailure.lastErrorDetail,
         });
@@ -758,6 +716,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       }
       const item = queue.items.find((candidate) => candidate.status !== "failed") ?? null;
       if (item === null) {
+        readyHeads.delete(threadId);
         yield* publishSnapshotIfChanged(threadId);
         return;
       }
@@ -822,65 +781,6 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
    * succeeds, and the message is sent. When only the user can decide, or the
    * restore fails twice, the pause stays and the thread's status says why.
    */
-  const startWorkspaceRestore = (item: NextTurnQueueItem) =>
-    Effect.gen(function* () {
-      const threadId = item.threadId;
-      const restore = workspaceRestorer;
-      if (
-        restore === null ||
-        restoringThreads.has(threadId) ||
-        restoredFor.get(threadId) === item.command.commandId
-      )
-        return;
-      restoringThreads.add(threadId);
-      yield* Effect.gen(function* () {
-        // Someone may have removed the message or released the queue since the
-        // pause: restore only for the message that is still waiting on it.
-        const held = yield* store.listByThread(threadId).pipe(Effect.orElseSucceed(() => null));
-        if (
-          held === null ||
-          !held.state.paused ||
-          held.state.pauseReasonCode !== "worktree_missing" ||
-          held.items.find((candidate) => candidate.status !== "failed")?.itemId !== item.itemId
-        )
-          return;
-        // The message's one automatic restore is spent only once it really runs.
-        restoredFor.set(threadId, item.command.commandId);
-        yield* restore(threadId).pipe(
-          // A restore the user cancelled is not started again.
-          Effect.retry({
-            times: 1,
-            while: (error) => !(error instanceof WorkspaceRestoreCancelledError),
-          }),
-          Effect.catch((error) =>
-            // Keep the pause, with the reason the status reports.
-            store.listByThread(threadId).pipe(
-              Effect.flatMap(({ state }) =>
-                state.paused && state.pauseReasonCode === "worktree_missing"
-                  ? store.setPaused({
-                      threadId,
-                      paused: true,
-                      reasonCode: "worktree_missing",
-                      detail: error.message,
-                      expectedRevision: state.revision,
-                    })
-                  : Effect.void,
-              ),
-              Effect.ignore,
-            ),
-          ),
-        );
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => restoringThreads.delete(threadId)).pipe(
-            Effect.andThen(publishChanged(threadId)),
-            Effect.andThen(notify(threadId)),
-            Effect.ignore,
-          ),
-        ),
-        Effect.forkIn(sourceScope),
-      );
-    });
 
   const startFromGate = (
     item: NextTurnQueueItem,
@@ -891,6 +791,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       const threadId = item.threadId;
       const gate =
         preparedGate.kind === "ready" ? yield* readGate(item, false, true) : preparedGate;
+      if (gate.kind !== "ready") readyHeads.delete(threadId);
       if (gate.kind === "drop") {
         // A canceled scheduled item leaves the rest of the user's queue intact.
         if (
@@ -908,15 +809,18 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         });
         return;
       }
-      if (gate.kind === "autoPause") {
+      if (gate.kind === "hold") {
         // The queue changed while this message was inspected: the next pass
         // decides again, and nothing is restored for a message that may be gone.
         const paused = yield* store
-          .setPaused({
+          .placeHold({
             threadId,
-            paused: true,
+            kind: gate.holdKind,
+            actor: "dispatcher",
             reasonCode: gate.reasonCode,
             detail: gate.detail ?? null,
+            turnId: "turnId" in gate ? gate.turnId : undefined,
+            token: gate.holdKind === "item" ? item.itemId : undefined,
             expectedRevision,
           })
           .pipe(
@@ -925,7 +829,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
               notify(threadId).pipe(Effect.as(false)),
             ),
           );
-        if (paused && gate.reasonCode === "worktree_missing") yield* startWorkspaceRestore(item);
+        if (paused && gate.reasonCode === "worktree_missing") yield* workspaceRestore.start(item);
         yield* publishSnapshotIfChanged(threadId);
         yield* settleWaiter(item.itemId, {
           disposition: "queued",
@@ -935,8 +839,9 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         });
         return;
       }
-      if (gate.kind === "wait") {
-        if (gate.retryAfterMs !== undefined) yield* scheduleRetry(threadId, gate.retryAfterMs);
+      if (gate.kind === "held" || gate.kind === "wait") {
+        if (gate.kind === "wait" && gate.retryAfterMs !== undefined)
+          yield* scheduleRetry(threadId, gate.retryAfterMs);
         yield* publishSnapshotIfChanged(threadId);
         yield* settleWaiter(item.itemId, {
           disposition: "queued",
@@ -1008,11 +913,39 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       const leaseOwner = `next-turn-queue:${process.pid}:${crypto.randomUUID()}`;
       const claimed = yield* store.claim({
         itemId: item.itemId,
+        expectedRevision,
         leaseOwner,
         now: new Date().toISOString(),
         leaseExpiresAt: new Date(Date.now() + DISPATCH_LEASE_TTL_MS).toISOString(),
       });
-      if (claimed === null) return;
+      if (claimed === null) {
+        const latest = yield* store.listByThread(threadId);
+        if (latest.state.revision !== expectedRevision) {
+          readyHeads.delete(threadId);
+          yield* notify(threadId);
+          return;
+        }
+        const previous = readyHeads.get(threadId);
+        const at = Date.now();
+        const head =
+          previous?.itemId === item.itemId
+            ? previous
+            : { itemId: item.itemId, since: at, reported: false };
+        readyHeads.set(threadId, head);
+        if (!head.reported && at - head.since >= 120_000) {
+          head.reported = true;
+          yield* Effect.logWarning("queue.stuck", {
+            threadId,
+            itemId: item.itemId,
+            expectedRevision,
+            gate: gate.kind,
+            waitingSince: new Date(head.since).toISOString(),
+          });
+          yield* notify(threadId);
+        }
+        return;
+      }
+      readyHeads.delete(threadId);
       yield* Ref.update(activeDispatches, (current) => new Set(current).add(item.itemId));
 
       const latestState = yield* store.listByThread(threadId);
@@ -1239,12 +1172,19 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
 
   const pauseForEvent = (
     threadId: ThreadId,
-    reasonCode: QueueReasonCode,
+    reasonCode: QueueHoldReason,
     detail: string,
     interruptRequestedSequence?: number,
   ) =>
     store
-      .setPaused({ threadId, paused: true, reasonCode, detail, interruptRequestedSequence })
+      .placeHold({
+        threadId,
+        kind: holdKindForReason[reasonCode],
+        actor: "orchestration",
+        reasonCode,
+        detail,
+        interruptRequestedSequence,
+      })
       .pipe(Effect.andThen(notify(threadId)));
 
   const cancelUnsentResume = (threadId: ThreadId) =>
@@ -1278,6 +1218,8 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           return;
         case "thread.deleted":
           retries.cancel(threadId);
+          workspaceRestore.forget(threadId);
+          readyHeads.delete(threadId);
           yield* Ref.update(lastPublishedSnapshots, (snapshots) => {
             const next = new Map(snapshots);
             next.delete(threadId);
@@ -1288,17 +1230,11 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           return;
         case "thread.archived":
           yield* cancelUnsentResume(threadId);
-          yield* pauseForEvent(
-            threadId,
-            "thread_archived",
-            "Queue paused because the thread was archived.",
-          );
+          yield* notify(threadId);
           return;
         case "thread.conversation-revert-requested":
           yield* cancelUnsentResume(threadId);
-          // The engine pauses with `rewind_in_progress` in the same transaction as the
-          // request; the rewind itself then records success or failure. Pausing here as
-          // `thread_reverted` would claim a revert happened before it did.
+          // The durable rewind request gates dispatch until it succeeds or is cancelled.
           yield* notify(threadId);
           return;
         case "thread.checkpoint-revert-requested":
@@ -1606,6 +1542,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
   });
 
   let safetySweepCount = 0;
+  let lastHoldSweep = 0;
   const safetySweep = Effect.gen(function* () {
     if (stopping) return;
     const maintenanceDue = safetySweepCount++ % SCAN_EVERY_SWEEPS === 0;
@@ -1622,7 +1559,17 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
     const expired = yield* store.hardDeleteExpired;
     yield* store.purgeSettledSubmissions;
     const actionable = yield* store.listActionableThreadIds;
-    yield* Effect.forEach(new Set([...reclaimed, ...expired, ...actionable]), notify, {
+    let held: ReadonlyArray<ThreadId> = [];
+    if (Date.now() - lastHoldSweep >= 60_000) {
+      held = yield* store.listHeldThreads;
+      lastHoldSweep = Date.now();
+      yield* Metric.update(queueHeldThreads, held.length);
+      yield* Metric.update(
+        queueStuckThreads,
+        [...readyHeads.values()].filter((head) => head.reported).length,
+      );
+    }
+    yield* Effect.forEach(new Set([...reclaimed, ...expired, ...actionable, ...held]), notify, {
       concurrency: 4,
       discard: true,
     });
@@ -1750,14 +1697,50 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       discard: true,
     }),
     getSnapshot: (threadId) => getSnapshot(threadId),
+    diagnostics: (threadId) =>
+      Effect.gen(function* () {
+        const snapshot = yield* getSnapshot(threadId);
+        const { thread, session, ...turnsState } = yield* readQueueLifecycle(threadId, {
+          threads,
+          sessions,
+          turns,
+        }).pipe(Effect.mapError(storageError));
+        const { state } = yield* store.listByThread(threadId);
+        return {
+          snapshot,
+          holds: snapshot.holds,
+          events: [...(yield* store.listHoldEvents(threadId, 50))],
+          gateInputs: {
+            ...turnsState,
+            thread: thread
+              ? {
+                  archivedAt: thread.archivedAt,
+                  deletedAt: thread.deletedAt,
+                  worktreePath: thread.worktreePath,
+                }
+              : null,
+            session: session
+              ? {
+                  status: session.status,
+                  activeTurnId: session.activeTurnId,
+                  providerInstanceId: session.providerInstanceId,
+                }
+              : null,
+            acknowledgedFailedTurnId: state.acknowledgedFailedTurnId,
+            worktreeBlockToken: state.worktreeBlockToken,
+            automaticCompaction: (yield* Ref.get(automaticCompacting)).has(threadId),
+            transition: yield* transitionGate(threadId),
+            dispatching: snapshot.items
+              .filter((item) => item.status === "dispatching")
+              .map((item) => item.itemId),
+          },
+        };
+      }),
     getWorkspaceStatus: (threadId) =>
       store
         .listByThread(threadId)
         .pipe(Effect.flatMap((data) => readWorkspaceStatus(threadId, data.state))),
-    setWorkspaceRestorer: (restore) =>
-      Effect.sync(() => {
-        workspaceRestorer = restore;
-      }),
+    setWorkspaceRestorer: workspaceRestore.register,
     getSummary: store.summary,
     submitAndSettle: (input) =>
       Effect.gen(function* () {
@@ -1834,7 +1817,12 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
             commandId: interruptCommandId,
           });
         }
-        yield* store.setPaused({ threadId: item.threadId, paused: false });
+        const state = (yield* store.listByThread(item.threadId)).state;
+        yield* store.resume({
+          threadId: item.threadId,
+          actor: "user",
+          expectedRevision: state.revision,
+        });
         if (interruptCommandId !== null) {
           const interruptExit = yield* Effect.exit(
             engine.dispatch({
@@ -1982,9 +1970,10 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
               })
               .pipe(
                 Effect.andThen(
-                  store.setPaused({
+                  store.placeHold({
                     threadId: outcome.threadId,
-                    paused: true,
+                    kind: "delivery",
+                    actor: "dispatcher",
                     reasonCode:
                       outcome.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
                     detail: outcome.detail ?? "The provider did not confirm the queued turn.",

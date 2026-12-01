@@ -316,6 +316,9 @@ export const makeMobileAccessService = (options: {
           pushes.event(event);
         }
       },
+      queueHold(threadId: string, identity: string) {
+        if (running) void pushes.queueHold(threadId, identity).catch(() => {});
+      },
       getStatus,
       async setEnabled(enabled: boolean) {
         await apply((await options.update({ enabled })).mobileAccess);

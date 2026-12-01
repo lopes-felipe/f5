@@ -1,5 +1,11 @@
 import { usageLimitKey } from "./usageLimitResume.ts";
-import type { NextTurnQueueItem, QueueReasonCode } from "@t3tools/contracts";
+import type {
+  NextTurnQueueItem,
+  QueueHoldReason,
+  QueueWaitReason,
+  QueueHoldKind,
+  TurnId,
+} from "@t3tools/contracts";
 
 import type { ProjectionThreadSession } from "../persistence/Services/ProjectionThreadSessions.ts";
 import type {
@@ -29,18 +35,24 @@ export function hasActiveThreadTurn(
 
 export type NextTurnQueueGate =
   | { readonly kind: "ready" }
+  | { readonly kind: "held" }
   | {
       readonly kind: "wait";
-      readonly reasonCode: QueueReasonCode;
+      readonly reasonCode: QueueWaitReason;
       readonly detail?: string;
       readonly retryAfterMs?: number;
     }
-  | { readonly kind: "autoPause"; readonly reasonCode: QueueReasonCode; readonly detail?: string }
-  | { readonly kind: "drop"; readonly reasonCode: QueueReasonCode };
-
-function isNewerThan(value: string, watermark: string | null): boolean {
-  return watermark === null || value > watermark;
-}
+  | {
+      readonly kind: "hold";
+      readonly holdKind: QueueHoldKind;
+      readonly reasonCode: QueueHoldReason;
+      readonly detail?: string;
+      readonly turnId?: TurnId;
+    }
+  | {
+      readonly kind: "drop";
+      readonly reasonCode: "thread_deleted" | "usage_limit_context_changed";
+    };
 
 export function resolveNextTurnQueueGate(input: {
   readonly item: NextTurnQueueItem;
@@ -64,29 +76,25 @@ export function resolveNextTurnQueueGate(input: {
   if (input.thread === null || input.thread.deletedAt !== null) {
     return { kind: "drop", reasonCode: "thread_deleted" };
   }
-  if (input.state.paused) {
-    return {
-      kind: "wait",
-      reasonCode: input.state.pauseReasonCode ?? "manual_pause",
-      ...(input.state.pauseDetail ? { detail: input.state.pauseDetail } : {}),
-    };
-  }
+  if (input.state.holds.length > 0) return { kind: "held" };
   if (input.worktreeSetup === "gating") {
     return { kind: "wait", reasonCode: "worktree_setup" };
   }
   if (input.worktreeSetup === "orphaned") {
     return {
-      kind: "autoPause",
+      kind: "hold",
+      holdKind: "workspace",
       reasonCode: "worktree_setup_failed",
       detail: WORKTREE_SETUP_INTERRUPTED_DETAIL,
     };
   }
   if (input.thread.archivedAt !== null) {
-    return { kind: "autoPause", reasonCode: "thread_archived" };
+    return { kind: "hold", holdKind: "lifecycle", reasonCode: "thread_archived" };
   }
   if (input.thread.worktreePath !== null && input.worktreeExists === false) {
     return {
-      kind: "autoPause",
+      kind: "hold",
+      holdKind: "workspace",
       reasonCode: "worktree_missing",
       detail:
         input.thread.branch === null
@@ -100,7 +108,7 @@ export function resolveNextTurnQueueGate(input: {
       (input.scheduleProviderInstanceId &&
         input.scheduleProviderInstanceId !== input.session?.providerInstanceId))
   )
-    return { kind: "autoPause", reasonCode: "usage_limit_context_changed" };
+    return { kind: "hold", holdKind: "usage", reasonCode: "usage_limit_context_changed" };
   if (
     input.item.scheduleReason === "usage_limit_reset" &&
     input.item.status === "queued" &&
@@ -111,20 +119,21 @@ export function resolveNextTurnQueueGate(input: {
   )
     return { kind: "drop", reasonCode: "usage_limit_context_changed" };
   if (
+    input.item.sendCondition?.kind !== "if_previous_succeeded" &&
     !(
       input.item.scheduleReason === "usage_limit_reset" &&
       input.scheduleLimitKey &&
       usageLimitKey({ usageLimit: input.usageLimit ?? input.session?.usageLimit }) ===
         input.scheduleLimitKey
     ) &&
-    input.session !== null &&
-    (input.session.status === "error" || input.session.lastError !== null) &&
-    isNewerThan(input.session.updatedAt, input.state.resumedAt)
+    input.terminalTurn?.state === "error" &&
+    input.terminalTurn.turnId !== input.state.acknowledgedFailedTurnId
   ) {
     return {
-      kind: "autoPause",
+      kind: "hold",
+      holdKind: "turn",
       reasonCode: "turn_failed",
-      ...(input.session.lastError ? { detail: input.session.lastError } : {}),
+      turnId: input.terminalTurn.turnId,
     };
   }
   if (
@@ -133,7 +142,7 @@ export function resolveNextTurnQueueGate(input: {
     (input.nowMs ?? Date.now()) - Date.parse(input.pendingTurnStart.requestedAt) >=
       STALE_PENDING_TURN_MS
   ) {
-    return { kind: "autoPause", reasonCode: "turn_never_started" };
+    return { kind: "hold", holdKind: "turn", reasonCode: "turn_never_started" };
   }
   if (input.hasDispatchingItem) {
     return { kind: "wait", reasonCode: "dispatch_in_flight" };
@@ -153,6 +162,24 @@ export function resolveNextTurnQueueGate(input: {
   }
   if (input.automaticCompaction) {
     return { kind: "wait", reasonCode: "thread_compacting" };
+  }
+  const condition = input.item.sendCondition;
+  if (condition?.kind === "manual_release") return { kind: "wait", reasonCode: "item_held" };
+  if (condition?.kind === "at") {
+    const retryAfterMs = Date.parse(condition.at) - (input.nowMs ?? Date.now());
+    if (retryAfterMs > 0) return { kind: "wait", reasonCode: "scheduled_send", retryAfterMs };
+  }
+  if (condition?.kind === "if_previous_succeeded") {
+    if (input.pendingTurnStart !== null) return { kind: "wait", reasonCode: "turn_starting" };
+    if (hasActiveThreadTurn(input.runningTurn, input.session))
+      return { kind: "wait", reasonCode: "active_turn" };
+    if (input.terminalTurn?.state !== "completed")
+      return {
+        kind: "hold",
+        holdKind: "item",
+        reasonCode: "condition_unmet",
+        ...(input.terminalTurn ? { turnId: input.terminalTurn.turnId } : {}),
+      };
   }
   if (input.item.command.expectedTurnId !== undefined) {
     // A mismatch is dispatched to the decider so it can return to the queue.

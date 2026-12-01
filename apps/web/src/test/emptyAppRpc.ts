@@ -26,9 +26,8 @@ export function resolveEmptyAppRpc(body: { _tag: string; threadId?: string }): u
       items: [],
       revision: 0,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     };

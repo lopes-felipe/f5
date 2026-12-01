@@ -24,6 +24,7 @@ export const defaultNotificationPrefs: MobileNotificationPrefs = {
   failed: true,
   "plan-ready": true,
   completed: false,
+  queue: true,
   previews: false,
 };
 const titleByKind: Record<Kind, string> = {
@@ -32,12 +33,16 @@ const titleByKind: Record<Kind, string> = {
   failed: "Turn failed",
   "plan-ready": "Plan ready",
   completed: "Turn completed",
+  queue: "Next turns paused",
 };
 
 export function deviceNotificationPrefs(device: MobileDevice): MobileNotificationPrefs {
   if (!device.notify_json) return defaultNotificationPrefs;
   try {
-    return Schema.decodeUnknownSync(MobileNotificationPrefs)(JSON.parse(device.notify_json));
+    return {
+      ...defaultNotificationPrefs,
+      ...Schema.decodeUnknownSync(MobileNotificationPrefs)(JSON.parse(device.notify_json)),
+    };
   } catch {
     return defaultNotificationPrefs;
   }
@@ -122,9 +127,11 @@ export function makeMobilePushReactor(options: {
       if (
         !current ||
         !visible(current) ||
-        !notifications(current).some(
-          (currentPush) => currentPush.kind === push.kind && currentPush.identity === push.identity,
-        )
+        (push.kind !== "queue" &&
+          !notifications(current).some(
+            (currentPush) =>
+              currentPush.kind === push.kind && currentPush.identity === push.identity,
+          ))
       )
         return;
       thread = current;
@@ -271,6 +278,16 @@ export function makeMobilePushReactor(options: {
       if (event.aggregateKind === "project") projectsDirty = true;
       else dirty.add(event.aggregateId);
       schedule(250);
+    },
+    async queueHold(threadId: string, identity: string) {
+      if (!enabled) return;
+      const currentGeneration = generation;
+      const thread = (await options.readShell([threadId])).threads.find(
+        (entry) => entry.id === threadId,
+      );
+      if (!enabled || generation !== currentGeneration || !thread || !visible(thread)) return;
+      for (const device of options.store.devices())
+        void deliver(device, { threadId, kind: "queue", identity }, thread).catch(() => {});
     },
     presence(peer: MobilePeer, foreground: boolean, viewingThreadId: string | null) {
       if (!foreground || !viewingThreadId) {

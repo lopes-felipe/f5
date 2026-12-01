@@ -27,7 +27,7 @@ import { buildPlaceholderBranchName, stableShortHash } from "@t3tools/shared/bra
 import { parseNaturalLanguageSchedule } from "./scheduledTasks/naturalLanguage.ts";
 import { TURN_SUBMISSION_FAILURES } from "./TurnSubmissionError.ts";
 import { makeTurnSubmissionService } from "./TurnSubmissionService.ts";
-import { RouteRequestError, mapNextTurnQueueRouteError } from "./turnSubmissionErrors.ts";
+import { RouteRequestError } from "./turnSubmissionErrors.ts";
 import { makeScheduledTaskService } from "./scheduledTasks/Service.ts";
 import { makeScheduledTaskStore, scheduleError } from "./scheduledTasks/Store.ts";
 import { McpAppService } from "./mcpApps/McpAppService.ts";
@@ -345,6 +345,7 @@ import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderUpdateAdvisor } from "./provider/Services/ProviderUpdateAdvisor.ts";
 import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuery";
 import { CheckpointStore } from "./checkpointing/Services/CheckpointStore";
+import { CheckpointReactor } from "./orchestration/Services/CheckpointReactor.ts";
 import { Open, OpenError, resolveAvailableEditorsForConfig } from "./open";
 import { ServerConfig } from "./config";
 import { GitCore } from "./git/Services/GitCore.ts";
@@ -409,6 +410,9 @@ import { terminalRoutes } from "./wsServer/routes/terminalRoutes.ts";
 import { upstreamPortRoutes } from "./wsServer/routes/upstreamPortRoutes.ts";
 import { workflowRoutes } from "./wsServer/routes/workflowRoutes.ts";
 import { worktreeRoutes } from "./wsServer/routes/worktreeRoutes.ts";
+import { nextTurnQueueRoutes } from "./wsServer/routes/nextTurnQueueRoutes.ts";
+import { presentQueueHolds } from "./nextTurnQueue/snapshot.ts";
+import { makeHoldPlacementReader } from "./nextTurnQueue/holds/holdPlacements.ts";
 import { createHttpRequestListener } from "./wsServer/http/httpRequestHandler.ts";
 import { DESKTOP_RENDERER_ORIGIN } from "./wsServer/http/staticAssets.ts";
 import {
@@ -971,13 +975,6 @@ function workspaceSearchRouteError(cause: unknown, summary: string): RouteReques
   return new RouteRequestError({ message: `${summary}: ${detail}` });
 }
 
-function toDeliveryRecoveryError(error: Error): RouteRequestError {
-  return new RouteRequestError({
-    code: "NextTurnQueueDeliveryRecoveryError",
-    message: error.message,
-  });
-}
-
 function formatRouteFailure(
   cause: Cause.Cause<unknown>,
   method: string,
@@ -1061,6 +1058,7 @@ function formatServerLifecycleRouteFailure(error: ServerLifecycleError): string 
 const ORCHESTRATION_RUNTIME_ROUTE_WAIT_MS = 55_000;
 
 interface OrchestrationRuntimeServices {
+  readonly checkpointReactor: CheckpointReactor["Service"] | undefined;
   readonly providerHandoffStates: ProviderHandoffStateRepository["Service"] | undefined;
   readonly mcpApps: McpAppService["Service"];
   readonly threadSettlement: ThreadSettlementService["Service"];
@@ -3067,12 +3065,21 @@ export const createServer = Effect.fn(function* (
           }
         }),
       ).pipe(Effect.forkIn(subscriptionsScope, { startImmediately: true }));
+      const readHoldPlacements = yield* makeHoldPlacementReader(sql);
       yield* Stream.runForEach(nextTurnQueueDispatcher.changes, (threadId) =>
         nextTurnQueueDispatcher.getSnapshot(threadId).pipe(
           Effect.flatMap((snapshot) =>
             pushBus.publishAll(WS_CHANNELS.nextTurnQueueUpdated, snapshot),
           ),
           Effect.tap(() => wakeUpstreamPorts(threadId)),
+          Effect.andThen(
+            Effect.gen(function* () {
+              for (const placement of yield* readHoldPlacements) {
+                mobileAccess.queueHold(placement.threadId, `${placement.id}:${placement.at}`);
+                yield* pushBus.publishAll(WS_CHANNELS.nextTurnQueueHoldPlaced, placement);
+              }
+            }),
+          ),
           Effect.catchCause((cause) =>
             Effect.logWarning("failed to publish next-turn queue snapshot", {
               threadId,
@@ -3205,6 +3212,9 @@ export const createServer = Effect.fn(function* (
       yield* Ref.set(nextTurnQueueDispatcherRef, nextTurnQueueDispatcher);
       yield* readiness.markOrchestrationSubscriptionsReady;
       yield* Deferred.succeed(orchestrationRuntime, {
+        checkpointReactor: Option.getOrUndefined(
+          ServiceMap.getOption(orchestrationRuntimeServices, CheckpointReactor),
+        ),
         mcpApps,
         threadSettlement,
         pullRequestWatches,
@@ -3459,11 +3469,14 @@ export const createServer = Effect.fn(function* (
         items: [...data.items],
         revision: data.state.revision,
         paused: data.state.paused,
-        blockedKind: data.state.paused ? ("paused" as const) : ("waiting" as const),
-        reasonCode: data.state.pauseReasonCode,
-        reasonDetail: data.state.paused
-          ? data.state.pauseDetail
-          : "Waiting for the server to finish starting.",
+        holds: presentQueueHolds(data.state.holds, false),
+        wait: data.state.paused
+          ? null
+          : {
+              reasonCode: "dispatch_in_flight" as const,
+              detail: "Waiting for the server to finish starting.",
+              retryAt: null,
+            },
         maxItems: 20,
         quarantinedCount: data.quarantinedCount,
       };
@@ -4308,6 +4321,15 @@ export const createServer = Effect.fn(function* (
     .and(
       workflowRoutes({
         runtime: awaitOrchestrationRuntimeForRoute,
+      }),
+    )
+    .and(
+      nextTurnQueueRoutes({
+        runtime: awaitOrchestrationRuntimeForRoute,
+        nextTurnQueueStore,
+        providerService,
+        getNextTurnQueueSnapshot,
+        submitTurnSubmission,
       }),
     )
     .and(
@@ -5179,9 +5201,10 @@ export const createServer = Effect.fn(function* (
             normalizedCommand.type === "thread.checkpoint.revert"
               ? "Queue paused because the thread was reverted."
               : "Queue paused because the thread was compacted.";
-          yield* nextTurnQueueStore.setPaused({
+          yield* nextTurnQueueStore.placeHold({
             threadId: normalizedCommand.threadId,
-            paused: true,
+            kind: "lifecycle",
+            actor: "orchestration",
             reasonCode:
               normalizedCommand.type === "thread.checkpoint.revert"
                 ? "thread_reverted"
@@ -5196,6 +5219,16 @@ export const createServer = Effect.fn(function* (
       case ORCHESTRATION_WS_METHODS.getTurnDiff: {
         const body = stripRequestTag(request.body);
         return yield* checkpointDiffQuery.getTurnDiff(body);
+      }
+
+      case ORCHESTRATION_WS_METHODS.retryCheckpointCapture: {
+        const { checkpointReactor } = yield* awaitOrchestrationRuntimeForRoute;
+        if (!checkpointReactor?.retryCapture)
+          return yield* new RouteRequestError({ message: "Checkpoint capture is unavailable." });
+        yield* checkpointReactor
+          .retryCapture(stripRequestTag(request.body))
+          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
+        return null;
       }
 
       case ORCHESTRATION_WS_METHODS.getFullThreadDiff: {
@@ -6006,255 +6039,6 @@ export const createServer = Effect.fn(function* (
           request.body.projectId,
         );
 
-      case WS_METHODS.nextTurnQueueList: {
-        const body = stripRequestTag(request.body);
-        return yield* getNextTurnQueueSnapshot(body.threadId).pipe(
-          Effect.mapError(mapNextTurnQueueRouteError),
-        );
-      }
-
-      case WS_METHODS.nextTurnQueueSummary:
-        return yield* nextTurnQueueStore.summary.pipe(Effect.mapError(mapNextTurnQueueRouteError));
-
-      case WS_METHODS.nextTurnQueueSubmit:
-        return yield* submitTurnSubmission(stripRequestTag(request.body), {
-          submissionSource: "human",
-        });
-
-      case WS_METHODS.nextTurnQueueUpdate: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .updateCommand({
-            itemId: body.itemId,
-            expectedUpdatedAt: body.expectedUpdatedAt,
-            update: (command) => {
-              const { skillCall: currentSkillCall, ...messageWithoutSkillCall } = command.message;
-              return {
-                ...command,
-                ...(body.provider !== undefined ? { provider: body.provider } : {}),
-                ...(body.model !== undefined ? { model: body.model } : {}),
-                ...(body.modelSelection !== undefined
-                  ? { modelSelection: body.modelSelection }
-                  : {}),
-                ...(body.modelOptions !== undefined ? { modelOptions: body.modelOptions } : {}),
-                ...(body.runtimeMode !== undefined ? { runtimeMode: body.runtimeMode } : {}),
-                ...(body.interactionMode !== undefined
-                  ? { interactionMode: body.interactionMode }
-                  : {}),
-                message: {
-                  ...messageWithoutSkillCall,
-                  ...(body.text !== undefined ? { text: body.text } : {}),
-                  ...(body.skillCall === undefined
-                    ? currentSkillCall === undefined
-                      ? {}
-                      : { skillCall: currentSkillCall }
-                    : body.skillCall === null
-                      ? {}
-                      : { skillCall: body.skillCall }),
-                },
-              };
-            },
-          })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        yield* (yield* awaitOrchestrationRuntimeForRoute).nextTurnQueueDispatcher.notify(
-          item.threadId,
-        );
-        return yield* getNextTurnQueueSnapshot(item.threadId).pipe(
-          Effect.mapError(mapNextTurnQueueRouteError),
-        );
-      }
-
-      case WS_METHODS.nextTurnQueueCancel: {
-        const body = stripRequestTag(request.body);
-        const removed = yield* nextTurnQueueStore
-          .softDelete(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(removed.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(removed.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [removed],
-        };
-      }
-
-      case WS_METHODS.nextTurnQueueReorder: {
-        const body = stripRequestTag(request.body);
-        yield* nextTurnQueueStore
-          .replacePositions(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRetry: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .retry(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueSteer: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .getItem(body.itemId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (!item)
-          return yield* new RouteRequestError({ message: "That queued turn no longer exists." });
-        const runtime = yield* awaitOrchestrationRuntimeForRoute;
-        const thread = (yield* runtime.orchestrationEngine.getReadModel()).threads.find(
-          (entry) => entry.id === item.threadId,
-        );
-        if (
-          !thread?.session?.activeTurnId ||
-          thread.runtimeMode !== item.command.runtimeMode ||
-          thread.interactionMode !== item.command.interactionMode
-        )
-          return yield* new RouteRequestError({
-            message:
-              "Steering requires an active turn with the same Build/Plan and permission modes.",
-          });
-        // Re-check the routed session generation and executable support; a
-        // restart later changes the active turn id, which dispatch rejects.
-        yield* providerService
-          .assertSessionAction({
-            threadId: item.threadId,
-            action: "steer",
-            ...(body.expectedSessionGeneration !== undefined
-              ? { expectedGeneration: body.expectedSessionGeneration }
-              : {}),
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new RouteRequestError({
-                  message:
-                    error._tag === "ProviderSessionActionUnavailableError"
-                      ? error.reason.message
-                      : error.message,
-                }),
-            ),
-          );
-        yield* nextTurnQueueStore
-          .setSteer(item.itemId, body.expectedRevision, thread.session.activeTurnId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        yield* runtime.nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* runtime.nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueuePromote: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .promote(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueScheduleUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .scheduleUsageLimitResume({ ...body, source: "manual" })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueResendAuthFailedTurn: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .resendAuthFailedTurn(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueCancelUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .cancelUsageLimitResume(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueRefreshUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .refreshUsageLimitResume(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueSetPaused: {
-        const body = stripRequestTag(request.body);
-        yield* nextTurnQueueStore
-          .setPaused({
-            threadId: body.threadId,
-            paused: body.paused,
-            reasonCode: body.paused ? "manual_pause" : null,
-            expectedRevision: body.expectedRevision,
-          })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueDuplicate: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .duplicate(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRefreshGate: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .refreshGate(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueClear: {
-        const body = stripRequestTag(request.body);
-        const removed = yield* nextTurnQueueStore
-          .clear(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [...removed],
-        };
-      }
-
-      case WS_METHODS.nextTurnQueueRestore: {
-        const body = stripRequestTag(request.body);
-        const restored = yield* nextTurnQueueStore
-          .restore(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [...restored],
-        };
-      }
-
       case WS_METHODS.serverGetClaudeTranscriptRepair:
       case WS_METHODS.serverRepairClaudeTranscript:
       case WS_METHODS.serverUndoClaudeTranscriptRepair: {
@@ -6296,122 +6080,6 @@ export const createServer = Effect.fn(function* (
                 ),
               );
         return yield* operation;
-      }
-
-      case WS_METHODS.nextTurnQueueRecheckDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        // Recheck the delivery that paused the queue, not the thread's latest
-        // delivery: a newer accepted send can supersede the paused one.
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const rechecked = blocking
-          ? yield* providerTurnDeliveryWorker
-              .recheckWithReason(body.threadId, blocking.deliveryId)
-              .pipe(Effect.mapError(toDeliveryRecoveryError))
-          : null;
-        const delivery = rechecked?.delivery ?? null;
-        if (delivery?.state === "accepted") {
-          yield* nextTurnQueueDispatcher
-            .handleDeliveryOutcome({
-              deliveryId: delivery.deliveryId,
-              commandId: delivery.commandId,
-              threadId: delivery.threadId,
-              state: "accepted",
-              detail: null,
-            })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* providerTurnDeliveryWorker
-            .acknowledgeOutcome(delivery.deliveryId)
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-        }
-        yield* nextTurnQueueDispatcher
-          .reconcileDeliveryPause(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        // Otherwise Recheck looks like it did nothing while history is unreadable.
-        if (delivery?.state === "ambiguous" && rechecked?.historyError)
-          return yield* new RouteRequestError({
-            code: "NextTurnQueueDeliveryRecoveryError",
-            message: `Couldn't read provider history: ${rechecked.historyError}`,
-          });
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRetryDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (blocking) {
-          const delivery = yield* providerTurnDeliveryWorker
-            .retry({ ...body, deliveryId: blocking.deliveryId })
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-          yield* nextTurnQueueStore
-            .retryDelivery({ commandId: delivery.commandId })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueStore
-            .setPaused({ threadId: body.threadId, paused: false })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueDispatcher.notify(body.threadId);
-        } else {
-          // Nothing left to retry; release a pause left by a superseded delivery.
-          yield* nextTurnQueueDispatcher
-            .reconcileDeliveryPause(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueDiscardDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (blocking) {
-          const delivery = yield* providerTurnDeliveryWorker
-            .discard(body.threadId, blocking.deliveryId)
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-          yield* nextTurnQueueStore
-            .discardDelivery({ commandId: delivery.commandId })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          // Discard keeps the queue paused. With no other failed delivery left it
-          // becomes a manual pause the user can resume; otherwise the pause
-          // describes the delivery that still needs recovery.
-          const remaining = yield* nextTurnQueueDispatcher
-            .getBlockingDelivery(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueStore
-            .setPaused(
-              remaining
-                ? {
-                    threadId: body.threadId,
-                    paused: true,
-                    reasonCode:
-                      remaining.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
-                    detail: remaining.errorDetail ?? "The provider did not confirm this turn.",
-                  }
-                : { threadId: body.threadId, paused: true, reasonCode: "manual_pause" },
-            )
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        } else {
-          yield* nextTurnQueueDispatcher
-            .reconcileDeliveryPause(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
       }
 
       case WS_METHODS.globalSearchQuery: {

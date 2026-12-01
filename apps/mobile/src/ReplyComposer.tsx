@@ -27,7 +27,18 @@ function receiptNotice(receipt: Receipt) {
     case "queued":
       return "Host accepted the reply into its queue.";
     case "paused":
-      return "Host accepted the reply. Its queue is paused.";
+      switch (receipt.holdReasons?.[0]) {
+        case "worktree_missing":
+        case "worktree_setup_failed":
+          return "Reply queued. Open the conversation on the host to fix its workspace.";
+        case "delivery_ambiguous":
+        case "delivery_rejected":
+          return "Reply queued. An earlier delivery needs attention on the host.";
+        case "turn_failed":
+          return "Reply queued. The previous turn failed, and the queue is paused.";
+        default:
+          return "Host accepted the reply. Its queue is paused.";
+      }
     case "started":
       return "Reply sent.";
     case "steered":

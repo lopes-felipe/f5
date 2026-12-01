@@ -1,4 +1,5 @@
 import { makeCommitSideEffects } from "../commitSideEffects.ts";
+import { makeQueueHolds } from "../../nextTurnQueue/Layers/queueHolds.ts";
 import { hydrateDeciderReadModel, withoutDeletedThreadDetails } from "../deciderReadModel.ts";
 import { coldThreadIdsOf, eventThreadId, withThreadActivities } from "../coldThreadActivities.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -179,6 +180,7 @@ const CONTROL_DELIVERY_TIMEOUT_MS = 30_000;
 
 const makeOrchestrationEngine = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const queueHolds = makeQueueHolds(sql);
   const transitions = yield* Effect.serviceOption(WorkspaceTransitions);
   const queueStore = yield* Effect.serviceOption(NextTurnQueueStore);
   const commitSideEffects = makeCommitSideEffects({ sql, transitions, queueStore });
@@ -967,14 +969,27 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 ) {
                   // Consume only this setup handoff's ownership in the completion transaction.
                   // Manual and unrelated pauses remain untouched.
-                  yield* sql`UPDATE next_turn_queue_state SET
+                  const consumed = yield* sql`UPDATE next_turn_queue_state SET
                     worktree_block_token=NULL,
-                    paused=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN 0 ELSE paused END,
-                    pause_detail=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_detail END,
-                    resumed_at=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN ${lastSavedEvent.occurredAt} ELSE resumed_at END,
-                    pause_reason_code=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_reason_code END,
                     revision=revision+1
-                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})`;
+                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})
+                    RETURNING thread_id`;
+                  if (consumed.length > 0) {
+                    for (const reason of [
+                      "worktree_setup_failed",
+                      "worktree_setup_cancelled",
+                      "worktree_setup_cancelled_kept",
+                    ] as const)
+                      yield* queueHolds
+                        .releaseHold({
+                          threadId: record.threadId,
+                          kind: "workspace",
+                          onlyIfReason: reason,
+                          onlyIfToken: record.setupOwnerOperationId,
+                          actor: "workspace-transition",
+                        })
+                        .pipe(Effect.orDie);
+                  }
                 }
                 yield* transitions.value
                   .update(record, { phase: "completed", error: null })

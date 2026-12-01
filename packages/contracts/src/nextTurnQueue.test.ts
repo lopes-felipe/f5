@@ -13,9 +13,8 @@ describe("usage recovery wire compatibility", () => {
       items: [],
       revision: 0,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });
@@ -25,6 +24,7 @@ describe("usage recovery wire compatibility", () => {
       queuedCount: 0,
       dispatchingCount: 0,
       failedCount: 0,
+      holdReasons: [],
       paused: false,
     });
     expect(summary.scheduledResumeAt).toBeNull();

@@ -390,6 +390,13 @@ export const DiffOptions = Schema.Struct({
   ignoreWhitespace: Schema.optionalKey(Schema.Boolean),
 });
 
+export const OrchestrationRetryCheckpointCaptureInput = Schema.Struct({
+  threadId: ThreadId,
+  turnId: TurnId,
+});
+export type OrchestrationRetryCheckpointCaptureInput =
+  typeof OrchestrationRetryCheckpointCaptureInput.Type;
+
 export const OrchestrationGetTurnDiffInput = TurnCountRange.mapFields(
   Struct.assign({ threadId: ThreadId, options: Schema.optionalKey(DiffOptions) }),
   { unsafePreserveChecks: true },
@@ -755,6 +762,10 @@ export const orchestrationRpcSchemas = {
   getTurnDiff: {
     input: OrchestrationGetTurnDiffInput,
     output: OrchestrationGetTurnDiffResult,
+  },
+  retryCheckpointCapture: {
+    input: OrchestrationRetryCheckpointCaptureInput,
+    output: Schema.Null,
   },
   getFullThreadDiff: {
     input: OrchestrationGetFullThreadDiffInput,

@@ -584,6 +584,7 @@ describe("CheckpointReactor", () => {
 
     return {
       engine,
+      reactor,
       provider,
       cwd,
       drain,
@@ -869,6 +870,49 @@ describe("CheckpointReactor", () => {
       firstRef,
       checkpointRefForThreadTurn(threadId, 2),
     ]);
+  });
+
+  it("saves other repositories when a capture fails and attempts each turn only once", async () => {
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const turnId = asTurnId("partial-turn");
+    const nestedCapture = vi.fn();
+    const capture = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) => {
+      if (path.basename(input.cwd) === "unavailable") {
+        nestedCapture(input.checkpointRef);
+        return Effect.fail(
+          new CheckpointInvariantError({
+            operation: "captureCheckpoint",
+            detail: "Repository was unavailable",
+          }),
+        );
+      }
+      return fakeCheckpointStore.captureCheckpoint(input);
+    });
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: { ...fakeCheckpointStore, captureCheckpoint: capture },
+    });
+    fs.mkdirSync(path.join(harness.cwd, "unavailable", ".git"), { recursive: true });
+    const completed = {
+      type: "turn.completed" as const,
+      turnId,
+      threadId,
+      provider: "codex" as const,
+      eventId: EventId.makeUnsafe("partial-turn-completed"),
+      createdAt: new Date().toISOString(),
+      payload: { state: "completed" },
+    };
+    harness.provider.emit(completed);
+    await waitForEvent(harness.engine, (event) => event.type === "thread.turn-processing-quiesced");
+    harness.provider.emit({ ...completed, eventId: EventId.makeUnsafe("duplicate-completion") });
+    await harness.drain();
+    const model = await Effect.runPromise(harness.engine.getReadModel());
+    const thread = model.threads.find((entry) => entry.id === threadId)!;
+    expect(thread.checkpoints).toHaveLength(1);
+    expect(
+      thread.activities.find((activity) => activity.summary === "Partial checkpoint captured"),
+    ).toMatchObject({ payload: { skippedRepos: ["unavailable"], captureMs: expect.any(Number) } });
+    expect(nestedCapture).toHaveBeenCalledTimes(1);
   });
 
   it("reuses unchanged repositories' checkpoints and diffs only the changed ones", async () => {
@@ -1548,23 +1592,26 @@ describe("CheckpointReactor", () => {
   ] as const)(
     "settles the turn without a checkpoint and reports only real failures: $scenario",
     async ({ scenario, failureTones }) => {
-      const captureCheckpoint = vi.fn(({ cwd }: { readonly cwd: string }) =>
-        scenario === "unsupported"
-          ? Effect.fail(
-              new CheckpointUnsupportedError({
-                operation: "test.capture",
-                cwd,
-                detail: "The workspace directory is ignored by its Git repository.",
-              }),
-            )
-          : Effect.fail(
-              new GitCommandError({
-                operation: "test.capture",
-                command: "git add",
-                cwd,
-                detail: "capture failed",
-              }),
-            ),
+      let repair = false;
+      const captureCheckpoint = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) =>
+        repair
+          ? fakeCheckpointStore.captureCheckpoint(input)
+          : scenario === "unsupported"
+            ? Effect.fail(
+                new CheckpointUnsupportedError({
+                  operation: "test.capture",
+                  cwd: input.cwd,
+                  detail: "The workspace directory is ignored by its Git repository.",
+                }),
+              )
+            : Effect.fail(
+                new GitCommandError({
+                  operation: "test.capture",
+                  command: "git add",
+                  cwd: input.cwd,
+                  detail: "capture failed",
+                }),
+              ),
       );
       const hasCheckpointRef = vi.fn(fakeCheckpointStore.hasCheckpointRef);
       const receipts: Array<OrchestrationRuntimeReceipt> = [];
@@ -1643,6 +1690,24 @@ describe("CheckpointReactor", () => {
           .filter((activity) => activity.kind === "checkpoint.capture.failed")
           .map((activity) => activity.tone),
       ).toEqual(failureTones);
+      harness.provider.emit({
+        type: "turn.completed",
+        provider: "codex",
+        threadId,
+        turnId,
+        eventId: EventId.makeUnsafe("duplicate-terminal-notice"),
+        createdAt: "2026-04-23T10:00:02.000Z",
+        payload: { state: "completed" },
+      });
+      await harness.drain();
+      expect(captureCheckpoint).toHaveBeenCalledTimes(2);
+      repair = true;
+      await Effect.runPromise(harness.reactor.retryCapture!({ threadId, turnId }));
+      expect(captureCheckpoint).toHaveBeenCalledTimes(3);
+      const saved = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
+        (entry) => entry.id === threadId,
+      );
+      expect(saved?.checkpoints[0]?.status).toBe("ready");
     },
   );
 

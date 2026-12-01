@@ -1,0 +1,2 @@
+- Queue turns for a specific time, after a successful turn, or until you release them.
+- Home shows queues across conversations and can release all manual pauses in one action.

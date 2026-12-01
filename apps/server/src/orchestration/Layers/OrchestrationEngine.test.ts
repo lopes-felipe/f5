@@ -670,12 +670,9 @@ describe("OrchestrationEngine", () => {
           threadId: string;
           paused: number;
           reason: string;
-        }>`SELECT thread_id AS "threadId", paused, pause_reason_code AS reason
-          FROM next_turn_queue_state ORDER BY thread_id`);
-        expect(pauses).toEqual([
-          { threadId: fixture.a, paused: 1, reason: "thread_archived" },
-          { threadId: fixture.b, paused: 1, reason: "thread_archived" },
-        ]);
+        }>`SELECT thread_id AS "threadId", 1 AS paused, reason_code AS reason
+          FROM next_turn_queue_holds ORDER BY thread_id`);
+        expect(pauses).toEqual([]);
         await system.dispose();
         system = await createPersistentOrchestrationSystem({ dbPath });
         model = await system.run(system.engine.getReadModel());
@@ -686,10 +683,7 @@ describe("OrchestrationEngine", () => {
         model = await system.run(system.engine.getReadModel());
         expect(model.threads.every((thread) => thread.archivedAt === null)).toBe(true);
         expect(workflowEntries(model)[0]!.workflow.archiveRestorations).toEqual([]);
-        expect(await system.run(system.sql`SELECT paused FROM next_turn_queue_state`)).toEqual([
-          { paused: 1 },
-          { paused: 1 },
-        ]);
+        expect(await system.run(system.sql`SELECT kind FROM next_turn_queue_holds`)).toEqual([]);
         const deleteBase = {
           commandId: CommandId.makeUnsafe("delete-workflow"),
           projectId: project.id,
@@ -3016,7 +3010,7 @@ it("reconciles proven native rewind turns durably while preserving other provide
       sql<{
         paused: number;
         reason: string;
-      }>`SELECT paused,pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id=${threadId}`,
+      }>`SELECT 1 AS paused,reason_code AS reason FROM next_turn_queue_holds WHERE thread_id=${threadId}`,
     );
     expect(queue).toEqual([{ paused: 1, reason: "thread_reverted" }]);
     await expect(

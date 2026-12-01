@@ -474,6 +474,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                 args: [
                   ...durableWrite,
                   ...indexConfig,
+                  "-c",
+                  "core.untrackedCache=true",
                   "add",
                   ...(sparse ? ["--sparse"] : []),
                   // add -A rejects an ignored directory even when it holds tracked files.

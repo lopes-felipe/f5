@@ -62,9 +62,8 @@ const snapshot: NextTurnQueueSnapshot = {
   items: [],
   revision: 1,
   paused: false,
-  blockedKind: null,
-  reasonCode: "usage_limit_reset",
-  reasonDetail: null,
+  holds: [],
+  wait: { reasonCode: "usage_limit_reset", detail: null, retryAt: null },
   maxItems: 20,
   quarantinedCount: 0,
 };

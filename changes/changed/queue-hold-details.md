@@ -1,0 +1,1 @@
+- The next-turn queue shows each hold with the actions that can clear it, a recent history, and copyable diagnostics.

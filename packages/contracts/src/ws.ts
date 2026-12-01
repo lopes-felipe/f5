@@ -40,7 +40,11 @@ import {
 } from "./git";
 import { McpStatusUpdatedPayload } from "./mcp";
 import { ScheduledTasksChanged } from "./scheduledTasks";
-import { NextTurnQueueSnapshot, NextTurnQueueSummary } from "./nextTurnQueue";
+import {
+  NextTurnQueueHoldPlacement,
+  NextTurnQueueSnapshot,
+  NextTurnQueueSummary,
+} from "./nextTurnQueue";
 import { ORCHESTRATION_WS_CHANNELS, OrchestrationEvent } from "./orchestration";
 import { DiscoveredLocalServerList, PreviewEvent } from "./preview";
 import {
@@ -97,6 +101,7 @@ export const WS_CHANNELS = {
   storageDiskSpaceUpdated: "storage.diskSpaceUpdated",
   nextTurnQueueUpdated: "nextTurnQueue.updated",
   nextTurnQueueSummaryUpdated: "nextTurnQueue.summaryUpdated",
+  nextTurnQueueHoldPlaced: "nextTurnQueue.holdPlaced",
   worktreeSetupUpdated: "worktreeSetup.updated",
 } as const;
 
@@ -216,6 +221,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.scheduledTasksChanged]: typeof ScheduledTasksChanged.Type;
   readonly [WS_CHANNELS.nextTurnQueueUpdated]: typeof NextTurnQueueSnapshot.Type;
   readonly [WS_CHANNELS.nextTurnQueueSummaryUpdated]: typeof NextTurnQueueSummary.Type;
+  readonly [WS_CHANNELS.nextTurnQueueHoldPlaced]: typeof NextTurnQueueHoldPlacement.Type;
   readonly [WS_CHANNELS.worktreeSetupUpdated]: WorktreeSetupUpdatedPayload;
   readonly [ORCHESTRATION_WS_CHANNELS.domainEvent]: OrchestrationEvent;
   readonly [PR_HUB_WS_CHANNELS.changed]: typeof PrHubChanged.Type;
@@ -477,6 +483,7 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.scheduledTasksChanged,
   WS_CHANNELS.nextTurnQueueUpdated,
   WS_CHANNELS.nextTurnQueueSummaryUpdated,
+  WS_CHANNELS.nextTurnQueueHoldPlaced,
   WS_CHANNELS.worktreeSetupUpdated,
   WS_CHANNELS.serverRuntimeReadiness,
   ORCHESTRATION_WS_CHANNELS.domainEvent,
@@ -523,6 +530,7 @@ export const WsPush = Schema.Union([
   WsPushScheduledTasksChanged,
   WsPushNextTurnQueueUpdated,
   WsPushNextTurnQueueSummaryUpdated,
+  makeWsPushSchema(WS_CHANNELS.nextTurnQueueHoldPlaced, NextTurnQueueHoldPlacement),
   WsPushWorktreeSetupUpdated,
   WsPushOrchestrationDomainEvent,
   WsPushPrHubChanged,

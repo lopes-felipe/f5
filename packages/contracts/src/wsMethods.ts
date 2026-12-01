@@ -172,6 +172,8 @@ export const WS_METHODS = {
 
   // Durable per-thread next-turn queue
   nextTurnQueueList: "nextTurnQueue.list",
+  nextTurnQueueDiagnostics: "nextTurnQueue.diagnostics",
+  nextTurnQueueSetSendCondition: "nextTurnQueue.setSendCondition",
   nextTurnQueueSubmit: "nextTurnQueue.submit",
   nextTurnQueueSummary: "nextTurnQueue.summary",
   nextTurnQueueUpdate: "nextTurnQueue.update",

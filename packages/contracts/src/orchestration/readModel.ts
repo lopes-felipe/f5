@@ -60,6 +60,7 @@ export const ORCHESTRATION_WS_METHODS = {
   getThreadDetails: "orchestration.getThreadDetails",
   dispatchCommand: "orchestration.dispatchCommand",
   getTurnDiff: "orchestration.getTurnDiff",
+  retryCheckpointCapture: "orchestration.retryCheckpointCapture",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   getThreadCommandExecutions: "orchestration.getThreadCommandExecutions",
   getThreadCommandExecution: "orchestration.getThreadCommandExecution",

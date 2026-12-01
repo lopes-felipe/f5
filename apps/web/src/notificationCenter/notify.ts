@@ -289,6 +289,7 @@ export function notify(input: NotifyInput, env: DeliveryEnvironment = readDelive
   const plan = planNotificationDelivery(input, env);
   const onScreen =
     env.appFocused && input.threadId !== undefined && input.threadId === env.activeThreadId;
+  if (input.source === "queue" && onScreen) return id;
   if (plan.record) recorder?.({ ...input, id, createdAt: env.nowMs, read: onScreen });
 
   if (plan.sound) playThrottledSound(env.nowMs);

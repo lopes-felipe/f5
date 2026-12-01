@@ -238,6 +238,7 @@ export {
   OrchestrationGetThreadTailDetailsInput,
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
+  OrchestrationRetryCheckpointCaptureInput,
   OrchestrationMessageCursor,
   OrchestrationPostCodeReviewWorkflowInput,
   OrchestrationPostCodeReviewWorkflowResult,

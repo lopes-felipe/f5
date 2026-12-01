@@ -15,6 +15,7 @@ const notificationLabels: Record<keyof MobileNotificationPrefs, string> = {
   failed: "Failed turns",
   "plan-ready": "Plans ready",
   completed: "Completed turns",
+  queue: "Queued turns need attention",
   previews: "Show project and conversation names",
 };
 const decodePrefs = Schema.decodeUnknownSync(mobileResults.getDevicePreferences);

@@ -82,6 +82,8 @@ interface CheckpointFingerprint {
 const CHECKPOINT_FINGERPRINT_CACHE_SIZE = 4_096;
 /** Full captures before a repository whose fingerprint was not worthwhile is measured again. */
 const CHECKPOINT_FINGERPRINT_REPROBE_AFTER = 20;
+const CHECKPOINT_REPOSITORY_TIMEOUT_MS = 30_000;
+const CHECKPOINT_CAPTURE_BUDGET_MS = 90_000;
 
 const serverCommandId = (tag: string): CommandId =>
   CommandId.makeUnsafe(`server:${tag}:${timeOrderedUuid()}`);
@@ -102,6 +104,7 @@ const make = Effect.gen(function* () {
       ? fileSystem.value.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)))
       : Effect.succeed(path.resolve(cwd));
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const processCaptureAttempts = new Set<string>();
   const conversationRewind = Option.isSome(sqlOption)
     ? yield* makeConversationRewind.pipe(
         Effect.provideService(SqlClient.SqlClient, sqlOption.value),
@@ -170,6 +173,8 @@ const make = Effect.gen(function* () {
     readonly detail: string;
     readonly createdAt: string;
     readonly checkpointSaved?: boolean;
+    readonly captureMs?: number;
+    readonly skippedRepos?: ReadonlyArray<string>;
   }) =>
     orchestrationEngine.dispatch({
       type: "thread.activity.append",
@@ -184,6 +189,8 @@ const make = Effect.gen(function* () {
           : "Checkpoint capture failed",
         payload: {
           detail: input.detail,
+          ...(input.captureMs !== undefined ? { captureMs: input.captureMs } : {}),
+          ...(input.skippedRepos ? { skippedRepos: input.skippedRepos } : {}),
         },
         turnId: input.turnId,
         createdAt: input.createdAt,
@@ -471,24 +478,60 @@ const make = Effect.gen(function* () {
     const targetCheckpointRef = checkpointRefForThreadTurn(input.threadId, input.turnCount);
 
     const startedAt = Date.now();
+    const deadline = startedAt + CHECKPOINT_CAPTURE_BUDGET_MS;
     const outcomes = yield* Effect.forEach(
       input.repositories,
       (repository) =>
-        captureRepositoryCheckpoint({
-          threadId: input.threadId,
-          repository,
-          repositories: input.repositories,
-          turnCount: input.turnCount,
-        }).pipe(Effect.map((result) => ({ repository, ...result }))),
+        Effect.gen(function* () {
+          const remaining = Math.min(CHECKPOINT_REPOSITORY_TIMEOUT_MS, deadline - Date.now());
+          if (remaining <= 0)
+            return {
+              repository,
+              outcome: "skipped" as const,
+              failure: "Capture budget exceeded",
+              settle: Effect.void,
+            };
+          return yield* captureRepositoryCheckpoint({
+            threadId: input.threadId,
+            repository,
+            repositories: input.repositories,
+            turnCount: input.turnCount,
+          }).pipe(
+            Effect.map((result) => ({ repository, ...result })),
+            Effect.catch((error) =>
+              Effect.succeed({
+                repository,
+                outcome: "skipped" as const,
+                failure: error.message,
+                settle: Effect.void,
+              }),
+            ),
+            Effect.timeoutOrElse({
+              duration: remaining,
+              onTimeout: () =>
+                Effect.succeed({
+                  repository,
+                  outcome: "skipped" as const,
+                  failure: "Capture timed out",
+                  settle: Effect.void,
+                }),
+            }),
+          );
+        }),
       { concurrency: 4 },
     );
+    const captureMs = Date.now() - startedAt;
+    const skippedRepos = outcomes
+      .filter((entry) => entry.outcome === "unsupported" || entry.outcome === "skipped")
+      .map((entry) => entry.repository.relativePath);
+    const failures = outcomes.filter((entry) => entry.outcome === "skipped");
     // Confirmed once the turn has quiesced, so the queue does not wait on them.
     pendingFingerprintSettles.set(
       input.threadId,
       outcomes.map((entry) => entry.settle),
     );
     const captured = outcomes
-      .filter((entry) => entry.outcome !== "unsupported")
+      .filter((entry) => entry.outcome === "captured" || entry.outcome === "reused")
       .map((entry) => entry.repository);
     // A reused checkpoint is the previous turn's commit, verified in the same ref
     // transaction: its baseline exists and its diff is empty by construction.
@@ -500,9 +543,23 @@ const make = Effect.gen(function* () {
       turnCount: input.turnCount,
       reused: reused.size,
       captured: captured.length - reused.size,
-      elapsedMs: Date.now() - startedAt,
+      captureMs,
+      skippedRepos,
     });
-    if (captured.length === 0) return false;
+    if (captured.length === 0) {
+      if (failures.length > 0)
+        yield* appendCaptureFailureActivity({
+          threadId: input.threadId,
+          turnId: input.turnId,
+          createdAt: new Date().toISOString(),
+          captureMs,
+          skippedRepos,
+          detail: failures
+            .map((entry) => `${entry.repository.relativePath}: ${entry.failure}`)
+            .join("\n"),
+        });
+      return false;
+    }
 
     const withBaseline = yield* Effect.filter(
       captured,
@@ -660,10 +717,12 @@ const make = Effect.gen(function* () {
         id: EventId.makeUnsafe(timeOrderedUuid()),
         tone: "info",
         kind: "checkpoint.captured",
-        summary: "Checkpoint captured",
+        summary: skippedRepos.length > 0 ? "Partial checkpoint captured" : "Checkpoint captured",
         payload: {
           turnCount: input.turnCount,
           status: input.status,
+          captureMs,
+          skippedRepos,
         },
         turnId: input.turnId,
         createdAt: input.createdAt,
@@ -697,6 +756,7 @@ const make = Effect.gen(function* () {
     readonly turnId: TurnId;
     readonly createdAt: string;
     readonly status: "ready" | "missing" | "error";
+    readonly explicitRetry?: boolean;
   }
 
   const captureInWorkspace = Effect.fnUntraced(function* (
@@ -709,6 +769,27 @@ const make = Effect.gen(function* () {
     const thread = readModel.threads.find((entry) => entry.id === input.threadId);
     if (!thread) {
       return;
+    }
+    if (input.explicitRetry) {
+      const current = yield* turns.getByTurnId(input);
+      const pending = yield* turns.getPendingTurnStartByThreadId({ threadId: input.threadId });
+      if (
+        thread.deletedAt !== null ||
+        thread.archivedAt !== null ||
+        thread.latestTurn?.turnId !== turnId ||
+        Option.isNone(current) ||
+        current.value.processingQuiescedAt === null ||
+        Option.isSome(pending) ||
+        thread.session?.activeTurnId ||
+        thread.session?.status === "starting" ||
+        thread.session?.status === "running"
+      ) {
+        return yield* Effect.fail(
+          new Error(
+            "Only the latest finished turn can be captured again while the conversation is idle.",
+          ),
+        );
+      }
     }
 
     // Ignore completion notifications for auxiliary turns, but allow a previous
@@ -728,6 +809,17 @@ const make = Effect.gen(function* () {
       // The runtime event may capture before ingestion publishes the terminal
       // session. Its durable fallback must still report the checkpoint count.
       return captured.checkpointTurnCount;
+    }
+    if (Option.isSome(sqlOption)) {
+      const attempts =
+        yield* sqlOption.value`INSERT INTO checkpoint_capture_attempts(thread_id, turn_id, attempted_at)
+        VALUES (${input.threadId}, ${input.turnId}, ${new Date().toISOString()})
+        ON CONFLICT(thread_id, turn_id) DO NOTHING RETURNING turn_id`;
+      if (attempts.length === 0 && !input.explicitRetry) return;
+    } else {
+      const key = `${input.threadId}:${input.turnId}`;
+      if (processCaptureAttempts.has(key) && !input.explicitRetry) return;
+      processCaptureAttempts.add(key);
     }
 
     // If a placeholder checkpoint exists for this turn, reuse its turn count
@@ -1347,6 +1439,21 @@ const make = Effect.gen(function* () {
   return {
     start,
     drain: worker.drain,
+    retryCapture: (input) =>
+      Effect.gen(function* () {
+        const row = yield* turns.getByTurnId(input);
+        if (Option.isNone(row) || row.value.completedAt === null)
+          return yield* Effect.fail(new Error("The finished turn is no longer available."));
+        const count = yield* captureCheckpointForTerminalTurn({
+          ...input,
+          createdAt: row.value.completedAt,
+          status: row.value.state === "error" ? "error" : "ready",
+          explicitRetry: true,
+        });
+        if (count === undefined)
+          return yield* Effect.fail(new Error("No repository checkpoint could be saved."));
+        yield* runPendingFingerprintSettles(input.threadId);
+      }),
   } satisfies CheckpointReactorShape;
 });
 

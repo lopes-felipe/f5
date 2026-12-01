@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildQueueRowDisplay,
   describeQueueBlockedState,
+  describeQueueReason,
   isFoldedUsageLimitItem,
   mergeVisibleOrder,
   queuedTurnLabel,
@@ -63,10 +64,7 @@ describe("mergeVisibleOrder", () => {
 
 describe("describeQueueBlockedState", () => {
   it.each(QueueReasonCode.literals)("has specific copy for %s without a detail", (reasonCode) => {
-    const copy = describeQueueBlockedState({
-      reasonCode,
-      reasonDetail: null,
-    } as NextTurnQueueSnapshot);
+    const copy = describeQueueReason(reasonCode);
     expect(copy).toBeTruthy();
     expect(copy).not.toContain("needs attention");
   });
@@ -74,19 +72,7 @@ describe("describeQueueBlockedState", () => {
     ["usage_limit_reset", "Waiting for the usage limit to reset."],
     ["usage_limit_context_changed", "Provider changed since the limit; review before continuing."],
   ] as const)("describes %s", (reasonCode, message) => {
-    expect(
-      describeQueueBlockedState({
-        threadId: ThreadId.makeUnsafe("limited"),
-        items: [],
-        revision: 1,
-        paused: false,
-        blockedKind: "waiting",
-        reasonCode,
-        reasonDetail: null,
-        maxItems: 20,
-        quarantinedCount: 0,
-      }),
-    ).toBe(message);
+    expect(describeQueueReason(reasonCode)).toBe(message);
   });
 
   it("directs previously paused queues to Resume without promising delivery recovery", () => {
@@ -95,9 +81,17 @@ describe("describeQueueBlockedState", () => {
       items: [],
       revision: 1,
       paused: true,
-      blockedKind: "error",
-      reasonCode: "turn_never_started",
-      reasonDetail: null,
+      holds: [
+        {
+          kind: "turn",
+          reasonCode: "turn_never_started",
+          detail: null,
+          actor: "test",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume"],
+        },
+      ],
+      wait: null,
       maxItems: 10,
       quarantinedCount: 0,
     };
@@ -112,24 +106,50 @@ describe("describeQueueBlockedState", () => {
       items: [],
       revision: 1,
       paused: true,
-      blockedKind: "error",
-      reasonCode: "worktree_missing",
-      reasonDetail: "The recorded worktree does not match this repository and branch.",
+      holds: [
+        {
+          kind: "workspace",
+          reasonCode: "worktree_missing",
+          detail: "The recorded worktree does not match this repository and branch.",
+          actor: "test",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["workspace"],
+        },
+      ],
+      wait: null,
       maxItems: 10,
       quarantinedCount: 0,
     };
     // The card says what the workspace needs, so the queue says nothing about it.
     expect(describeQueueBlockedState(snapshot, { workspaceCardShown: true })).toBeNull();
-    for (const reasonCode of ["workspace_switch", "worktree_setup_failed"] as const)
-      expect(
-        describeQueueBlockedState({ ...snapshot, reasonCode }, { workspaceCardShown: true }),
-      ).toBeNull();
+    expect(
+      describeQueueBlockedState(
+        {
+          ...snapshot,
+          holds: [],
+          wait: { reasonCode: "workspace_switch", detail: null, retryAt: null },
+        },
+        { workspaceCardShown: true },
+      ),
+    ).toBeNull();
     // Without the card (an older server, or a snapshot still loading) keep the server's detail.
-    expect(describeQueueBlockedState(snapshot)).toBe(snapshot.reasonDetail);
+    expect(describeQueueBlockedState(snapshot)).toBe(snapshot.holds[0]?.detail);
     // A pause that is not about the workspace is still explained beside the card.
     expect(
       describeQueueBlockedState(
-        { ...snapshot, reasonCode: "manual_pause" },
+        {
+          ...snapshot,
+          holds: [
+            {
+              kind: "user",
+              reasonCode: "manual_pause",
+              detail: null,
+              actor: "user",
+              since: "2026-01-01T00:00:00.000Z",
+              actions: ["resume"],
+            },
+          ],
+        },
         { workspaceCardShown: true },
       ),
     ).toBe("Queue paused — new turns will wait here.");

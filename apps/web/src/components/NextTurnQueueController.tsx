@@ -3,6 +3,8 @@ import { useEffect } from "react";
 import { readNativeApi } from "~/nativeApi";
 import { useNextTurnQueueStore } from "~/nextTurnQueueStore";
 import { useWsConnectionState } from "~/wsConnectionState";
+import { describeQueueReason } from "./chat/NextTurnQueuePanel.logic";
+import { notify } from "../notificationCenter/notify";
 
 export function NextTurnQueueController() {
   const connection = useWsConnectionState();
@@ -18,6 +20,20 @@ export function NextTurnQueueController() {
     });
     const unsubscribeSummary = queueApi.onSummaryUpdated((summary) => {
       useNextTurnQueueStore.getState().applySummary(summary);
+    });
+    const unsubscribeHolds = queueApi.onHoldPlaced?.((event) => {
+      const id = `queue:${event.threadId}:${event.id}:${event.at}`;
+      const detail = describeQueueReason(event.reasonCode, event.detail);
+      notify({
+        id,
+        dedupeKey: id,
+        source: "queue",
+        severity: "attention",
+        title: "Next turns paused",
+        ...(detail ? { detail } : {}),
+        threadId: event.threadId,
+        target: { kind: "thread", threadId: event.threadId },
+      });
     });
     if (connection.phase === "connected") {
       // Maintenance, not a user action: yield ordinary slots to interactive reads.
@@ -36,6 +52,7 @@ export function NextTurnQueueController() {
       window.clearInterval(interval);
       unsubscribeUpdated();
       unsubscribeSummary();
+      unsubscribeHolds?.();
     };
   }, [connection.connectedAt, connection.phase]);
 

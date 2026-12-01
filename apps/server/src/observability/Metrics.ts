@@ -220,6 +220,12 @@ export const sampleResourceWorkerQueueEntries = Effect.suspend(() =>
 export const workerQueueBytes = Metric.gauge("f5_worker_queue_bytes");
 export const workerQueueOldestAgeMs = Metric.gauge("f5_worker_queue_oldest_age_ms");
 export const workerFailures = Metric.gauge("f5_worker_failures");
+export const queueHoldsTotal = Metric.counter("f5_queue_holds_total");
+export const queueHoldDuration = Metric.histogram("f5_queue_hold_duration_seconds", {
+  boundaries: Metric.exponentialBoundaries({ start: 1, factor: 2, count: 21 }),
+});
+export const queueHeldThreads = Metric.gauge("f5_queue_held_threads");
+export const queueStuckThreads = Metric.gauge("f5_queue_stuck_threads");
 
 type QueueResources = { entries: number; bytes: number; oldestAgeMs: number };
 const notificationQueues = new Set<() => QueueResources>();

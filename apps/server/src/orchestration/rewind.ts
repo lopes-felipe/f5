@@ -8,6 +8,7 @@ import {
   scopedCheckpointRef,
 } from "../checkpointing/checkpointRepositories.ts";
 import { requireAttachmentOwner } from "../attachmentOwnership.ts";
+import { makeQueueHolds } from "../nextTurnQueue/Layers/queueHolds.ts";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
@@ -103,6 +104,7 @@ const contains = (parent: string, child: string) => {
  */
 export const makeConversationRewind = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const queueHolds = makeQueueHolds(sql);
   const provider = yield* ProviderService;
   const checkpoints = yield* CheckpointStore;
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -388,7 +390,14 @@ export const makeConversationRewind = Effect.gen(function* () {
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`UPDATE rewind_operations SET state = 'prepared', error = ${parked}, updated_at = ${new Date().toISOString()} WHERE operation_id = ${op!.operation_id}`;
-                yield* sql`UPDATE next_turn_queue_state SET paused = 1, pause_reason_code = 'reconciliation_required', pause_detail = ${parked}, revision = revision + 1 WHERE thread_id = ${request.threadId}`;
+                yield* queueHolds.placeHold({
+                  threadId: request.threadId,
+                  kind: "lifecycle",
+                  actor: "rewind",
+                  reasonCode: "reconciliation_required",
+                  token: request.operationId,
+                  detail: parked,
+                });
               }),
             );
             return;
@@ -593,20 +602,27 @@ export const makeConversationRewind = Effect.gen(function* () {
           const op =
             (yield* sql<Operation>`SELECT * FROM rewind_operations WHERE operation_id = ${request.operationId}`)[0];
           if (!op) {
-            const saved = (yield* sql<{
-              state: string | null;
-            }>`SELECT queue_state_json AS state FROM rewind_requests WHERE operation_id = ${request.operationId}`)[0];
-            const prior = saved?.state
-              ? JSON.parse(saved.state)
-              : { paused: 0, pause_reason_code: null, pause_detail: null };
             yield* sql.withTransaction(
               Effect.gen(function* () {
-                yield* sql`UPDATE next_turn_queue_state SET paused = ${prior.paused}, pause_reason_code = ${prior.pause_reason_code}, pause_detail = ${prior.pause_detail}, revision = revision + 1 WHERE thread_id = ${request.threadId} AND pause_reason_code = 'rewind_in_progress'`;
+                yield* queueHolds.releaseHold({
+                  threadId: request.threadId,
+                  kind: "lifecycle",
+                  actor: "rewind",
+                  onlyIfReason: "reconciliation_required",
+                  onlyIfToken: request.operationId,
+                });
                 yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${request.operationId}`;
               }),
             );
           } else if (op.state !== "completed") {
-            yield* sql`UPDATE next_turn_queue_state SET paused = 1, pause_reason_code = 'reconciliation_required', pause_detail = ${detail}, revision = revision + 1 WHERE thread_id = ${request.threadId}`;
+            yield* queueHolds.placeHold({
+              threadId: request.threadId,
+              kind: "lifecycle",
+              actor: "rewind",
+              reasonCode: "reconciliation_required",
+              token: request.operationId,
+              detail,
+            });
           }
           // Unique per attempt so every Retry/Recheck surfaces its own result.
           const failureId = `rewind-failed:${request.operationId}:${op?.state ?? "preflight"}:${randomUUID()}`;
