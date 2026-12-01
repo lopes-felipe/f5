@@ -1,10 +1,11 @@
 import "../../index.css";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { parsePersistedAppSettings } from "../../appSettings";
+import { applyThemePalette, CLASSIC_BLACK_THEME_ID, resolveThemePalette } from "../../themePalette";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import type { TimelineTailSnapshot } from "./MessagesTimeline.logic";
 import {
@@ -321,6 +322,59 @@ describe("JumpToLatestButton", () => {
     ...overrides,
   });
   const dot = () => document.querySelector('[data-slot="jump-to-latest-new-content"]');
+  const surfaceStyle = () =>
+    getComputedStyle(document.querySelector('[data-slot="jump-to-latest-surface"]')!);
+
+  function backgroundAlpha(style: CSSStyleDeclaration): number {
+    const context = document.createElement("canvas").getContext("2d")!;
+    context.fillStyle = style.backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data[3]!;
+  }
+
+  it("keeps the translucent pill label readable over bright content in the classic dark theme", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    applyThemePalette(host, resolveThemePalette(CLASSIC_BLACK_THEME_ID, []), "dark");
+    host.className = "relative h-16 bg-white";
+    host.style.setProperty("--composer-dock-height", "0px");
+    const screen = await render(
+      <JumpToLatestButton tail={tail()} shortcutLabel={null} onJump={() => {}} />,
+      { container: host },
+    );
+    try {
+      const button = screen.getByRole("button", { name: "Jump to latest" }).element();
+      expect(getComputedStyle(button).color).toBe("rgb(245, 245, 245)");
+      const surface = surfaceStyle();
+      expect(surface.backdropFilter).toContain("blur(");
+      const alpha = backgroundAlpha(surface);
+      expect(alpha).toBeGreaterThan(0);
+      expect(alpha).toBeLessThan(255);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("uses a solid surface in forced-colors mode", async () => {
+    const session = cdp();
+    await session.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "forced-colors", value: "active" }],
+    });
+    try {
+      const screen = await render(
+        <JumpToLatestButton tail={tail()} shortcutLabel={null} onJump={() => {}} />,
+      );
+      try {
+        expect(window.matchMedia("(forced-colors: active)").matches).toBe(true);
+        const surface = surfaceStyle();
+        expect(surface.backdropFilter).toBe("none");
+        expect(backgroundAlpha(surface)).toBe(255);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await session.send("Emulation.setEmulatedMedia", { features: [] });
+    }
+  });
 
   it("places the new-content indicator to the right of the jump button", async () => {
     const props = {
