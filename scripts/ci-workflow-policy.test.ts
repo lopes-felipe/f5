@@ -263,6 +263,10 @@ describe("CI workflow policy", () => {
       // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
       "cancel-in-progress": "${{ github.run_attempt == '1' }}",
     });
+    expect(readWorkflow("mobile-ios-extensions.yml").concurrency).toEqual({
+      group: "ios-extensions-${{ github.ref }}",
+      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+    });
   });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
