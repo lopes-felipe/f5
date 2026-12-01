@@ -240,7 +240,7 @@ export const makeMcpAppService = Effect.gen(function* () {
         return yield* new McpAppError({
           message: "The app session changed. Review the tool call again.",
         });
-      if (input.toolDigest !== undefined && input.toolDigest !== toolDigest)
+      if (input.toolDigest !== toolDigest)
         return yield* new McpAppError({
           message: "The tool definition changed. Review the tool call again.",
         });

@@ -191,16 +191,18 @@ const fixture = Effect.gen(function* () {
     input: I,
     forSession = false,
   ) =>
-    service
-      .approveToolCall({
+    Effect.gen(function* () {
+      const { toolDigest } = yield* service.toolInfo(input);
+      return yield* service.approveToolCall({
         threadId: input.threadId,
         attachmentId: input.attachmentId,
         name: input.name,
         sessionIdentity: input.sessionIdentity,
         arguments: input.arguments,
+        ...(toolDigest ? { toolDigest } : {}),
         ...(forSession ? { forSession: true } : {}),
-      })
-      .pipe(Effect.map(({ approvalToken }) => ({ ...input, approvalToken, operationId: op() })));
+      });
+    }).pipe(Effect.map(({ approvalToken }) => ({ ...input, approvalToken, operationId: op() })));
   let pages = 0;
   /** An html_render page this thread's agent published. */
   const page = (title = "Trip planner", replaces?: string) =>
