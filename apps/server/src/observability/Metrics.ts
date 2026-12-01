@@ -562,6 +562,30 @@ export const terminalStateChangesTotal = Metric.counter("f5_terminal_state_chang
   description: "Published terminal state revisions.",
 });
 
+export const remoteEnvironmentTransitionsTotal = Metric.counter(
+  "f5_remote_environment_transitions_total",
+  { description: "Remote environment status transitions, grouped by status and outcome class." },
+);
+export const remoteEnvironmentConnectDuration = Metric.timer(
+  "f5_remote_environment_connect_duration",
+  { description: "Time from a remote connect attempt to connected, including any install." },
+);
+export const remoteEnvironmentBytesUploaded = Metric.counter(
+  "f5_remote_environment_bytes_uploaded_total",
+  { description: "Runtime archive bytes uploaded to remote hosts." },
+);
+export const remoteEnvironmentRetriesTotal = Metric.counter("f5_remote_environment_retries_total", {
+  description: "Bounded reconnect attempts after a remote transport loss.",
+});
+export const remoteEnvironmentRefusalsTotal = Metric.counter(
+  "f5_remote_environment_refusals_total",
+  { description: "Terminal remote connection refusals, grouped by outcome class." },
+);
+export const remoteEnvironmentGatewayStreams = Metric.gauge(
+  "f5_remote_environment_gateway_streams",
+  { description: "Open gateway streams per remote environment." },
+);
+
 export const scheduledRunTransitionsTotal = Metric.counter("f5_scheduled_run_transitions_total", {
   description: "Scheduled execution transitions, grouped by bounded outcome and reason.",
 });
