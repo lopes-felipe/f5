@@ -231,7 +231,7 @@ export const UserMessageRevertPopover = memo(function UserMessageRevertPopover({
             </p>
           )}
           {!nativeFileRevert && effectiveRestoreFiles && impact?.checkpointOverlapped && (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
+            <p className="text-xs text-warning-foreground">
               This checkpoint may include the first edits from the turn you’re reverting.
             </p>
           )}

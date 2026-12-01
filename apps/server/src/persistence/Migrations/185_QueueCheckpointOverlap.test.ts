@@ -40,6 +40,15 @@ it.layer(SqliteClient.layerMemory())("185_QueueCheckpointOverlap", (it) => {
           ('active-with-stale-start', 1, 'turn_never_started', NULL, 6),
           ('active-with-pending-start', 1, 'turn_never_started', NULL, 7)
       `;
+        yield* sql`
+        WITH RECURSIVE archived(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM archived WHERE id < 450)
+        INSERT INTO projection_threads SELECT 'archived-' || id, 'archived', NULL FROM archived
+      `;
+        yield* sql`
+        INSERT INTO next_turn_queue_state
+        SELECT thread_id, 1, 'thread_archived', NULL, 1 FROM projection_threads
+        WHERE thread_id GLOB 'archived-[0-9]*'
+      `;
         yield* migrate;
 
         const state = yield* sql`SELECT * FROM next_turn_queue_state ORDER BY thread_id`;

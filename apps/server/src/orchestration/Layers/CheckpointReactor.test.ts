@@ -12,6 +12,7 @@ import path from "node:path";
 import type {
   ProviderRuntimeEvent,
   ProviderSession,
+  OrchestrationEvent,
   OrchestrationThread,
 } from "@t3tools/contracts";
 import {
@@ -164,7 +165,7 @@ async function waitForThread(
 
 async function waitForEvent(
   engine: OrchestrationEngineShape,
-  predicate: (event: { type: string }) => boolean,
+  predicate: (event: OrchestrationEvent) => boolean,
   timeoutMs = 5000,
 ) {
   const deadline = Date.now() + timeoutMs;

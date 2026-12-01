@@ -4,6 +4,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`ALTER TABLE projection_turns ADD COLUMN checkpoint_overlapped_at TEXT`;
+  const queue = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'next_turn_queue_state'`;
+  if (queue.length === 0) return;
   yield* sql`
     DELETE FROM next_turn_queue_state AS state
     WHERE NOT EXISTS (
