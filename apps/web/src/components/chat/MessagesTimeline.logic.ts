@@ -147,7 +147,8 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import { formatDuration, type WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -1340,6 +1341,51 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
+const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
+
+/**
+ * A plain work group's row under the thread's work log filter. A row shows when it or any
+ * hook or review result attached to it matches, and only the matching results stay attached.
+ * A pending approval always shows: the agent is waiting on it.
+ */
+export function applyWorkLogFilterToEntry<T extends WorkLogEntry>(
+  entry: T,
+  filter: WorkLogFilter,
+): T | null {
+  if (filter === "all" || entry.pendingApproval) return entry;
+  let byFilter = filteredWorkEntries.get(entry);
+  if (byFilter?.has(filter)) return byFilter.get(filter) as T | null;
+  const nested = entry.nestedDiagnostics ?? [];
+  const matchingNested = nested.filter((diagnostic) => matchesWorkLogFilter(diagnostic, filter));
+  let result: T | null;
+  if (!matchesWorkLogFilter(entry, filter) && matchingNested.length === 0) {
+    result = null;
+  } else if (matchingNested.length === nested.length) {
+    result = entry;
+  } else {
+    const { nestedDiagnostics: _all, ...rest } = entry;
+    result = (
+      matchingNested.length > 0 ? { ...rest, nestedDiagnostics: matchingNested } : rest
+    ) as T;
+  }
+  if (!byFilter) {
+    byFilter = new Map();
+    filteredWorkEntries.set(entry, byFilter);
+  }
+  byFilter.set(filter, result);
+  return result;
+}
+
+/** Whether the "Hooks" filter can match anything: a hook row or a hook attached to a call. */
+export function workEntryHasHook(entry: WorkLogEntry): boolean {
+  return (
+    entry.category === "hook" ||
+    entry.hookApproval !== undefined ||
+    (entry.nestedDiagnostics ?? []).some((diagnostic) => diagnostic.category === "hook")
+  );
 }
 
 export function deriveCodexCollaborationResponseRows(

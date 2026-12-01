@@ -1903,8 +1903,6 @@ export default memo(function ChatView({
         runtimeWarningVisibility: settings.runtimeWarningVisibility,
         suppressCommandToolLifecycle: showAgentCommandTranscripts && commandExecutions.length > 0,
         mode: workLogMode,
-        // The timeline filters each group itself (per thread), so grouping holds when it changes.
-        filter: "all",
         pendingUserInputRequestIds,
         keepEarlierTurnWork: settings.keepEarlierTurnWork,
       }),
@@ -1925,7 +1923,6 @@ export default memo(function ChatView({
         ? []
         : deriveWorkLogEntries(workLogActivities, activeLatestTurn?.turnId ?? undefined, {
             mode: "diagnostics",
-            filter: "all",
             pendingUserInputRequestIds,
           }),
     [
@@ -8140,7 +8137,6 @@ export default memo(function ChatView({
     if (quote.reply && activeThread && source) {
       const subagents = deriveWorkLogEntries(workLogActivities, source.turnId ?? undefined, {
         mode: "diagnostics",
-        filter: "all",
         pendingUserInputRequestIds,
       })
         .filter((entry) => entry.turnId === source.turnId && entry.subagentThreadId)
