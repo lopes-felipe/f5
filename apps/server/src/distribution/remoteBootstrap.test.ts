@@ -160,20 +160,23 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
         "Runtime archive entry type or expanded size is invalid.",
       );
 
-      // A host without room is refused before extraction.
-      const fakeBin = join(root, "fake-bin");
-      await mkdir(fakeBin);
-      await writeFile(
-        join(fakeBin, "df"),
-        "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfs 10 10 0 100% /\\n'\n",
-        { mode: 0o755 },
-      );
-      const cramped = run(
-        [script, "receive", ...pin],
-        full.data,
-        `${fakeBin}:${process.env.PATH ?? ""}`,
-      );
-      expect(cramped.stderr).toMatch(/needs about \d+ MB free/);
+      // A host without room is refused before extraction. Some BusyBox builds run their own
+      // df applet ahead of PATH, so only dash can see the stub.
+      if (file === "dash") {
+        const fakeBin = join(root, "fake-bin");
+        await mkdir(fakeBin);
+        await writeFile(
+          join(fakeBin, "df"),
+          "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfs 10 10 0 100% /\\n'\n",
+          { mode: 0o755 },
+        );
+        const cramped = run(
+          [script, "receive", ...pin],
+          full.data,
+          `${fakeBin}:${process.env.PATH ?? ""}`,
+        );
+        expect(cramped.stderr).toMatch(/needs about \d+ MB free/);
+      }
 
       // A full install from resumable chunks seeds the base layer, even for a runtime that
       // installs only from the archive.
