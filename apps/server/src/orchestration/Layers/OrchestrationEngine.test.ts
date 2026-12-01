@@ -33,6 +33,7 @@ import {
   TurnId,
   type OrchestrationEvent,
 } from "@t3tools/contracts";
+import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import {
   Deferred,
   Effect,
@@ -58,7 +59,10 @@ import {
   type OrchestrationEventStoreShape,
 } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ControlDeliveryClock, OrchestrationEngineLive } from "./OrchestrationEngine.ts";
-import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
+import {
+  ORCHESTRATION_PROJECTOR_NAMES,
+  OrchestrationProjectionPipelineLive,
+} from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
@@ -203,9 +207,8 @@ function now() {
 describe("OrchestrationEngine", () => {
   it("accepts overlapping imports once, removes obsolete slots, and protects a resumed session", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "f5-import-retry-"));
-    const system = await createPersistentOrchestrationSystem({
-      dbPath: path.join(directory, "state.sqlite"),
-    });
+    const dbPath = path.join(directory, "state.sqlite");
+    let system = await createPersistentOrchestrationSystem({ dbPath });
     const threadId = ThreadId.makeUnsafe("import:retry");
     const projectId = asProjectId("import-retry");
     const at = now();
@@ -241,6 +244,19 @@ describe("OrchestrationEngine", () => {
           { role: "assistant", text: "Old tail", createdAt: at },
         ],
       });
+      await dispatch({
+        ...importThread,
+        commandId: CommandId.makeUnsafe("import-role-change"),
+        messages: [
+          { role: "assistant", text: "Updated first message", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: at },
+        ],
+      });
+      expect(
+        await system.run(
+          system.sql`SELECT * FROM thread_message_authorship WHERE thread_id = ${threadId}`,
+        ),
+      ).toEqual([]);
       const replacement = {
         ...importThread,
         truncated: true,
@@ -257,6 +273,21 @@ describe("OrchestrationEngine", () => {
       expect(snapshot.threads[0]?.activities.map((activity) => activity.kind)).toEqual([
         "history-truncated",
       ]);
+      const finalText = "Retained after another refresh";
+      await dispatch({
+        ...replacement,
+        commandId: CommandId.makeUnsafe("import-replace-after-truncation"),
+        messages: [{ role: "user", text: finalText, createdAt: at }],
+      });
+      await system.run(system.sql`
+        DELETE FROM projection_state WHERE projector = ${ORCHESTRATION_PROJECTOR_NAMES.threads}
+      `);
+      await system.dispose();
+      system = await createPersistentOrchestrationSystem({ dbPath });
+      const rebuilt = await system.run(system.snapshotQuery.getSnapshot());
+      expect(rebuilt.threads[0]?.estimatedContextTokens).toBe(
+        roughTokenEstimateFromCharacters(finalText.length),
+      );
 
       await dispatch({
         type: "thread.session.set",

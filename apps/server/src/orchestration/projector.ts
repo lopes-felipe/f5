@@ -1112,13 +1112,17 @@ export function projectEvent(
         let estimatedContextTokens = thread.estimatedContextTokens;
         let session = thread.session;
         if (!hasProviderTokenUsage) {
-          const localEstimatedContextTokens = shouldRecomputeFromMessages
-            ? roughTokenEstimateFromCharacters(totalMessageCharacters(cappedMessages))
-            : estimateContextTokensAfterMessageUpdate({
-                previousEstimatedContextTokens: thread.estimatedContextTokens,
-                previousMessageCharacters: existingMessage ? messageCharacters(existingMessage) : 0,
-                nextMessageCharacters: messageCharacters(nextMessage),
-              });
+          const localEstimatedContextTokens =
+            event.metadata.importedHistoryEstimatedTokens ??
+            (shouldRecomputeFromMessages
+              ? roughTokenEstimateFromCharacters(totalMessageCharacters(cappedMessages))
+              : estimateContextTokensAfterMessageUpdate({
+                  previousEstimatedContextTokens: thread.estimatedContextTokens,
+                  previousMessageCharacters: existingMessage
+                    ? messageCharacters(existingMessage)
+                    : 0,
+                  nextMessageCharacters: messageCharacters(nextMessage),
+                }));
           estimatedContextTokens = localEstimatedContextTokens;
           session =
             thread.session !== null && thread.session.tokenUsageSource !== "estimated"

@@ -291,13 +291,21 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           command.messages,
           command.truncated ?? false,
         );
-      const messageEvents = changed.map(({ messageId, message, replace }) => ({
+      const estimatedContextTokens = roughTokenEstimateFromCharacters(
+        command.messages.reduce((total, message) => total + message.text.length, 0),
+      );
+      const messageEvents = changed.map(({ messageId, message, replace }, index) => ({
         ...withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
           occurredAt: message.createdAt,
           commandId: command.commandId,
-          metadata: { source: "agent-history-import" },
+          metadata: {
+            source: "agent-history-import",
+            ...(index === changed.length - 1 && removed.length === 0
+              ? { importedHistoryEstimatedTokens: estimatedContextTokens }
+              : {}),
+          },
         }),
         type: "thread.message-sent" as const,
         payload: {
@@ -356,9 +364,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           payload: {
             threadId: command.threadId,
             messageIds: removed,
-            estimatedContextTokens: roughTokenEstimateFromCharacters(
-              command.messages.reduce((total, message) => total + message.text.length, 0),
-            ),
+            estimatedContextTokens,
           },
         });
       }

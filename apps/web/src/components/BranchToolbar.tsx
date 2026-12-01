@@ -155,6 +155,7 @@ export default function BranchToolbar({
         worktreePath,
         envMode: nextDraftEnvMode,
         sharedFilesystemConfirmed,
+        preserveExistingWorkspaceDraft: automatic,
       });
     },
     [

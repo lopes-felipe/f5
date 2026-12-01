@@ -36,6 +36,7 @@ import { useAppSettingsSelector } from "../appSettings";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { openInPreferredEditor } from "../editorPreferences";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { keepDraftWorkspaceChoice } from "../hooks/useCreateProjectBackedDraftThread";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
@@ -392,6 +393,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     if (!api || !switchPath || isPending) return;
     const cwd = switchPath;
     const worktreePath = state.kind === "worktree" ? state.path : null;
+    if (isDraft) keepDraftWorkspaceChoice(threadId);
     close();
     runBranchAction(cwd, async () => {
       try {
@@ -414,6 +416,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     if (!api || !switchPath || isPending) return;
     const cwd = switchPath;
     const worktreePath = state.kind === "worktree" ? state.path : null;
+    if (isDraft) keepDraftWorkspaceChoice(threadId);
     close();
     runBranchAction(cwd, async () => {
       try {
@@ -494,6 +497,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         return close();
       case "openWorktree":
         if (row.selected) return close();
+        if (isDraft) keepDraftWorkspaceChoice(threadId);
         void sharedCount(row.path, row.threadCount).then(
           (count) => {
             if (!canApplyWorkspace()) return;
@@ -1094,6 +1098,7 @@ function NewWorktreeFooter(props: {
           onChange={(event) => {
             const next = event.target.value;
             setName(next);
+            keepDraftWorkspaceChoice(props.threadId);
             // Store exactly what was typed, invalid or not: the server rejects an
             // invalid name before creating anything and keeps the draft, rather
             // than send silently creating the last valid prefix.
@@ -1106,7 +1111,10 @@ function NewWorktreeFooter(props: {
           <input
             type="checkbox"
             checked={draft.runSetupScript ?? true}
-            onChange={(event) => update(props.threadId, { runSetupScript: event.target.checked })}
+            onChange={(event) => {
+              keepDraftWorkspaceChoice(props.threadId);
+              update(props.threadId, { runSetupScript: event.target.checked });
+            }}
           />
           Run setup script
         </label>

@@ -282,7 +282,7 @@ describe("createProjectBackedDraftThread", () => {
     await settled;
     expect(settingsApi.getProjectSettings).toHaveBeenCalledOnce();
   });
-  it.each(["default", "manual", "removed", "occupied", "reused"] as const)(
+  it.each(["default", "manual", "removed", "occupied", "reused", "remapped"] as const)(
     "opens before settings arrive and handles a %s workspace on settlement",
     async (workspace) => {
       const project = {
@@ -298,7 +298,7 @@ describe("createProjectBackedDraftThread", () => {
       };
       useStore.setState({ projects: [project], threads: [] });
       const existingId = ThreadId.makeUnsafe("existing-worktree-draft");
-      if (workspace === "occupied") {
+      if (workspace === "occupied" || workspace === "remapped") {
         useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, existingId, {
           envMode: "worktree",
         });
@@ -345,11 +345,17 @@ describe("createProjectBackedDraftThread", () => {
         expect(readPendingWorkspaceDefault(threadId)).toBeUndefined();
       } else if (workspace === "removed") {
         useStore.setState({ projects: [] });
+      } else if (workspace === "remapped") {
+        drafts.setDraftThreadContext(existingId, { envMode: "local" });
       }
       finish(
         resolveProjectSettings({
           projectId: PROJECT_ID,
-          global: { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
+          global: {
+            ...DEFAULT_SERVER_SETTINGS,
+            defaultThreadEnvMode: workspace === "remapped" ? "local" : "worktree",
+            defaultRuntimeMode: "full-access",
+          },
         }),
       );
       expect(await settled).toBe(workspace !== "removed" && workspace !== "occupied");
@@ -366,6 +372,12 @@ describe("createProjectBackedDraftThread", () => {
         ).toBe(existingId);
         expect(drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "local" })?.threadId).toBe(
           threadId,
+        );
+      }
+      if (workspace === "remapped") {
+        expect(drafts.getDraftThread(threadId)?.runtimeMode).toBe("full-access");
+        expect(drafts.getDraftThreadByProjectId(PROJECT_ID, { envMode: "local" })?.threadId).toBe(
+          existingId,
         );
       }
       useStore.setState({ projects: [project] });

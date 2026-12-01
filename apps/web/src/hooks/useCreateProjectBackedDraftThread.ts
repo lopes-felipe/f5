@@ -56,6 +56,20 @@ export function readPendingWorkspaceDefault(threadId: ThreadId): Promise<boolean
   return pending?.workspaceChosen === false ? pending.settled : undefined;
 }
 
+export async function waitForWorkspaceDefault(pending: Promise<boolean>): Promise<boolean> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending.catch(() => false),
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export interface CreateProjectBackedDraftThreadResult {
   projectId: ProjectId;
   threadId: ThreadId;
@@ -180,11 +194,10 @@ export async function createProjectBackedDraftThread({
             draft.envMode === requestedEnvMode &&
             draft.worktreePath === requestedWorktreePath &&
             envMode !== draft.envMode;
+          const targetDraftId =
+            latest.projectDraftThreadIdByProjectId[keyForDraftThread({ ...draft, envMode })];
           const workspaceOccupied =
-            wantsWorkspaceDefault &&
-            Boolean(
-              latest.projectDraftThreadIdByProjectId[keyForDraftThread({ ...draft, envMode })],
-            );
+            wantsWorkspaceDefault && targetDraftId !== undefined && targetDraftId !== threadId;
           const applyWorkspace = wantsWorkspaceDefault && !workspaceOccupied;
           const composer = latest.draftsByThreadId[threadId];
           const applyRuntime =
@@ -199,6 +212,7 @@ export async function createProjectBackedDraftThread({
           // Commit the new workspace before an early send resumes with the latest composer.
           flushSync(() => {
             latest.setDraftThreadContext(threadId, {
+              preserveExistingWorkspaceDraft: true,
               ...(applyWorkspace ? { envMode } : {}),
               ...(applyRuntime ? { runtimeMode: result.settings.defaultRuntimeMode } : {}),
             });

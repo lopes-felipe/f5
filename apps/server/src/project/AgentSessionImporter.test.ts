@@ -131,14 +131,14 @@ async function fixture({ shadow = false } = {}) {
         directory,
       }),
     );
-  const appendPrompts = async (prompts: string[]) => {
+  const appendPrompts = async (prompts: string[], startAt = now) => {
     await appendFile(
       transcript,
       prompts
         .map((message, index) =>
           JSON.stringify({
             type: "event_msg",
-            timestamp: new Date(Date.parse(now) + (index + 1) * 1000).toISOString(),
+            timestamp: new Date(Date.parse(startAt) + (index + 1) * 1000).toISOString(),
             payload: { type: "user_message", message },
           }),
         )
@@ -336,6 +336,56 @@ describe("onboarding history import", () => {
     expect(updated.activities).toEqual([expect.objectContaining({ kind: "history-truncated" })]);
   });
 
+  it("updates timestamps when a retained slot shifts to identical text", async () => {
+    const f = await fixture();
+    await f.appendPrompts(Array<string>(200).fill("Continue"));
+    const [threadId] = (await f.run()).threadIds;
+    const previous = f.model().threads[0]!.messages[1]!;
+
+    await f.appendPrompts(["Continue"], "2026-11-19T10:04:00.000Z");
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
+    const current = f.model().threads[0]!.messages[1]!;
+    expect(current).toMatchObject({
+      id: previous.id,
+      role: previous.role,
+      text: previous.text,
+      createdAt: "2026-11-19T10:00:03.000Z",
+    });
+    expect(current.createdAt).not.toBe(previous.createdAt);
+  });
+
+  it("serializes transcript reads for overlapping imports of the same project", async () => {
+    const f = await fixture();
+    const read = f.scanner.read.bind(f.scanner);
+    const getSnapshot = vi.spyOn(f.scanner, "get");
+    const { promise: captured, resolve: snapshotRead } = Promise.withResolvers<void>();
+    const { promise: waiting, resolve: resumeFirst } = Promise.withResolvers<void>();
+    const readSpy = vi.spyOn(f.scanner, "read").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } finally {
+        snapshotRead();
+        await waiting;
+      }
+    });
+    const first = f.run();
+    try {
+      await captured;
+      await f.appendPrompts(["New message"]);
+      const second = f.run();
+      expect(getSnapshot).toHaveBeenCalledOnce();
+      expect(readSpy).toHaveBeenCalledOnce();
+      resumeFirst();
+      const [old, latest] = await Promise.all([first, second]);
+      expect(latest).toMatchObject({ threadIds: old.threadIds, skippedCount: 0 });
+      expect(f.model().threads).toHaveLength(1);
+      expect(f.model().threads[0]?.messages.at(-1)?.text).toBe("New message");
+    } finally {
+      resumeFirst();
+      await first;
+    }
+  });
+
   it("preserves imported history once a turn is requested in F5", async () => {
     const f = await fixture();
     const {
@@ -359,7 +409,7 @@ describe("onboarding history import", () => {
     );
     const before = f.model().threads[0]?.messages;
     await f.appendPrompts(["Continued in the CLI"]);
-    expect(await f.run()).toMatchObject({ threadIds: [], skippedCount: 1 });
+    expect(await f.run()).toMatchObject({ threadIds: [threadId], skippedCount: 0 });
     expect(f.model().threads[0]?.messages).toEqual(before);
   });
   it("reuses an existing F5 conversation bound to the discovered CLI session", async () => {

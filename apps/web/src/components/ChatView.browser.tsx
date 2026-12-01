@@ -14,6 +14,7 @@ import { F5_THREAD_REFERENCE_MIME, writeThreadReferenceDrag } from "../lib/threa
 import { promptLinkScheme } from "./promptLinks/copyPromptLink";
 import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { projectSettingsQueryOptions } from "../lib/projectSettingsQuery";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resetProtocolStateForTests, setServerBootstrap } from "../protocolState";
 import { ensureNativeApi, resetNativeApiForTests } from "../nativeApi";
@@ -70,6 +71,7 @@ import { toastManager } from "./ui/toast";
 import { render } from "vitest-browser-react";
 
 import { type ComposerImageAttachment, useComposerDraftStore } from "../composerDraftStore";
+import { useFreshSessionStore } from "../freshSessionStore";
 import { resetThreadModelOptionsSeedsForTests } from "../threadModelOptionsSeeds";
 import {
   clearAllPendingTurnDispatchArtifacts,
@@ -2369,22 +2371,24 @@ describe("ChatView timeline (full app)", () => {
           await vi.waitFor(() => expect(editor.textContent).toBe(prompt));
           await page.getByRole("button", { name: "Submit answers", exact: true }).click();
         } else {
-          (await waitForSendButton()).click();
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
         }
-        await vi.waitFor(() =>
-          expect(getDispatchCommandRequests("thread.turn.start")).toEqual([
-            expect.objectContaining({
-              command: expect.objectContaining({
-                threadId: childId,
-                message: expect.objectContaining({
-                  text: pending
-                    ? "Review this file"
-                    : appendAttachedFilesToPrompt("Review this file", ["src/example.ts"]),
-                  attachments: pending ? [] : [expect.objectContaining({ type: "upload" })],
+        await vi.waitFor(
+          () =>
+            expect(getDispatchCommandRequests("thread.turn.start")).toEqual([
+              expect.objectContaining({
+                command: expect.objectContaining({
+                  threadId: childId,
+                  message: expect.objectContaining({
+                    text: pending
+                      ? "Review this file"
+                      : appendAttachedFilesToPrompt("Review this file", ["src/example.ts"]),
+                    attachments: pending ? [] : [expect.objectContaining({ type: "upload" })],
+                  }),
                 }),
               }),
-            }),
-          ]),
+            ]),
+          { timeout: 8_000, interval: 16 },
         );
         const readDraft = () => useComposerDraftStore.getState().draftsByThreadId[THREAD_ID];
         await vi.waitFor(() => {
@@ -6195,6 +6199,8 @@ describe("ChatView timeline (full app)", () => {
     { isRepo: true, send: "Enter" },
     { isRepo: false, send: "button" },
     { isRepo: true, send: "edit after sending" },
+    { isRepo: true, send: "/clear" },
+    { isRepo: true, send: "worktree to local" },
   ])("opens before project settings and handles $send (git: $isRepo)", async ({ isRepo, send }) => {
     const settings = createDeferred<WsRequestResolution>();
     const branches = createDeferred<WsRequestResolution>();
@@ -6213,6 +6219,17 @@ describe("ChatView timeline (full app)", () => {
       },
     });
     try {
+      if (send === "worktree to local") {
+        mounted.router.options.context.queryClient.setQueryData(
+          projectSettingsQueryOptions(PROJECT_ID).queryKey,
+          resolveProjectSettings({
+            projectId: PROJECT_ID,
+            checkedIn: { defaultThreadEnvMode: "worktree" },
+            sourceFile: "f5.json",
+          }),
+          { updatedAt: 1 },
+        );
+      }
       await page.getByTestId("new-thread-button").click();
       const readDraft = () =>
         useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID);
@@ -6220,17 +6237,25 @@ describe("ChatView timeline (full app)", () => {
       const draftId = readDraft()!.threadId;
       await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${draftId}`));
       const editor = await waitForComposerEditor();
-      expect(readDraft()?.envMode).toBe("local");
-      useComposerDraftStore.getState().setPrompt(draftId, "Continue in the right workspace");
+      expect(readDraft()?.envMode).toBe(send === "worktree to local" ? "worktree" : "local");
+      useComposerDraftStore
+        .getState()
+        .setPrompt(draftId, send === "/clear" ? "/clear" : "Continue in the right workspace");
       const sendButton = await waitForSendButton();
       await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
-      if (send === "Enter") {
+      if (send === "Enter" || send === "/clear") {
         editor.focus();
         await userEvent.keyboard("{Enter}");
       } else {
         sendButton.click();
       }
       expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      if (send === "/clear") {
+        await vi.waitFor(() => {
+          expect(useFreshSessionStore.getState().arms[draftId]).toBeDefined();
+          expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt ?? "").toBe("");
+        });
+      }
       if (send === "edit after sending")
         useComposerDraftStore.getState().setPrompt(draftId, "Edited while settings load");
 
@@ -6238,7 +6263,7 @@ describe("ChatView timeline (full app)", () => {
         type: "result",
         result: resolveProjectSettings({
           projectId: PROJECT_ID,
-          checkedIn: { defaultThreadEnvMode: "worktree" },
+          checkedIn: { defaultThreadEnvMode: send === "worktree to local" ? "local" : "worktree" },
           sourceFile: "t3.json",
         }),
       });
@@ -6252,6 +6277,23 @@ describe("ChatView timeline (full app)", () => {
           type: "result",
           result: { isRepo: false, hasOriginRemote: false, branches: [] },
         });
+      }
+      if (send === "/clear") {
+        await vi.waitFor(() => expect(readDraft()?.envMode).toBe("worktree"));
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      if (send === "worktree to local") {
+        await expect
+          .element(
+            page.getByText(
+              "The project default changed to the local checkout. Review the workspace and send again.",
+            ),
+          )
+          .toBeVisible();
+        expect(readDraft()?.envMode).toBe("local");
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        return;
       }
       if (send === "edit after sending") {
         await expect

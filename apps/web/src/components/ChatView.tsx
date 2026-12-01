@@ -492,6 +492,7 @@ import {
   keepDraftWorkspaceChoice,
   readPendingWorkspaceDefault,
   useCreateProjectBackedDraftThread,
+  waitForWorkspaceDefault,
 } from "../hooks/useCreateProjectBackedDraftThread";
 import { EMPTY_QUEUE_THREAD_STATE, useNextTurnQueueStore } from "../nextTurnQueueStore";
 const EMPTY_FAN_OUT: ReadonlyArray<FanOutModel> = [];
@@ -5397,6 +5398,12 @@ export default memo(function ChatView({
     nativeGoalRequestPending,
   ]);
 
+  const isLocalClearCommand = () =>
+    promptRef.current.trim().toLowerCase() === "/clear" &&
+    composerImages.length === 0 &&
+    composerFilePaths.length === 0 &&
+    composerTerminalContexts.length === 0;
+
   const onSend = async (
     e?: { preventDefault: () => void },
     intent: SendIntent = "auto",
@@ -5413,12 +5420,7 @@ export default memo(function ChatView({
     }
     const activePendingProgress = readActivePendingQuestion()?.progress;
     const sideChatCommand = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(promptRef.current.trim());
-    if (
-      promptRef.current.trim().toLowerCase() === "/clear" &&
-      composerImages.length === 0 &&
-      composerFilePaths.length === 0 &&
-      composerTerminalContexts.length === 0
-    ) {
+    if (isLocalClearCommand()) {
       useFreshSessionStore.getState().arm(threadId);
       promptRef.current = "";
       setPrompt("");
@@ -6081,7 +6083,7 @@ export default memo(function ChatView({
           projectCwd: activeProject.cwd,
           projectModel: activeProject.model,
           projectScripts: activeProject.scripts,
-          baseBranch: activeThread.branch,
+          baseBranch: baseBranchForWorktree ?? activeThread.branch,
           createdAt: activeThread.createdAt,
           images: composerImagesSnapshot,
           text: outgoingMessageText,
@@ -6236,6 +6238,7 @@ export default memo(function ChatView({
   };
   const sendLatest = useStableCallback(onSend);
   const submitComposer = useStableCallback((...args: Parameters<typeof onSend>) => {
+    if (isLocalClearCommand()) return onSend(...args);
     const pending =
       isLocalDraftThread && !wsInteractionBlocked
         ? readPendingWorkspaceDefault(threadId)
@@ -6257,19 +6260,15 @@ export default memo(function ChatView({
       ];
     };
     const content = readContent();
+    const readWorkspaceMode = () =>
+      useComposerDraftStore.getState().getDraftThread(threadId)?.envMode;
+    const workspaceMode = readWorkspaceMode();
     return (async () => {
       sendInFlightRef.current = true;
-      let timeout: ReturnType<typeof setTimeout> | undefined;
       let ready: boolean;
       try {
-        ready = await Promise.race([
-          pending.catch(() => false),
-          new Promise<false>((resolve) => {
-            timeout = setTimeout(() => resolve(false), 10_000);
-          }),
-        ]);
+        ready = await waitForWorkspaceDefault(pending);
       } finally {
-        clearTimeout(timeout);
         sendInFlightRef.current = false;
       }
       if (!isMountedRef.current || router.state.location.pathname !== composerRoutePath) return;
@@ -6284,6 +6283,13 @@ export default memo(function ChatView({
         setThreadError(
           threadId,
           "Draft changed while preparing this message. Review it and send again.",
+        );
+        return;
+      }
+      if (workspaceMode === "worktree" && readWorkspaceMode() === "local") {
+        setThreadError(
+          threadId,
+          "The project default changed to the local checkout. Review the workspace and send again.",
         );
         return;
       }

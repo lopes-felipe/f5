@@ -17,6 +17,7 @@ import { isElectron } from "../../env";
 import {
   readPendingWorkspaceDefault,
   useCreateProjectBackedDraftThread,
+  waitForWorkspaceDefault,
 } from "../../hooks/useCreateProjectBackedDraftThread";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStartScratchThread } from "../../hooks/useStartScratchThread";
@@ -181,7 +182,17 @@ export function useSidebarThreadActions(input: {
           const openThreadInNewWindow = window.desktopBridge?.openThreadInNewWindow;
           if (!openThreadInNewWindow) return;
           // The other window restores the persisted draft and cannot see this window's read.
-          await readPendingWorkspaceDefault(threadId);
+          const pending = readPendingWorkspaceDefault(threadId);
+          const ready = pending ? await waitForWorkspaceDefault(pending) : true;
+          if (!useComposerDraftStore.getState().getDraftThread(threadId)) return;
+          if (!ready) {
+            toastManager.add({
+              type: "warning",
+              title: "Could not open a new window",
+              description: "Review the workspace before opening this draft in another window.",
+            });
+            return;
+          }
           flushComposerDraftPersistence();
           const opened = await openThreadInNewWindow(threadId);
           if (!opened) {

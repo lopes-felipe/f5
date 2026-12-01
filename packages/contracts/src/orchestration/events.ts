@@ -637,6 +637,8 @@ export const ThreadFileChangeRecordedPayload = Schema.Struct({
 export const OrchestrationEventMetadata = Schema.Struct({
   /** Historical messages do not represent a new turn or checkpoint request. */
   source: Schema.optional(Schema.Literal("agent-history-import")),
+  /** Total for the retained transcript, carried by the final message in an import batch. */
+  importedHistoryEstimatedTokens: Schema.optional(NonNegativeInt),
   providerTurnId: Schema.optional(TrimmedNonEmptyString),
   providerItemId: Schema.optional(ProviderItemId),
   adapterKey: Schema.optional(TrimmedNonEmptyString),

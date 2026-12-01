@@ -6,6 +6,18 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+export function isImportedSessionMessage(
+  threadId: ThreadId,
+  message: OrchestrationThread["messages"][number],
+): boolean {
+  const prefix = "import:" + threadId + ":";
+  return (
+    message.turnId === null &&
+    message.id.startsWith(prefix) &&
+    /^(0|[1-9][0-9]*)$/.test(message.id.slice(prefix.length))
+  );
+}
+
 export function planImportedSessionHistory(
   threadId: ThreadId,
   existing: OrchestrationThread | undefined,
@@ -17,20 +29,16 @@ export function planImportedSessionHistory(
     const messageId = MessageId.make("import:" + threadId + ":" + index);
     const previous = remaining.get(messageId);
     remaining.delete(messageId);
-    return previous?.role === message.role && previous.text === message.text
+    return previous?.role === message.role &&
+      previous.text === message.text &&
+      previous.createdAt === message.createdAt
       ? []
       : [{ messageId, message, replace: previous !== undefined }];
   });
   const noticeId = EventId.make("import:history-truncated:" + threadId);
-  const slotPrefix = "import:" + threadId + ":";
   const removed = truncated
     ? [...remaining.values()]
-        .filter(
-          (message) =>
-            message.turnId === null &&
-            message.id.startsWith(slotPrefix) &&
-            /^(0|[1-9][0-9]*)$/.test(message.id.slice(slotPrefix.length)),
-        )
+        .filter((message) => isImportedSessionMessage(threadId, message))
         .map((message) => message.id)
     : [];
   return {

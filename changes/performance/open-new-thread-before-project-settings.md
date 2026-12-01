@@ -1,1 +1,1 @@
-- New thread opens the draft immediately while project settings load. Early sends wait for the workspace default and ask you to send again if the draft changes or the default cannot be applied. Reopened drafts keep their workspace.
+- New thread opens the draft immediately while project settings load. Early sends wait for the workspace default and ask you to send again if the draft changes, the default cannot be applied, or the default switches from a worktree to your local checkout. Reopened drafts keep their workspace.
