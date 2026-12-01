@@ -6,6 +6,7 @@ import {
   makeMobileNewConversations,
   resolveMobileConversationDefaults,
 } from "./mobileAccess/newConversations.ts";
+import { retryMobileWorkflow } from "./mobileAccess/mobileWorkflows.ts";
 import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
@@ -2671,6 +2672,11 @@ export const createServer = Effect.fn(function* (
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
   const mobileApi = makeMobileApi({
+    retryWorkflow: async (body, authorized) => {
+      const runtime = await runPromise(Deferred.await(orchestrationRuntime));
+      const model = await runPromise(runtime.orchestrationEngine.getReadModel());
+      return retryMobileWorkflow(body, model, authorized, runtime);
+    },
     incarnation: BACKEND_INCARNATION,
     engine: async () =>
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,

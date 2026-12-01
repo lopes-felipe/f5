@@ -58,6 +58,7 @@ import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPa
 import { resolveCommandExecutionSummaryText } from "@t3tools/shared/commandSummary";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import type { makeMobileNewConversations } from "./newConversations.ts";
+import { listMobileWorkflows, type retryMobileWorkflow } from "./mobileWorkflows.ts";
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
 import {
@@ -361,6 +362,10 @@ type ApiCall = Exclude<
 >;
 
 export function makeMobileApi(options: {
+  retryWorkflow: (
+    body: Parameters<typeof retryMobileWorkflow>[0],
+    authorized: () => boolean,
+  ) => Promise<unknown>;
   incarnation: string;
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
@@ -438,6 +443,12 @@ export function makeMobileApi(options: {
       return events;
     },
     async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
+      if (call.method === "getWorkflows") {
+        const model = await readModel();
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        return listMobileWorkflows(model);
+      }
+      if (call.method === "retryWorkflow") return options.retryWorkflow(call.body, authorized);
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "releaseReplyImage") {

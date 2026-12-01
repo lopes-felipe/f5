@@ -79,6 +79,7 @@ export default function Home() {
               onPress={() => router.push("/new-conversation")}
             />
           ) : null}
+          <Action label="Workflows" quiet onPress={() => router.push("/workflows")} />
           {banner && (
             <View style={styles.card}>
               <Text accessibilityLiveRegion="polite" style={styles.muted}>

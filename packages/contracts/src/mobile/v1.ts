@@ -238,6 +238,7 @@ export const MobileStartConversation = Schema.Struct({
   ),
 });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
+const MobileWorkflowKind = Schema.Literals(["planning", "review", "investigation"]);
 export const mobileMethods = {
   subscribe: Schema.Struct({
     selectedThreadId: OptionalId,
@@ -255,6 +256,8 @@ export const mobileMethods = {
   submitReply: MobileSubmitReply,
   releaseReplyImage: Schema.Struct({ ...Thread, uploadId: MobileUploadId }),
   getNewConversationDefaults: Schema.Struct({ projectId: Id }),
+  getWorkflows: Schema.Struct({}),
+  retryWorkflow: Schema.Struct({ workflowId: Id, kind: MobileWorkflowKind, updatedAt: Id }),
   startConversation: MobileStartConversation,
   submissionStatus: Schema.Struct(SubmissionKey),
   respondToApproval: Schema.Struct({
@@ -308,6 +311,26 @@ export const MobileCommandExecution = Schema.NullOr(
 );
 
 const SequenceReceipt = Schema.Struct({ sequence: Sequence });
+const MobileWorkflowList = Schema.Struct({
+  workflows: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      title: Schema.String,
+      projectId: Id,
+      kind: MobileWorkflowKind,
+      updatedAt: Id,
+      canRetry: Schema.Boolean,
+      stages: Schema.Array(
+        Schema.Struct({
+          label: Schema.String,
+          status: Schema.String,
+          threadId: Schema.NullOr(Id),
+          needsAnswer: Schema.Boolean,
+        }),
+      ),
+    }),
+  ),
+});
 export const mobileResults = {
   subscribe: MobileSubscribeResult,
   probe: MobileBootstrap,
@@ -318,6 +341,8 @@ export const mobileResults = {
   submitReply: MobileReplyReceipt,
   releaseReplyImage: Schema.Struct({ released: Schema.Literal(true) }),
   getNewConversationDefaults: MobileNewConversationDefaults,
+  getWorkflows: MobileWorkflowList,
+  retryWorkflow: Schema.Struct({ status: Schema.Literals(["started", "host-confirmation"]) }),
   startConversation: MobileReplyReceipt,
   submissionStatus: MobileReplyReceipt,
   respondToApproval: SequenceReceipt,
