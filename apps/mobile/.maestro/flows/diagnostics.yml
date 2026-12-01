@@ -1,0 +1,15 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Settings → Connection checks run against the fixture host.
+- tapOn: "Settings"
+- scrollUntilVisible:
+    element: "Connection checks"
+    direction: DOWN
+- tapOn: "Connection checks"
+- tapOn: "Run connection checks"
+- extendedWaitUntil:
+    visible: "Share results"
+    timeout: 30000
+- assertVisible: "(?s).*Tailscale IPv4.*WebSocket passed.*First list layout.*Temporary attachment upload and download passed.*"
+- assertNotVisible: "(?s).*Failed at .*"
+- tapOn: "Inbox"

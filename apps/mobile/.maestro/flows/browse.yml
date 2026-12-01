@@ -1,0 +1,14 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Conversations tab: header search finds the fixture thread by title.
+- tapOn: "Conversations"
+- tapOn: "Search conversations"
+- inputText: "Review test"
+- extendedWaitUntil:
+    visible: ".*Review test change.*"
+    timeout: 10000
+- tapOn:
+    text: "Cancel"
+    optional: true
+- tapOn: "Inbox"
+- assertVisible: "Needs you"

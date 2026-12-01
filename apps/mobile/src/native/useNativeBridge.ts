@@ -1,0 +1,145 @@
+import { applicationId } from "expo-application";
+import Constants from "expo-constants";
+import { useRouter } from "expo-router";
+import { useEffect, useRef } from "react";
+import { useMobileModel } from "../core/model";
+import { usePreviewsPreference } from "../core/previewsPreference";
+import { mobileSync } from "../core/sync";
+import { f5Native, readShareOutbox } from "./f5Native";
+import {
+  canFollowThreads,
+  forgetFollowedThread,
+  syncFollowedThreads,
+  updateFollowedThreads,
+} from "./liveActivities";
+import { widgetSnapshot } from "./widgetSnapshot";
+
+const SNAPSHOT_DELAY_MS = 1000;
+
+/** Keeps the widgets' App Group snapshot in step with the Inbox. */
+function useWidgetSnapshot() {
+  const shell = useMobileModel((state) => state.shell);
+  const visits = useMobileModel((state) => state.visits);
+  const serverId = useMobileModel((state) => state.server?.serverId);
+  const live = useMobileModel((state) => state.status === "ready");
+  const previews = usePreviewsPreference((state) => state.previews);
+  const written = useRef("");
+  useEffect(() => {
+    if (!f5Native) return;
+    if (!serverId) {
+      if (written.current !== "") {
+        written.current = "";
+        f5Native.writeAppGroupSnapshot("null");
+      }
+      return;
+    }
+    // Only live data reaches the widgets; the offline cache would show stale counts as current.
+    if (!shell || !live) return;
+    const timer = setTimeout(() => {
+      const snapshot = widgetSnapshot({
+        shell,
+        serverId,
+        visits,
+        previews: previews === true,
+        now: Date.now(),
+      });
+      const { updatedAt: _updatedAt, ...comparable } = snapshot;
+      const key = JSON.stringify(comparable);
+      if (key === written.current) return;
+      written.current = key;
+      f5Native?.writeAppGroupSnapshot(JSON.stringify(snapshot));
+    }, SNAPSHOT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [live, previews, serverId, shell, visits]);
+}
+
+/** Registers Live Activity tokens with the host and keeps followed activities current. */
+function useLiveActivityBridge() {
+  const ready = useMobileModel((state) => state.status === "ready");
+  const supported = useMobileModel((state) => !!state.info?.liveActivities);
+  const shell = useMobileModel((state) => state.shell);
+  const pending = useRef<{ activityId: string; threadId: string; token: string }[]>([]);
+  const pushToStart = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!f5Native) return;
+    void syncFollowedThreads();
+    const flush = () => {
+      if (useMobileModel.getState().status !== "ready" || !canFollowThreads()) return;
+      for (const entry of pending.current.splice(0))
+        void mobileSync.rpc("registerLiveActivityToken", entry).catch(() => {
+          pending.current.push(entry);
+        });
+    };
+    const subscriptions = [
+      f5Native.addListener("onPushToStartToken", ({ token }) => {
+        pushToStart.current = token;
+        if (useMobileModel.getState().status === "ready" && canFollowThreads()) void register();
+      }),
+      f5Native.addListener("onActivityToken", (entry) => {
+        pending.current = [
+          ...pending.current.filter((item) => item.activityId !== entry.activityId),
+          entry,
+        ];
+        flush();
+      }),
+      f5Native.addListener("onActivityEnded", ({ activityId, threadId }) => {
+        forgetFollowedThread(activityId);
+        void mobileSync.rpc("endLiveActivity", { threadId, activityId }).catch(() => {});
+      }),
+    ];
+    return () => {
+      for (const subscription of subscriptions) subscription.remove();
+    };
+  }, []);
+
+  async function register() {
+    if (!applicationId) return;
+    const environment =
+      Constants.expoConfig?.extra?.pushEnvironment === "sandbox" ? "sandbox" : "production";
+    await mobileSync
+      .rpc("registerLiveActivity", {
+        pushToStartToken: pushToStart.current,
+        environment,
+        bundleId: applicationId,
+      })
+      .catch(() => {});
+  }
+
+  // The host keeps tokens in memory: register again on every connection.
+  useEffect(() => {
+    if (!f5Native || !ready || !supported) return;
+    void register().then(() => {
+      for (const entry of pending.current.splice(0))
+        void mobileSync.rpc("registerLiveActivityToken", entry).catch(() => {});
+    });
+  }, [ready, supported]);
+
+  useEffect(() => {
+    if (shell) updateFollowedThreads(shell.threads);
+  }, [shell]);
+}
+
+/** Opens the newest shared item when F5 comes to the foreground. */
+function useShareOutbox() {
+  const router = useRouter();
+  const active = useMobileModel((state) => state.active);
+  const paired = useMobileModel((state) => !!state.server);
+  useEffect(() => {
+    if (!f5Native || !active || !paired) return;
+    const newest = readShareOutbox()
+      .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .at(0);
+    if (newest) router.push({ pathname: "/share/[id]", params: { id: newest.id } });
+  }, [active, paired, router]);
+}
+
+/**
+ * Connects the app to its native extensions: widget snapshots, Live Activities and the share
+ * outbox. Does nothing in builds without the native module.
+ */
+export function useNativeBridge() {
+  useWidgetSnapshot();
+  useLiveActivityBridge();
+  useShareOutbox();
+}

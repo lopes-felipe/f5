@@ -1,0 +1,13 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# The approval is pinned above the composer and decides in place.
+- assertVisible: "Allow fixture command[?]"
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    text: "^Approve once$"
+    enabled: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    notVisible: "Allow fixture command[?]"
+    timeout: 20000

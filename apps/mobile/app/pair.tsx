@@ -1,39 +1,77 @@
 import { applicationId, nativeApplicationVersion } from "expo-application";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import Constants from "expo-constants";
+import * as Device from "expo-device";
 import { useLinkingURL } from "expo-linking";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { Modal, Platform, ScrollView, Text, View } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { hostsFull, MAX_HOSTS } from "../src/core/hosts";
+import { useMobileModel } from "../src/core/model";
 import { manualPairing, parsePairingUrl, type PairingAddress } from "../src/core/pairing";
 import { mobileSync } from "../src/core/sync";
 import { MobileConnectionError, MobileRpcError, pairPhone } from "../src/core/wsClient";
+import { haptic } from "../src/design/haptics";
+import { Icon } from "../src/design/icons";
+import { Button, Card, Field, Screen, Text } from "../src/design/primitives";
+import { useTheme } from "../src/design/theme";
+import { radius, space } from "../src/design/tokens";
 import { pushAvailable, registerPushToken } from "../src/notifications";
-import { Action, Card, Field, styles } from "../src/ui";
+
+export { RouteErrorBoundary as ErrorBoundary } from "../src/features/shared/ErrorBoundary";
+
+function pairingProblem(error: unknown) {
+  if (error instanceof MobileConnectionError && error.state === "rate-limited")
+    return "Too many attempts. Wait and try again.";
+  if (error instanceof MobileRpcError && error.code === "http-401")
+    return "This pairing code expired or was used. Generate a new code on the host.";
+  if (error instanceof MobileConnectionError && error.state === "identity-changed")
+    return "The address belongs to a different F5 server. Use a new code from your host.";
+  if (error instanceof MobileConnectionError && error.state === "update-required")
+    return "Update F5 to a compatible version before pairing.";
+  return "Could not pair. Check Tailscale and the address shown in Phone access.";
+}
 
 export default function Pair() {
   const router = useRouter();
+  const palette = useTheme();
   const link = useLinkingURL();
   const seenLink = useRef<string | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
+  const [manual, setManual] = useState(false);
   const [origin, setOrigin] = useState("");
   const [code, setCode] = useState("");
-  const [name, setName] = useState(Platform.OS === "ios" ? "iPhone" : "Android phone");
+  const [name, setName] = useState(
+    Device.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android phone"),
+  );
   const [candidate, setCandidate] = useState<PairingAddress | null>(null);
+  const candidateRef = useRef<PairingAddress | null>(null);
   const [problem, setProblem] = useState("");
   const [pairing, setPairing] = useState(false);
   const [retryAt, setRetryAt] = useState(0);
 
   function review(parse: () => PairingAddress) {
+    // The camera keeps reporting the same code; ignore it while a pairing is being confirmed.
+    if (candidateRef.current) return;
     try {
-      setCandidate(parse());
+      const parsed = parse();
+      candidateRef.current = parsed;
+      setCandidate(parsed);
       setProblem("");
+      haptic.success();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Check the pairing code.");
     } finally {
       setScanning(false);
     }
+  }
+
+  function cancelCandidate() {
+    candidateRef.current = null;
+    setCandidate(null);
+    setProblem("");
   }
 
   useEffect(() => {
@@ -49,8 +87,24 @@ export default function Pair() {
     return () => clearTimeout(timer);
   }, [retryAt]);
 
+  async function startScanning() {
+    const result = permission?.granted ? permission : await requestPermission();
+    if (result.granted) {
+      setProblem("");
+      setScanning(true);
+    } else {
+      setProblem("Allow camera access in iOS Settings, or enter the address and code manually.");
+      setManual(true);
+    }
+  }
+
   async function pair() {
     if (!candidate || pairing || retryAt) return;
+    const servers = useMobileModel.getState().servers;
+    if (candidate.serverId ? hostsFull(servers, candidate.serverId) : servers.length >= MAX_HOSTS) {
+      setProblem(`This phone has ${MAX_HOSTS} hosts. Forget one in Settings to add another.`);
+      return;
+    }
     setPairing(true);
     setProblem("");
     try {
@@ -62,134 +116,203 @@ export default function Pair() {
       });
       await mobileSync.setServer(paired);
       if (pushAvailable) void registerPushToken(true).catch(() => {});
-      router.replace("/");
+      haptic.success();
+      candidateRef.current = null;
+      setCandidate(null);
+      router.dismissAll();
+      router.replace("/inbox");
     } catch (error) {
-      if (error instanceof MobileConnectionError && error.state === "rate-limited") {
+      if (error instanceof MobileConnectionError && error.state === "rate-limited")
         setRetryAt(error.retryAt);
-        setProblem("Too many attempts. Wait and try again.");
-      } else if (error instanceof MobileRpcError && error.code === "http-401") {
-        setProblem("This pairing code expired or was used. Generate a new code on the host.");
-      } else if (error instanceof MobileConnectionError && error.state === "identity-changed") {
-        setProblem("The address belongs to a different F5 server. Use a new code from your host.");
-      } else if (error instanceof MobileConnectionError && error.state === "update-required") {
-        setProblem("Update F5 to a compatible version before pairing.");
-      } else {
-        setProblem("Could not pair. Check Tailscale and the address shown in Phone access.");
-      }
+      setProblem(pairingProblem(error));
+      haptic.error();
     } finally {
       setPairing(false);
     }
   }
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Text style={styles.title}>Pair with your host</Text>
-      <Text style={styles.muted}>Open F5 Settings → Phone access, then choose Pair a phone.</Text>
-      {scanning ? (
-        <View style={{ height: 270, overflow: "hidden", borderRadius: 14 }}>
-          <CameraView
-            style={{ flex: 1 }}
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={({ data }) => review(() => parsePairingUrl(data))}
-          />
-        </View>
-      ) : (
-        <Action
-          label="Scan QR code"
-          onPress={() => {
-            void (permission?.granted ? Promise.resolve(permission) : requestPermission()).then(
-              (result) => {
-                if (result.granted) setScanning(true);
-                else setProblem("Allow camera access or enter the origin and code below.");
-              },
-            );
-          }}
-        />
-      )}
-      {scanning && <Action label="Close scanner" quiet onPress={() => setScanning(false)} />}
-      <Card title="Enter pairing details">
-        <Text style={styles.muted}>Server origin</Text>
-        <Field
-          testID="phone-pair-origin"
-          accessibilityLabel="Server origin"
-          value={origin}
-          onChangeText={setOrigin}
-          placeholder="http://my-host.tailnet.ts.net:37730"
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-        />
-        <Text style={styles.muted}>Pairing code</Text>
-        <Field
-          testID="phone-pair-code"
-          accessibilityLabel="Pairing code"
-          value={code}
-          onChangeText={setCode}
-          maxLength={10}
-          autoCapitalize="characters"
-          autoCorrect={false}
-        />
-        <Text style={styles.muted}>Device name</Text>
-        <Field
-          accessibilityLabel="Device name"
-          value={name}
-          onChangeText={setName}
-          maxLength={128}
-        />
-        <Action
-          label="Review pairing"
-          quiet
-          onPress={() => review(() => manualPairing(origin, code))}
-        />
-      </Card>
-      {!candidate && problem && (
-        <Text accessibilityLiveRegion="polite" style={styles.alert}>
-          {problem}
+    <Screen>
+      <KeyboardAwareScrollView
+        bottomOffset={space.xl}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: space.xl, gap: space.lg }}
+      >
+        <Text tone="muted">
+          On your host, open Settings → Phone access and choose Pair a phone. Then scan the code it
+          shows.
         </Text>
-      )}
+        {scanning ? (
+          <View
+            style={{
+              height: 340,
+              borderRadius: radius.sheet,
+              borderCurve: "continuous",
+              overflow: "hidden",
+              backgroundColor: palette.chrome,
+            }}
+          >
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+              onBarcodeScanned={({ data }) => review(() => parsePairingUrl(data))}
+            />
+            <View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}
+            >
+              <View
+                style={{
+                  width: 210,
+                  height: 210,
+                  borderRadius: radius.sheet + 8,
+                  borderWidth: 3,
+                  borderColor: palette.primaryForeground,
+                  opacity: 0.9,
+                }}
+              />
+            </View>
+            <View style={{ position: "absolute", right: space.md, top: space.md }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close scanner"
+                onPress={() => setScanning(false)}
+                hitSlop={8}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  backgroundColor: palette.glass,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Icon name="xmark" size={14} color={palette.foreground} />
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <Button
+            label="Scan QR code"
+            icon="qrcode.viewfinder"
+            variant="primary"
+            onPress={() => void startScanning()}
+          />
+        )}
+        {!candidate && problem ? (
+          <Text accessibilityLiveRegion="polite" tone="destructive">
+            {problem}
+          </Text>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: manual }}
+          onPress={() => setManual((value) => !value)}
+          style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44 }}
+        >
+          <Icon
+            name={manual ? "chevron.down" : "chevron.right"}
+            size={13}
+            color={palette.mutedForeground}
+          />
+          <Text variant="subhead" tone="muted">
+            Enter code manually
+          </Text>
+        </Pressable>
+        {manual && (
+          <Card>
+            <Text variant="footnote" tone="muted">
+              Server address
+            </Text>
+            <Field
+              testID="phone-pair-origin"
+              accessibilityLabel="Server origin"
+              value={origin}
+              onChangeText={setOrigin}
+              placeholder="http://my-host.tailnet.ts.net:37730"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <Text variant="footnote" tone="muted">
+              Pairing code
+            </Text>
+            <Field
+              testID="phone-pair-code"
+              accessibilityLabel="Pairing code"
+              value={code}
+              onChangeText={setCode}
+              maxLength={10}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              mono
+            />
+            <Button
+              label="Review pairing"
+              onPress={() => review(() => manualPairing(origin, code))}
+            />
+          </Card>
+        )}
+        <Card>
+          <Text variant="footnote" tone="muted">
+            This phone's name on the host
+          </Text>
+          <Field
+            accessibilityLabel="Device name"
+            value={name}
+            onChangeText={setName}
+            maxLength={128}
+          />
+        </Card>
+      </KeyboardAwareScrollView>
       <Modal
         visible={candidate !== null}
+        animationType="slide"
         presentationStyle="pageSheet"
         onRequestClose={() => {
-          if (!pairing) setCandidate(null);
+          if (!pairing) cancelCandidate();
         }}
       >
-        <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-          <Text style={styles.title}>Confirm pairing</Text>
-          <Text style={styles.text}>{candidate?.profileName ?? "F5 server"}</Text>
-          {candidate?.origins.map((address) => (
-            <Text key={address} selectable style={styles.muted}>
-              {address}
+        <Screen>
+          <ScrollView contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+            <Text variant="title1" accessibilityRole="header">
+              Confirm pairing
             </Text>
-          ))}
-          <Text style={styles.muted}>
-            Check that this address matches Phone access on your host.
-          </Text>
-          {problem && (
-            <Text accessibilityLiveRegion="polite" style={styles.alert}>
-              {problem}
+            <Card>
+              <Text variant="headline">{candidate?.profileName ?? "F5 server"}</Text>
+              {candidate?.origins.map((address) => (
+                <Text key={address} selectable variant="callout" tone="muted" mono>
+                  {address}
+                </Text>
+              ))}
+              {candidate?.serverId && (
+                <Text variant="footnote" tone="muted">
+                  Server ID{" "}
+                  <Text variant="footnote" mono>
+                    {candidate.serverId.slice(0, 8)}
+                  </Text>
+                </Text>
+              )}
+            </Card>
+            <Text variant="callout" tone="muted">
+              Check that this address and server ID match Settings → Phone access on your host.
             </Text>
-          )}
-          <Action
-            label={pairing ? "Pairing…" : "Confirm and pair"}
-            disabled={pairing || retryAt > 0}
-            onPress={() => void pair()}
-          />
-          <Action
-            label="Cancel"
-            quiet
-            disabled={pairing}
-            onPress={() => {
-              setCandidate(null);
-              setProblem("");
-            }}
-          />
-        </ScrollView>
+            {problem ? (
+              <Text accessibilityLiveRegion="polite" tone="destructive">
+                {problem}
+              </Text>
+            ) : null}
+            <Button
+              label={pairing ? "Pairing…" : "Confirm and pair"}
+              variant="primary"
+              loading={pairing}
+              disabled={retryAt > 0}
+              onPress={() => void pair()}
+            />
+            <Button label="Cancel" variant="ghost" disabled={pairing} onPress={cancelCandidate} />
+          </ScrollView>
+        </Screen>
       </Modal>
-    </ScrollView>
+    </Screen>
   );
 }

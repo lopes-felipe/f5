@@ -7,50 +7,157 @@ import {
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { Schema } from "effect";
 import { uuid } from "expo";
-import { useRouter } from "expo-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Alert, FlatList, Pressable, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { useShallow } from "zustand/react/shallow";
 import { useMobileModel } from "../src/core/model";
 import { readReplyDraft, writeReplyDraft } from "../src/core/replyStorage";
 import { emptyDraft, type ReplyDraft } from "../src/core/send";
 import { mobileSync } from "../src/core/sync";
 import { MobileRpcError } from "../src/core/wsClient";
-import { Action, Card, Field, styles } from "../src/ui";
+import { haptic } from "../src/design/haptics";
+import { Icon } from "../src/design/icons";
+import { InsetItem } from "../src/design/InsetGroup";
+import {
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Field,
+  Screen,
+  Segmented,
+  Spinner,
+  Text,
+} from "../src/design/primitives";
+import { useTheme } from "../src/design/theme";
+import { space } from "../src/design/tokens";
+import { relativeTime } from "../src/features/connection/connection";
+import { startableProjects } from "../src/features/conversations/projectPicker";
+import { newConversationDraftKey } from "../src/features/share/shareDraft";
+import { runtimeModeLabel } from "../src/features/thread/threadControls";
+
+export { RouteErrorBoundary as ErrorBoundary } from "../src/features/shared/ErrorBoundary";
 
 type Defaults = typeof MobileNewConversationDefaults.Type;
 type Attempt = typeof MobileStartConversation.Type;
 const decodeDefaults = Schema.decodeUnknownSync(MobileNewConversationDefaults);
 const decodeReceipt = Schema.decodeUnknownSync(MobileReplyReceipt);
 
+/** Pick a project, then write the first message. Opens straight to the message with `projectId`. */
 export default function NewConversation() {
-  const { shell, server, status, stale, info } = useMobileModel();
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const project = shell?.projects.find((entry) => entry.id === projectId);
-  return (
-    <ScrollView
-      keyboardShouldPersistTaps="handled"
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-    >
-      {project && server && info?.newConversations ? (
-        <FirstMessage
-          key={server.deviceId + ":" + project.id}
-          deviceId={server.deviceId}
-          serverId={server.serverId}
-          projectId={project.id}
-          projectName={project.name}
-          ready={status === "ready" && !stale}
+  const params = useLocalSearchParams<{ projectId?: string }>();
+  const { shell, server, status, enabled } = useMobileModel(
+    useShallow((state) => ({
+      shell: state.shell,
+      server: state.server,
+      status: state.status,
+      enabled: !!state.info?.newConversations,
+    })),
+  );
+  const [projectId, setProjectId] = useState<string | null>(params.projectId ?? null);
+  const [query, setQuery] = useState("");
+  const projects = useMemo(() => startableProjects(shell, query), [shell, query]);
+  const project = shell?.projects.find(
+    (entry) => entry.id === projectId && entry.canStartConversation,
+  );
+  const palette = useTheme();
+
+  if (!enabled)
+    return (
+      <Screen grouped>
+        <Stack.Screen options={{ title: "New conversation" }} />
+        <EmptyState
+          icon="bubble.left.and.text.bubble.right"
+          title="Not available"
+          message="This host doesn't start conversations from iPhone. Update F5 on the host."
         />
-      ) : (
-        <Card title="Choose a project">
-          {shell?.projects
-            .filter((entry) => entry.canStartConversation)
-            .map(({ id, name }) => (
-              <Action key={id} label={name} quiet onPress={() => setProjectId(id)} />
-            ))}
-        </Card>
-      )}
-    </ScrollView>
+      </Screen>
+    );
+
+  if (project && server)
+    return (
+      <FirstMessage
+        key={server.deviceId + ":" + project.id}
+        deviceId={server.deviceId}
+        serverId={server.serverId}
+        projectId={project.id}
+        projectName={project.name}
+        ready={status === "ready"}
+        onChangeProject={params.projectId ? undefined : () => setProjectId(null)}
+      />
+    );
+
+  return (
+    <Screen grouped>
+      <Stack.Screen options={{ title: "Choose a project" }} />
+      <FlatList
+        data={projects}
+        keyExtractor={(entry) => entry.id}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: space.xxl }}
+        ListHeaderComponent={
+          <View style={{ padding: space.lg }}>
+            <Field
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search projects"
+              accessibilityLabel="Search projects"
+              clearButtonMode="while-editing"
+              autoCorrect={false}
+              returnKeyType="search"
+            />
+          </View>
+        }
+        ListEmptyComponent={
+          shell ? (
+            <EmptyState
+              icon="folder"
+              title={query ? "No matching projects" : "No projects"}
+              message={
+                query ? undefined : "Add a project on the host to start a conversation here."
+              }
+            />
+          ) : (
+            <Spinner label="Loading projects" size="large" />
+          )
+        }
+        renderItem={({ item, index }) => (
+          <InsetItem index={index} count={projects.length}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                haptic.selection();
+                setProjectId(item.id);
+              }}
+              style={({ pressed }) => ({
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.md,
+                minHeight: 52,
+                paddingHorizontal: space.lg,
+                paddingVertical: space.sm,
+                backgroundColor: pressed ? palette.controlHover : undefined,
+              })}
+            >
+              <Icon name="folder" size={16} color={palette.mutedForeground} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="callout" numberOfLines={1}>
+                  {item.name}
+                </Text>
+                {item.latestActivityAt ? (
+                  <Text variant="caption" tone="muted">
+                    Active {relativeTime(item.latestActivityAt, Date.now())}
+                  </Text>
+                ) : null}
+              </View>
+              <Icon name="chevron.right" size={12} color={palette.faintForeground} />
+            </Pressable>
+          </InsetItem>
+        )}
+      />
+    </Screen>
   );
 }
 
@@ -60,18 +167,21 @@ function FirstMessage({
   projectId,
   projectName,
   ready,
+  onChangeProject,
 }: {
   deviceId: string;
   serverId: string;
   projectId: string;
   projectName: string;
   ready: boolean;
+  onChangeProject: (() => void) | undefined;
 }) {
   const router = useRouter();
-  const draftKey = "new-conversation:" + projectId;
+  const draftKey = newConversationDraftKey(projectId);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState<ReplyDraft>(emptyDraft);
   const [defaults, setDefaults] = useState<Defaults | null>(null);
+  const [defaultsFailed, setDefaultsFailed] = useState(false);
   const [mode, setMode] = useState<"default" | "plan">("default");
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -95,7 +205,7 @@ function FirstMessage({
         setLoaded(true);
       },
       () => {
-        if (active) setNotice("Could not load the draft.");
+        if (active) setNotice("Couldn't load the draft.");
       },
     );
     return () => {
@@ -108,22 +218,20 @@ function FirstMessage({
     if (!ready) return;
     let active = true;
     setDefaults(null);
-    void mobileSync
-      .rpc("getNewConversationDefaults", { projectId }, true)
-      .then(
-        (response) => {
-          if (active) setDefaults(decodeDefaults(response));
-        },
-        () => {
-          if (active)
-            setNotice(
-              "Could not load project defaults. Check the project and provider on the host.",
-            );
-        },
-      )
-      .catch(() => {
-        if (active) setNotice("Could not read project defaults.");
-      });
+    setDefaultsFailed(false);
+    mobileSync.rpc("getNewConversationDefaults", { projectId }, true).then(
+      (response) => {
+        if (!active) return;
+        try {
+          setDefaults(decodeDefaults(response));
+        } catch {
+          setDefaultsFailed(true);
+        }
+      },
+      () => {
+        if (active) setDefaultsFailed(true);
+      },
+    );
     return () => {
       active = false;
     };
@@ -189,6 +297,7 @@ function FirstMessage({
             ? known
             : decodeReceipt(await mobileSync.rpc("startConversation", attempt, true));
       if (receipt?.disposition === "started") {
+        haptic.success();
         await saveDraft(emptyDraft);
         showConversation(threadId);
       } else if (receipt?.disposition === "rejected" || action === "discard") {
@@ -197,12 +306,15 @@ function FirstMessage({
         current.current = next;
         if (mounted.current) {
           setDraft(next);
+          haptic.warning();
           setNotice(
             receipt?.reason === "stale-defaults"
               ? "Project defaults changed. Review them and send again."
               : receipt?.reason === "desktop-composer"
                 ? "Use the desktop composer for commands and skills."
-                : "The conversation could not be started. Your draft was kept.",
+                : action === "discard" && receipt?.disposition !== "rejected"
+                  ? "Send attempt discarded. Your text was kept."
+                  : "The conversation couldn't be started. Your draft was kept.",
           );
           setRefresh((value) => value + 1);
         }
@@ -213,8 +325,8 @@ function FirstMessage({
       if (mounted.current)
         setNotice(
           error instanceof MobileRpcError || current.current.newConversation
-            ? "Could not confirm the send. Check the outcome before starting again."
-            : "Could not save the draft on this phone.",
+            ? "Couldn't confirm the send. Check the outcome before starting again."
+            : "Couldn't save the draft on this phone.",
         );
     } finally {
       busy.current = false;
@@ -229,87 +341,145 @@ function FirstMessage({
     if (ready && loaded) recover();
   }, [ready, loaded]);
 
+  const locked = working || !!draft.newConversation;
   return (
-    <Card title={projectName}>
-      {defaults ? (
-        <>
-          <Text style={styles.muted}>Runs in the project checkout.</Text>
-          <Text style={styles.muted}>
-            {defaults.model} · {defaults.runtimeMode}
-          </Text>
-          <Action
-            label={mode === "plan" ? "Mode: Plan" : "Mode: Build"}
-            quiet
-            disabled={working || !!draft.newConversation}
-            onPress={() => setMode(mode === "plan" ? "default" : "plan")}
-          />
-        </>
-      ) : (
-        <Action
-          label="Reload project defaults"
-          quiet
-          disabled={!ready || working}
-          onPress={() => setRefresh((value) => value + 1)}
-        />
-      )}
-      <Field
-        accessibilityLabel="First message"
-        placeholder="Message"
-        value={draft.text}
-        multiline
-        maxLength={MOBILE_REPLY_MAX_CHARS}
-        editable={loaded && !working && !draft.newConversation}
-        onChangeText={(text) => {
-          if (busy.current || current.current.newConversation) return;
-          const next = { text };
-          current.current = next;
-          setDraft(next);
-          void saveDraft(next).catch(() => {
-            if (mounted.current) setNotice("Could not save the draft on this phone.");
-          });
+    <Screen grouped>
+      <Stack.Screen
+        options={{
+          title: projectName,
+          ...(onChangeProject && {
+            headerLeft: () => (
+              <Button
+                label="Projects"
+                icon="chevron.left"
+                variant="ghost"
+                size="sm"
+                disabled={locked}
+                onPress={onChangeProject}
+              />
+            ),
+          }),
         }}
       />
-      {draft.newConversation ? (
-        <View style={styles.row}>
-          <Action
-            label="Check outcome"
-            quiet
-            disabled={!ready || working}
-            onPress={() => void send("check")}
-          />
-          <Action
-            label="Retry send"
-            disabled={!ready || working}
-            onPress={() => void send("retry")}
-          />
-          <Action
-            label="Discard send attempt"
-            quiet
-            disabled={!ready || working}
-            onPress={() =>
-              Alert.alert(
-                "Discard this send attempt?",
-                "F5 will check the host first and keep your text.",
-                [
-                  { text: "Cancel", style: "cancel" },
-                  { text: "Discard attempt", onPress: () => void send("discard") },
-                ],
-              )
-            }
-          />
-        </View>
-      ) : (
-        <Action
-          label="Start conversation"
-          disabled={!ready || !loaded || !defaults || working || !draft.text.trim()}
-          onPress={() => void send("start")}
+      <KeyboardAwareScrollView
+        bottomOffset={space.xl}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: space.lg, gap: space.lg }}
+      >
+        {defaults ? (
+          <View style={{ gap: space.md }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+              <Chip
+                label={defaults.model}
+                icon="cpu"
+                accessibilityLabel={`Model: ${defaults.model}`}
+              />
+              <Chip
+                label={runtimeModeLabel(defaults.runtimeMode)}
+                icon="lock.shield"
+                accessibilityLabel={`Access: ${runtimeModeLabel(defaults.runtimeMode)}`}
+              />
+            </View>
+            <Segmented
+              value={mode}
+              disabled={locked}
+              options={[
+                { value: "default", label: "Build" },
+                { value: "plan", label: "Plan" },
+              ]}
+              onChange={setMode}
+            />
+            <Text variant="footnote" tone="muted">
+              Runs in the project checkout.
+            </Text>
+          </View>
+        ) : defaultsFailed ? (
+          <Card tone="warning">
+            <Text variant="footnote">
+              Couldn't load project defaults. Check the project and provider on the host.
+            </Text>
+            <Button
+              label="Try again"
+              size="sm"
+              disabled={!ready}
+              onPress={() => setRefresh((value) => value + 1)}
+            />
+          </Card>
+        ) : (
+          <Spinner label="Loading project defaults" />
+        )}
+        <Field
+          testID="new-conversation-message"
+          accessibilityLabel="First message"
+          placeholder="What should the agent do?"
+          value={draft.text}
+          multiline
+          autoFocus
+          maxLength={MOBILE_REPLY_MAX_CHARS}
+          editable={loaded && !locked}
+          style={{ minHeight: 140, textAlignVertical: "top" }}
+          onChangeText={(text) => {
+            if (busy.current || current.current.newConversation) return;
+            const next = { text };
+            current.current = next;
+            setDraft(next);
+            void saveDraft(next).catch(() => {
+              if (mounted.current) setNotice("Couldn't save the draft on this phone.");
+            });
+          }}
         />
-      )}
-      {(notice || working) && (
-        <Text accessibilityLiveRegion="polite" style={styles.muted}>
-          {working ? "Checking send…" : notice}
-        </Text>
-      )}
-    </Card>
+        {draft.newConversation ? (
+          <View style={{ gap: space.sm }}>
+            <Text variant="footnote" tone="warning">
+              The last send wasn't confirmed.
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+              <Button
+                label="Check"
+                disabled={!ready || working}
+                onPress={() => void send("check")}
+              />
+              <Button
+                label="Retry"
+                variant="primary"
+                disabled={!ready || working}
+                onPress={() => void send("retry")}
+              />
+              <Button
+                label="Discard"
+                variant="ghost"
+                disabled={!ready || working}
+                onPress={() =>
+                  Alert.alert(
+                    "Discard this send attempt?",
+                    "F5 will check the host first and keep your text.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Discard attempt", onPress: () => void send("discard") },
+                    ],
+                  )
+                }
+              />
+            </View>
+          </View>
+        ) : (
+          <Button
+            testID="new-conversation-start"
+            label="Start conversation"
+            variant="primary"
+            icon="arrow.up"
+            stretch
+            loading={working}
+            disabled={!ready || !loaded || !defaults || working || !draft.text.trim()}
+            onPress={() => void send("start")}
+          />
+        )}
+        {notice || working ? (
+          <Text variant="footnote" tone="muted" accessibilityLiveRegion="polite">
+            {working ? "Checking send…" : notice}
+          </Text>
+        ) : null}
+      </KeyboardAwareScrollView>
+    </Screen>
   );
 }

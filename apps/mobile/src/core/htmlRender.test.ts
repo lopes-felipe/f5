@@ -1,66 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { htmlThemeFromPalette } from "../design/htmlTheme";
+import { graphite, paletteFromTokens } from "../design/tokens";
 import {
   allowHtmlRenderNavigation,
   mobileHtmlRenderDocument,
-  mobileTimeline,
   usesDesktopBridge,
 } from "./htmlRender";
 
-const message = (messageId: string, createdAt: string) => ({
-  messageId,
-  role: "assistant",
-  text: messageId,
-  streaming: false,
-  createdAt,
-});
-const page = (id: string, createdAt: string) => ({
-  id,
-  createdAt,
-  kind: "htmlRender",
-  summary: "Chart",
-  htmlRender: { attachmentId: "html-" + id, title: "Chart", height: 300 },
-});
-
-describe("mobileTimeline", () => {
-  it("places pages between the messages around them and skips other activity", () => {
-    const items = mobileTimeline(
-      [message("m1", "2026-11-29T10:00:00.000Z"), message("m2", "2026-11-29T10:02:00.000Z")],
-      [
-        page("p1", "2026-11-29T10:01:00.000Z"),
-        { id: "tool", createdAt: "2026-11-29T10:01:30.000Z", kind: "tool.completed", summary: "" },
-        page("p2", "2026-11-29T10:03:00.000Z"),
-      ],
-      false,
-    );
-    expect(items.map((item) => item.key)).toEqual([
-      "message:m1",
-      "page:p1",
-      "message:m2",
-      "page:p2",
-    ]);
-  });
-
-  it("holds back pages from before the loaded messages while older ones are unloaded", () => {
-    const messages = [message("m1", "2026-11-29T10:05:00.000Z")];
-    const activity = [
-      page("old", "2026-11-29T10:01:00.000Z"),
-      page("new", "2026-11-29T10:06:00.000Z"),
-    ];
-    expect(mobileTimeline(messages, activity, true).map((item) => item.key)).toEqual([
-      "message:m1",
-      "page:new",
-    ]);
-    expect(mobileTimeline(messages, activity, false).map((item) => item.key)).toEqual([
-      "page:old",
-      "message:m1",
-      "page:new",
-    ]);
-  });
-});
+const theme = htmlThemeFromPalette(paletteFromTokens(graphite.dark, "dark"));
 
 describe("mobile page document", () => {
   it("has no bridge or network, and lays out at the device width", () => {
-    const document = mobileHtmlRenderDocument("<p>Hi</p>", { scrollable: false });
+    const document = mobileHtmlRenderDocument("<p>Hi</p>", theme, { scrollable: false });
     expect(document).toContain('<meta name="viewport" content="width=device-width');
     expect(document).toContain("default-src 'none'");
     expect(document).toContain('const __f5Bridge="";');
@@ -69,9 +20,16 @@ describe("mobile page document", () => {
   });
 
   it("scrolls full screen, where no bridge turns scrolling on", () => {
-    expect(mobileHtmlRenderDocument("<p>Hi</p>", { scrollable: true })).toContain(
+    expect(mobileHtmlRenderDocument("<p>Hi</p>", theme, { scrollable: true })).toContain(
       "line-height:1.5;overflow:auto}",
     );
+  });
+
+  it("uses the app's palette", () => {
+    const light = htmlThemeFromPalette(paletteFromTokens(graphite.light, "light"));
+    const document = mobileHtmlRenderDocument("<p>Hi</p>", light, { scrollable: false });
+    expect(light.appearance).toBe("light");
+    expect(document).toContain(graphite.light.primary);
   });
 
   it("notices pages that need the desktop bridge", () => {

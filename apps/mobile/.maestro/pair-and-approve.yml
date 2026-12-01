@@ -1,67 +1,15 @@
 appId: io.github.lopesfelipe.f5.mobile
 ---
+# Runs against the server's paired approval fixture. Order matters: the fixture stops once the
+# question is dismissed, so every flow that needs the host runs before question.yml.
 - launchApp
-- tapOn: "Pair a phone"
-- tapOn:
-    id: "phone-pair-origin"
-- inputText: ${F5_ORIGIN}
-- tapOn:
-    id: "phone-pair-code"
-- inputText: ${F5_CODE}
-- hideKeyboard
-- tapOn: "Review pairing"
-- assertVisible: "Confirm pairing"
-- tapOn: "Confirm and pair"
-- tapOn:
-    text: "Allow"
-    optional: true
-- extendedWaitUntil:
-    visible: "Needs you"
-    timeout: 25000
-- tapOn: "Settings"
-- scrollUntilVisible:
-    element: "Connection checks"
-    direction: DOWN
-- tapOn: "Connection checks"
-- tapOn: "Run connection checks"
-- extendedWaitUntil:
-    visible: "Share results"
-    timeout: 30000
-- assertVisible: "(?s).*Tailscale IPv4.*WebSocket passed.*First list layout.*Temporary attachment upload and download passed.*"
-- assertNotVisible: "(?s).*Failed at .*"
-- swipe:
-    start: "1%,50%"
-    end: "85%,50%"
-- swipe:
-    start: "1%,50%"
-    end: "85%,50%"
+- runFlow: flows/pair.yml
+- runFlow: flows/browse.yml
+- runFlow: flows/diagnostics.yml
 - tapOn: ".*Review test change.*"
 - extendedWaitUntil:
     visible: "Allow fixture command[?]"
     timeout: 25000
-- waitForAnimationToEnd:
-    timeout: 5000
-- tapOn:
-    text: "^Approve once$"
-    enabled: true
-    retryTapIfNoChange: true
-- extendedWaitUntil:
-    notVisible: "Allow fixture command[?]"
-    timeout: 20000
-- waitForAnimationToEnd:
-    timeout: 5000
-- scrollUntilVisible:
-    element:
-      text: "^Dismiss$"
-      enabled: true
-    direction: DOWN
-    centerElement: true
-- waitForAnimationToEnd:
-    timeout: 5000
-- tapOn:
-    text: "^Dismiss$"
-    enabled: true
-    retryTapIfNoChange: true
-- extendedWaitUntil:
-    notVisible: "Which target[?]"
-    timeout: 20000
+- runFlow: flows/queue.yml
+- runFlow: flows/approval.yml
+- runFlow: flows/question.yml
