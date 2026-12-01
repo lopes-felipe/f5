@@ -1238,6 +1238,20 @@ describe("hook approval failures", () => {
 });
 
 describe("deriveWorkLogEntries", () => {
+  it("keeps the import truncation notice visible after the first turn", () => {
+    const activity: OrchestrationThreadActivity = {
+      id: EventId.makeUnsafe("import-truncated"),
+      kind: "history-truncated",
+      summary: "Imported history was truncated.",
+      tone: "info",
+      turnId: null,
+      createdAt: "2026-11-03T00:00:00Z",
+      payload: null,
+    };
+    expect(deriveWorkLogEntries([activity], TurnId.makeUnsafe("later"))).toMatchObject([
+      { activityKind: "history-truncated", label: activity.summary },
+    ]);
+  });
   it("retains aside answers across later turns without treating them as messages", () => {
     const activity: OrchestrationThreadActivity = {
       id: EventId.makeUnsafe("aside"),

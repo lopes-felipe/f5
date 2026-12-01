@@ -33,6 +33,7 @@ import {
   TurnId,
   type OrchestrationEvent,
 } from "@t3tools/contracts";
+import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import {
   Deferred,
   Effect,
@@ -58,7 +59,10 @@ import {
   type OrchestrationEventStoreShape,
 } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ControlDeliveryClock, OrchestrationEngineLive } from "./OrchestrationEngine.ts";
-import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
+import {
+  ORCHESTRATION_PROJECTOR_NAMES,
+  OrchestrationProjectionPipelineLive,
+} from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
@@ -201,6 +205,125 @@ function now() {
 }
 
 describe("OrchestrationEngine", () => {
+  it("accepts overlapping imports once, removes obsolete slots, and protects a resumed session", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "f5-import-retry-"));
+    const dbPath = path.join(directory, "state.sqlite");
+    let system = await createPersistentOrchestrationSystem({ dbPath });
+    const threadId = ThreadId.makeUnsafe("import:retry");
+    const projectId = asProjectId("import-retry");
+    const at = now();
+    const tailAt = new Date(Date.parse(at) + 1_000).toISOString();
+    const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+      system.run(system.engine.dispatch(command));
+    const importThread = {
+      type: "thread.import",
+      projectId,
+      threadId,
+      title: "Imported history",
+      model: "gpt-5-codex",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdAt: at,
+      expectedWorkspaceRoot: process.cwd(),
+    } as const;
+    try {
+      await dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("import-project"),
+        projectId,
+        title: "Imports",
+        workspaceRoot: process.cwd(),
+        createdAt: at,
+      });
+      await dispatch({
+        ...importThread,
+        commandId: CommandId.makeUnsafe("import-original"),
+        messages: [
+          { role: "user", text: "Original", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
+        ],
+      });
+      await dispatch({
+        ...importThread,
+        commandId: CommandId.makeUnsafe("import-role-change"),
+        messages: [
+          { role: "assistant", text: "Updated first message", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
+        ],
+      });
+      expect(
+        await system.run(
+          system.sql`SELECT * FROM thread_message_authorship WHERE thread_id = ${threadId}`,
+        ),
+      ).toEqual([]);
+      expect(
+        (await system.run(system.snapshotQuery.getSnapshot())).threads[0]?.lastInteractionAt,
+      ).toBe(tailAt);
+      expect((await system.run(system.engine.getReadModel())).threads[0]?.lastInteractionAt).toBe(
+        tailAt,
+      );
+      const replacement = {
+        ...importThread,
+        truncated: true,
+        messages: [{ role: "user" as const, text: "New history", createdAt: at }],
+      };
+      const results = await Promise.all(
+        ["refresh-one", "refresh-two"].map((id) =>
+          dispatch({ ...replacement, commandId: CommandId.makeUnsafe(id) }),
+        ),
+      );
+      expect(results[0]).toEqual(results[1]);
+      const snapshot = await system.run(system.snapshotQuery.getSnapshot());
+      expect(snapshot.threads[0]?.messages.map((message) => message.text)).toEqual(["New history"]);
+      expect(snapshot.threads[0]?.activities.map((activity) => activity.kind)).toEqual([
+        "history-truncated",
+      ]);
+      const finalText = "Retained after another refresh";
+      await dispatch({
+        ...replacement,
+        commandId: CommandId.makeUnsafe("import-replace-after-truncation"),
+        messages: [{ role: "user", text: finalText, createdAt: at }],
+      });
+      await system.run(system.sql`
+        DELETE FROM projection_state WHERE projector = ${ORCHESTRATION_PROJECTOR_NAMES.threads}
+      `);
+      await system.dispose();
+      system = await createPersistentOrchestrationSystem({ dbPath });
+      const rebuilt = await system.run(system.snapshotQuery.getSnapshot());
+      expect(rebuilt.threads[0]?.estimatedContextTokens).toBe(
+        roughTokenEstimateFromCharacters(finalText.length),
+      );
+
+      await dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("import-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "stopped",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: at,
+        },
+        createdAt: at,
+      });
+      await expect(
+        dispatch({
+          ...replacement,
+          commandId: CommandId.makeUnsafe("refresh-after-session"),
+          messages: [{ role: "user", text: "Unavailable refresh", createdAt: at }],
+        }),
+      ).rejects.toThrow("The imported thread has changed in F5");
+    } finally {
+      await system.dispose();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("preserves automated message authorship in live events, history and restarted snapshots", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "f5-message-authorship-"));
     const dbPath = path.join(directory, "state.sqlite");

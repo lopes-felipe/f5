@@ -231,6 +231,7 @@ function upsertInvestigationWorkflow(
 function upsertMessage(
   messages: Thread["messages"],
   payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"],
+  imported: boolean,
   environmentId?: string,
 ): Thread["messages"] {
   const existingIndex = messages.findIndex((entry) => entry.id === payload.messageId);
@@ -274,7 +275,7 @@ function upsertMessage(
       : {}),
     ...(payload.skillCall !== undefined ? { skillCall: payload.skillCall } : {}),
     ...(payload.turnId !== null ? { turnId: payload.turnId } : {}),
-    createdAt: existing?.createdAt ?? payload.createdAt,
+    createdAt: imported ? payload.createdAt : (existing?.createdAt ?? payload.createdAt),
     streaming: payload.streaming,
     ...(completedAt ? { completedAt } : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
@@ -1260,6 +1261,22 @@ function reduceDomainEvent(
         : { ...detailGate.state, threads };
     }
 
+    case "thread.imported-messages-removed": {
+      const { threadId, messageIds, estimatedContextTokens } = event.payload;
+      if (detailEventIsCovered(state, threadId, event)) return state;
+      const detailGate = gateThreadDetailMutations(state, threadId, event);
+      const removed = new Set(messageIds);
+      const threads = updateThread(detailGate.state.threads, threadId, (thread) => ({
+        ...thread,
+        messages: detailGate.applyDetailMutations
+          ? thread.messages.filter((message) => !removed.has(message.id))
+          : thread.messages,
+        estimatedContextTokens,
+        lastInteractionAt: event.occurredAt,
+      }));
+      return { ...detailGate.state, threads };
+    }
+
     case "thread.message-sent": {
       const detailGate = gateThreadDetailMutations(state, event.payload.threadId, event);
       const threads = updateThread(detailGate.state.threads, event.payload.threadId, (thread) => {
@@ -1285,7 +1302,12 @@ function reduceDomainEvent(
           ...(attachmentsForEstimate?.length ? { attachments: attachmentsForEstimate } : {}),
         };
         const messages = detailGate.applyDetailMutations
-          ? upsertMessage(thread.messages, event.payload, thread.environmentId)
+          ? upsertMessage(
+              thread.messages,
+              event.payload,
+              event.metadata.source === "agent-history-import",
+              thread.environmentId,
+            )
           : thread.messages;
         const latestTurn = updateLatestTurnFromMessage(thread, event.payload);
         const nextMessage =
@@ -1296,9 +1318,8 @@ function reduceDomainEvent(
           !hasProviderTokenUsage && thread.estimatedContextTokens === null;
         const nextEstimatedContextTokens = hasProviderTokenUsage
           ? thread.estimatedContextTokens
-          : nextMessage === undefined
-            ? thread.estimatedContextTokens
-            : shouldRecomputeFromMessages && detailGate.applyDetailMutations
+          : (event.metadata.importedHistoryEstimatedTokens ??
+            (shouldRecomputeFromMessages && detailGate.applyDetailMutations
               ? roughTokenEstimateFromCharacters(totalMessageCharacters(messages))
               : estimateContextTokensAfterMessageUpdate({
                   previousEstimatedContextTokens: thread.estimatedContextTokens,
@@ -1309,7 +1330,7 @@ function reduceDomainEvent(
                   fallbackTotalCharacters: detailGate.applyDetailMutations
                     ? totalMessageCharacters(messages)
                     : undefined,
-                });
+                })));
         const nextSession = hasProviderTokenUsage
           ? thread.session
           : thread.session &&

@@ -930,6 +930,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               const lastSavedEvent = committedEvents.at(-1) ?? null;
               if (lastSavedEvent === null) {
+                if (envelope.command.type === "thread.import") {
+                  // A concurrent import may already have applied this history.
+                  const lastSequence = nextReadModel.snapshotSequence;
+                  yield* commandReceiptRepository.upsert({
+                    commandId: envelope.command.commandId,
+                    aggregateKind: aggregateRef.aggregateKind,
+                    aggregateId: aggregateRef.aggregateId,
+                    acceptedAt: new Date().toISOString(),
+                    resultSequence: lastSequence,
+                    status: "accepted",
+                    error: null,
+                  });
+                  return { committedEvents, lastSequence, nextReadModel } as const;
+                }
                 return yield* new OrchestrationCommandInvariantError({
                   commandType: envelope.command.type,
                   detail: "Command produced no events.",

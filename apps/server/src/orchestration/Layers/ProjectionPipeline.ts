@@ -476,6 +476,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     estimatedContextTokens: number | null,
   ) => {
     const payload = event.payload;
+    if (event.metadata.importedHistoryEstimatedTokens !== undefined)
+      return Effect.succeed(event.metadata.importedHistoryEstimatedTokens);
     // The message projector already verified the full identity and appended
     // this exact metadata-free delta inside the same command transaction.
     if (estimatedContextTokens !== null && appendedStreamingEvents.has(event))
@@ -1168,6 +1170,15 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           return;
         }
 
+        case "thread.imported-messages-removed": {
+          yield* projectionThreadRepository.touchActivity({
+            threadId: event.payload.threadId,
+            estimatedContextTokens: event.payload.estimatedContextTokens,
+            occurredAt: event.occurredAt,
+          });
+          return;
+        }
+
         case "thread.message-sent": {
           if (appendedStreamingEvents.has(event) && (yield* streamingUpdates.thread(event))) return;
           const state = yield* projectionThreadRepository.getActivityState({
@@ -1399,6 +1410,17 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       switch (event.type) {
+        case "thread.imported-messages-removed": {
+          const { threadId, messageIds } = event.payload;
+          if (messageIds.length === 0) return;
+          yield* sql`
+            DELETE FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND message_id IN ${sql.in(messageIds)}
+          `.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.removeImportedMessages")),
+          );
+          return;
+        }
         case "thread.message-sent": {
           appendedStreamingEvents.delete(event);
           if (
@@ -1447,9 +1469,23 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             ...(nextMessage.skillCall !== undefined ? { skillCall: nextMessage.skillCall } : {}),
             ...(nextAttachments !== undefined ? { attachments: [...nextAttachments] } : {}),
             isStreaming: event.payload.streaming,
-            createdAt: existingMessage?.createdAt ?? event.payload.createdAt,
+            createdAt:
+              event.metadata.source === "agent-history-import"
+                ? event.payload.createdAt
+                : (existingMessage?.createdAt ?? event.payload.createdAt),
             updatedAt: event.payload.updatedAt,
           });
+          if (
+            event.metadata.source === "agent-history-import" &&
+            event.payload.replace &&
+            existingMessage?.role === "user" &&
+            event.payload.role !== "user"
+          ) {
+            yield* sql`
+              DELETE FROM thread_message_authorship
+              WHERE thread_id = ${event.payload.threadId} AND message_id = ${event.payload.messageId}
+            `.pipe(Effect.mapError(toPersistenceSqlError("ProjectionPipeline.authorship:remove")));
+          }
           if (event.payload.role === "user") {
             const source =
               event.payload.authorship ??
@@ -2717,6 +2753,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     {
       name: ORCHESTRATION_PROJECTOR_NAMES.threadMessages,
       eventTypes: [
+        "thread.imported-messages-removed",
         "thread.message-sent",
         "thread.message-reasoning-tokens-added",
         "thread.reverted",
@@ -2806,6 +2843,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         "thread.created",
         "thread.deleted",
         "thread.file-change-recorded",
+        "thread.imported-messages-removed",
         "thread.interaction-mode-set",
         "thread.legacy-pins-imported",
         "thread.message-sent",

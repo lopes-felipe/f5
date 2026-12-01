@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   editor: vi.fn(),
   switchWorkspace: vi.fn(),
   toast: vi.fn(),
+  keepDraftWorkspaceChoice: vi.fn(),
 }));
 vi.mock("../nativeApi", () => ({ readNativeApi: () => api, ensureNativeApi: () => api }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -50,6 +51,9 @@ vi.mock("../appSettings", () => {
   };
 });
 vi.mock("../hooks/useCopyToClipboard", () => ({ writeTextToClipboard: mocks.copy }));
+vi.mock("../hooks/useCreateProjectBackedDraftThread", () => ({
+  keepDraftWorkspaceChoice: mocks.keepDraftWorkspaceChoice,
+}));
 vi.mock("../editorPreferences", () => ({ openInPreferredEditor: mocks.editor }));
 vi.mock("../lib/workspaceTransitions", () => ({
   switchConversationWorkspace: mocks.switchWorkspace,
@@ -264,6 +268,9 @@ describe("drafts", () => {
 
 describe("switching the branch in place", () => {
   it("switches Local's branch when nothing live uses it", async () => {
+    api.git.checkout.mockImplementationOnce(async () => {
+      expect(mocks.keepDraftWorkspaceChoice).toHaveBeenCalledWith(threadId);
+    });
     await open();
     await option("Switch branch here…").click();
     await expect

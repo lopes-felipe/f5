@@ -121,6 +121,7 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.runtime-mode-set",
   "thread.interaction-mode-set",
   "thread.message-sent",
+  "thread.imported-messages-removed",
   "thread.message-reasoning-tokens-added",
   "thread.turn-start-requested",
   "thread.turn-steer-requested",
@@ -636,6 +637,8 @@ export const ThreadFileChangeRecordedPayload = Schema.Struct({
 export const OrchestrationEventMetadata = Schema.Struct({
   /** Historical messages do not represent a new turn or checkpoint request. */
   source: Schema.optional(Schema.Literal("agent-history-import")),
+  /** Total for the retained transcript, carried by the final message in an import batch. */
+  importedHistoryEstimatedTokens: Schema.optional(NonNegativeInt),
   providerTurnId: Schema.optional(TrimmedNonEmptyString),
   providerItemId: Schema.optional(ProviderItemId),
   adapterKey: Schema.optional(TrimmedNonEmptyString),
@@ -840,6 +843,15 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.message-sent"),
     payload: ThreadMessageSentPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.imported-messages-removed"),
+    payload: Schema.Struct({
+      threadId: ThreadId,
+      messageIds: Schema.Array(MessageId).check(Schema.isMaxLength(1000)),
+      estimatedContextTokens: NonNegativeInt,
+    }),
   }),
   Schema.Struct({
     ...EventBaseFields,
