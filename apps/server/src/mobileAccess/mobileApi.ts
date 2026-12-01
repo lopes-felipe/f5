@@ -30,6 +30,10 @@ import {
 } from "@t3tools/shared/pendingActivityWindow";
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
+import {
+  approvalNotificationPreview,
+  notificationTextQuestion,
+} from "@t3tools/shared/mobileNotificationActions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
@@ -421,6 +425,28 @@ export function makeMobileApi(options: {
   return {
     shell,
     readModel,
+    async notificationAction(threadId: string, kind: "approval" | "input", requestId: string) {
+      if (kind === "approval") {
+        const engine = await options.engine();
+        await Effect.runPromise(
+          engine.ensureThreadActivities?.([ThreadId.makeUnsafe(threadId)]) ?? Effect.void,
+        );
+      }
+      const thread = (await readModel()).threads.find(
+        (item) => item.id === threadId && item.deletedAt === null,
+      );
+      if (!thread) return "missing" as const;
+      if (kind === "approval") {
+        const approval = readApprovals(thread).find((item) => item.requestId === requestId);
+        if (!approval) return "missing" as const;
+        const preview = approvalNotificationPreview(approval);
+        return preview ? { category: "F5_APPROVAL", preview } : undefined;
+      }
+      const input = readInputs(thread).find((item) => item.requestId === requestId);
+      if (!input) return "missing" as const;
+      const question = notificationTextQuestion(input);
+      if (question) return { category: "F5_INPUT", preview: question.question };
+    },
     async replay(afterSequence: number, throughSequence: number) {
       if (throughSequence - afterSequence > 128) return null;
       if (throughSequence === afterSequence) return [];

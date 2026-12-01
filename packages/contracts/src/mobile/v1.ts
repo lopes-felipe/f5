@@ -189,6 +189,7 @@ export const MobileNotificationPrefs = Schema.Struct({
   completed: Schema.Boolean,
   queue: Schema.optionalKey(Schema.Boolean),
   previews: Schema.Boolean,
+  requestDetails: Schema.optionalKey(Schema.Boolean),
 });
 export type MobileNotificationPrefs = typeof MobileNotificationPrefs.Type;
 export const MobileErrorCode = Schema.Literals([
