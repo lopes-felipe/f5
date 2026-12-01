@@ -61,13 +61,18 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
       expect(run([script, "chunk", ...pin, "0", "0".repeat(64)], data).status).toBe(1);
       await symlink("f5", join(content, "alias"));
       const withLink = await pack();
-      expect(
-        run([script, "receive", "1.0.0", digest(withLink), String(withLink.length)], withLink)
-          .status,
-      ).toBe(1);
+      const linkResult = run(
+        [script, "receive", "1.0.0", digest(withLink), String(withLink.length)],
+        withLink,
+      );
+      expect(linkResult.stderr).toContain(
+        "Runtime archive entry type or expanded size is invalid.",
+      );
+      expect(linkResult.status).toBe(1);
       expect(run([script, "chunk", ...pin, "0", digest(data)], data).status).toBe(0);
       expect(run([script, "chunk", ...pin, "0", digest(data)], data).status).toBe(0);
-      expect(run([script, "finish", ...pin]).status).toBe(0);
+      const finish = run([script, "finish", ...pin]);
+      expect(finish.status, finish.stderr || String(finish.error ?? "")).toBe(0);
       expect(JSON.parse(run([script, "status"]).stdout).version).toBe("1.0.0");
       expect(await readdir(join(home, ".f5", "remote", "run"))).toEqual([]);
     } finally {

@@ -3218,10 +3218,11 @@ export const createServer = Effect.fn(function* (
       yield* Stream.runForEach(pullRequestWatches.changes, (threadId) =>
         pushBus.publishAll(PR_WATCH_CHANGED_CHANNEL, { threadId }),
       ).pipe(Effect.forkIn(subscriptionsScope));
-      if (!serverConfig.quietNetwork)
+      if (!serverConfig.quietNetwork) {
         yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+        yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
+      }
       yield* Scope.provide(threadSettlement.start, subscriptionsScope);
-      yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
       yield* Scope.provide(
         startKeepAwake(orchestrationEngine, serverSettings, { desktop: mode === "desktop" }),
         subscriptionsScope,

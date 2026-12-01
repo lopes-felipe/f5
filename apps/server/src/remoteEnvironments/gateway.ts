@@ -107,6 +107,7 @@ export function proxyEnvironmentHttp(
       signal: controller.signal,
     },
     (reply) => {
+      upstream.setTimeout(0);
       reply.once("error", () => res.destroy());
       // This origin belongs to the local UI. A remote must never set its cookies,
       // redirect it, or execute a remote document with local origin privileges.

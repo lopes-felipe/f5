@@ -840,8 +840,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
-  if (process.env.F5_REMOTE_RUNTIME_MANIFEST && options.platform !== "win") {
-    const raw = yield* fs.readFileString(process.env.F5_REMOTE_RUNTIME_MANIFEST);
+  const runtimeManifest = process.env.F5_REMOTE_RUNTIME_MANIFEST;
+  if (options.version !== undefined && options.platform !== "win" && !runtimeManifest) {
+    return yield* new BuildScriptError({
+      message: "Versioned macOS and Linux packages require remote runtime pins.",
+    });
+  }
+  if (runtimeManifest && options.platform !== "win") {
+    const raw = yield* fs.readFileString(runtimeManifest);
     const release = yield* Effect.try({
       try: () => {
         const pins = parseRelease(JSON.parse(raw));

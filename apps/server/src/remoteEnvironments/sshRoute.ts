@@ -88,8 +88,7 @@ function descriptor(raw: string) {
 
 function probe(socket: string, token: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const error = () =>
-      reject(refused("The private SSH forward did not reach an authenticated F5 server."));
+    const error = () => reject(new Error("The private SSH forward could not reach F5."));
     const req = request(
       {
         socketPath: socket,
@@ -113,7 +112,7 @@ function probe(socket: string, token: string, signal: AbortSignal) {
               value.required === true
             )
               resolve();
-            else error();
+            else reject(refused("F5 did not authenticate the private SSH forward."));
           } catch {
             error();
           }
@@ -307,41 +306,45 @@ export async function connectSshRoute(input: {
         input.cacheLeaseDirectory && !input.runtime
           ? await leaseRuntimeArchive(cached, input.cacheLeaseDirectory)
           : cached;
-      await uploadRemoteArchive(
-        { ...pin, file },
-        {
-          chunk: async (args, bytes) => {
-            try {
-              await startMaster();
-              const result = await boot(args, bytes, 120_000);
-              if (result.code === 255 || result.timedOut) return "transport-lost";
-              requireResult(result, "The remote rejected a runtime archive chunk.");
-              return "accepted";
-            } catch (error) {
-              if (error instanceof RemoteRouteError) throw error;
-              if (!signal.aborted && !(await check())) return "transport-lost";
-              throw error;
-            }
+      try {
+        await uploadRemoteArchive(
+          { ...pin, file },
+          {
+            chunk: async (args, bytes) => {
+              try {
+                await startMaster();
+                const result = await boot(args, bytes, 120_000);
+                if (result.code === 255 || result.timedOut) return "transport-lost";
+                requireResult(result, "The remote rejected a runtime archive chunk.");
+                return "accepted";
+              } catch (error) {
+                if (error instanceof RemoteRouteError) throw error;
+                if (!signal.aborted && !(await check())) return "transport-lost";
+                throw error;
+              }
+            },
+            finish: async (args) => {
+              requireResult(
+                await boot(args, undefined, 600_000),
+                "Remote runtime installation failed.",
+              );
+            },
           },
-          finish: async (args) => {
-            requireResult(
-              await boot(args, undefined, 600_000),
-              "Remote runtime installation failed.",
-            );
+          {
+            signal,
+            progress: (bytesReceived, bytesTotal) =>
+              input.onState({
+                status: "installing",
+                platform: target,
+                version: pin.version,
+                bytesReceived,
+                bytesTotal,
+              }),
           },
-        },
-        {
-          signal,
-          progress: (bytesReceived, bytesTotal) =>
-            input.onState({
-              status: "installing",
-              platform: target,
-              version: pin.version,
-              bytesReceived,
-              bytesTotal,
-            }),
-        },
-      );
+        );
+      } finally {
+        if (file !== cached) await fs.rm(file, { force: true });
+      }
     };
     const stopServer = async () => {
       if (installed.version === null) return;
@@ -371,6 +374,7 @@ export async function connectSshRoute(input: {
       ),
     );
     verifyIdentity(server.environmentId);
+    installed.version = server.version;
     if (input.action === "update") {
       if (server.protocolVersion >= F5_PROTOCOL_VERSION)
         throw new Error("This remote protocol does not require an update.");
@@ -397,10 +401,11 @@ export async function connectSshRoute(input: {
       });
     await fs.rm(forward, { force: true });
     const forwarded = await run(sshForwardArgs(host, control, forward, server.socket));
-    if (forwarded.code !== 0) throw refused("The SSH host refused Unix-socket forwarding.");
+    if (forwarded.code !== 0) throw new Error("The SSH Unix-socket forward could not be opened.");
     await probe(forward, server.token, signal);
-    if (input.record.keepRunning === false) {
-      hold = spawn("ssh", sshMuxArgs(host, control, runtimeCommand(["hold"])), {
+    {
+      const holdArgs = input.record.keepRunning === false ? ["hold"] : ["hold", "--persistent"];
+      hold = spawn("ssh", sshMuxArgs(host, control, runtimeCommand(holdArgs)), {
         env,
         stdio: ["pipe", "ignore", "ignore"],
       });

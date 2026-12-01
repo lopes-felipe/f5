@@ -40,6 +40,7 @@ export class RemoteEnvironments {
   private readonly operations = new Map<string, Promise<unknown>>();
   private readonly connecting = new Map<string, AbortController>();
   private readonly retry = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly generations = new Map<string, number>();
   private writeTail: Promise<unknown> = Promise.resolve();
   private closed = false;
   private readonly file: string;
@@ -65,9 +66,16 @@ export class RemoteEnvironments {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    this.records = [...Schema.decodeUnknownSync(RemoteEnvironmentRecords)(JSON.parse(raw))];
-    if (new Set(this.records.map(({ id }) => id)).size !== this.records.length)
-      throw new Error("Remote environment records contain duplicate ids.");
+    try {
+      const records = [...Schema.decodeUnknownSync(RemoteEnvironmentRecords)(JSON.parse(raw))];
+      if (new Set(records.map(({ id }) => id)).size !== records.length)
+        throw new Error("Remote environment records contain duplicate ids.");
+      this.records = records;
+    } catch {
+      await fs.rename(this.file, this.file + ".corrupt-" + Date.now());
+      console.warn("Invalid remote environment records were preserved in a recovery file.");
+      return;
+    }
     await fs.chmod(this.file, 0o600);
     await Promise.all(
       this.records.map(async ({ id }) => {
@@ -167,11 +175,19 @@ export class RemoteEnvironments {
   }
 
   update(id: string, settings: Settings, forgetIdentity = false) {
-    this.cancel(id);
+    const needsReconnect = (old: RemoteEnvironmentRecord) =>
+      forgetIdentity ||
+      old.keepRunning !== settings.keepRunning ||
+      old.installSource !== settings.installSource ||
+      JSON.stringify(old.routes) !== JSON.stringify(settings.routes);
+    if (needsReconnect(this.get(id))) this.cancel(id);
     return this.queue(id, async () => {
       const old = this.get(id);
-      await this.closeConnection(id, true);
-      this.setState(id, disconnected);
+      if (needsReconnect(old)) {
+        await this.closeConnection(id);
+        this.setState(id, disconnected);
+      }
+      if (forgetIdentity) await this.clearIndex(id);
       const pin = old.pinnedEnvironmentId;
       await this.change((records) =>
         records.map((record) =>
@@ -184,6 +200,8 @@ export class RemoteEnvironments {
               },
         ),
       );
+      const active = this.active.get(id);
+      if (active) this.armIdle(id, active);
       return this.get(id);
     });
   }
@@ -191,53 +209,76 @@ export class RemoteEnvironments {
   remove(id: string) {
     this.cancel(id);
     return this.queue(id, async () => {
-      await this.closeConnection(id, true);
+      await this.closeConnection(id);
       await this.change((records) => records.filter((row) => row.id !== id));
       this.runtime.delete(id);
-      this.indexes.delete(id);
-      this.providers.delete(id);
-      await fs.rm(path.dirname(this.indexPath(id)), { force: true, recursive: true });
+      await this.clearIndex(id);
     });
   }
 
   private cancel(id: string) {
+    this.generations.set(id, this.generation(id) + 1);
     const timer = this.retry.get(id);
     if (timer) clearTimeout(timer);
     this.retry.delete(id);
     this.connecting.get(id)?.abort();
   }
 
+  private generation(id: string) {
+    return this.generations.get(id) ?? 0;
+  }
+
+  private async clearIndex(id: string) {
+    this.indexes.delete(id);
+    this.providers.delete(id);
+    await fs.rm(path.dirname(this.indexPath(id)), { force: true, recursive: true });
+  }
+
   disconnect(id: string) {
     this.cancel(id);
     return this.queue(id, async () => {
       this.get(id);
-      await this.closeConnection(id, true);
+      await this.closeConnection(id);
       this.setState(id, disconnected);
     });
   }
 
   connect(id: string, action: Action = "connect") {
+    if (action === "update" && this.active.has(id)) return Promise.resolve();
     if (action !== "connect") this.cancel(id);
     else {
       clearTimeout(this.retry.get(id));
       this.retry.delete(id);
     }
-    return this.queue(id, () => this.open(id, action, 0));
+    const generation = this.generation(id);
+    return this.queue(id, () => this.open(id, action, 0, generation));
   }
 
   uninstall(id: string, confirmation: string) {
+    if (confirmation !== this.get(id).name)
+      return Promise.reject(
+        new Error("Type the current remote environment name to confirm uninstall."),
+      );
     this.cancel(id);
+    const generation = this.generation(id);
     return this.queue(id, async () => {
       if (confirmation !== this.get(id).name)
         throw new Error("Type the current remote environment name to confirm uninstall.");
-      return this.open(id, "uninstall", 0);
+      return this.open(id, "uninstall", 0, generation);
     });
   }
 
-  private async open(id: string, action: Action, attempt: number): Promise<void> {
+  private async open(
+    id: string,
+    action: Action,
+    attempt: number,
+    generation: number,
+  ): Promise<void> {
+    if (this.closed || generation !== this.generation(id)) return;
     const record = this.get(id);
-    if (this.closed || (action === "connect" && this.active.has(id))) return;
-    await this.closeConnection(id, false);
+    if ((action === "connect" || action === "update") && this.active.has(id)) return;
+    await this.closeConnection(id);
+    if (this.closed || generation !== this.generation(id)) return;
     const controller = new AbortController();
     this.connecting.set(id, controller);
     this.setState(id, { status: "connecting" });
@@ -254,9 +295,14 @@ export class RemoteEnvironments {
       });
       if (!connection) {
         if (action === "uninstall") {
-          this.indexes.delete(id);
-          this.providers.delete(id);
-          await fs.rm(path.dirname(this.indexPath(id)), { force: true, recursive: true });
+          await this.clearIndex(id);
+          await this.change((rows) =>
+            rows.map((row) => {
+              if (row.id !== id) return row;
+              const { pinnedEnvironmentId: _pin, ...settings } = row;
+              return settings;
+            }),
+          );
         }
         this.setState(id, disconnected);
         return;
@@ -288,9 +334,13 @@ export class RemoteEnvironments {
           this.queue(id, async () => {
             if (this.active.get(id) !== active) return;
             // A forwarded socket can emit its close event before the SSH process exits.
-            const inUse = active.users > 0 || Date.now() - (active.lastRelease ?? 0) < 1_000;
-            await this.closeConnection(id, false);
-            if (inUse) this.scheduleRetry(id, 0);
+            const inUse =
+              this.get(id).stayConnected ||
+              active.users > 0 ||
+              Date.now() - (active.lastRelease ?? 0) < 1_000;
+            await this.closeConnection(id);
+            if (generation !== this.generation(id)) return;
+            if (inUse) this.scheduleRetry(id, 0, generation);
             else this.setState(id, { status: "disconnected", reason: "SSH connection closed." });
           }),
         )
@@ -298,7 +348,7 @@ export class RemoteEnvironments {
     } catch (error) {
       if (controller.signal.aborted) this.setState(id, disconnected);
       else if (error instanceof RemoteRouteError) this.setState(id, error.state);
-      else if (attempt > 0) this.scheduleRetry(id, attempt);
+      else if (attempt > 0) this.scheduleRetry(id, attempt, generation);
       else
         this.setState(id, {
           status: "error",
@@ -309,8 +359,13 @@ export class RemoteEnvironments {
     }
   }
 
-  private scheduleRetry(id: string, attempt: number) {
-    if (this.closed || !this.records.some((row) => row.id === id)) return;
+  private scheduleRetry(id: string, attempt: number, generation: number) {
+    if (
+      this.closed ||
+      generation !== this.generation(id) ||
+      !this.records.some((row) => row.id === id)
+    )
+      return;
     const wait = RETRY_MS[attempt];
     if (wait === undefined) {
       this.setState(id, { status: "disconnected", reason: "SSH reconnect attempts exhausted." });
@@ -318,32 +373,38 @@ export class RemoteEnvironments {
     }
     this.setState(id, { status: "connecting", reason: "Reconnecting to the remote host." });
     const timer = setTimeout(() => {
+      if (this.retry.get(id) !== timer) return;
       this.retry.delete(id);
-      void this.queue(id, () => this.open(id, "connect", attempt + 1)).catch(() => undefined);
+      void this.queue(id, () => this.open(id, "connect", attempt + 1, generation)).catch(
+        () => undefined,
+      );
     }, wait);
     this.retry.set(id, timer);
     timer.unref();
   }
 
   private armIdle(id: string, active: Active) {
+    clearTimeout(active.idle);
+    delete active.idle;
     const record = this.get(id);
     if (record.stayConnected || active.users > 0) return;
-    active.idle = setTimeout(() => {
+    const timer = setTimeout(() => {
       void this.queue(id, async () => {
-        if (this.active.get(id) !== active || active.users > 0) return;
+        if (this.active.get(id) !== active || active.idle !== timer || active.users > 0) return;
         if (record.keepRunning === false) {
           const current = await this.refreshIndex(id, active);
-          if (!current || (this.runtime.get(id)?.activeTurns ?? 0) > 0) {
+          if (current && (this.runtime.get(id)?.activeTurns ?? 0) > 0) {
             this.armIdle(id, active);
             return;
           }
         }
-        if (active.users > 0) return;
-        await this.closeConnection(id, true);
+        if (active.idle !== timer || active.users > 0) return;
+        await this.closeConnection(id);
         this.setState(id, disconnected);
       }).catch(() => undefined);
     }, this.options.idleMs ?? 600_000);
-    active.idle.unref();
+    active.idle = timer;
+    timer.unref();
   }
 
   route(id: string, abort: () => void) {
@@ -351,8 +412,9 @@ export class RemoteEnvironments {
     const active = this.active.get(id);
     if (!active) return { status: 503 } as const;
     clearTimeout(active.idle);
+    delete active.idle;
     if (active.users === 0) {
-      active.indexTimer = setInterval(() => void this.refreshIndex(id, active), 60_000);
+      active.indexTimer = setInterval(() => void this.refreshIndex(id, active), 300_000);
       active.indexTimer.unref();
     }
     active.users++;
@@ -374,7 +436,7 @@ export class RemoteEnvironments {
     };
   }
 
-  private async closeConnection(id: string, stopSessionBound: boolean) {
+  private async closeConnection(id: string) {
     const active = this.active.get(id);
     if (!active) return;
     this.active.delete(id);
@@ -382,10 +444,8 @@ export class RemoteEnvironments {
     clearInterval(active.indexTimer);
     for (const abort of active.clients) abort();
     try {
-      if (stopSessionBound && this.get(id).keepRunning === false)
-        await active.connection.stopServer().catch(() => undefined);
-    } finally {
       await active.connection.close();
+    } finally {
       await active.refreshing;
     }
   }
@@ -394,6 +454,6 @@ export class RemoteEnvironments {
     this.closed = true;
     for (const { id } of this.records) this.cancel(id);
     await Promise.allSettled(this.operations.values());
-    await Promise.allSettled([...this.active.keys()].map((id) => this.closeConnection(id, true)));
+    await Promise.allSettled([...this.active.keys()].map((id) => this.closeConnection(id)));
   }
 }
