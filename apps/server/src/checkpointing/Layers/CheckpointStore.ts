@@ -755,6 +755,20 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         .digest("hex");
     }).pipe(Effect.orElseSucceed(() => null));
 
+  const makeCheckpointHooksPath = (operation: string) =>
+    fs
+      .makeTempDirectory({ prefix: "f5-checkpoint-hooks-" })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new CheckpointInvariantError({
+              operation,
+              detail: "Could not create an empty Git hooks directory.",
+              cause,
+            }),
+        ),
+      );
+
   const reuseCheckpoint: CheckpointStoreShape["reuseCheckpoint"] = (input) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.reuseCheckpoint";
@@ -768,7 +782,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           detail: "Invalid checkpoint ref or object id for reuse.",
         });
       const result = yield* Effect.acquireUseRelease(
-        fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" }),
+        makeCheckpointHooksPath(operation),
         (hooksPath) =>
           executeCapture({
             operation,
@@ -1138,7 +1152,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         deletions.push(`delete ${ref}${expected ? ` ${expected}` : ""}\n`);
       }
       yield* Effect.acquireUseRelease(
-        fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" }),
+        makeCheckpointHooksPath(operation),
         (hooksPath) =>
           git.execute({
             operation,
