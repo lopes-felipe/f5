@@ -110,17 +110,45 @@ export function isDesktopInvocation(thread: OrchestrationThread | undefined, tex
 const unknown: Receipt = { disposition: "unknown" };
 const rejected: Receipt = { disposition: "rejected", reason: "send-rejected" };
 
+type ImageLimits = NonNullable<typeof MobileThreadTail.Type.replyImageLimits>;
+export type UploadedImages = (
+  scope: ThreadId,
+  ids: readonly string[],
+) => Promise<readonly (AttachmentUpload | null)[]>;
+
+/** Checks a phone's uploaded photos against the provider's limits before a turn uses them. */
+export async function checkImageUploads(
+  attachments: readonly { readonly uploadId: string }[],
+  limits: ImageLimits | undefined,
+  scope: ThreadId | undefined,
+  uploadedImages: UploadedImages | undefined,
+): Promise<"image-limit" | "image-unavailable" | null> {
+  const ids = attachments.map(({ uploadId }) => uploadId);
+  if (
+    !limits ||
+    !scope ||
+    !uploadedImages ||
+    ids.length > limits.maxCount ||
+    new Set(ids).size !== ids.length
+  )
+    return "image-limit";
+  const uploads = await uploadedImages(scope, ids);
+  let total = 0;
+  for (const upload of uploads) {
+    if (!upload || upload.kind !== "image") return "image-unavailable";
+    total += upload.sizeBytes;
+    if (upload.sizeBytes > limits.maxImageBytes || total > limits.maxImagesBytes)
+      return "image-limit";
+  }
+  return null;
+}
+
 export function makeMobileReplies(options: {
   ledger: (submissionId: CommandId) => Promise<NextTurnQueueSubmissionRecord | null>;
   projectedUserMessage: (threadId: ThreadId, messageId: MessageId) => Promise<string | undefined>;
   paused: (threadId: ThreadId) => Promise<boolean>;
-  imageLimits?: (
-    thread: OrchestrationThread,
-  ) => Promise<NonNullable<typeof MobileThreadTail.Type.replyImageLimits>>;
-  uploadedImages?: (
-    scope: ThreadId,
-    ids: readonly string[],
-  ) => Promise<readonly (AttachmentUpload | null)[]>;
+  imageLimits?: (thread: OrchestrationThread) => Promise<ImageLimits>;
+  uploadedImages?: UploadedImages;
   releaseImages?: (scope: ThreadId, ids: readonly string[]) => Promise<unknown>;
   submit: (
     input: NextTurnQueueSubmitInput,
@@ -238,25 +266,15 @@ export function makeMobileReplies(options: {
       const uploadScope =
         deviceId && attachments.length ? mobileAttachmentScope(deviceId, thread.id) : undefined;
       if (attachments.length) {
-        const ids = attachments.map(({ uploadId }) => uploadId);
-        const limits = await options.imageLimits?.(thread);
-        if (
-          !limits ||
-          !uploadScope ||
-          !options.uploadedImages ||
-          ids.length > limits.maxCount ||
-          new Set(ids).size !== ids.length
-        )
-          return { disposition: "rejected", reason: "image-limit" };
-        const uploads = await options.uploadedImages(uploadScope, ids);
-        let total = 0;
-        for (const upload of uploads) {
-          if (!upload || upload.kind !== "image")
-            return (await replay()) ?? { disposition: "rejected", reason: "image-unavailable" };
-          total += upload.sizeBytes;
-          if (upload.sizeBytes > limits.maxImageBytes || total > limits.maxImagesBytes)
-            return { disposition: "rejected", reason: "image-limit" };
-        }
+        const problem = await checkImageUploads(
+          attachments,
+          await options.imageLimits?.(thread),
+          uploadScope,
+          options.uploadedImages,
+        );
+        if (problem === "image-unavailable")
+          return (await replay()) ?? { disposition: "rejected", reason: problem };
+        if (problem) return { disposition: "rejected", reason: problem };
       }
       if (!authorized()) throw new MobileRouteError("forbidden");
 

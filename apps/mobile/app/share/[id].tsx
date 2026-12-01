@@ -28,8 +28,12 @@ export default function ShareSheet() {
   const palette = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const item = useMemo(() => readShareOutbox().find((entry) => entry.id === id), [id]);
-  const { server, shell } = useMobileModel(
-    useShallow((state) => ({ server: state.server, shell: state.shell })),
+  const { server, shell, startPhotos } = useMobileModel(
+    useShallow((state) => ({
+      server: state.server,
+      shell: state.shell,
+      startPhotos: !!state.info?.startAttachments,
+    })),
   );
   const [target, setTarget] = useState<Target | null>(item?.target ?? null);
   const [working, setWorking] = useState(false);
@@ -61,9 +65,12 @@ export default function ShareSheet() {
         showToast("That draft is being sent. Try again when it finishes.", { tone: "warning" });
         return;
       }
-      if (choice.kind === "thread") queueSharedImages(choice.id, item.imagePaths);
+      // The composer that opens next uploads the photos once the host can take them.
+      if (choice.kind === "thread" || startPhotos) queueSharedImages(key, item.imagePaths);
       else if (item.imagePaths.length)
-        showToast("Photos can only be added to an existing conversation.", { tone: "warning" });
+        showToast("Update F5 on the host to start a conversation with photos.", {
+          tone: "warning",
+        });
       f5Native?.removeShareItem(item.id);
       haptic.success();
       router.replace(

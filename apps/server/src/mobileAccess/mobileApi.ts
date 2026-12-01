@@ -606,7 +606,7 @@ export function makeMobileApi(options: {
       if (call.method === "getNewConversationDefaults")
         return options.conversations.defaults(call.body.projectId, await readModel());
       if (call.method === "startConversation")
-        return options.conversations.start(call.body, await readModel(), authorized);
+        return options.conversations.start(call.body, await readModel(), authorized, deviceId);
       if (call.method === "submitReply") {
         if (/^\s*[/$][a-z]/i.test(call.body.text)) {
           const engine = await options.engine();

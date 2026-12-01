@@ -164,6 +164,11 @@ export const MobileTurnSummary = Schema.Struct({
     Schema.Struct({ files: Sequence, additions: Sequence, deletions: Sequence }),
   ),
 });
+export const MobileImageLimits = Schema.Struct({
+  maxCount: Sequence,
+  maxImageBytes: Sequence,
+  maxImagesBytes: Sequence,
+});
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
   reviewCheckpoint: Schema.optionalKey(
@@ -171,9 +176,7 @@ export const MobileThreadTail = Schema.Struct({
   ),
   replyRevision: Schema.optionalKey(Id),
   replyModel: Schema.optionalKey(Schema.String),
-  replyImageLimits: Schema.optionalKey(
-    Schema.Struct({ maxCount: Sequence, maxImageBytes: Sequence, maxImagesBytes: Sequence }),
-  ),
+  replyImageLimits: Schema.optionalKey(MobileImageLimits),
   implementationRevision: Schema.optionalKey(Id),
   hasOlderMessages: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(MobileMessage),
@@ -264,6 +267,8 @@ export const MobileNewConversationDefaults = Schema.Struct({
   model: Schema.String,
   runtimeMode: Schema.String,
   interactionMode: Schema.String,
+  /** With the `startAttachments` flag: photo limits for the provider the defaults resolve to. */
+  imageLimits: Schema.optionalKey(MobileImageLimits),
 });
 export const MobileStartConversation = Schema.Struct({
   ...SubmissionKey,

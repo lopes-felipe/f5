@@ -9,7 +9,7 @@ import { Schema } from "effect";
 import { uuid } from "expo";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, Pressable, View } from "react-native";
+import { ActionSheetIOS, Alert, FlatList, Pressable, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useShallow } from "zustand/react/shallow";
 import { useMobileModel } from "../src/core/model";
@@ -33,7 +33,15 @@ import {
 } from "../src/design/primitives";
 import { useTheme } from "../src/design/theme";
 import { space } from "../src/design/tokens";
+import { DraftPhotos } from "../src/features/composer/DraftPhotos";
+import {
+  draftAttachments,
+  keepsPhotosAfterRejection,
+  photoBudget,
+} from "../src/features/composer/photos";
 import { relativeTime } from "../src/features/connection/connection";
+import { takeSharedImage, usePendingAttachments } from "../src/features/share/pendingAttachments";
+import { prepareReplyImage, type ReplyImageSource } from "../src/replyImages";
 import { startableProjects } from "../src/features/conversations/projectPicker";
 import { newConversationDraftKey } from "../src/features/share/shareDraft";
 import { runtimeModeLabel } from "../src/features/thread/threadControls";
@@ -48,12 +56,13 @@ const decodeReceipt = Schema.decodeUnknownSync(MobileReplyReceipt);
 /** Pick a project, then write the first message. Opens straight to the message with `projectId`. */
 export default function NewConversation() {
   const params = useLocalSearchParams<{ projectId?: string }>();
-  const { shell, server, status, enabled } = useMobileModel(
+  const { shell, server, status, enabled, photos } = useMobileModel(
     useShallow((state) => ({
       shell: state.shell,
       server: state.server,
       status: state.status,
       enabled: !!state.info?.newConversations,
+      photos: !!state.info?.startAttachments,
     })),
   );
   const [projectId, setProjectId] = useState<string | null>(params.projectId ?? null);
@@ -85,6 +94,7 @@ export default function NewConversation() {
         projectId={project.id}
         projectName={project.name}
         ready={status === "ready"}
+        photos={photos}
         onChangeProject={params.projectId ? undefined : () => setProjectId(null)}
       />
     );
@@ -167,6 +177,7 @@ function FirstMessage({
   projectId,
   projectName,
   ready,
+  photos,
   onChangeProject,
 }: {
   deviceId: string;
@@ -174,6 +185,8 @@ function FirstMessage({
   projectId: string;
   projectName: string;
   ready: boolean;
+  /** The host takes photos with a first message (`startAttachments`). */
+  photos: boolean;
   onChangeProject: (() => void) | undefined;
 }) {
   const router = useRouter();
@@ -184,6 +197,7 @@ function FirstMessage({
   const [defaultsFailed, setDefaultsFailed] = useState(false);
   const [mode, setMode] = useState<"default" | "plan">("default");
   const [working, setWorking] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const current = useRef(draft);
@@ -251,6 +265,89 @@ function FirstMessage({
     await write;
   }
 
+  const imageLimits = photos ? defaults?.imageLimits : undefined;
+
+  function releasePhotos(draft: ReplyDraft) {
+    const threadId = draft.draftThreadId;
+    if (!threadId || useMobileModel.getState().server?.deviceId !== deviceId) return;
+    for (const { uploadId } of draft.images ?? [])
+      void mobileSync.rpc("releaseReplyImage", { threadId, uploadId }).catch(() => {});
+  }
+
+  async function attach(source: ReplyImageSource) {
+    if (!imageLimits || !ready || busy.current || current.current.newConversation) return;
+    busy.current = true;
+    setAttaching(true);
+    setNotice("");
+    try {
+      const budget = photoBudget(current.current.images ?? [], imageLimits);
+      if (budget === "full") return;
+      if (budget === "no-space") {
+        setNotice("The draft has reached its photo size limit.");
+        return;
+      }
+      const prepared = await prepareReplyImage(source, budget);
+      if (!prepared || !mounted.current) return;
+      // Uploads belong to the new thread, so its id is fixed by the first photo.
+      const threadId = current.current.draftThreadId ?? timeOrderedUuid(uuid.v4());
+      const upload = await mobileSync.uploadReplyImage(threadId, prepared.bytes, true);
+      const next: ReplyDraft = {
+        ...current.current,
+        draftThreadId: threadId,
+        images: [
+          ...(current.current.images ?? []),
+          {
+            uploadId: upload.uploadId,
+            sizeBytes: upload.sizeBytes,
+            ...(prepared.thumbnailUri && { thumbnailUri: prepared.thumbnailUri }),
+          },
+        ],
+      };
+      await saveDraft(next);
+      current.current = next;
+      if (mounted.current) setDraft(next);
+      haptic.light();
+    } catch (error) {
+      if (mounted.current)
+        setNotice(
+          error instanceof Error && error.message.startsWith("Allow camera")
+            ? error.message
+            : "Could not attach the photo. Check the connection and photo size, then try again.",
+        );
+    } finally {
+      busy.current = false;
+      if (mounted.current) setAttaching(false);
+    }
+  }
+
+  async function removePhoto(uploadId: string) {
+    if (busy.current || current.current.newConversation) return;
+    const before = current.current;
+    const images = (before.images ?? []).filter((image) => image.uploadId !== uploadId);
+    const next: ReplyDraft = { ...before, images };
+    try {
+      await saveDraft(next);
+      current.current = next;
+      if (mounted.current) setDraft(next);
+      releasePhotos({
+        ...before,
+        images: (before.images ?? []).filter((image) => image.uploadId === uploadId),
+      });
+    } catch {
+      if (mounted.current) setNotice("Could not remove the photo from the draft.");
+    }
+  }
+
+  // Photos shared from another app attach one at a time once the host can take them.
+  const sharedWaiting = usePendingAttachments((state) => state.byThread[draftKey]?.length ?? 0);
+  useEffect(() => {
+    if (!sharedWaiting || !ready || !loaded || !imageLimits || attaching || draft.newConversation)
+      return;
+    const uri = takeSharedImage(draftKey);
+    // attach reads the latest draft through refs.
+    if (uri) void attach({ uri });
+  }, [sharedWaiting, ready, loaded, imageLimits, attaching, draft.newConversation, draftKey]);
+
   async function send(action: "start" | "retry" | "check" | "discard") {
     const before = current.current;
     const text = before.text.trim();
@@ -258,15 +355,21 @@ function FirstMessage({
     let attempt: Attempt;
     if (action === "start") {
       if (!defaults || !text || before.newConversation) return;
+      const attachments = draftAttachments(before.images);
+      if (attachments.length && !imageLimits) {
+        setNotice("This host can't start a conversation with photos. Remove them to send.");
+        return;
+      }
       attempt = {
         projectId,
         defaultsRevision: defaults.revision,
-        threadId: timeOrderedUuid(uuid.v4()),
+        threadId: before.draftThreadId ?? timeOrderedUuid(uuid.v4()),
         messageId: timeOrderedUuid(uuid.v4()),
         submissionId: timeOrderedUuid(uuid.v4()),
         createdAt: new Date().toISOString(),
         text,
         ...(mode === "plan" && { overrides: { interactionMode: mode } }),
+        ...(attachments.length && { attachments }),
       };
     } else {
       if (!before.newConversation) return;
@@ -301,7 +404,12 @@ function FirstMessage({
         await saveDraft(emptyDraft);
         showConversation(threadId);
       } else if (receipt?.disposition === "rejected" || action === "discard") {
-        const next = { text: saved.text };
+        // A discarded attempt may still have created the thread, so its id and photos go too.
+        const keep =
+          receipt?.disposition === "rejected" && keepsPhotosAfterRejection(receipt.reason);
+        const { newConversation: _attempt, ...rest } = saved;
+        const next: ReplyDraft = keep ? rest : { text: saved.text };
+        if (!keep) releasePhotos(saved);
         await saveDraft(next);
         current.current = next;
         if (mounted.current) {
@@ -312,9 +420,11 @@ function FirstMessage({
               ? "Project defaults changed. Review them and send again."
               : receipt?.reason === "desktop-composer"
                 ? "Use the desktop composer for commands and skills."
-                : action === "discard" && receipt?.disposition !== "rejected"
-                  ? "Send attempt discarded. Your text was kept."
-                  : "The conversation couldn't be started. Your draft was kept.",
+                : receipt?.reason === "image-limit" || receipt?.reason === "image-unavailable"
+                  ? "The host couldn't use the photos. Your text was kept; attach them again."
+                  : action === "discard" && receipt?.disposition !== "rejected"
+                    ? "Send attempt discarded. Your text was kept."
+                    : "The conversation couldn't be started. Your draft was kept.",
           );
           setRefresh((value) => value + 1);
         }
@@ -420,7 +530,7 @@ function FirstMessage({
           style={{ minHeight: 140, textAlignVertical: "top" }}
           onChangeText={(text) => {
             if (busy.current || current.current.newConversation) return;
-            const next = { text };
+            const next: ReplyDraft = { ...current.current, text };
             current.current = next;
             setDraft(next);
             void saveDraft(next).catch(() => {
@@ -428,6 +538,30 @@ function FirstMessage({
             });
           }}
         />
+        <DraftPhotos
+          images={draft.images ?? []}
+          disabled={locked || attaching}
+          onRemove={locked ? undefined : (uploadId) => void removePhoto(uploadId)}
+        />
+        {imageLimits && !locked && imageLimits.maxCount > (draft.images?.length ?? 0) ? (
+          <Button
+            label={attaching ? "Attaching photo…" : "Add photo"}
+            icon="photo.badge.plus"
+            variant="ghost"
+            size="sm"
+            loading={attaching}
+            disabled={!ready || !loaded || attaching}
+            onPress={() =>
+              ActionSheetIOS.showActionSheetWithOptions(
+                { options: ["Take photo", "Choose photo", "Cancel"], cancelButtonIndex: 2 },
+                (index) => {
+                  if (index === 0) void attach("camera");
+                  if (index === 1) void attach("library");
+                },
+              )
+            }
+          />
+        ) : null}
         {draft.newConversation ? (
           <View style={{ gap: space.sm }}>
             <Text variant="footnote" tone="warning">
@@ -470,7 +604,7 @@ function FirstMessage({
             icon="arrow.up"
             stretch
             loading={working}
-            disabled={!ready || !loaded || !defaults || working || !draft.text.trim()}
+            disabled={!ready || !loaded || !defaults || working || attaching || !draft.text.trim()}
             onPress={() => void send("start")}
           />
         )}

@@ -14,7 +14,7 @@ import {
   type ServerSettings,
   type TurnSubmissionResult,
 } from "@t3tools/contracts";
-import type { MobileStartConversation } from "@t3tools/contracts/mobile/v1";
+import type { MobileImageLimits, MobileStartConversation } from "@t3tools/contracts/mobile/v1";
 import {
   getDefaultModel,
   inferProviderForModel,
@@ -27,7 +27,8 @@ import {
 } from "@t3tools/shared/runtimeMode";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { projectProviderSnapshots } from "@t3tools/shared/serverSettings";
-import { isDesktopInvocation } from "./replies.ts";
+import { mobileAttachmentScope } from "./attachmentScope.ts";
+import { checkImageUploads, isDesktopInvocation, type UploadedImages } from "./replies.ts";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import type { NextTurnQueueSubmissionRecord } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { MobileRouteError } from "./listener.ts";
@@ -87,6 +88,9 @@ export function makeMobileNewConversations(options: {
   ) => Promise<ReturnType<typeof resolveMobileConversationDefaults>>;
   ledger: (id: CommandId) => Promise<NextTurnQueueSubmissionRecord | null>;
   projected: (threadId: ThreadId, messageId: MessageId) => Promise<string | undefined>;
+  /** Photo limits for the provider a new conversation would use; without it, photos are refused. */
+  imageLimits?: (selection: ModelSelection) => Promise<typeof MobileImageLimits.Type>;
+  uploadedImages?: UploadedImages;
   submit: (
     command: NextTurnQueueSubmitInput,
     hash: string,
@@ -94,6 +98,7 @@ export function makeMobileNewConversations(options: {
       current: OrchestrationReadModel,
     ) => Promise<"stale-defaults" | "id-conflict" | "forbidden" | null>,
     commitGuard: (current: OrchestrationReadModel) => boolean,
+    uploadScope?: ThreadId,
   ) => Promise<TurnSubmissionResult>;
 }) {
   async function resolve(projectId: string, model: OrchestrationReadModel) {
@@ -114,14 +119,21 @@ export function makeMobileNewConversations(options: {
     async defaults(projectId: string, model: OrchestrationReadModel) {
       const current = await resolve(projectId, model);
       if (!current) throw new MobileRouteError("workspace-unavailable");
+      const imageLimits = await options.imageLimits?.(current.defaults.modelSelection);
       return {
         revision: current.revision,
         model: current.defaults.modelSelection.model,
         runtimeMode: current.defaults.runtimeMode,
         interactionMode: current.defaults.interactionMode,
+        ...(imageLimits && { imageLimits }),
       };
     },
-    async start(body: Start, model: OrchestrationReadModel, authorized: () => boolean) {
+    async start(
+      body: Start,
+      model: OrchestrationReadModel,
+      authorized: () => boolean,
+      deviceId?: string,
+    ) {
       if (!authorized()) throw new MobileRouteError("forbidden");
       const submissionId = CommandId.makeUnsafe(body.submissionId);
       const threadId = ThreadId.makeUnsafe(body.threadId);
@@ -149,6 +161,18 @@ export function makeMobileNewConversations(options: {
       if (isDesktopInvocation(undefined, body.text)) return rejected("desktop-composer");
       const current = await resolve(body.projectId, model);
       if (!current || current.revision !== body.defaultsRevision) return rejected("stale-defaults");
+      const attachments = body.attachments ?? [];
+      const uploadScope =
+        deviceId && attachments.length ? mobileAttachmentScope(deviceId, threadId) : undefined;
+      if (attachments.length) {
+        const problem = await checkImageUploads(
+          attachments,
+          await options.imageLimits?.(current.defaults.modelSelection),
+          uploadScope,
+          options.uploadedImages,
+        );
+        if (problem) return rejected(problem);
+      }
       const createdAt = new Date(body.createdAt).toISOString();
       const { modelSelection, runtimeMode } = current.defaults;
       const interactionMode = body.overrides?.interactionMode ?? current.defaults.interactionMode;
@@ -161,7 +185,7 @@ export function makeMobileNewConversations(options: {
             commandId: submissionId,
             threadId,
             createdAt,
-            message: { messageId, role: "user", text: body.text, attachments: [] },
+            message: { messageId, role: "user", text: body.text, attachments },
             model: modelSelection.model,
             modelSelection,
             runtimeMode,
@@ -198,6 +222,7 @@ export function makeMobileNewConversations(options: {
               project.deletedAt === null &&
               project.workspaceRoot === current.project.workspaceRoot,
           ),
+        uploadScope,
       );
       if (result.disposition === "started") return { disposition: "started" as const };
       if (result.disposition === "rejected") return rejected(result.reasonCode);

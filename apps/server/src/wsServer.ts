@@ -2691,6 +2691,18 @@ export const createServer = Effect.fn(function* (
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
   // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  /** Photo limits for the provider instance (or, without one, the model's provider). */
+  const mobileImageLimits = async (instanceId: string | null | undefined, model: string) => {
+    const driver = instanceId
+      ? (await runPromise(providerInstanceRegistry.getInstance(instanceId as never)))?.driverKind
+      : undefined;
+    const provider = isKnownProviderKind(driver) ? driver : inferProviderForModel(model, "codex");
+    return {
+      maxCount: providerMaxImages(provider),
+      maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
+      maxImagesBytes: Math.min(ATTACHMENT_MAX_IMAGES_BYTES, providerMaxAttachmentBytes(provider)),
+    };
+  };
   let mobileTheme = mobileAppearance(
     yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
@@ -2730,7 +2742,9 @@ export const createServer = Effect.fn(function* (
             );
           }),
         ),
-      submit: (body, requestHash, guard, bootstrapGuard) =>
+      imageLimits: (selection) => mobileImageLimits(selection.instanceId, selection.model),
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      submit: (body, requestHash, guard, bootstrapGuard, uploadScope) =>
         runPromise(
           submitTurnSubmission(body, {
             submissionSource: "human",
@@ -2738,6 +2752,7 @@ export const createServer = Effect.fn(function* (
             supersedeUsageResume: false,
             requestHash,
             bootstrapGuard,
+            ...(uploadScope && { uploadScope }),
             beforeBootstrap: (model) =>
               Effect.tryPromise({
                 try: () => guard(model),
@@ -2796,23 +2811,11 @@ export const createServer = Effect.fn(function* (
       projectedUserMessage: mobileProjectedUserMessage,
       paused: (threadId) =>
         runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
-      imageLimits: async (thread) => {
-        const instanceId = thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId;
-        const driver = instanceId
-          ? (await runPromise(providerInstanceRegistry.getInstance(instanceId)))?.driverKind
-          : undefined;
-        const provider = isKnownProviderKind(driver)
-          ? driver
-          : inferProviderForModel(thread.model, "codex");
-        return {
-          maxCount: providerMaxImages(provider),
-          maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
-          maxImagesBytes: Math.min(
-            ATTACHMENT_MAX_IMAGES_BYTES,
-            providerMaxAttachmentBytes(provider),
-          ),
-        };
-      },
+      imageLimits: (thread) =>
+        mobileImageLimits(
+          thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId,
+          thread.model,
+        ),
       uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
       releaseImages: (scope, ids) => runPromise(attachmentUploads.releaseUploads(scope, ids)),
       submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>

@@ -19,7 +19,7 @@ Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside
 
 **Inbox** sorts conversations into **Needs you**, **Running**, **Ready for review**, and **Recent**. Swipe a row left, or long-press it, to settle, snooze, or archive it. **Conversations** groups every conversation by project, with search and Active, Settled, Snoozed, and Archived filters. The phone tracks unread completions using visits on this device.
 
-Use **New conversation** to send a first message in an existing project checkout. Pick the project, choose **Plan** or **Build**, and review the model and access mode from the host before sending.
+Use **New conversation** to send a first message in an existing project checkout. Pick the project, choose **Plan** or **Build**, and review the model and access mode from the host before sending. With a host that supports it, choose **Add photo** to include photos in the first message.
 
 The phone keeps a copy of the last 20 conversations it showed, so it opens instantly and stays readable offline. Actions wait for the connection. The copy is excluded from backups, protected by iOS Data Protection, and deleted when you forget the host or the host revokes the phone.
 
@@ -48,7 +48,7 @@ native web view.
 
 - **Widgets:** add the F5 widget to the Home Screen or Lock Screen to see how many conversations need you. The medium size lists the top three. Names appear only when **Show project and conversation names** is on. Notifications keep the count fresh while F5 is closed.
 - **Live Activities:** choose **Follow on Lock Screen** from a conversation's **⋯** menu to watch its state, elapsed time, and tool count on the Lock Screen and in the Dynamic Island. Turn on **Settings → Notifications → Follow turns I start on the Lock Screen** to follow every turn you send from the phone. The host updates the activity at most every 10 seconds, alerts you when the turn needs an approval or answer, and ends it when the turn completes.
-- **Share to F5:** share text, a link, or photos from another app and pick a recent conversation or project. F5 adds it to that conversation's draft, or the first message of a new one, and never sends it on its own. Photos can only go to an existing conversation. Unused shares expire after 24 hours.
+- **Share to F5:** share text, a link, or photos from another app and pick a recent conversation or project. F5 adds it to that conversation's draft, or the first message of a new one, and never sends it on its own. Photos for a new conversation need a host that supports them. Unused shares expire after 24 hours.
 
 These need push, so Personal Team builds leave them out.
 

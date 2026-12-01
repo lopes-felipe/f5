@@ -3,7 +3,9 @@ import type { MobileThreadShell } from "@t3tools/contracts/mobile/v1";
 import { mobileResults } from "@t3tools/contracts/mobile/v1";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mobileAttachmentScope } from "./attachmentScope.ts";
 import { activityPayload, activityPhase, makeLiveActivities } from "./liveActivities.ts";
+import { makeMobileNewConversations } from "./newConversations.ts";
 import { MobileRouteError } from "./listener.ts";
 import { mobileAppearance } from "./mobileAppearance.ts";
 import { archivedThreadPage, mobileTurnSummaries } from "./mobileApi.ts";
@@ -304,5 +306,96 @@ describe("host appearance", () => {
     });
     expect(other.themeId).toBe("f5-ocean");
     expect(other.revision).not.toBe(appearance.revision);
+  });
+});
+
+describe("new conversation photos", () => {
+  const limits = { maxCount: 2, maxImageBytes: 100, maxImagesBytes: 150 };
+  const project = {
+    id: "project-1",
+    workspaceRoot: "/work",
+    deletedAt: null,
+  } as never;
+  const model = { projects: [project], threads: [] } as never;
+  const defaults = {
+    modelSelection: { instanceId: "codex", model: "gpt-5-codex" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+  } as never;
+  const upload = (uploadId: string, sizeBytes: number) =>
+    ({ uploadId, kind: "image", sizeBytes }) as never;
+
+  function conversations(uploads: Record<string, unknown>) {
+    const submit = vi.fn(async () => ({ disposition: "started" }) as never);
+    const service = makeMobileNewConversations({
+      resolve: async () => defaults,
+      ledger: async () => null,
+      projected: async () => undefined,
+      imageLimits: async () => limits,
+      uploadedImages: async (_scope, ids) => ids.map((id) => (uploads[id] as never) ?? null),
+      submit,
+    });
+    return { service, submit };
+  }
+
+  async function start(
+    service: ReturnType<typeof conversations>["service"],
+    ids: string[],
+    deviceId?: string,
+  ) {
+    const { revision } = await service.defaults("project-1", model).then((value) => ({
+      revision: value.revision,
+    }));
+    return service.start(
+      {
+        threadId: "thread-new",
+        submissionId: "submission-1",
+        messageId: "message-1",
+        projectId: "project-1",
+        text: "Look at these",
+        createdAt: "2026-12-02T10:00:00.000Z",
+        defaultsRevision: revision,
+        attachments: ids.map((uploadId) => ({
+          type: "upload" as const,
+          uploadId: uploadId as never,
+        })),
+      },
+      model,
+      () => true,
+      deviceId,
+    );
+  }
+
+  it("offers the provider's photo limits with the defaults", async () => {
+    const { service } = conversations({});
+    expect((await service.defaults("project-1", model)).imageLimits).toEqual(limits);
+  });
+
+  it("starts with uploaded photos scoped to the phone and the new thread", async () => {
+    const { service, submit } = conversations({ a: upload("a", 60), b: upload("b", 80) });
+    await expect(start(service, ["a", "b"], "device-1")).resolves.toEqual({
+      disposition: "started",
+    });
+    const [command, , , , scope] = submit.mock.calls[0]! as unknown as [
+      { command: { message: { attachments: unknown[] } } },
+      unknown,
+      unknown,
+      unknown,
+      string,
+    ];
+    expect(command.command.message.attachments).toHaveLength(2);
+    expect(scope).toBe(mobileAttachmentScope("device-1", "thread-new" as never));
+  });
+
+  it("rejects photos over the limits, missing uploads, or without a device", async () => {
+    const { service, submit } = conversations({ a: upload("a", 90), b: upload("b", 90) });
+    await expect(start(service, ["a", "b"], "device-1")).resolves.toMatchObject({
+      reason: "image-limit",
+    });
+    await expect(start(service, ["a", "missing"], "device-1")).resolves.toMatchObject({
+      reason: "image-unavailable",
+    });
+    await expect(start(service, ["a"])).resolves.toMatchObject({ reason: "image-limit" });
+    expect(submit).not.toHaveBeenCalled();
   });
 });

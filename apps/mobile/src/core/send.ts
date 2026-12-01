@@ -23,6 +23,11 @@ export const ReplyDraft = Schema.Struct({
   ),
   pending: Schema.optionalKey(MobileSubmitReply),
   newConversation: Schema.optionalKey(MobileStartConversation),
+  /**
+   * A new conversation's thread id, chosen when its first photo uploads: uploads are scoped to
+   * the thread, so the start request must reuse it.
+   */
+  draftThreadId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type ReplyDraft = typeof ReplyDraft.Type;
 export const emptyDraft: ReplyDraft = { text: "" };

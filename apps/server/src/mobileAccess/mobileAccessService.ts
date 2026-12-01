@@ -116,6 +116,7 @@ export const makeMobileAccessService = (options: {
         threadControls: true,
         archive: true,
         clientReports: true,
+        startAttachments: true,
         ...(options.appearanceRevision && {
           appearance: true,
           appearanceRevision: options.appearanceRevision(),
