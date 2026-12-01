@@ -370,6 +370,7 @@ import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { wasBootstrapThreadRolledBack } from "~/lib/bootstrapErrors";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
 import { normalizeLocalPath } from "~/localPathBridge";
+import { useThreadEnvironmentId } from "~/environmentCapabilities";
 import { useAppSettingsSelector } from "../appSettings";
 import {
   type ComposerImageAttachment,
@@ -714,13 +715,7 @@ export default memo(function ChatView({
   const saveFavoritePresets = useStableCallback(
     (favorites: ReadonlyArray<FavoritePreset>) => void updateUnifiedSettings({ favorites }),
   );
-  const environmentId = useStore(
-    (state) =>
-      state.threads.find((row) => row.id === threadId)?.environmentId ??
-      state.projects.find(
-        (row) => row.id === useComposerDraftStore.getState().getDraftThread(threadId)?.projectId,
-      )?.environmentId,
-  );
+  const environmentId = useThreadEnvironmentId(threadId);
   const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   const diskSpaceStatus = useDiskSpaceStatus();
   const timestampFormat = settings.timestampFormat;
@@ -2084,7 +2079,9 @@ export default memo(function ChatView({
     hasActionableProposedPlan(activeProposedPlan);
   const activePendingApproval =
     pendingApprovals.find((request) => !typingGuard.heldRequestIds.has(request.requestId)) ?? null;
-  const recoveryEpoch = useRecoveryStateStore((store) => store.recoveryEpoch);
+  const localRecoveryEpoch = useRecoveryStateStore((store) => store.recoveryEpoch);
+  const remoteRecoveryEpoch = useStore((state) => state.environmentSnapshots?.[environmentId] ?? 0);
+  const recoveryEpoch = environmentId === "local" ? localRecoveryEpoch : remoteRecoveryEpoch;
   const serverAcknowledgedPendingTurnDispatch = useMemo(
     () =>
       hasServerAcknowledgedLocalDispatch({
@@ -4100,6 +4097,7 @@ export default memo(function ChatView({
                 input.intent === "send-now"
                   ? await input.api.nextTurnQueue.promote({
                       itemId: submission.itemId,
+                      ...(environmentId && environmentId !== "local" ? { environmentId } : {}),
                       interruptActive: input.interruptActiveForSendNow ?? false,
                       expectedRevision: submission.snapshot.revision,
                     })
@@ -7006,7 +7004,7 @@ export default memo(function ChatView({
         const attachments = await Promise.all(
           input.images.map(async (image) => ({
             type: "upload" as const,
-            uploadId: await ensureComposerUpload(childThreadId, image),
+            uploadId: await ensureComposerUpload(childThreadId, image, environmentId),
           })),
         );
         const modelSelection = createModelSelection(target.instanceId, target.model);

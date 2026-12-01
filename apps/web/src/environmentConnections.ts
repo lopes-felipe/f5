@@ -10,6 +10,7 @@ import {
   type RemoteEnvironmentView,
 } from "@t3tools/contracts";
 import { Schema } from "effect";
+import { useSyncExternalStore } from "react";
 import { applyDomainEvent, createDomainEventBatch } from "./applyDomainEvent";
 import { createOrchestrationEventRouter } from "./orchestration/eventRouter";
 import { syncStartupSnapshot, updateEnvironment, useStore } from "./store";
@@ -23,26 +24,78 @@ type Entry = {
   transport?: WsTransport;
   release?: ReturnType<typeof setTimeout>;
   users: number;
+  connecting?: boolean;
   dispose?: () => void;
 };
 const entries = new Map<string, Entry>();
 const records = new Map<string, RemoteEnvironmentView>();
+let observedRows: readonly RemoteEnvironmentView[] = [];
+const rowListeners = new Set<() => void>();
+export const getObservedEnvironmentRows = () => observedRows;
+export function subscribeEnvironmentRows(listener: () => void) {
+  rowListeners.add(listener);
+  return () => {
+    rowListeners.delete(listener);
+  };
+}
+
+function markEnvironmentOffline(id: string) {
+  const offlineAt = new Date().toISOString();
+  useStore.setState((state) => ({
+    projects: state.projects.map((project) =>
+      project.environmentId === id && !project.offlineAt ? { ...project, offlineAt } : project,
+    ),
+    threads: state.threads.map((thread) =>
+      thread.environmentId === id && !thread.offlineAt
+        ? {
+            ...thread,
+            offlineAt,
+            offlineTurnActive: Boolean(thread.session?.activeTurnId),
+          }
+        : thread,
+    ),
+  }));
+}
 
 export function observeEnvironmentRows(rows: readonly RemoteEnvironmentView[]) {
+  const prior = new Map(records);
+  observedRows = rows;
   const removed = [...records.keys()].filter((id) => !rows.some((row) => row.id === id));
   records.clear();
   for (const row of rows) records.set(row.id, row);
   for (const id of removed) {
     disposeEnvironment(id);
-    useStore.setState((state) => ({
-      projects: state.projects.filter((row) => row.environmentId !== id),
-      threads: state.threads.filter((row) => row.environmentId !== id),
-    }));
+    useStore.setState((state) => {
+      const { [id]: _sequence, ...environmentSequences } = state.environmentSequences ?? {};
+      const { [id]: _snapshot, ...environmentSnapshots } = state.environmentSnapshots ?? {};
+      return {
+        environmentSequences: Object.keys(environmentSequences).length
+          ? environmentSequences
+          : undefined,
+        environmentSnapshots: Object.keys(environmentSnapshots).length
+          ? environmentSnapshots
+          : undefined,
+        projects: state.projects.filter((row) => row.environmentId !== id),
+        threads: state.threads.filter((row) => row.environmentId !== id),
+      };
+    });
   }
   for (const row of rows) {
-    if (row.status !== "connected" && row.status !== "connecting" && row.status !== "installing")
+    if (
+      !entries.get(row.id)?.connecting &&
+      row.status !== "connected" &&
+      row.status !== "connecting" &&
+      row.status !== "installing"
+    ) {
+      if (prior.get(row.id)?.status !== row.status) markEnvironmentOffline(row.id);
       disposeEnvironment(row.id);
-    if (!entries.get(row.id)?.transport && row.index) {
+    }
+    if (
+      !entries.get(row.id)?.transport &&
+      row.index &&
+      (prior.get(row.id)?.index?.updatedAt !== row.index.updatedAt ||
+        prior.get(row.id)?.status !== row.status)
+    ) {
       const { index } = row;
       useStore.setState((state) =>
         updateEnvironment(state, row.id, (scoped) => ({
@@ -92,6 +145,7 @@ export function observeEnvironmentRows(rows: readonly RemoteEnvironmentView[]) {
       );
     }
   }
+  for (const listener of rowListeners) listener();
 }
 
 function disposeEnvironment(id: string) {
@@ -105,10 +159,12 @@ function disposeEnvironment(id: string) {
 export function resetEnvironmentConnections() {
   for (const id of entries.keys()) disposeEnvironment(id);
   records.clear();
+  observedRows = [];
+  for (const listener of rowListeners) listener();
 }
 
-export function getEnvironmentName(id: string) {
-  return records.get(id)?.name ?? "Remote host";
+export function useObservedEnvironmentRow(id: string | undefined) {
+  return useSyncExternalStore(subscribeEnvironmentRows, () => (id ? records.get(id) : undefined));
 }
 
 function applyEvents(id: string, events: readonly OrchestrationEvent[]) {
@@ -144,6 +200,7 @@ export function ensureEnvironmentConnection(id: string, local: WsTransport): Pro
   if (existing) return existing.ready;
   const entry: Entry = {
     users: 0,
+    connecting: true,
     ready: Promise.resolve().then(async () => {
       if (records.get(id)?.status !== "connected") {
         const rows = await local.request<readonly RemoteEnvironmentView[]>(
@@ -158,9 +215,11 @@ export function ensureEnvironmentConnection(id: string, local: WsTransport): Pro
       return new Promise<WsTransport>((resolve, reject) => {
         const transport = new WsTransport(undefined, { id });
         entry.transport = transport;
+        entry.connecting = false;
         const timer = setTimeout(() => {
           reject(new Error("The remote environment did not synchronize."));
           disposeEnvironment(id);
+          markEnvironmentOffline(id);
         }, 30_000);
         const router = createOrchestrationEventRouter({
           api: {
@@ -202,13 +261,21 @@ export function ensureEnvironmentConnection(id: string, local: WsTransport): Pro
             applyBatch: (events) => applyEvents(id, events),
             applyEvent: (event) => applyEvents(id, [event]),
             onGap: () => {},
-            onResynchronizing: () => {},
+            onResynchronizing: () => transport.markEnvironmentResynchronizing(),
             onSynchronized: () => {
               clearTimeout(timer);
               transport.markEnvironmentSynchronized();
               resolve(transport);
             },
-            onRecoveryError: () => {},
+            onRecoveryError: (reason) => {
+              const row = records.get(id);
+              if (!row) return;
+              observeEnvironmentRows(
+                observedRows.map((entry) =>
+                  entry.id === id ? { ...entry, status: "error", reason } : entry,
+                ),
+              );
+            },
             repairThreads: () => {},
             logPoison: () => {},
           },
@@ -272,12 +339,18 @@ export function retainEnvironment(id: string, local: WsTransport) {
   const entry = entries.get(id)!;
   clearTimeout(entry.release);
   entry.users++;
+  let released = false;
   return {
     ready,
     release: () => {
+      if (released) return;
+      released = true;
       entry.users = Math.max(0, entry.users - 1);
       if (entry.users === 0 && entries.get(id) === entry)
-        entry.release = setTimeout(() => disposeEnvironment(id), 120_000);
+        entry.release = setTimeout(() => {
+          disposeEnvironment(id);
+          markEnvironmentOffline(id);
+        }, 120_000);
     },
   };
 }

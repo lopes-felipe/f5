@@ -31,7 +31,7 @@ import {
 } from "../lib/projectReactQuery";
 import { cn } from "../lib/utils";
 import { workspaceQueryKey } from "../lib/projectQueryKeys";
-import { environmentForThreadId } from "../environmentCapabilities";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
 import { readNativeApi } from "../nativeApi";
 import { insertFileMentionIntoComposer } from "./composerFileMentionInsertion";
@@ -224,7 +224,7 @@ export default function FileBrowserPanel({
   entryLimit,
   onOpenFile,
 }: FileBrowserPanelProps) {
-  const environmentId = environmentForThreadId(threadId ?? undefined);
+  const environmentId = useThreadEnvironmentId(threadId);
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedSearchIndex, setHighlightedSearchIndex] = useState(-1);

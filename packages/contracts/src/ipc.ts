@@ -1143,9 +1143,13 @@ export interface NativeApi {
   };
 
   attachments: {
-    getUploads: (input: AttachmentUploadsInput) => Promise<Array<AttachmentUpload | null>>;
+    getUploads: (
+      input: AttachmentUploadsInput & { environmentId?: string },
+    ) => Promise<Array<AttachmentUpload | null>>;
     releaseUploads: (input: AttachmentUploadsInput) => Promise<{}>;
-    cloneToUpload: (input: AttachmentCloneToUploadInput) => Promise<AttachmentUpload>;
+    cloneToUpload: (
+      input: AttachmentCloneToUploadInput & { environmentId?: string },
+    ) => Promise<AttachmentUpload>;
     /** Copies draft uploads to durable server storage and returns their absolute paths. */
     materializeUploads: (
       input: AttachmentUploadsInput,
@@ -1264,7 +1268,9 @@ export interface NativeApi {
     issueAssetUrl: (input: ProjectIssueAssetUrlInput) => Promise<ProjectIssueAssetUrlResult>;
     readFile: (input: EnvironmentPathInput<ProjectReadFileInput>) => Promise<ProjectReadFileResult>;
     /** Replaces this client's watched files and directories for `cwd`. */
-    setWatchedPaths: (input: ProjectSetWatchedPathsInput) => Promise<ProjectSetWatchedPathsResult>;
+    setWatchedPaths: (
+      input: ProjectSetWatchedPathsInput & { environmentId?: string },
+    ) => Promise<ProjectSetWatchedPathsResult>;
     onWatchedPathsChanged: (
       callback: (payload: ProjectWatchedPathsChangedPayload) => void,
     ) => () => void;
@@ -1505,7 +1511,9 @@ export interface NativeApi {
     cancel: (input: NextTurnQueueCancelInput) => Promise<NextTurnQueueMutationResult>;
     reorder: (input: NextTurnQueueReorderInput) => Promise<NextTurnQueueSnapshot>;
     retry: (input: NextTurnQueueRetryInput) => Promise<NextTurnQueueSnapshot>;
-    promote: (input: NextTurnQueuePromoteInput) => Promise<NextTurnQueueSnapshot>;
+    promote: (
+      input: NextTurnQueuePromoteInput & { environmentId?: string },
+    ) => Promise<NextTurnQueueSnapshot>;
     steer: (input: NextTurnQueueSteerInput) => Promise<NextTurnQueueSnapshot>;
     setPaused: (input: NextTurnQueueSetPausedInput) => Promise<NextTurnQueueSnapshot>;
     scheduleUsageLimitResume: (

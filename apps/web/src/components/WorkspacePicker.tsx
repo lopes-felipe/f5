@@ -46,7 +46,7 @@ import {
 import { switchConversationWorkspace } from "../lib/workspaceTransitions";
 import { cn } from "../lib/utils";
 import { ensureNativeApi, readNativeApi } from "../nativeApi";
-import { environmentForThreadId } from "../environmentCapabilities";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { parsePullRequestReference } from "../pullRequestReference";
 import { useWorktreeRemovalDialogStore } from "../worktreeRemovalDialogStore";
@@ -178,7 +178,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     onComposerFocusRequest,
     onCheckoutPullRequestRequest,
   } = props;
-  const environmentId = environmentForThreadId(threadId);
+  const environmentId = useThreadEnvironmentId(threadId);
   const refreshSeconds = useAppSettingsSelector(
     (settings) => settings.gitStatusAutoRefreshIntervalSeconds,
   );

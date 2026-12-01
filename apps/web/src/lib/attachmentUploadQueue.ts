@@ -15,6 +15,7 @@ import {
 } from "../protocolState";
 
 interface UploadOptions {
+  readonly environmentId?: string;
   readonly signal?: AbortSignal;
   readonly onProgress?: (loaded: number, total: number) => void;
 }
@@ -99,7 +100,7 @@ export function uploadAttachment(
   options: UploadOptions = {},
 ): Promise<AttachmentUpload> {
   const finish = beginProtocolUpload();
-  const environmentId = environmentForThreadId(threadId);
+  const environmentId = options.environmentId ?? environmentForThreadId(threadId);
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])

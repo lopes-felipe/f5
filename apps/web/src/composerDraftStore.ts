@@ -209,11 +209,14 @@ const fileUploads = new WeakMap<File, Map<string, Promise<AttachmentUpload>>>();
 export async function ensureComposerUpload(
   threadId: ThreadId,
   image: ComposerImageAttachment,
+  environmentId?: string,
 ): Promise<string> {
+  const scope = environmentId && environmentId !== "local" ? { environmentId } : {};
   if (image.uploadId && image.uploadThreadId === threadId) {
     const [upload] = await ensureNativeApi().attachments.getUploads({
       threadId,
       uploadIds: [image.uploadId],
+      ...scope,
     });
     if (!upload) throw new Error("Upload expired. Re-attach the file.");
     return upload.uploadId;
@@ -229,8 +232,9 @@ export async function ensureComposerUpload(
       ? ensureNativeApi().attachments.cloneToUpload({
           threadId,
           source: { uploadId: image.uploadId },
+          ...scope,
         })
-      : uploadAttachment(getServerHttpOrigin(), threadId, image.file);
+      : uploadAttachment(getServerHttpOrigin(), threadId, image.file, scope);
     byThread.set(threadId, pending);
     pending.catch(() => byThread?.delete(threadId));
   }

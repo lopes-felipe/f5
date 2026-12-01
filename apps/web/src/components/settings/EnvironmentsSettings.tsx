@@ -23,7 +23,8 @@ export function EnvironmentsSettings() {
   const { enabled, rows } = useRemoteEnvironments();
   const [editing, setEditing] = useState<RemoteEnvironmentView | "new" | null>(null);
   const [form, setForm] = useState(blank);
-  const [pending, setPending] = useState(false);
+  const [pendingById, setPending] = useState<Record<string, number>>({});
+  const pending = Boolean(pendingById[editing && editing !== "new" ? editing.id : "new"]);
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState<{
     row: RemoteEnvironmentView;
@@ -32,7 +33,8 @@ export function EnvironmentsSettings() {
   if (!enabled) return null;
 
   const run = async (method: string, input: unknown, success?: () => void) => {
-    setPending(true);
+    const id = (input as { id?: string }).id ?? "new";
+    setPending((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
     setError("");
     try {
       await remoteEnvironmentRequest(method, input);
@@ -40,7 +42,7 @@ export function EnvironmentsSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The operation failed.");
     } finally {
-      setPending(false);
+      setPending((current) => ({ ...current, [id]: Math.max(0, (current[id] ?? 1) - 1) }));
     }
   };
   const edit = (row: RemoteEnvironmentView | "new") => {
@@ -88,6 +90,8 @@ export function EnvironmentsSettings() {
           const command = (method: string) => void run(method, { id: row.id });
           const { id, name, routes, keepRunning, stayConnected, installSource } = row;
           const connected = row.status === "connected";
+          const connecting = row.status === "connecting" || row.status === "installing";
+          const pending = Boolean(pendingById[id]);
           return (
             <section key={id} className="space-y-2 rounded-md border p-3">
               <div className="flex flex-wrap items-baseline gap-2">
@@ -97,7 +101,7 @@ export function EnvironmentsSettings() {
                 </span>
                 {row.version && (
                   <span className="text-sm text-muted-foreground">
-                    {row.version} · {row.platform}
+                    {[row.version, row.platform].filter(Boolean).join(" · ")}
                   </span>
                 )}
               </div>
@@ -119,16 +123,16 @@ export function EnvironmentsSettings() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending}
+                  disabled={pending && !connecting}
                   onClick={() =>
                     command(
-                      connected
+                      connected || connecting
                         ? WS_METHODS.environmentsDisconnect
                         : WS_METHODS.environmentsConnect,
                     )
                   }
                 >
-                  {connected ? "Disconnect" : "Connect"}
+                  {connecting ? "Cancel" : connected ? "Disconnect" : "Connect"}
                 </Button>
                 {row.status === "update-required" && (
                   <Button
@@ -305,7 +309,10 @@ export function EnvironmentsSettings() {
               <Button
                 size="sm"
                 variant="destructive"
-                disabled={pending || confirmation.name !== confirmation.row.name}
+                disabled={
+                  Boolean(pendingById[confirmation.row.id]) ||
+                  confirmation.name !== confirmation.row.name
+                }
                 onClick={() =>
                   void run(
                     WS_METHODS.environmentsUninstall,

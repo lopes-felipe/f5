@@ -93,12 +93,13 @@ import {
 } from "./lib/prHubAccount";
 import { clearPrHubReadCache } from "./lib/prHubReadCache";
 import { LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
+import { useNextTurnQueueStore } from "./nextTurnQueueStore";
 import {
   observeEnvironmentRows,
   resetEnvironmentConnections,
   retainEnvironment,
 } from "./environmentConnections";
-import { environmentForPath, visibleEnvironmentId } from "./environmentCapabilities";
+import { environmentsForPath, visibleEnvironmentId } from "./environmentCapabilities";
 import { localPathBridge } from "./localPathBridge";
 import { environmentUrl } from "./environmentUrl";
 import { useStore } from "./store";
@@ -342,7 +343,11 @@ function subscribeRemotePush<C extends WsPushChannel>(
 const remoteFamilies =
   /^(orchestration|projects|git|terminal|filesystem|attachments|nextTurnQueue|worktreeSetup|worktrees|elicitation)\./u;
 function canRouteRemotely(method: string, command: Record<string, unknown> | undefined) {
-  if (method === WS_METHODS.serverGetConfig || method === WS_METHODS.serverGetProjectSettings)
+  if (
+    method === WS_METHODS.serverGetConfig ||
+    method === WS_METHODS.serverGetProjectSettings ||
+    method === WS_METHODS.reviewPreviewDiff
+  )
     return true;
   if (method === ORCHESTRATION_WS_METHODS.dispatchCommand)
     return typeof command?.type === "string" && /^(thread|project)\./u.test(command.type);
@@ -368,8 +373,21 @@ function routeEnvironmentRequest<T>(
       ? (body.command as Record<string, unknown>)
       : undefined;
   const identity = body.identity as { projectId?: unknown; threadId?: unknown } | undefined;
-  const bootstrap = body.bootstrap as { createThread?: { projectId?: unknown } } | undefined;
-  const threadId = body.threadId ?? body.detailThreadId ?? command?.threadId ?? identity?.threadId;
+  const bootstrap = (command?.bootstrap ?? body.bootstrap) as
+    | { createThread?: { projectId?: unknown } }
+    | undefined;
+  const queueThreadId =
+    method.startsWith("nextTurnQueue.") && typeof body.itemId === "string"
+      ? Object.values(useNextTurnQueueStore.getState().byThreadId).find((row) =>
+          row.snapshot?.items.some((item) => item.itemId === body.itemId),
+        )?.snapshot?.threadId
+      : undefined;
+  const threadId =
+    body.threadId ??
+    body.detailThreadId ??
+    command?.threadId ??
+    identity?.threadId ??
+    queueThreadId;
   const projectId =
     body.projectId ??
     command?.projectId ??
@@ -385,7 +403,23 @@ function routeEnvironmentRequest<T>(
   const project =
     typeof projectId === "string" ? state.projects.find((row) => row.id === projectId) : undefined;
   const path = body.cwd ?? body.path ?? body.workspaceRoot ?? body.partialPath;
-  const selected = visibleEnvironmentId();
+  const owners =
+    typeof path === "string" && !thread && !project && typeof explicit !== "string"
+      ? environmentsForPath(path)
+      : undefined;
+  if (
+    owners &&
+    (owners.size > 1 || (owners.size === 0 && visibleEnvironmentId() !== LOCAL_ENVIRONMENT_ID))
+  )
+    return Promise.reject(new Error("Select the workspace environment before using this path."));
+  if (
+    method.startsWith("nextTurnQueue.") &&
+    body.itemId &&
+    !threadId &&
+    typeof explicit !== "string" &&
+    visibleEnvironmentId() !== LOCAL_ENVIRONMENT_ID
+  )
+    return Promise.reject(new Error("The queued turn's environment is unavailable."));
   const environmentId =
     typeof explicit === "string"
       ? explicit
@@ -393,11 +427,7 @@ function routeEnvironmentRequest<T>(
         ? (thread.environmentId ?? LOCAL_ENVIRONMENT_ID)
         : project
           ? (project.environmentId ?? LOCAL_ENVIRONMENT_ID)
-          : typeof path === "string"
-            ? selected !== LOCAL_ENVIRONMENT_ID
-              ? selected
-              : environmentForPath(path)
-            : undefined;
+          : owners?.values().next().value;
   if (!environmentId || environmentId === LOCAL_ENVIRONMENT_ID) return undefined;
   if ((thread?.offlineAt || project?.offlineAt) && !isReadOnlyRpc(method))
     return Promise.reject(new Error("Reconnect to this remote environment before making changes."));

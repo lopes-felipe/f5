@@ -82,10 +82,38 @@ export const gitQueryKeys = {
 };
 
 export const gitMutationKeys = {
-  init: (cwd: string | null) => ["git", "mutation", "init", cwd] as const,
-  checkout: (cwd: string | null) => ["git", "mutation", "checkout", cwd] as const,
-  runStackedAction: (cwd: string | null) => ["git", "mutation", "run-stacked-action", cwd] as const,
-  pull: (cwd: string | null) => ["git", "mutation", "pull", cwd] as const,
+  init: (cwd: string | null, environmentId = "local") =>
+    [
+      "git",
+      "mutation",
+      "init",
+      cwd,
+      ...(environmentId === "local" ? [] : [environmentId]),
+    ] as const,
+  checkout: (cwd: string | null, environmentId = "local") =>
+    [
+      "git",
+      "mutation",
+      "checkout",
+      cwd,
+      ...(environmentId === "local" ? [] : [environmentId]),
+    ] as const,
+  runStackedAction: (cwd: string | null, environmentId = "local") =>
+    [
+      "git",
+      "mutation",
+      "run-stacked-action",
+      cwd,
+      ...(environmentId === "local" ? [] : [environmentId]),
+    ] as const,
+  pull: (cwd: string | null, environmentId = "local") =>
+    [
+      "git",
+      "mutation",
+      "pull",
+      cwd,
+      ...(environmentId === "local" ? [] : [environmentId]),
+    ] as const,
   preparePullRequestThread: (cwd: string | null) =>
     ["git", "mutation", "prepare-pull-request-thread", cwd] as const,
 };
@@ -385,7 +413,7 @@ interface GitMutationInput {
 
 export function gitInitMutationOptions(input: GitMutationInput) {
   return mutationOptions({
-    mutationKey: gitMutationKeys.init(input.cwd),
+    mutationKey: gitMutationKeys.init(input.cwd, input.environmentId),
     mutationFn: async () => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git init is unavailable.");
@@ -399,7 +427,7 @@ export function gitInitMutationOptions(input: GitMutationInput) {
 
 export function gitCheckoutMutationOptions(input: GitMutationInput) {
   return mutationOptions({
-    mutationKey: gitMutationKeys.checkout(input.cwd),
+    mutationKey: gitMutationKeys.checkout(input.cwd, input.environmentId),
     mutationFn: async (branch: string) => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git checkout is unavailable.");
@@ -422,7 +450,7 @@ export function gitRunStackedActionMutationOptions(
   },
 ) {
   return mutationOptions({
-    mutationKey: gitMutationKeys.runStackedAction(input.cwd),
+    mutationKey: gitMutationKeys.runStackedAction(input.cwd, input.environmentId),
     mutationFn: async ({
       actionId,
       action,
@@ -458,7 +486,7 @@ export function gitRunStackedActionMutationOptions(
 
 export function gitPullMutationOptions(input: GitMutationInput) {
   return mutationOptions({
-    mutationKey: gitMutationKeys.pull(input.cwd),
+    mutationKey: gitMutationKeys.pull(input.cwd, input.environmentId),
     mutationFn: async () => {
       const api = ensureNativeApi();
       if (!input.cwd) throw new Error("Git pull is unavailable.");

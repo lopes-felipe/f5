@@ -7,7 +7,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { FolderIcon } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { registerProjectFromPath, waitForRegisteredProject } from "../../lib/registerProject";
@@ -38,6 +38,26 @@ export function useAddProject(input: {
   const [isAddingProject, setIsAddingProject] = useState(false);
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const browse = useRef<AbortController | null>(null);
+  const clone = useRef<AbortController | null>(null);
+  const cloneIds = useRef(new Map<string, string>());
+  useEffect(
+    () => () => {
+      browse.current?.abort();
+      clone.current?.abort();
+    },
+    [],
+  );
+  useEffect(() => {
+    if (environmentId === "local" || environments.some((row) => row.id === environmentId)) return;
+    browse.current?.abort();
+    clone.current?.abort();
+    setEnvironmentId("local");
+    setEntries([]);
+    setNewCwd("");
+    setIsAddingProject(false);
+    setIsPickingFolder(false);
+  }, [environmentId, environments]);
   const shouldBrowseForProjectImmediately = isElectron && !remoteEnabled;
   const showPathEntry = addingProject && !shouldBrowseForProjectImmediately;
 
@@ -106,6 +126,10 @@ export function useAddProject(input: {
 
   const handlePickFolder = async () => {
     if (environmentId !== "local") {
+      browse.current?.abort();
+      const controller = new AbortController();
+      browse.current = controller;
+      setIsPickingFolder(true);
       try {
         const result = await remoteEnvironmentRequest<FilesystemBrowseResult>(
           WS_METHODS.filesystemBrowse,
@@ -114,11 +138,17 @@ export function useAddProject(input: {
             partialPath: newCwd.trim() || "/",
           },
         );
-        setEntries(result.entries);
+        if (!controller.signal.aborted) setEntries(result.entries);
       } catch (error) {
+        if (controller.signal.aborted) return;
         setAddProjectError(
           error instanceof Error ? error.message : "The remote folder could not be opened.",
         );
+      } finally {
+        if (browse.current === controller) {
+          browse.current = null;
+          if (!controller.signal.aborted) setIsPickingFolder(false);
+        }
       }
       return;
     }
@@ -157,11 +187,15 @@ export function useAddProject(input: {
       .split(/[/:]/u)
       .at(-1)
       ?.replace(/\.git$/iu, "");
-    if (!parentPath || !directoryName) return;
+    if (!parentPath || !directoryName || directoryName === "." || directoryName === "..") return;
+    const controller = new AbortController();
+    clone.current = controller;
+    const key = JSON.stringify([environmentId, url, parentPath]);
+    const operationId = cloneIds.current.get(key) ?? crypto.randomUUID();
+    cloneIds.current.set(key, operationId);
     setIsAddingProject(true);
     setAddProjectError(null);
     try {
-      const operationId = crypto.randomUUID();
       let job = await remoteEnvironmentRequest<ProjectCloneJob>(WS_METHODS.projectsClone, {
         environmentId,
         operationId,
@@ -173,6 +207,7 @@ export function useAddProject(input: {
       while (job.status === "cloning" || job.status === "queued") {
         if (Date.now() >= deadline) throw new Error("Clone is still running on the remote host.");
         await new Promise((resolve) => setTimeout(resolve, 750));
+        if (controller.signal.aborted) return;
         const jobs = await remoteEnvironmentRequest<readonly ProjectCloneJob[]>(
           WS_METHODS.projectsCloneList,
           { environmentId },
@@ -181,20 +216,31 @@ export function useAddProject(input: {
         if (!current) throw new Error("Remote clone status is unavailable.");
         job = current;
       }
+      if (controller.signal.aborted) return;
+      cloneIds.current.delete(key);
       if (job.status !== "complete") throw new Error(job.error ?? "Remote clone did not complete.");
       await waitForRegisteredProject(job.projectId, true);
+      if (controller.signal.aborted) return;
       setCloneUrl("");
       setNewCwd("");
       setAddingProject(false);
       await onProjectAdded(job.projectId);
     } catch (error) {
-      setAddProjectError(error instanceof Error ? error.message : "The remote clone failed.");
+      if (!controller.signal.aborted)
+        setAddProjectError(error instanceof Error ? error.message : "The remote clone failed.");
     } finally {
-      setIsAddingProject(false);
+      if (clone.current === controller) {
+        clone.current = null;
+        if (!controller.signal.aborted) setIsAddingProject(false);
+      }
     }
   };
 
   const cancel = () => {
+    browse.current?.abort();
+    clone.current?.abort();
+    setIsPickingFolder(false);
+    setIsAddingProject(false);
     setAddingProject(false);
     setAddProjectError(null);
   };
@@ -212,6 +258,10 @@ export function useAddProject(input: {
         void navigate({ to: "/settings", search: { category: "environments" } });
         return;
       }
+      browse.current?.abort();
+      clone.current?.abort();
+      setIsPickingFolder(false);
+      setIsAddingProject(false);
       setEnvironmentId(id);
       setNewCwd("");
       setEntries([]);
@@ -220,6 +270,8 @@ export function useAddProject(input: {
     showPathEntry,
     newCwd,
     setNewCwd: (value: string) => {
+      browse.current?.abort();
+      setIsPickingFolder(false);
       setNewCwd(value);
       setEntries([]);
       setAddProjectError(null);

@@ -166,19 +166,45 @@ export function updateEnvironment(
         .filter((row) => !occupiedThreads.has(row.id) && projectIds.has(row.projectId))
         .map((row) => (row.environmentId === environmentId ? row : { ...row, environmentId }));
   const nextThreadIds = new Set(nextThreads.map((row) => row.id));
+  const mergeRows = <Row extends { id: string }>(
+    previous: Row[],
+    owned: Row[],
+    foreign: Row[],
+  ): Row[] => {
+    const byId = new Map([...foreign, ...owned].map((row) => [row.id, row]));
+    const ordered = previous.flatMap((row) => {
+      const current = byId.get(row.id);
+      byId.delete(row.id);
+      return current ? [current] : [];
+    });
+    ordered.push(...byId.values());
+    return ordered.length === previous.length && ordered.every((row, i) => row === previous[i])
+      ? previous
+      : ordered;
+  };
   const mergeEntries = <Value>(
     previous: ReadonlyMap<ThreadId, Value> | undefined,
     incoming: ReadonlyMap<ThreadId, Value> | undefined,
-  ) =>
-    new Map([
+  ) => {
+    const merged = new Map([
       ...[...(previous ?? [])].filter(([id]) => occupiedThreads.has(id) && !nextThreadIds.has(id)),
       ...[...(incoming ?? [])].filter(([id]) => nextThreadIds.has(id)),
     ]);
+    return previous &&
+      previous.size === merged.size &&
+      [...merged].every(([id, value]) => previous.get(id) === value)
+      ? previous
+      : merged;
+  };
+  const mergedBuffers = mergeEntries(
+    state.detailEventBufferByThreadId,
+    next.detailEventBufferByThreadId,
+  );
   const scopedDetails = {
-    detailEventBufferByThreadId: mergeEntries(
-      state.detailEventBufferByThreadId,
-      next.detailEventBufferByThreadId,
-    ),
+    detailEventBufferByThreadId:
+      mergedBuffers === state.detailEventBufferByThreadId
+        ? state.detailEventBufferByThreadId
+        : new Map(mergedBuffers),
     detailCoverageByThreadId: mergeEntries(
       state.detailCoverageByThreadId,
       next.detailCoverageByThreadId,
@@ -188,20 +214,23 @@ export function updateEnvironment(
     return {
       ...next,
       ...scopedDetails,
-      projects: [...nextProjects, ...otherProjects.filter((row) => !projectIds.has(row.id))],
-      threads: [
-        ...nextThreads,
-        ...otherThreads.filter(
-          (row) => !nextThreadIds.has(row.id) && !projectIds.has(row.projectId),
-        ),
-      ],
+      projects: mergeRows(
+        state.projects,
+        nextProjects,
+        otherProjects.filter((row) => !projectIds.has(row.id)),
+      ),
+      threads: mergeRows(
+        state.threads,
+        nextThreads,
+        otherThreads.filter((row) => !nextThreadIds.has(row.id) && !projectIds.has(row.projectId)),
+      ),
     };
   }
   return {
     ...state,
     ...scopedDetails,
-    projects: [...otherProjects, ...nextProjects],
-    threads: [...otherThreads, ...nextThreads],
+    projects: mergeRows(state.projects, nextProjects, otherProjects),
+    threads: mergeRows(state.threads, nextThreads, otherThreads),
     environmentSequences: {
       ...state.environmentSequences,
       [environmentId]: next.lastAppliedSequence,
@@ -391,7 +420,7 @@ function mapProjectsFromReadModel(
       defaultModelSelection: project.defaultModelSelection,
       cwd: project.workspaceRoot,
       model:
-        existing?.model ??
+        existing?.model ||
         resolveProjectModel(project.defaultModel, project.defaultModelSelection?.instanceId),
       createdAt: project.createdAt,
       defaultEnvMode: project.defaultEnvMode ?? null,
@@ -2535,6 +2564,23 @@ export const useStore = create<AppStore>((set) => ({
       projects: state.projects,
       threads: state.threads.filter((row) => row.environmentId && row.environmentId !== "local"),
       environmentSequences: state.environmentSequences,
+      environmentSnapshots: state.environmentSnapshots,
+      detailEventBufferByThreadId: new Map(
+        [...state.detailEventBufferByThreadId].filter(([id]) =>
+          state.threads.some(
+            (thread) =>
+              thread.id === id && thread.environmentId && thread.environmentId !== "local",
+          ),
+        ),
+      ),
+      detailCoverageByThreadId: new Map(
+        [...(state.detailCoverageByThreadId ?? [])].filter(([id]) =>
+          state.threads.some(
+            (thread) =>
+              thread.id === id && thread.environmentId && thread.environmentId !== "local",
+          ),
+        ),
+      ),
       changedFilesExpandedByThreadId: state.changedFilesExpandedByThreadId,
       backendIncarnation: incarnation,
       backendGeneration: (state.backendGeneration ?? 0) + 1,

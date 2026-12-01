@@ -61,6 +61,8 @@ import {
   type SidebarIndicatorsForThread,
 } from "./SidebarWorkflowItem";
 import type { SidebarThreadActions } from "./useSidebarThreadActions";
+import { useObservedEnvironmentRow } from "../../environmentConnections";
+import { environmentAllows } from "../../environmentCapabilities";
 
 type SortableProjectHandleProps = Partial<
   Pick<ReturnType<typeof useSortable>, "attributes" | "listeners">
@@ -202,6 +204,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     threadActions,
     projectActions,
   } = props;
+  const remoteRow = useObservedEnvironmentRow(project.environmentId);
 
   const projectWorkflows = reconcileFrozenOrder({
     items: sidebarLists.projectWorkflows,
@@ -480,7 +483,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               onClick={(event) => projectActions.onTitleClick(event, project.id)}
               onContextMenu={(event) => {
                 event.preventDefault();
-                if (!environmentAllows(project.environmentId, "localPath")) return;
+                if (project.offlineAt) return;
                 projectActions.onContextMenu(project.id, {
                   x: event.clientX,
                   y: event.clientY,
@@ -496,7 +499,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 }
                 event.preventDefault();
                 event.stopPropagation();
-                if (!environmentAllows(project.environmentId, "localPath")) return;
+                if (project.offlineAt) return;
                 const rect = event.currentTarget.getBoundingClientRect();
                 projectActions.onContextMenu(project.id, {
                   x: rect.left,
@@ -536,10 +539,10 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               {project.environmentId && project.environmentId !== "local" && (
                 <span
                   className="max-w-24 truncate rounded border px-1 text-2xs text-muted-foreground"
-                  title={getEnvironmentName(project.environmentId)}
+                  title={remoteRow?.name ?? "Remote host"}
                 >
-                  {getEnvironmentName(project.environmentId)}
-                  {project.offlineAt && " · Offline"}
+                  {remoteRow?.name ?? "Remote host"}
+                  {project.offlineAt && remoteRow?.status !== "connected" && " · Offline"}
                 </span>
               )}
               {project.pinned && !isScratchProject(project) ? (
@@ -556,7 +559,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 </span>
               ) : null}
             </SidebarMenuButton>
-            {environmentAllows(project.environmentId, "localPath") && (
+            {!project.offlineAt && (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -810,5 +813,3 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     </ProjectItemWrapper>
   );
 }
-import { getEnvironmentName } from "../../environmentConnections";
-import { environmentAllows } from "../../environmentCapabilities";

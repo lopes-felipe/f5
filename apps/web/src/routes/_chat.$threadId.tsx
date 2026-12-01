@@ -396,9 +396,9 @@ function ChatThreadRouteView() {
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [remoteAttempt, setRemoteAttempt] = useState(0);
   useEffect(() => {
+    setRemoteError(null);
     if (!environmentId || environmentId === "local") return;
     let active = true;
-    setRemoteError(null);
     const connection = retainRemoteEnvironment(environmentId);
     void connection.ready.catch((error: unknown) => {
       if (active)
@@ -488,7 +488,10 @@ function ChatThreadRouteView() {
     effectiveProjectId && workspaceBrowserRoot
       ? workspaceIdentityForRoot(effectiveProjectId, workspaceBrowserRoot)
       : null;
-  const previewAvailable = typeof window !== "undefined" && Boolean(window.desktopBridge?.preview);
+  const previewAvailable =
+    environmentAllows(environmentId, "preview") &&
+    typeof window !== "undefined" &&
+    Boolean(window.desktopBridge?.preview);
   const { copyToClipboard } = useCopyToClipboard<{ relativePath: string }>({
     onCopy: ({ relativePath }) => {
       toastManager.add({
@@ -938,7 +941,7 @@ function ChatThreadRouteView() {
     return <StartupThreadRouteSkeleton />;
   }
 
-  if (thread?.offlineAt || remoteError) {
+  if (thread?.offlineAt || (environmentId && environmentId !== "local" && remoteError)) {
     return (
       <SidebarInset className="flex h-dvh items-center justify-center bg-background text-foreground">
         <div className="space-y-2 p-6 text-sm">

@@ -99,7 +99,7 @@ import {
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "~/terminal-links";
 import { readNativeApi } from "~/nativeApi";
-import { environmentForThreadId } from "~/environmentCapabilities";
+import { useThreadEnvironmentId } from "~/environmentCapabilities";
 import { HEADER_ACTION_LABEL_CLASS_NAME } from "./headerActionLabel";
 
 interface GitActionsControlProps {
@@ -306,7 +306,7 @@ function RepositoryGitActionsControl({
   }, [threadToastData]);
   const gitAutoRefreshIntervalMs = settings.gitStatusAutoRefreshIntervalSeconds * 1000;
   const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
-  const environmentId = environmentForThreadId(activeThreadId);
+  const environmentId = useThreadEnvironmentId(activeThreadId);
 
   const { data: gitStatus = null, error: gitStatusError } = useQuery(
     gitStatusQueryOptions({
@@ -385,8 +385,12 @@ function RepositoryGitActionsControl({
   );
 
   const isRunStackedActionRunning =
-    useIsMutating({ mutationKey: gitMutationKeys.runStackedAction(gitCwd) }) > 0;
-  const isPullRunning = useIsMutating({ mutationKey: gitMutationKeys.pull(gitCwd) }) > 0;
+    useIsMutating({
+      mutationKey: gitMutationKeys.runStackedAction(gitCwd, environmentId),
+      exact: true,
+    }) > 0;
+  const isPullRunning =
+    useIsMutating({ mutationKey: gitMutationKeys.pull(gitCwd, environmentId), exact: true }) > 0;
   const isGitActionRunning = isRunStackedActionRunning || isPullRunning;
   const isDefaultBranch = useMemo(() => {
     const branchName = gitStatusForActions?.branch;
