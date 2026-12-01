@@ -12,7 +12,7 @@ import * as Layer from "effect/Layer";
 import { Logger, Tracer } from "effect";
 import * as Command from "effect/unstable/cli/Command";
 import { FetchHttpClient } from "effect/unstable/http";
-import { beforeEach, afterEach } from "vitest";
+import { afterAll, beforeEach, afterEach } from "vitest";
 afterEach(() => {
   process.exitCode = undefined;
 });
@@ -30,6 +30,11 @@ import { ISSUE_WEB_LAUNCH_CODE, Server, type ServerShape } from "./wsServer";
 
 // These tests apply real Windows ACLs, including cold PowerShell startup.
 if (process.platform === "win32") vi.setConfig({ testTimeout: 60_000 });
+// State directories must pass that private-ACL check. A literal /tmp resolves to the
+// drive root on Windows and inherits its broad ACLs; the user's temp directory does not.
+const TMP = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-main-test-"));
+const tmp = (name: string) => Path.join(TMP, name);
+afterAll(() => FS.rmSync(TMP, { recursive: true, force: true }));
 
 const start = vi.fn(() => undefined);
 const stop = vi.fn(() => undefined);
@@ -81,7 +86,9 @@ const runCli = (
   env: Record<string, string> = { T3CODE_NO_BROWSER: "true" },
   options: { readonly injectDefaultStateDir?: boolean } = {},
 ) => {
-  const uniqueStateDir = `/tmp/t3-cli-state-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const uniqueStateDir = tmp(
+    `t3-cli-state-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  );
   const baseEnv =
     options.injectDefaultStateDir === false
       ? {}
@@ -141,7 +148,7 @@ it.layer(testLayer)("server CLI command", (it) => {
         "--host",
         "0.0.0.0",
         "--state-dir",
-        "/tmp/t3-cli-state",
+        tmp("t3-cli-state"),
         "--dev-url",
         "http://127.0.0.1:5173",
         "--no-browser",
@@ -153,7 +160,7 @@ it.layer(testLayer)("server CLI command", (it) => {
       assert.equal(resolvedConfig?.mode, "desktop");
       assert.equal(resolvedConfig?.port, 4010);
       assert.equal(resolvedConfig?.host, "0.0.0.0");
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-cli-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-cli-state"));
       assert.equal(resolvedConfig?.devUrl?.toString(), "http://127.0.0.1:5173/");
       assert.equal(resolvedConfig?.noBrowser, true);
       assert.equal(resolvedConfig?.authToken, "auth-secret-auth-secret-auth-secret");
@@ -295,7 +302,7 @@ it.layer(testLayer)("server CLI command", (it) => {
         T3CODE_MODE: "desktop",
         T3CODE_PORT: "4999",
         T3CODE_HOST: "100.88.10.4",
-        T3CODE_STATE_DIR: "/tmp/t3-env-state",
+        T3CODE_STATE_DIR: tmp("t3-env-state"),
         VITE_DEV_SERVER_URL: "http://localhost:5173",
         T3CODE_NO_BROWSER: "true",
         T3CODE_AUTH_TOKEN: "env-token-env-token-env-token",
@@ -305,7 +312,7 @@ it.layer(testLayer)("server CLI command", (it) => {
       assert.equal(resolvedConfig?.mode, "desktop");
       assert.equal(resolvedConfig?.port, 4999);
       assert.equal(resolvedConfig?.host, "100.88.10.4");
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-env-state"));
       assert.equal(resolvedConfig?.devUrl?.toString(), "http://localhost:5173/");
       assert.equal(resolvedConfig?.noBrowser, true);
       assert.equal(resolvedConfig?.authToken, "env-token-env-token-env-token");
@@ -335,13 +342,13 @@ it.layer(testLayer)("server CLI command", (it) => {
   it.effect("prefers F5_STATE_DIR over legacy T3CODE_STATE_DIR", () =>
     Effect.gen(function* () {
       yield* runCli([], {
-        F5_STATE_DIR: "/tmp/f5-env-state",
-        T3CODE_STATE_DIR: "/tmp/t3-env-state",
+        F5_STATE_DIR: tmp("f5-env-state"),
+        T3CODE_STATE_DIR: tmp("t3-env-state"),
         T3CODE_NO_BROWSER: "true",
       });
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/f5-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "f5-env-state"));
     }),
   );
 
@@ -351,26 +358,26 @@ it.layer(testLayer)("server CLI command", (it) => {
         [],
         {
           F5_STATE_DIR: "   ",
-          T3CODE_STATE_DIR: "/tmp/t3-env-state",
+          T3CODE_STATE_DIR: tmp("t3-env-state"),
           T3CODE_NO_BROWSER: "true",
         },
         { injectDefaultStateDir: false },
       );
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-env-state"));
     }),
   );
 
   it.effect("prefers CLI --state-dir over F5_STATE_DIR", () =>
     Effect.gen(function* () {
-      yield* runCli(["--state-dir", "/tmp/cli-state"], {
-        F5_STATE_DIR: "/tmp/f5-env-state",
+      yield* runCli(["--state-dir", tmp("cli-state")], {
+        F5_STATE_DIR: tmp("f5-env-state"),
         T3CODE_NO_BROWSER: "true",
       });
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/cli-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "cli-state"));
     }),
   );
 
@@ -380,16 +387,16 @@ it.layer(testLayer)("server CLI command", (it) => {
         yield* runCli(
           [],
           {
-            F5_HOME: "/tmp/f5-home",
-            T3CODE_HOME: "/tmp/t3-home",
+            F5_HOME: tmp("f5-home"),
+            T3CODE_HOME: tmp("t3-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/f5-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/f5-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "f5-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "f5-home/userdata"));
       }),
     ),
   );
@@ -401,15 +408,15 @@ it.layer(testLayer)("server CLI command", (it) => {
           [],
           {
             F5_HOME: "   ",
-            T3CODE_HOME: "/tmp/t3-home",
+            T3CODE_HOME: tmp("t3-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/t3-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "t3-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-home/userdata"));
       }),
     ),
   );
@@ -418,17 +425,17 @@ it.layer(testLayer)("server CLI command", (it) => {
     withHomeSandbox(
       Effect.gen(function* () {
         yield* runCli(
-          ["--home-dir", "/tmp/cli-home"],
+          ["--home-dir", tmp("cli-home")],
           {
-            F5_HOME: "/tmp/f5-home",
+            F5_HOME: tmp("f5-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/cli-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/cli-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "cli-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "cli-home/userdata"));
       }),
     ),
   );

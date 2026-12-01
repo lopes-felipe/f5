@@ -206,7 +206,18 @@ export class ServerConfig extends ServiceMap.Service<ServerConfig, ServerConfigS
           });
         }
 
-        yield* ensureStateDirectories(paths);
+        // Test layers often use the checkout (process.cwd()) as their state directory.
+        // Only create the directories: the production private-root audit would chmod the
+        // checkout on POSIX and reject its inherited ACLs on Windows. Startup in main.ts
+        // and ensureStateDirectories keep that audit, and config.test.ts covers it.
+        for (const directory of [
+          paths.stateDir,
+          paths.logsDir,
+          paths.attachmentsDir,
+          paths.secretsDir,
+        ]) {
+          if (directory) yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+        }
 
         return {
           cwd,
