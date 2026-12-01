@@ -12,6 +12,7 @@ import { ProfileGithubAccount } from "./git/ProfileGithubAccount";
 import { makeServerSecretStore } from "./auth/Layers/ServerSecretStore";
 import * as NodePath from "node:path";
 import * as ProfileFS from "node:fs/promises";
+import { atomicJson } from "./distribution/files.ts";
 import { isLoopbackHost } from "./networkHost.ts";
 import {
   ProfileRegistryStore,
@@ -37,6 +38,7 @@ import { legacyT3UserdataStateDir } from "@t3tools/shared/appStatePaths";
 import {
   DEFAULT_PORT,
   deriveServerPaths,
+  ensurePrivateStateRoot,
   ensureStateDirectories,
   resolveStaticDir,
   ServerConfig,
@@ -60,7 +62,7 @@ import {
   shouldMigrateLegacyT3State,
   writeLegacyStateMigrationFailureSentinel,
 } from "./legacyStateMigration";
-import { Server } from "./wsServer";
+import { ISSUE_WEB_LAUNCH_CODE, Server } from "./wsServer";
 import { ServerLoggerLive } from "./serverLogger";
 import {
   makeTrustedProxyCheck,
@@ -68,6 +70,7 @@ import {
   PRIMARY_SERVER_AUTH_TOKEN_ENV,
   SERVER_AUTH_TOKEN_ENV,
   SERVER_AUTH_TOKEN_ENV_NAMES,
+  webLaunchBearer,
 } from "./serverAuth";
 import { parseSecretStoreKey, SECRET_STORE_KEY_ENV } from "./auth/secretStoreKey";
 import {
@@ -76,7 +79,14 @@ import {
   THREAD_OPEN_TIMINGS_ENV,
 } from "./envFlags.ts";
 import { withStartupPhaseTiming } from "./startupTiming";
-import { readOrCreateEnvironmentId, readServerAuthTokenFile } from "./serverRuntimeFiles.ts";
+import {
+  readOrCreateEnvironmentId,
+  readOrCreateWebAuthToken,
+  readServerAuthTokenFile,
+  readWebAuthToken,
+  readWebAuthAddress,
+  webAuthAddressPath,
+} from "./serverRuntimeFiles.ts";
 
 export class StartupError extends Data.TaggedError("StartupError")<{
   readonly message: string;
@@ -94,6 +104,8 @@ interface CliInput {
   readonly noBrowser: Option.Option<boolean>;
   readonly authToken: Option.Option<string>;
   readonly authTokenFile?: Option.Option<string>;
+  readonly insecureNoAuth?: Option.Option<boolean>;
+  readonly externalOrigin?: Option.Option<URL>;
   readonly localSocket?: Option.Option<string>;
   readonly quietNetwork?: Option.Option<boolean>;
   readonly trustedProxies?: Option.Option<string>;
@@ -188,6 +200,11 @@ const CliEnvConfig = Config.all({
     Config.string(SERVER_AUTH_TOKEN_ENV),
   ),
   quietNetwork: Config.boolean("F5_QUIET_NETWORK").pipe(Config.withDefault(false)),
+  insecureNoAuth: Config.boolean("F5_INSECURE_NO_AUTH").pipe(Config.withDefault(false)),
+  externalOrigin: Config.url("F5_EXTERNAL_ORIGIN").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   trustedProxies: Config.string("F5_TRUSTED_PROXIES").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -218,6 +235,32 @@ const trimToUndefined = (value: string | undefined): string | undefined => {
 
 const optionStringToTrimmedUndefined = (value: Option.Option<string>): string | undefined =>
   trimToUndefined(Option.getOrUndefined(value));
+
+const resolveConfiguredAuthToken = Effect.fnUntraced(function* (
+  tokenFlag: string | undefined,
+  tokenFile: string | undefined,
+  envToken: string | undefined,
+) {
+  if (
+    tokenFile !== undefined &&
+    (tokenFlag !== undefined ||
+      envToken !== undefined ||
+      SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined))
+  )
+    return yield* new StartupError({
+      message:
+        "--auth-token-file conflicts with --auth-token and auth token environment variables.",
+    });
+  if (tokenFile !== undefined)
+    return yield* Effect.tryPromise({
+      try: () => readServerAuthTokenFile(tokenFile),
+      catch: (cause) => new StartupError({ message: (cause as Error).message }),
+    });
+  const token = trimToUndefined(tokenFlag ?? envToken);
+  if (token === undefined && (tokenFlag !== undefined || envToken !== undefined))
+    return yield* new StartupError({ message: "The configured F5 auth token is empty." });
+  return token;
+});
 
 const ServerConfigLive = (input: CliInput) => {
   let startupErrorPath: string | undefined;
@@ -357,23 +400,28 @@ const ServerConfigLive = (input: CliInput) => {
         quietNetwork ||
         resolveBooleanFlag(input.noBrowser, env.noBrowser ?? mode === "desktop");
       const localSocket = Option.getOrUndefined(input.localSocket ?? Option.none());
-      if (
-        tokenFile !== undefined &&
-        (tokenFlag !== undefined ||
+      const authToken = yield* resolveConfiguredAuthToken(tokenFlag, tokenFile, env.authToken);
+      const insecureNoAuth = resolveBooleanFlag(
+        input.insecureNoAuth ?? Option.none(),
+        env.insecureNoAuth,
+      );
+      const host = Option.getOrUndefined(input.host) ?? env.host ?? "127.0.0.1";
+      if (insecureNoAuth) {
+        if (
+          mode !== "web" ||
+          !isLoopbackHost(host) ||
+          tokenFlag !== undefined ||
+          tokenFile !== undefined ||
           env.authToken !== undefined ||
-          SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined))
-      )
-        return yield* new StartupError({
-          message:
-            "--auth-token-file conflicts with --auth-token and auth token environment variables.",
-        });
-      const authToken =
-        tokenFile === undefined
-          ? trimToUndefined(tokenFlag ?? env.authToken)
-          : yield* Effect.tryPromise({
-              try: () => readServerAuthTokenFile(tokenFile),
-              catch: (cause) => new StartupError({ message: (cause as Error).message }),
-            });
+          SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined)
+        ) {
+          return yield* new StartupError({
+            message:
+              "--insecure-no-auth requires a loopback web server and conflicts with configured credentials.",
+          });
+        }
+        process.stderr.write("Warning: F5 web authentication is disabled on loopback.\n");
+      }
       // ServerConfig holds the token from here on. Many spawn sites pass `process.env` straight
       // through (Git and its hooks, setup scripts, maintenance workers), so drop both primary and
       // legacy token variables from this process instead of relying on each spawn site to filter.
@@ -392,7 +440,8 @@ const ServerConfigLive = (input: CliInput) => {
         env.logWebSocketEvents ?? Boolean(devUrl),
       );
       const staticDir = devUrl ? undefined : yield* cliConfig.resolveStaticDir;
-      const host = Option.getOrUndefined(input.host) ?? env.host ?? "127.0.0.1";
+      const authTokenGenerated =
+        mode === "web" && isLoopbackHost(host) && !insecureNoAuth && authToken === undefined;
 
       if (!isLoopbackHost(host) && !authToken) {
         return yield* new StartupError({
@@ -428,6 +477,18 @@ const ServerConfigLive = (input: CliInput) => {
           message: cause instanceof Error ? cause.message : String(cause),
         });
       }
+      const externalUrl =
+        Option.getOrUndefined(input.externalOrigin ?? Option.none()) ?? env.externalOrigin;
+      if (
+        (trustedProxies.length > 0 && externalUrl === undefined) ||
+        (externalUrl &&
+          (!["http:", "https:"].includes(externalUrl.protocol) ||
+            externalUrl.href !== externalUrl.origin + "/"))
+      ) {
+        return yield* new StartupError({
+          message: "Use an HTTP(S) origin for --external-origin and set it with --trusted-proxy.",
+        });
+      }
 
       const config: ServerConfigShape = {
         profile: {
@@ -450,6 +511,8 @@ const ServerConfigLive = (input: CliInput) => {
         devUrl,
         noBrowser,
         authToken,
+        authTokenGenerated,
+        ...(externalUrl ? { externalOrigin: externalUrl.origin } : {}),
         ...(localSocket !== undefined ? { localSocket } : {}),
         quietNetwork,
         ...(secretStoreKey ? { secretStoreKey } : {}),
@@ -524,6 +587,15 @@ const ServerConfigLive = (input: CliInput) => {
         }
       }
 
+      yield* ensurePrivateStateRoot(config.stateDir).pipe(
+        Effect.mapError(
+          (cause) =>
+            new StartupError({
+              message: "Failed to secure the profile state directory. " + cause.message,
+              cause,
+            }),
+        ),
+      );
       const restoreResult = yield* Effect.tryPromise({
         try: () => applyPendingRestore(config),
         catch: (cause) =>
@@ -564,7 +636,14 @@ const ServerConfigLive = (input: CliInput) => {
         catch: (cause) =>
           new StartupError({ message: "Failed to load the F5 environment id.", cause }),
       });
-      return { ...config, environmentId };
+      const generatedToken = authTokenGenerated
+        ? yield* Effect.tryPromise({
+            try: () => readOrCreateWebAuthToken(config.stateDir),
+            catch: () =>
+              new StartupError({ message: "Failed to load the F5 web authentication credential." }),
+          })
+        : undefined;
+      return { ...config, authToken: generatedToken ?? config.authToken, environmentId };
     }).pipe(
       Effect.tapError((error) =>
         Effect.promise(async () => {
@@ -686,7 +765,16 @@ const makeServerProgram = (input: CliInput) =>
       });
     }
 
-    yield* withStartupPhaseTiming("server.start", start);
+    const listener = yield* withStartupPhaseTiming("server.start", start);
+    const address = listener.address();
+    const port = address && typeof address !== "string" ? address.port : config.port;
+    if (config.authTokenGenerated && config.host) {
+      const addressFile = webAuthAddressPath(config.stateDir);
+      yield* Effect.acquireRelease(
+        Effect.tryPromise(() => atomicJson(addressFile, { host: config.host, port })),
+        () => Effect.promise(() => ProfileFS.rm(addressFile, { force: true }).catch(() => {})),
+      ).pipe(Effect.catch(() => Effect.logWarning("F5 could not save the local sign-in address.")));
+    }
     // Detached gh/git helpers would otherwise outlive the backend.
     yield* registerShutdown("helper-processes", "producers", (deadline) =>
       Effect.promise(() => terminateRunningProcesses(deadline)),
@@ -698,10 +786,10 @@ const makeServerProgram = (input: CliInput) =>
       yield* Effect.forkChild(removeRetiredTelemetryFiles(config));
     }
 
-    const localUrl = `http://localhost:${config.port}`;
+    const localUrl = `http://localhost:${port}`;
     const bindUrl =
       config.host && !isWildcardHost(config.host)
-        ? `http://${formatHostForUrl(config.host)}:${config.port}`
+        ? `http://${formatHostForUrl(config.host)}:${port}`
         : localUrl;
     const { authToken, devUrl, secretStoreKey: _secretStoreKey, ...safeConfig } = config;
     yield* Effect.logInfo("F5 running", {
@@ -710,28 +798,29 @@ const makeServerProgram = (input: CliInput) =>
       authEnabled: Boolean(authToken),
     });
 
-    if (!config.noBrowser) {
-      const baseTarget = config.devUrl?.toString() ?? bindUrl;
-      const publicTarget = config.devUrl?.origin ?? bindUrl;
-      const target =
-        config.authToken && !config.devUrl
-          ? `${baseTarget.replace(/#.*$/u, "")}#token=${encodeURIComponent(config.authToken)}`
-          : baseTarget;
-      yield* withStartupPhaseTiming(
-        "browser.open",
-        openDeps.openBrowser(target).pipe(
-          // The target can contain a launch token. Neither a failed subprocess
-          // nor its arguments may be exported in a trace.
-          Effect.withTracerEnabled(false),
-          Effect.catch(() =>
-            Effect.logInfo("browser auto-open unavailable", {
-              hint: config.authToken
-                ? `Open ${publicTarget} and supply the configured launch token in the URL fragment.`
-                : `Open ${publicTarget} in your browser.`,
-            }),
-          ),
-        ),
-      );
+    if (config.mode === "web") {
+      const target = new URL(config.devUrl?.href ?? config.externalOrigin ?? bindUrl);
+      if (config.authTokenGenerated && config.noBrowser && !process.stdout.isTTY) {
+        process.stdout.write("Run f5 web-url for a sign-in link.\n");
+      } else if (!config.noBrowser || (config.authTokenGenerated && process.stdout.isTTY)) {
+        const code = listener[ISSUE_WEB_LAUNCH_CODE]?.();
+        if (code) target.hash = `launch=${code}`;
+        const opened =
+          !config.noBrowser &&
+          (!config.authToken || code !== undefined) &&
+          (yield* openDeps.openBrowser(target.href).pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+            Effect.withTracerEnabled(false),
+          ));
+        if (!opened) {
+          if (process.stdout.isTTY && (!config.authToken || code)) {
+            process.stdout.write(target.href + "\n");
+          } else if (config.authTokenGenerated) {
+            process.stdout.write("Run f5 web-url for a sign-in link.\n");
+          }
+        }
+      }
     }
 
     return yield* stopSignal;
@@ -768,6 +857,7 @@ const devUrlFlag = Flag.string("dev-url").pipe(
   Flag.optional,
 );
 const noBrowserFlag = Flag.boolean("no-browser").pipe(
+  Flag.withAlias("no-open"),
   Flag.withDescription("Disable automatic browser opening."),
   Flag.optional,
 );
@@ -809,6 +899,11 @@ const t3Base = Command.make("t3", {
   devUrl: devUrlFlag,
   noBrowser: noBrowserFlag,
   authToken: authTokenFlag,
+  insecureNoAuth: Flag.boolean("insecure-no-auth").pipe(Flag.optional),
+  externalOrigin: Flag.string("external-origin").pipe(
+    Flag.withSchema(Schema.URLFromString),
+    Flag.optional,
+  ),
   authTokenFile: Flag.string("auth-token-file").pipe(
     Flag.withDescription(
       "Read the server auth token from an absolute path to a private 0600 file.",
@@ -846,7 +941,8 @@ const resolveCliProfileContext = Effect.gen(function* () {
             trimToUndefined(process.env.F5_HOME) ??
             trimToUndefined(process.env.T3CODE_HOME),
         );
-  const defaultStateDir = resolvedStateDir ?? path.join(baseDir, "userdata");
+  const development = Option.isSome(parent.devUrl) || Boolean(process.env.VITE_DEV_SERVER_URL);
+  const defaultStateDir = resolvedStateDir ?? path.join(baseDir, development ? "dev" : "userdata");
   const profileRef =
     optionStringToTrimmedUndefined(parent.profile) ?? trimToUndefined(process.env.F5_PROFILE);
   const registryStore = new ProfileRegistryStore(defaultStateDir);
@@ -871,6 +967,65 @@ const resolveCliProfileContext = Effect.gen(function* () {
 });
 
 const resolveCliProfileStateDir = resolveCliProfileContext.pipe(Effect.map((ctx) => ctx.stateDir));
+
+async function requestWebLaunchCode(base: string, token: string): Promise<string> {
+  const endpoint = new URL("/auth/launch-code", base);
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + webLaunchBearer(token, endpoint.host) },
+    redirect: "error",
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("The running F5 server declined the launch code request.");
+  }
+  const result = (await response.json()) as { launchCode?: unknown };
+  if (typeof result.launchCode !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(result.launchCode))
+    throw new Error("The running F5 server returned an invalid launch code.");
+  return result.launchCode;
+}
+
+const webUrlCommand = Command.make("web-url", {}).pipe(
+  Command.withDescription("Print a single-use sign-in link for the running local web server."),
+  Command.withHandler(() =>
+    Effect.gen(function* () {
+      const { stateDir, profile, parent } = yield* resolveCliProfileContext;
+      const env = yield* CliEnvConfig;
+      const address = yield* Effect.promise(() => readWebAuthAddress(stateDir).catch(() => null));
+      const host = Option.getOrUndefined(parent.host) ?? env.host ?? address?.host ?? "127.0.0.1";
+      if (!isLoopbackHost(host))
+        return yield* new StartupError({ message: "web-url requires a loopback web server." });
+      const port = Option.getOrUndefined(parent.port) ?? env.port ?? address?.port ?? profile.port;
+      const base = `http://${formatHostForUrl(host)}:${port}`;
+      const target = new URL(
+        Option.getOrUndefined(parent.devUrl)?.href ??
+          env.devUrl?.href ??
+          Option.getOrUndefined(parent.externalOrigin)?.origin ??
+          env.externalOrigin?.origin ??
+          base,
+      );
+      const configuredToken = yield* resolveConfiguredAuthToken(
+        Option.getOrUndefined(parent.authToken),
+        Option.getOrUndefined(parent.authTokenFile),
+        env.authToken,
+      );
+      const code = yield* Effect.tryPromise({
+        try: async () => {
+          const token = configuredToken ?? (await readWebAuthToken(stateDir));
+          return requestWebLaunchCode(base, token);
+        },
+        catch: () =>
+          new StartupError({
+            message:
+              "Could not get a sign-in link. Check that the local web server is running with the same profile and port.",
+          }),
+      });
+      target.hash = `launch=${code}`;
+      process.stdout.write(target.href + "\n");
+    }),
+  ),
+);
 
 const agentBridgeStdioCommand = Command.make("agent-bridge-stdio", {}).pipe(
   Command.withDescription("Connect an MCP client over STDIO to this profile's F5 Agent Bridge."),
@@ -1156,6 +1311,7 @@ export const t3Cli = t3Base.pipe(
   Command.withDescription("Run the F5 server."),
   Command.withHandler((input) => Effect.scoped(makeServerProgram(input))),
   Command.withSubcommands([
+    webUrlCommand,
     agentBridgeStdioCommand,
     mcpSessionStdioCommand,
     makeThreadCommand(resolveCliProfileStateDir),

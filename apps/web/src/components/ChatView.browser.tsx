@@ -61,6 +61,7 @@ import {
 } from "@t3tools/contracts";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { HttpResponse, http, ws } from "msw";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import { setupWorker } from "msw/browser";
 import type { ReactNode } from "react";
 import type {} from "@vitest/browser-playwright"; // Types cdp() as a Playwright CDPSession.
@@ -1567,6 +1568,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({

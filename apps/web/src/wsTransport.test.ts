@@ -116,6 +116,7 @@ beforeEach(() => {
       href: "http://localhost:3020/app/",
       hash: "",
       hostname: "localhost",
+      origin: "http://localhost:3020",
       pathname: "/",
       port: "3020",
       protocol: "http:",
@@ -216,11 +217,11 @@ describe("WsTransport", () => {
     transport.reconnect();
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(fetcher.mock.calls[0]![1]!.signal?.aborted).toBe(true);
-    replies[0]!({ ok: true } as Response);
+    replies[0]!(Response.json({ authenticated: true }));
     await Promise.resolve();
     await Promise.resolve();
     expect(sockets).toHaveLength(0);
-    replies[1]!({ ok: true } as Response);
+    replies[1]!(Response.json({ authenticated: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
     transport.dispose();
@@ -269,6 +270,39 @@ describe("WsTransport", () => {
     expect(window.history.replaceState).toHaveBeenCalledWith(null, "", "/");
 
     transport.dispose();
+  });
+
+  it("checks a cookie session without the stale worker bearer and clears the stored bearer", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ authenticated: true }));
+    globalThis.fetch = fetchMock;
+    const worker = {
+      scriptURL: "http://localhost:3020/f5-browser-auth.js?v=2",
+      postMessage: vi.fn((_message, [port]: MessagePort[]) => {
+        port!.postMessage({});
+        port!.close();
+      }),
+    };
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        controller: worker,
+        getRegistration: async () => ({ active: worker }),
+      },
+    });
+    const transport = new WsTransport();
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/auth/status",
+        expect.objectContaining({ headers: { Authorization: "" }, credentials: "same-origin" }),
+      );
+      expect(worker.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "clear", backend: "http://localhost:3020" }),
+        expect.any(Array),
+      );
+    } finally {
+      transport.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("routes valid push envelopes to channel listeners", () => {

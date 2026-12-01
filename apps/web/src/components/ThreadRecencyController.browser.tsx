@@ -21,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { HttpResponse, http, ws } from "msw";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import { setupWorker } from "msw/browser";
 import type { ReactNode } from "react";
 import { page } from "vitest/browser";
@@ -523,6 +524,7 @@ function resolveWsRpc(body: {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({

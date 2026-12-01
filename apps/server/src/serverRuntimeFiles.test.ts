@@ -1,8 +1,12 @@
-import { chmod, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { readOrCreateEnvironmentId, readServerAuthTokenFile } from "./serverRuntimeFiles.ts";
+import {
+  readOrCreateEnvironmentId,
+  readOrCreateWebAuthToken,
+  readServerAuthTokenFile,
+} from "./serverRuntimeFiles.ts";
 
 it("publishes exactly one complete environment identity under concurrent starts", async () => {
   const directory = await mkdtemp(join(tmpdir(), "f5-identity-"));
@@ -13,6 +17,29 @@ it("publishes exactly one complete environment identity under concurrent starts"
     expect(new Set(ids).size).toBe(1);
     expect(await readOrCreateEnvironmentId(directory)).toBe(ids[0]);
     expect(await readdir(directory)).toEqual(["environment-id"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("reuses a private web server credential across concurrent starts and restarts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "f5-web-token-"));
+  try {
+    const tokens = await Promise.all(
+      Array.from({ length: 8 }, () => readOrCreateWebAuthToken(directory)),
+    );
+    expect(new Set(tokens).size).toBe(1);
+    expect(Buffer.from(tokens[0]!, "base64url").length).toBe(32);
+    expect(await readOrCreateWebAuthToken(directory)).toBe(tokens[0]);
+    expect(await readdir(directory)).toEqual(["web-auth-token"]);
+    if (process.platform !== "win32") {
+      const file = join(directory, "web-auth-token");
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      await chmod(file, 0o640);
+      await expect(readOrCreateWebAuthToken(directory)).rejects.toThrow(
+        "Invalid F5 web authentication credential",
+      );
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

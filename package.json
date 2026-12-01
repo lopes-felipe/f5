@@ -45,7 +45,7 @@
     "lint": "node node_modules/oxlint/bin/oxlint --report-unused-disable-directives",
     "test": "node node_modules/turbo/bin/turbo run test --concurrency=2 --continue=always",
     "test:full": "node scripts/run-test-stages.ts test test:server:git:extended",
-    "test:bun-server-boot": "node scripts/bun-server-boot-smoke.ts",
+    "test:bun-server-boot": "node scripts/bun-server-boot-smoke.ts && node scripts/bun-server-boot-smoke.ts --insecure-no-auth",
     "computer:certify": "bun scripts/computer-certification.ts",
     "integrations:accept": "bun scripts/accept-integration.ts",
     "integrations:stamp": "bun apps/server/scripts/stamp-integration-record.ts",

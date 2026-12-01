@@ -26,7 +26,7 @@ import { LEGACY_STATE_MIGRATION_FAILURE_SENTINEL } from "./legacyStateMigration"
 import { withHomeSandbox } from "./testing/homeSandbox.ts";
 import { Open, OpenError, type OpenShape } from "./open";
 import { spanToTraceRecord, type EffectTraceRecord } from "./observability/TraceRecord.ts";
-import { Server, type ServerShape } from "./wsServer";
+import { ISSUE_WEB_LAUNCH_CODE, Server, type ServerShape } from "./wsServer";
 
 // These tests apply real Windows ACLs, including cold PowerShell startup.
 if (process.platform === "win32") vi.setConfig({ testTimeout: 60_000 });
@@ -37,7 +37,16 @@ let resolvedConfig: ServerConfigShape | null = null;
 const serverStart = Effect.gen(function* () {
   resolvedConfig = yield* ServerConfig;
   start();
-  return {} as unknown as Http.Server;
+  return {
+    address: () => ({
+      address: resolvedConfig?.host ?? "127.0.0.1",
+      family: "IPv4",
+      port: resolvedConfig?.port ?? 0,
+    }),
+    [ISSUE_WEB_LAUNCH_CODE]: () => "launch-code-private-fixture",
+  } as unknown as Http.Server & {
+    [ISSUE_WEB_LAUNCH_CODE]: () => string;
+  };
 });
 const findAvailablePort = vi.fn((preferred: number) => Effect.succeed(preferred));
 
@@ -160,7 +169,7 @@ it.layer(testLayer)("server CLI command", (it) => {
     {
       name: "launch token",
       args: ["--auth-token", "startup-token-private-fixture"],
-      secrets: ["startup-token-private-fixture"],
+      secrets: ["startup-token-private-fixture", "launch-code-private-fixture"],
     },
     {
       name: "development URL credentials",
@@ -213,8 +222,9 @@ it.layer(testLayer)("server CLI command", (it) => {
         assert.ok(records.some((record) => record.name === "server.startup"));
         assert.isFalse(records.some((record) => record.name === "private-browser-attempt"));
         const exported = JSON.stringify({ messages, records });
+        assert.include(opened, "#launch=launch-code-private-fixture");
+        assert.notInclude(opened, "startup-token-private-fixture");
         for (const secret of scenario.secrets) {
-          assert.include(opened, secret, "the private browser target must retain its credentials");
           assert.notInclude(exported, secret);
         }
       });
@@ -615,10 +625,15 @@ it.layer(testLayer)("server CLI command", (it) => {
       yield* runCli(["--trusted-proxy", "10.0.0.5, 172.16.0.0/12"], {
         T3CODE_NO_BROWSER: "true",
         F5_TRUSTED_PROXIES: "192.0.2.1",
+        F5_EXTERNAL_ORIGIN: "https://f5.example",
       });
       assert.deepStrictEqual(resolvedConfig?.trustedProxies, ["10.0.0.5", "172.16.0.0/12"]);
 
-      yield* runCli([], { T3CODE_NO_BROWSER: "true", F5_TRUSTED_PROXIES: "192.0.2.1" });
+      yield* runCli([], {
+        T3CODE_NO_BROWSER: "true",
+        F5_TRUSTED_PROXIES: "192.0.2.1",
+        F5_EXTERNAL_ORIGIN: "https://f5.example",
+      });
       assert.deepStrictEqual(resolvedConfig?.trustedProxies, ["192.0.2.1"]);
 
       yield* runCli([], { T3CODE_NO_BROWSER: "true" });

@@ -373,6 +373,7 @@ try {
       "--state-dir",
       stateDir,
       "--no-browser",
+      "--insecure-no-auth",
     ],
     {
       cwd: root,
