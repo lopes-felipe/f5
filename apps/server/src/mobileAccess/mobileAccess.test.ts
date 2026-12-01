@@ -514,16 +514,48 @@ describe("Phone access", () => {
         messageId: "stale-reply-message",
       }),
     ).toMatchObject({ ok: true, body: { disposition: "rejected", reason: "stale-defaults" } });
-    const pausedQueue = await sendRequest(desktop, WS_METHODS.nextTurnQueueList, { threadId });
+    const pausedQueue = await rpc("getQueue", { threadId });
+    expect(pausedQueue).toMatchObject({ ok: true, body: { paused: true, canResume: true } });
+    const { revision, items } = pausedQueue.body as {
+      revision: number;
+      items: { itemId: string; updatedAt: string }[];
+    };
+    const item = items.at(-1)!;
     expect(
-      (
-        await sendRequest(desktop, WS_METHODS.nextTurnQueueSetPaused, {
-          threadId,
-          paused: false,
-          expectedRevision: (pausedQueue.result as { revision: number }).revision,
-        })
-      ).result,
-    ).toMatchObject({ paused: false });
+      await rpc("updateQueue", {
+        threadId,
+        revision,
+        change: {
+          action: "edit",
+          itemId: item.itemId,
+          updatedAt: item.updatedAt,
+          text: "Updated from phone",
+        },
+      }),
+    ).toMatchObject({
+      ok: true,
+      body: {
+        paused: true,
+        items: expect.arrayContaining([
+          expect.objectContaining({ itemId: item.itemId, text: "Updated from phone" }),
+        ]),
+      },
+    });
+    expect(
+      await rpc("updateQueue", {
+        threadId,
+        revision,
+        change: { action: "pause", paused: false },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "stale-action" } });
+    const refreshed = await rpc("getQueue", { threadId });
+    expect(
+      await rpc("updateQueue", {
+        threadId,
+        revision: (refreshed.body as { revision: number }).revision,
+        change: { action: "pause", paused: false },
+      }),
+    ).toMatchObject({ ok: true, body: { paused: false } });
     await expect
       .poll(() => rpc("submissionStatus", receiptKey), { timeout: 10_000 })
       .toMatchObject({
