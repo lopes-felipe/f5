@@ -1,4 +1,3 @@
-import { ensureNativeApi } from "./nativeApi";
 import { environmentForThreadId } from "./environmentCapabilities";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
@@ -207,16 +206,24 @@ export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "prev
 }
 
 const fileUploads = new WeakMap<File, Map<string, Promise<AttachmentUpload>>>();
+async function attachmentApi() {
+  const { ensureNativeApi } = await import("./nativeApi");
+  return ensureNativeApi().attachments;
+}
+
 export async function ensureComposerUpload(
   threadId: ThreadId,
   image: ComposerImageAttachment,
   environmentId = environmentForThreadId(threadId),
 ): Promise<string> {
   const scope = environmentId && environmentId !== "local" ? { environmentId } : {};
-  if (image.uploadId && image.uploadThreadId === threadId) {
-    const [upload] = await ensureNativeApi().attachments.getUploads({
+  const uploadId = image.uploadId;
+  if (uploadId && image.uploadThreadId === threadId) {
+    const [upload] = await (
+      await attachmentApi()
+    ).getUploads({
       threadId,
-      uploadIds: [image.uploadId],
+      uploadIds: [uploadId],
       ...scope,
     });
     if (!upload) throw new Error("Upload expired. Re-attach the file.");
@@ -229,12 +236,10 @@ export async function ensureComposerUpload(
   }
   let pending = byThread.get(threadId);
   if (!pending) {
-    pending = image.uploadId
-      ? ensureNativeApi().attachments.cloneToUpload({
-          threadId,
-          source: { uploadId: image.uploadId },
-          ...scope,
-        })
+    pending = uploadId
+      ? attachmentApi().then((api) =>
+          api.cloneToUpload({ threadId, source: { uploadId }, ...scope }),
+        )
       : uploadAttachment(getServerHttpOrigin(), threadId, image.file, scope);
     byThread.set(threadId, pending);
     pending.catch(() => byThread?.delete(threadId));
@@ -262,7 +267,7 @@ async function releaseRemovedUpload(
       stash.draft.attachments.some((entry) => entry.uploadId === id),
     );
   if (!referenced)
-    await ensureNativeApi().attachments.releaseUploads({ threadId: owner, uploadIds: [id] });
+    await (await attachmentApi()).releaseUploads({ threadId: owner, uploadIds: [id] });
 }
 export async function persistComposerAttachment(
   threadId: ThreadId,
