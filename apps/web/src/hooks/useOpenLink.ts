@@ -13,7 +13,7 @@ import { useStore } from "../store";
 import { selectThreadById } from "../threadSelectors";
 import { environmentAllows, environmentForThreadId } from "../environmentCapabilities";
 import { localPathBridge } from "../localPathBridge";
-import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
+import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { downloadAsset } from "../lib/downloadAsset";
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);

@@ -1,6 +1,6 @@
 import { suffixSince, type TextRevision } from "../lib/streamingTextRevision";
 import { useOpenLink } from "../hooks/useOpenLink";
-import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
+import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { useExternalLinkContextMenu } from "../hooks/useExternalLinkContextMenu";
 import { PrLinkPreview } from "./prHub/PrLinkPreview";
 import { ChatAssetImage } from "./ChatAssetImage";

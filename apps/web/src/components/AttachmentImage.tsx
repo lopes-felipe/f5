@@ -7,7 +7,7 @@ import {
 } from "react";
 import { fetchImageAttachmentBlob } from "./chat/imageAttachmentActions";
 import { decodeHeicPreview } from "../lib/heicPreview";
-import { backendAttachmentUrl } from "../lib/serverHttpOrigin";
+import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { MAX_COMPRESSIBLE_IMAGE_SOURCE_BYTES } from "../lib/imageCompression.core";
 import {
   processComposerImageTaskBounded,
