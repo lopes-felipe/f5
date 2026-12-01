@@ -1,19 +1,27 @@
 import { redactBackupSettings } from "./backupSettings.ts";
 import { resolveBackupAttachmentPath } from "./backupAttachmentPaths.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Semaphore } from "effect";
 import { backupMaintenanceEffect } from "./backupMaintenance.ts";
 import { withAttachmentRetentionLease } from "./storage/attachmentRetention.ts";
 
 import { ServerConfig, type ServerConfigShape } from "./config.ts";
-import { clearBackedUpMobileDevices, validateBackupDatabase } from "./backupDatabase.ts";
+import { clearBackedUpMobileDevices, migrateStagedBackupDatabase } from "./backupDatabase.ts";
 import { MOBILE_APNS_KEY_SECRET, MOBILE_ID_SECRET } from "./mobileAccess/apnsClient.ts";
+import {
+  decryptSecretValue,
+  encryptSecretValue,
+  isEncryptedSecretName,
+  isEncryptedSecretValue,
+  SECRET_STORE_KEY_FILE,
+} from "./auth/secretStoreKey.ts";
+import { isExcludedBackupSecret } from "./backupSecretPolicy.ts";
 export { validateBackupDatabase } from "./backupDatabase.ts";
 import { exists, isInside, listRegularFiles } from "./backupFiles.ts";
 import { openRuntimeSqliteDatabase } from "./persistence/runtimeSqlite.ts";
@@ -70,7 +78,7 @@ function validateJsonFile(path: string, label: string): Promise<void> {
 
 async function validateRestoredPayload(payloadDir: string): Promise<void> {
   const databasePath = resolve(payloadDir, "database.sqlite");
-  await validateBackupDatabase(databasePath);
+  await migrateStagedBackupDatabase(databasePath);
   const settingsPath = resolve(payloadDir, "settings.json");
   if (await exists(settingsPath)) await validateJsonFile(settingsPath, "Backup settings");
   const keybindingsPath = resolve(payloadDir, "keybindings.json");
@@ -81,9 +89,71 @@ async function validateRestoredPayload(payloadDir: string): Promise<void> {
 }
 
 async function atomicWriteJson(path: string, value: unknown): Promise<void> {
+  await atomicWriteRestoreFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+async function atomicWriteRestoreFile(path: string, value: Uint8Array | string): Promise<void> {
   const tempPath = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await rename(tempPath, path);
+  try {
+    await writeFile(tempPath, value, { flag: "wx", mode: 0o600 });
+    await rename(tempPath, path);
+  } finally {
+    await rm(tempPath, { force: true });
+  }
+}
+
+async function readOptionalRestoreKey(path: string): Promise<Buffer | undefined> {
+  const key = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (key !== undefined && key.length !== 32)
+    throw new Error("The destination credential store key is invalid.");
+  return key;
+}
+
+async function sealRestoredCredentials(input: {
+  directory: string;
+  activeSecretsDir: string;
+  stagingDir: string;
+  configuredKey: Uint8Array | undefined;
+  retained: string[];
+}): Promise<void> {
+  const keyFile = SECRET_STORE_KEY_FILE + ".bin";
+  const carriedKey = await readOptionalRestoreKey(resolve(input.activeSecretsDir, keyFile));
+  const names = input.retained.flatMap((file) => {
+    const leaf = basename(file);
+    const name = leaf.endsWith(".bin") ? leaf.slice(0, -4) : "";
+    return name && dirname(file) === input.directory && isEncryptedSecretName(name)
+      ? [{ file, name }]
+      : [];
+  });
+  let key = input.configuredKey ?? carriedKey;
+  if (!key && names.length > 0) {
+    // Outside the archive payload, so only a previous apply attempt can have created this key.
+    const retryKey = resolve(input.stagingDir, "restore-secret-key");
+    key = await readOptionalRestoreKey(retryKey);
+    if (!key) {
+      key = randomBytes(32);
+      await atomicWriteRestoreFile(retryKey, key);
+    }
+  }
+  if (key) {
+    for (const { file, name } of names) {
+      const bytes = await readFile(file);
+      if (isEncryptedSecretValue(bytes)) {
+        if (decryptSecretValue(key, name, bytes)) continue;
+        const plain = carriedKey && decryptSecretValue(carriedKey, name, bytes);
+        if (!plain)
+          throw new Error("A restored credential cannot be read with the destination store key.");
+        await atomicWriteRestoreFile(file, encryptSecretValue(key, name, plain));
+      } else {
+        await atomicWriteRestoreFile(file, encryptSecretValue(key, name, bytes));
+      }
+    }
+  }
+  const fileKey = carriedKey ?? (input.configuredKey ? undefined : key);
+  if (fileKey) await atomicWriteRestoreFile(resolve(input.directory, keyFile), fileKey);
 }
 
 export interface BackupService {
@@ -108,6 +178,7 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
   function* () {
     const config = yield* ServerConfig;
     const restoreLimits = resolveBackupRestoreLimits();
+    const restores = yield* Semaphore.make(1);
 
     return {
       restoreLimits,
@@ -115,9 +186,12 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
         Effect.acquireUseRelease(
           Effect.tryPromise({
             try: async () => {
-              if (includeSecrets && (!password || password.length < 12)) {
+              if (
+                (includeSecrets || password !== undefined) &&
+                (!password || password.length < 12)
+              ) {
                 throw new Error(
-                  "Encrypted secret export requires a password of at least 12 characters.",
+                  "Encrypted backup export requires a password of at least 12 characters.",
                 );
               }
               const stagingDir = resolve(config.stateDir, "backup-staging", randomUUID());
@@ -166,7 +240,7 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
         ),
       stageRestore: ({ source, password, contentLength }) =>
         Effect.tryPromise({
-          try: async () => {
+          try: async (): Promise<BackupRestoreStageResult> => {
             if (
               contentLength !== undefined &&
               (!Number.isSafeInteger(contentLength) || contentLength < 0)
@@ -203,7 +277,9 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
                 parsed.manifest.source.profileId !== config.profile?.id;
               const replaceSecrets =
                 !crossProfile &&
-                parsed.manifest.files.some((file) => file.path.startsWith("secrets/"));
+                parsed.manifest.files.some(
+                  (file) => file.path.startsWith("secrets/") && !isExcludedBackupSecret(file.path),
+                );
               const pending: PendingRestore = {
                 version: 1,
                 restoreId,
@@ -219,7 +295,13 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
                 createdAt: parsed.manifest.createdAt,
                 fileCount: parsed.manifest.files.length,
                 includesEncryptedSecrets:
-                  !crossProfile && parsed.manifest.files.some((file) => file.encrypted),
+                  !crossProfile &&
+                  parsed.manifest.files.some(
+                    (file) =>
+                      (parsed.manifest.version === 3 || file.encrypted) &&
+                      file.path.startsWith("secrets/") &&
+                      !isExcludedBackupSecret(file.path),
+                  ),
                 restartRequired: true,
                 ...(parsed.manifest.source
                   ? {
@@ -235,7 +317,7 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
           },
           catch: (cause) =>
             new BackupServiceError({ message: `Backup restore failed: ${String(cause)}`, cause }),
-        }),
+        }).pipe(restores.withPermits(1)),
     };
   },
 );
@@ -273,21 +355,50 @@ export async function applyPendingRestore(
     | "keybindingsConfigPath"
     | "attachmentsDir"
     | "secretsDir"
+    | "secretStoreKey"
   >,
 ): Promise<PendingRestoreApplyResult> {
   const pendingPath = resolve(config.stateDir, PENDING_RESTORE_FILE);
-  if (!(await exists(pendingPath))) return { status: "none" };
-  const pending = await parsePendingRestore(pendingPath);
   const stagingRoot = resolve(config.stateDir, RESTORE_STAGING_DIRECTORY);
+  const pending = (await exists(pendingPath)) ? await parsePendingRestore(pendingPath) : null;
+  const stagingEntries = await readdir(stagingRoot, { withFileTypes: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    },
+  );
+  for (const entry of stagingEntries) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(entry.name))
+      continue;
+    const directory = resolve(stagingRoot, entry.name);
+    if (directory !== pending?.stagingDir) await rm(directory, { recursive: true, force: true });
+  }
+  if (!pending) return { status: "none" };
   if (!isInside(stagingRoot, pending.stagingDir)) {
     throw new Error("Pending restore points outside the restore staging directory.");
   }
   const payloadDir = resolve(pending.stagingDir, "payload");
   await validateRestoredPayload(payloadDir);
+  const stagedSecrets = resolve(payloadDir, "secrets");
+  const retainedSecrets = [];
+  for (const file of await listRegularFiles(stagedSecrets)) {
+    if (isExcludedBackupSecret(file)) await rm(file);
+    else retainedSecrets.push(file);
+  }
   const replaceSecrets =
-    pending.replaceSecrets && (!pending.source || pending.source.profileId === config.profile?.id);
+    retainedSecrets.length > 0 &&
+    pending.replaceSecrets &&
+    (!pending.source || pending.source.profileId === config.profile?.id);
   const mobileSecrets = [MOBILE_APNS_KEY_SECRET, MOBILE_ID_SECRET].map((name) => name + ".bin");
-  for (const file of mobileSecrets) await rm(resolve(payloadDir, "secrets", file), { force: true });
+  if (replaceSecrets && config.secretsDir) {
+    await sealRestoredCredentials({
+      directory: stagedSecrets,
+      activeSecretsDir: config.secretsDir,
+      stagingDir: pending.stagingDir,
+      configuredKey: config.secretStoreKey,
+      retained: retainedSecrets,
+    });
+  }
   await rebindRestoredAttachmentPaths(payloadDir, config.attachmentsDir);
   if (!pending.source && config.profile?.isDefault === false)
     throw new Error("Legacy backups can only be restored into Default.");
@@ -298,13 +409,22 @@ export async function applyPendingRestore(
     pending.source?.providerHomesDir,
     pending.source !== undefined && pending.source.profileId !== config.profile?.id,
   );
+  const stagedSettingsPath = resolve(payloadDir, "settings.json");
+  if (config.settingsPath && (await exists(stagedSettingsPath))) {
+    const activeSettings = (await exists(config.settingsPath))
+      ? JSON.parse(await readFile(config.settingsPath, "utf8"))
+      : {};
+    const stagedSettings = JSON.parse(await readFile(stagedSettingsPath, "utf8"));
+    stagedSettings.scheduledBackupsEnabled = activeSettings?.scheduledBackupsEnabled === true;
+    await atomicWriteJson(stagedSettingsPath, stagedSettings);
+  }
 
   const rollbackDir = resolve(
     config.stateDir,
     RESTORE_ROLLBACK_DIRECTORY,
     `${new Date().toISOString().replaceAll(":", "-")}-${pending.restoreId}`,
   );
-  await mkdir(rollbackDir, { recursive: true });
+  await mkdir(rollbackDir, { recursive: true, mode: 0o700 });
 
   const activeItems = [
     {
@@ -459,7 +579,20 @@ export async function rebindRestoredAttachmentPaths(
     readOnly: false,
   });
   try {
+    database.exec("PRAGMA trusted_schema=OFF");
     clearBackedUpMobileDevices(database);
+    if (
+      database
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mcp_repository_trust'")
+        .get()
+    )
+      database.exec("DELETE FROM mcp_repository_trust");
+    if (
+      database
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='scheduled_tasks'")
+        .get()
+    )
+      database.exec("UPDATE scheduled_tasks SET enabled=0, next_run_at=NULL");
     if (
       !database
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachments'")

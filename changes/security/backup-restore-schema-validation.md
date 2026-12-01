@@ -1,0 +1,2 @@
+- Validate the database schema and migration history before changing a staged restore, then run migrations and validate the resulting schema in staging.
+- Preserve the destination's daily backup preference and return a structured error for a rejected upload.

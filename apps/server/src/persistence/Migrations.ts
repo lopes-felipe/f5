@@ -515,6 +515,12 @@ export const runIncrementalMigrations = Effect.gen(function* () {
   yield* run({ loader });
 });
 
+/** Reconstruct the reference schema for an imported backup's migration version. */
+export function runMigrationsThrough(version: number) {
+  const entries = Object.entries(MIGRATIONS).filter(([key]) => Number.parseInt(key, 10) <= version);
+  return run({ loader: Migrator.fromRecord(Object.fromEntries(entries)) });
+}
+
 /**
  * Run all pending migrations.
  *
