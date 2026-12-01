@@ -545,7 +545,9 @@ export function makePerformanceReport(
     sampledAt: live.sampledAt,
     coverage: live.coverage,
     available: live.available,
-    unavailableReason: live.unavailableReason,
+    // Only the failure kind: the displayed reason can quote probe stderr,
+    // which may name paths or PIDs.
+    unavailableKind: live.unavailableKind ?? null,
     stale: live.stale,
     totals: live.totals,
     groups: live.groups,

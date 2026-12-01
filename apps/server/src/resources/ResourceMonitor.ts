@@ -11,6 +11,7 @@ import {
   type ResourceSample,
   type ResourceThreadUsage,
   type ResourceTotals,
+  type ResourceUnavailableKind,
   type ResourceUsage,
   type ResourceUsageInput,
 } from "@t3tools/contracts";
@@ -245,18 +246,25 @@ export function describeProcessTableFailure(failure: ProcessTableFailure | null)
     : "Process enumeration failed.";
 }
 
-/** Logs each distinct enumeration failure once, again only after a recovery. */
+const MAX_LOGGED_FAILURE_KEYS = 32;
+
+/**
+ * Logs each distinct enumeration failure once, again only after a recovery.
+ * Counts in a detail (rows, exit codes, bytes) don't make a failure distinct,
+ * and failures that alternate are each logged once.
+ */
 export function makeProcessTableFailureLogGate() {
-  let logged: string | undefined;
+  const logged = new Set<string>();
   return {
     shouldLog(failure: ProcessTableFailure | null): boolean {
-      const key = failure ? failure.kind + "\u0000" + failure.detail : "unknown";
-      if (key === logged) return false;
-      logged = key;
+      const key = failure ? failure.kind + "\u0000" + failure.detail.replace(/\d+/g, "#") : "";
+      if (logged.has(key)) return false;
+      if (logged.size >= MAX_LOGGED_FAILURE_KEYS) return false;
+      logged.add(key);
       return true;
     },
     recovered() {
-      logged = undefined;
+      logged.clear();
     },
   };
 }
@@ -634,6 +642,15 @@ const makeResourceMonitor = Effect.gen(function* () {
           now - good.at <= (source === fine ? 15_000 : COARSE_RESOURCE_INTERVAL_MS * 2),
         );
         const shown = stale ? good : latest;
+        const unavailableKind: ResourceUnavailableKind | undefined = !supportsResourceProcessTable
+          ? "disabled"
+          : sampleExpired
+            ? "stale"
+            : !latest
+              ? "warming"
+              : latest.complete
+                ? undefined
+                : (latest.failure?.kind ?? "unknown");
         const self = latest?.self;
         const descendants = shown?.descendants ?? [];
         const groupTotals =
@@ -657,6 +674,7 @@ const makeResourceMonitor = Effect.gen(function* () {
                 : latest.complete
                   ? null
                   : describeProcessTableFailure(latest.failure),
+          ...(unavailableKind ? { unavailableKind } : {}),
           coverage: !supportsResourceProcessTable
             ? "self-only"
             : shown?.complete

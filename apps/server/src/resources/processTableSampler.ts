@@ -1,6 +1,6 @@
 import {
+  classifyProbeError,
   createProcessTableReader,
-  processFailureDetail,
   type ProcessProbeRunner,
   type ProcessTable,
 } from "@t3tools/shared/processResources";
@@ -28,12 +28,7 @@ export function makeProcessTableSampler(
     probeElapsedMs: 0,
     failure: controller.signal.aborted
       ? { kind: "aborted", detail: "the sampler was closed" }
-      : {
-          kind: "spawn",
-          detail:
-            processFailureDetail(error instanceof Error ? error.message : String(error ?? "")) ||
-            "the probe failed",
-        },
+      : classifyProbeError(error),
   });
   const peek = (maxAgeMs: number) => {
     const age = cached ? now() - cached.at : Infinity;

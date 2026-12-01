@@ -96,8 +96,10 @@ Resource history is local and contains minute-level totals, operation counts,
 and thread IDs. The downloadable Performance report uses ordinal thread labels
 and excludes process IDs, executable names, owner labels, titles and paths.
 It includes desktop process types (Main, Window, GPU and Electron utility
-service names) and the reason process measurement is unavailable, such as an
-exit code and the first 200 characters of the process lister's error output.
+service names) and the kind of failure when process measurement is unavailable
+(for example `exit` or `permission`). The full reason, which can quote the
+first 200 characters of the process lister's error output, appears only in
+Settings → Performance and the local server log.
 CPU profiles are separate, user-initiated diagnostics. Profiles can contain
 source filenames and function names. The resource-history toggle controls
 future history writes.
