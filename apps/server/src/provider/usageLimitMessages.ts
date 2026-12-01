@@ -1,5 +1,5 @@
 import { resetDate } from "../usage/accountUsageJson.ts";
-import type { RuntimeUsageLimit, UsageAccount } from "@t3tools/contracts";
+import type { ProviderUsageWindow, RuntimeUsageLimit, UsageAccount } from "@t3tools/contracts";
 import { CLAUDE_MONTHLY_SPEND_WINDOW_KEY } from "@t3tools/shared/usageLimit";
 /** Provider reset timestamps are epoch seconds; never render an invalid date. */
 export function usageLimitMessage(
@@ -144,11 +144,45 @@ export function claudeGatewayUsageLimit(
   };
 }
 
+/** An Antigravity `/usage` window's quota group: its id without the window suffix. */
+const antigravityQuotaGroup = (windowId: string) => windowId.replace(/-(?:5h|weekly)$/, "");
+
+/** The quota group a model draws from, or undefined when the model doesn't say. */
+function antigravityModelGroup(
+  model: string | undefined,
+  groups: ReadonlySet<string>,
+): string | undefined {
+  const slug = model?.trim().toLowerCase();
+  if (!slug) return undefined;
+  if (slug.startsWith("claude-") || slug.startsWith("gpt-")) return "3p";
+  if (slug.startsWith("gemini-"))
+    return slug.includes("argon") && groups.has("gemini-argon") ? "gemini-argon" : "gemini";
+  return undefined;
+}
+
+/**
+ * The exhausted windows that explain a stop on `model`. Antigravity meters model groups
+ * separately, so another group's exhausted window must not set this stop's reset. When the model
+ * names no group, only a single exhausted group is trusted; otherwise the reset stays unknown.
+ */
+function antigravityStopWindows(
+  exhausted: ReadonlyArray<ProviderUsageWindow>,
+  model: string | undefined,
+): RuntimeUsageLimit["windows"][number][] {
+  const groups = new Set(exhausted.map((window) => antigravityQuotaGroup(window.id)));
+  const group = antigravityModelGroup(model, groups) ?? (groups.size === 1 ? [...groups][0] : null);
+  return exhausted
+    .filter((window) => antigravityQuotaGroup(window.id) === group)
+    .map((window) => ({ id: window.id, label: window.label, resetsAt: window.resetsAt }));
+}
+
 /** Only successful account reads made after the failure may resolve its reset. */
 export function resolveAccountUsageLimit(
   limit: RuntimeUsageLimit,
   account: UsageAccount,
   at: string,
+  /** The stopped turn's model, which picks Antigravity's quota group. */
+  options: { readonly model?: string | undefined } = {},
 ): RuntimeUsageLimit {
   const windows: RuntimeUsageLimit["windows"][number][] = [];
   for (const section of account.sections) {
@@ -179,10 +213,12 @@ export function resolveAccountUsageLimit(
       }
     } else if (section.kind === "provider-limits" && account.provider === "antigravity") {
       // Antigravity's `/usage` windows; other providers' limits don't explain a stop.
-      for (const window of section.snapshot.data.windows) {
-        if (window.usedPercent >= 100)
-          windows.push({ id: window.id, label: window.label, resetsAt: window.resetsAt });
-      }
+      windows.push(
+        ...antigravityStopWindows(
+          section.snapshot.data.windows.filter((window) => window.usedPercent >= 100),
+          options.model,
+        ),
+      );
     }
   }
   if (!windows.length) return limit;

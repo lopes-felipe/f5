@@ -156,14 +156,16 @@ Usage refreshes, at most once a minute, and on the background quota sampler's sc
 minutes while a 5-hour window is close to resetting, otherwise hourly). To stop them, turn off
 **Read limits with the Antigravity CLI** for the instance in **Settings → Providers**. The
 commands need Antigravity 1.5.15 or newer. If a version answers `/usage` with a model turn, or its
-first answer times out or isn't recognised, F5 stops asking on that version; a version whose
-`/credits` uses a turn or times out stops showing the balance. Turn the setting off and on to try
-again. Limits and their history belong to the signed-in Google account, so signing in to another
+first answer times out or isn't recognised, F5 stops asking on that version. The balance stops
+showing on a version whose `/credits` uses a turn, or times out before it has ever reported a
+balance. Turn the setting off and on to try again. Limits and their history belong to the signed-in Google account, so signing in to another
 account on the same instance starts fresh.
 
 A turn that stops on an exhausted Antigravity quota shows "Quota reached during a turn" on the
 card. When the turn doesn't say when the quota resets, F5 reads `/usage` once more and uses the
-exhausted window's reset, both on the card and to resume a queued message automatically. With
+reset of the exhausted window in the thread model's quota group (Gemini, or Claude & GPT), both on
+the card and to resume a queued message automatically. If the model's group is unknown and more
+than one group is exhausted, the reset stays unknown. With
 limit reads off, F5 asks Google nothing and shows the stop from the turn alone. An instance that
 signs in with a Gemini API key shows "Billed per token".
 

@@ -208,19 +208,23 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.equal(readsOf(reloaded).readLimitsWithCli, false);
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
-  it("drops only Antigravity limit-read offs from unmarked documents", () => {
+  it("drops only the default Antigravity instance's limit-read off from unmarked documents", () => {
     const document = {
       providers: { antigravity: { readLimitsWithCli: false, nativeCompaction: true } },
       providerInstances: {
-        agy: { driver: "antigravity", config: { readLimitsWithCli: false, enabled: false } },
-        agyOn: { driver: "antigravity", config: { readLimitsWithCli: true } },
+        antigravity: {
+          driver: "antigravity",
+          config: { readLimitsWithCli: false, enabled: false },
+        },
+        agyNamed: { driver: "antigravity", config: { readLimitsWithCli: false } },
         other: { driver: "cursor", config: { readLimitsWithCli: false } },
       },
     };
     const migrated = migrateAntigravityCliLimits(document) as typeof document;
-    assert.deepEqual(migrated.providers.antigravity, { nativeCompaction: true } as never);
-    assert.deepEqual(migrated.providerInstances.agy.config, { enabled: false } as never);
-    assert.deepEqual(migrated.providerInstances.agyOn, document.providerInstances.agyOn);
+    assert.deepEqual(migrated.providerInstances.antigravity.config, { enabled: false } as never);
+    // A named instance and the legacy block only hold a false someone chose.
+    assert.deepEqual(migrated.providerInstances.agyNamed, document.providerInstances.agyNamed);
+    assert.deepEqual(migrated.providers, document.providers);
     assert.deepEqual(migrated.providerInstances.other, document.providerInstances.other);
     const marked = {
       ...document,

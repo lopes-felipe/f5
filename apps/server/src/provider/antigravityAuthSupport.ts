@@ -301,6 +301,8 @@ export interface AntigravityAuthState {
    * stops reading the balance on that version until limit reads are turned off and on.
    */
   readonly creditsCommandRefused?: string;
+  /** A runtime version whose `/credits` command reported a balance. */
+  readonly creditsCommandVerifiedVersion?: string;
 }
 
 const EMPTY_STATE: AntigravityAuthState = { version: 1, revision: 0, verified: false };
@@ -464,6 +466,10 @@ function decodeStateOrUndefined(
       ...(typeof fields.creditsCommandRefused === "string" &&
       fields.creditsCommandRefused.length > 0
         ? { creditsCommandRefused: fields.creditsCommandRefused }
+        : {}),
+      ...(typeof fields.creditsCommandVerifiedVersion === "string" &&
+      fields.creditsCommandVerifiedVersion.length > 0
+        ? { creditsCommandVerifiedVersion: fields.creditsCommandVerifiedVersion }
         : {}),
     };
   } catch {

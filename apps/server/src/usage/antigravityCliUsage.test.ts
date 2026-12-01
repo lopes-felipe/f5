@@ -238,6 +238,23 @@ describe("parseAntigravityCreditsReport", () => {
         0,
       ),
     ).toEqual({ kind: "failed" });
+    // The contract holds a safe integer, and only a clean exit counts.
+    expect(
+      parseAntigravityCreditsReport(
+        creditsReport({ command: { name: "credits", data: { remaining_credits: 1e25 } } }),
+        0,
+      ),
+    ).toEqual({ kind: "failed" });
+    expect(parseAntigravityCreditsReport(creditsReport(), 1)).toEqual({ kind: "failed" });
+  });
+
+  it("reports the CLI's own print timeout with zero counters as a timeout", () => {
+    expect(
+      parseAntigravityCreditsReport(
+        creditsReport({ status: "ERROR", finished_reason: "print_timeout" }),
+        1,
+      ),
+    ).toEqual({ kind: "failed", timedOut: true });
   });
 });
 
@@ -502,6 +519,103 @@ describe("makeAntigravityLimits", () => {
       yield* capability.refreshAccount!(permits, "force");
       expect([run.state.spawns, run.state.creditSpawns]).toEqual([1, 1]);
     }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect("stamps the reading when /usage answered, not when /credits did", () =>
+    Effect.gen(function* () {
+      const run = harness({
+        credits: () => {
+          // `/credits` takes 30 seconds; a quota stop could land meanwhile.
+          run.state.clock += 30_000;
+          return ran(creditsReport());
+        },
+      });
+      const capability = yield* makeAntigravityLimits(base(run));
+      const permits = yield* Semaphore.make(1);
+      const { snapshot } = yield* capability.refreshAccount!(permits, "force");
+      expect(snapshot.sections[0]).toMatchObject({
+        lastAttemptAt: new Date(0).toISOString(),
+        snapshot: { fetchedAt: new Date(0).toISOString(), data: { credits: { remaining: 0 } } },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect("refuses a slow /credits only until the version has reported a balance", () =>
+    Effect.gen(function* () {
+      const permits = yield* Semaphore.make(1);
+      const outcomes = {
+        "F5 deadline": ran("", { timedOut: true, code: null }),
+        "CLI print timeout": ran(
+          creditsReport({ status: "ERROR", finished_reason: "print_timeout" }),
+          {
+            code: 1,
+          },
+        ),
+      };
+      for (const [name, result] of Object.entries(outcomes)) {
+        const refused: Array<string> = [];
+        const unverified = harness({ credits: () => result });
+        const fresh = yield* makeAntigravityLimits(
+          base(unverified, {
+            refuseCredits: async (version) => {
+              refused.push(version);
+            },
+          }),
+        );
+        const { snapshot } = yield* fresh.refreshAccount!(permits, "force");
+        expect(snapshot.sections[0], name).toMatchObject({ outcome: "available" });
+        expect(refused, name).toEqual(["1.5.15"]);
+
+        const verifiedRefusals: Array<string> = [];
+        const verified = harness({ credits: () => result });
+        const known = yield* makeAntigravityLimits(
+          base(verified, {
+            creditsVerifiedVersion: async () => "1.5.15",
+            refuseCredits: async (version) => {
+              verifiedRefusals.push(version);
+            },
+          }),
+        );
+        yield* known.refreshAccount!(permits, "force");
+        yield* verified.advance(60_000);
+        yield* known.refreshAccount!(permits, "force");
+        expect(verifiedRefusals, name).toEqual([]);
+        expect(verified.state.creditSpawns, name).toBe(2);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  effectIt.effect(
+    "records a version once /credits reports a balance, and never refuses an abort",
+    () =>
+      Effect.gen(function* () {
+        const permits = yield* Semaphore.make(1);
+        const verifications: Array<string> = [];
+        const run = harness();
+        const capability = yield* makeAntigravityLimits(
+          base(run, {
+            verifyCredits: async (version) => {
+              verifications.push(version);
+            },
+          }),
+        );
+        yield* capability.refreshAccount!(permits, "force");
+        yield* run.advance(60_000);
+        yield* capability.refreshAccount!(permits, "force");
+        expect(verifications).toEqual(["1.5.15"]);
+
+        const refused: Array<string> = [];
+        const aborted = harness({ credits: () => ran("", { aborted: true, code: null }) });
+        const interrupted = yield* makeAntigravityLimits(
+          base(aborted, {
+            refuseCredits: async (version) => {
+              refused.push(version);
+            },
+          }),
+        );
+        yield* interrupted.refreshAccount!(permits, "force");
+        expect(refused).toEqual([]);
+      }).pipe(Effect.scoped),
   );
 
   effectIt.effect("keeps the limits when /credits fails, and skips it after a failed /usage", () =>

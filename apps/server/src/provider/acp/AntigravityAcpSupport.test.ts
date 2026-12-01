@@ -12,6 +12,7 @@ import {
   antigravityProfileDirectory,
   linkAntigravityUserConfigFiles,
   linkAntigravityUserSkills,
+  storedUseAiCredits,
 } from "./AntigravityAcpSupport.ts";
 
 describe("Antigravity driver runtime input", () => {
@@ -25,6 +26,27 @@ describe("Antigravity driver runtime input", () => {
     expect(antigravityAcpArgs("/profile", sandboxed.readOnlySandbox)).toContain("--sandbox");
     const ordinary: { cwd: string; readOnlySandbox?: boolean } = { cwd: "/repo" };
     expect(antigravityDriverRuntimeInput(ordinary, instance).readOnlySandbox).toBeUndefined();
+  });
+});
+
+describe("Antigravity stored AI credits choice", () => {
+  it("reads only an explicit true and treats a missing or broken file as off", async () => {
+    const directory = await fs.mkdtemp(NodePath.join(os.tmpdir(), "f5-agy-settings-"));
+    try {
+      const file = NodePath.join(directory, "settings.json");
+      expect(await storedUseAiCredits(file)).toBe(false);
+      await fs.writeFile(
+        file,
+        JSON.stringify({ auth: { type: "oauth-personal" }, useG1Credits: true }),
+      );
+      expect(await storedUseAiCredits(file)).toBe(true);
+      await fs.writeFile(file, JSON.stringify({ useG1Credits: "true" }));
+      expect(await storedUseAiCredits(file)).toBe(false);
+      await fs.writeFile(file, "{");
+      expect(await storedUseAiCredits(file)).toBe(false);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
   });
 });
 

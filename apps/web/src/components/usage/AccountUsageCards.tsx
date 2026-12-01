@@ -595,6 +595,7 @@ function AccountSectionBody(props: {
   readonly history: QuotaHistoryIndex | undefined;
 }) {
   const { account, section, history } = props;
+  const credits = aiCreditsText(section);
   return (
     <>
       <SectionError account={account} section={section} />
@@ -611,9 +612,7 @@ function AccountSectionBody(props: {
           history={history}
         />
       )}
-      {aiCreditsText(section) ? (
-        <p className="text-xs text-muted-foreground">{aiCreditsText(section)}</p>
-      ) : null}
+      {credits ? <p className="text-xs text-muted-foreground">{credits}</p> : null}
       {section.kind === "codex-limits" &&
         section.snapshot?.data.resetCredits &&
         account.providerInstanceId &&

@@ -110,8 +110,10 @@ const withoutLimitReadsOff = (config: Record<string, unknown>) => {
 };
 /**
  * Antigravity limit reads became on by default. Editing the default instance copied the old
- * decoded default (`readLimitsWithCli: false`) into its config, so a stored false can't be told
- * apart from a choice: unmarked documents drop it once, and later choices stick.
+ * decoded default (`readLimitsWithCli: false`) into its config, so a stored false there can't be
+ * told apart from a choice: unmarked documents drop it once, and later choices stick. Named
+ * instances only store fields the user set, and sparse saves always stripped the old default from
+ * the legacy `providers.antigravity` block, so a false in either is deliberate and kept.
  */
 export function migrateAntigravityCliLimits(
   document: Record<string, unknown>,
@@ -119,30 +121,24 @@ export function migrateAntigravityCliLimits(
   const migrations = document.clientSettingMigrations;
   if (migrations !== undefined && !isPlainRecord(migrations)) return document;
   if (isPlainRecord(migrations) && migrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION]) return document;
-  let next = document;
-  const providers = isPlainRecord(document.providers) ? document.providers : undefined;
-  const legacy =
-    providers && isPlainRecord(providers.antigravity) ? providers.antigravity : undefined;
-  if (legacy?.readLimitsWithCli === false)
-    next = { ...next, providers: { ...providers, antigravity: withoutLimitReadsOff(legacy) } };
-  if (isPlainRecord(document.providerInstances)) {
-    let changed = false;
-    const instances = Object.fromEntries(
-      Object.entries(document.providerInstances).map(([id, instance]) => {
-        if (
-          !isPlainRecord(instance) ||
-          instance.driver !== "antigravity" ||
-          !isPlainRecord(instance.config) ||
-          instance.config.readLimitsWithCli !== false
-        )
-          return [id, instance];
-        changed = true;
-        return [id, { ...instance, config: withoutLimitReadsOff(instance.config) }];
-      }),
-    );
-    if (changed) next = { ...next, providerInstances: instances };
-  }
-  return next;
+  const instances = isPlainRecord(document.providerInstances)
+    ? document.providerInstances
+    : undefined;
+  const instance = instances?.antigravity;
+  if (
+    !isPlainRecord(instance) ||
+    instance.driver !== "antigravity" ||
+    !isPlainRecord(instance.config) ||
+    instance.config.readLimitsWithCli !== false
+  )
+    return document;
+  return {
+    ...document,
+    providerInstances: {
+      ...instances,
+      antigravity: { ...instance, config: withoutLimitReadsOff(instance.config) },
+    },
+  };
 }
 function providerEnvironmentSecretName(input: {
   readonly instanceId: string;

@@ -115,12 +115,14 @@ export type AntigravityCreditsReport =
       readonly kind: "failed";
       /** The CLI answered `/credits` with a model turn; never ask this runtime version again. */
       readonly spentTurn?: true;
+      /** The CLI stopped itself at `--print-timeout` (`finished_reason: "print_timeout"`). */
+      readonly timedOut?: true;
     };
 
 /**
  * Reads `antigravity -p /credits --output-format json`: `command.data.remaining_credits`, as
- * Antigravity 1.5.15 reports it. Exit code 2 (a Gemini API key) and any other answer read as no
- * balance.
+ * Antigravity 1.5.15 reports it. Only a successful exit with a whole, safe balance counts; exit
+ * code 2 (a Gemini API key) and any other answer read as no balance.
  */
 export function parseAntigravityCreditsReport(
   stdout: string,
@@ -128,18 +130,19 @@ export function parseAntigravityCreditsReport(
 ): AntigravityCreditsReport {
   const report = parseJson(stdout);
   if (report && reportSpentTurn(report)) return { kind: "failed", spentTurn: true };
-  if (!report || exitCode === 2) return { kind: "failed" };
+  if (report?.finished_reason === "print_timeout") return { kind: "failed", timedOut: true };
+  if (!report || exitCode !== 0) return { kind: "failed" };
   const command = asRecord(report.command);
-  const remaining = asRecord(command?.data)?.remaining_credits;
+  const value = asRecord(command?.data)?.remaining_credits;
+  const remaining = typeof value === "number" ? Math.floor(value) : Number.NaN;
   if (
     report.status !== "SUCCESS" ||
     command?.name !== "credits" ||
-    typeof remaining !== "number" ||
-    !Number.isFinite(remaining) ||
+    !Number.isSafeInteger(remaining) ||
     remaining < 0
   )
     return { kind: "failed" };
-  return { kind: "credits", remaining: Math.floor(remaining) };
+  return { kind: "credits", remaining };
 }
 
 /**
@@ -384,6 +387,9 @@ export interface AntigravityLimitsInput {
   /** The persisted version whose `/credits` spent a turn (`creditsCommandRefused`). */
   readonly creditsRefusedVersion?: () => Promise<string | undefined>;
   readonly refuseCredits?: (version: string) => Promise<void>;
+  /** The persisted version whose `/credits` reported a balance (`creditsCommandVerifiedVersion`). */
+  readonly creditsVerifiedVersion?: () => Promise<string | undefined>;
+  readonly verifyCredits?: (version: string) => Promise<void>;
   readonly now?: () => number;
 }
 
@@ -554,10 +560,16 @@ export function makeAntigravityLimits(
   const isVerified = async (version: string) =>
     verified.has(version) || (await input.verifiedVersion?.().catch(() => undefined)) === version;
   const creditsRefused = new Set<string>();
+  const creditsVerified = new Set<string>();
+  const isCreditsVerified = async (version: string) =>
+    creditsVerified.has(version) ||
+    (await input.creditsVerifiedVersion?.().catch(() => undefined)) === version;
   /**
    * The AI credits balance, read with `/credits` after a successful `/usage` in the same run.
-   * Any failure only leaves the balance out. A version whose `/credits` spent a turn, or ran past
-   * the print timeout (a turn in progress, as far as F5 can tell), is never asked again.
+   * Any failure only leaves the balance out. A version whose `/credits` spent a turn is never
+   * asked again; so is one whose answers never arrived in time before it ever reported a balance
+   * (a turn in progress, as far as F5 can tell). Once a version has answered, a slow run is just
+   * a failed read.
    */
   const readCredits = async (
     version: string,
@@ -572,8 +584,15 @@ export function makeAntigravityLimits(
     const result = await spawn("/credits").catch(() => null);
     if (!result || result.aborted || signal.aborted) return undefined;
     const report = parseAntigravityCreditsReport(result.stdout, result.code);
-    if (report.kind === "credits") return report.remaining;
-    if (report.spentTurn || result.timedOut) {
+    if (report.kind === "credits") {
+      if (!creditsVerified.has(version)) {
+        creditsVerified.add(version);
+        await (input.verifyCredits?.(version) ?? Promise.resolve()).catch(() => undefined);
+      }
+      return report.remaining;
+    }
+    const timedOut = report.timedOut === true || result.timedOut;
+    if (report.spentTurn || (timedOut && !(await isCreditsVerified(version)))) {
       creditsRefused.add(version);
       await (input.refuseCredits?.(version) ?? Promise.resolve()).catch(() =>
         warn("Could not save the Antigravity /credits refusal; it holds until restart.", {}),
@@ -622,8 +641,11 @@ export function makeAntigravityLimits(
         return failure(report.errorCode, at, account);
       }
       await verify(version);
-      const remaining = await readCredits(version, spawn, signal);
+      // Stamped when `/usage` answered: these windows are no newer than that, however long
+      // `/credits` takes, so a quota stop during `/credits` is never cleared by them.
       const fetchedAt = new Date(now()).toISOString();
+      const remaining = await readCredits(version, spawn, signal);
+      if (signal.aborted) throw new AccountUsageReadError("temporary-failure");
       return [
         limitsSection({
           outcome: "available",

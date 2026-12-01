@@ -516,6 +516,32 @@ describe("Antigravity /usage limits", () => {
     expect(resolveAccountUsageLimit(stop, account, "2026-12-01T10:00:06Z").resetsAt).toBeNull();
   });
 
+  it("takes the reset only from the stopped model's quota group", () => {
+    const account = providerLimits("antigravity", [
+      { id: "gemini-5h", usedPercent: 100, resetsAt: "2026-12-01T14:07:32Z" },
+      { id: "3p-weekly", usedPercent: 100, resetsAt: "2026-12-06T09:00:00Z" },
+      { id: "3p-5h", usedPercent: 100, resetsAt: null },
+    ]);
+    const at = "2026-12-01T10:00:00Z";
+    const gemini = resolveAccountUsageLimit(stop, account, at, { model: "gemini-4-neon" });
+    expect(gemini.resetsAt).toBe("2026-12-01T14:07:32Z");
+    expect(gemini.windows.map((window) => window.id)).toEqual(["gemini-5h"]);
+    // The Claude & GPT group's unknown 5-hour reset stays unknown for its own stop.
+    const claude = resolveAccountUsageLimit(stop, account, at, { model: "claude-opus-5-5" });
+    expect(claude.resetsAt).toBeNull();
+    expect(claude.windows.map((window) => window.id).sort()).toEqual(["3p-5h", "3p-weekly"]);
+    // A model that names no group can't pick between two exhausted groups.
+    expect(resolveAccountUsageLimit(stop, account, at, { model: "antigravity-default" })).toBe(
+      stop,
+    );
+    // With a single exhausted group, that group explains any stop.
+    const single = providerLimits("antigravity", [
+      { id: "gemini-weekly", usedPercent: 100, resetsAt: "2026-12-08T09:07:32Z" },
+      { id: "3p-weekly", usedPercent: 20, resetsAt: "2026-12-06T09:00:00Z" },
+    ]);
+    expect(resolveAccountUsageLimit(stop, single, at).resetsAt).toBe("2026-12-08T09:07:32Z");
+  });
+
   it("ignores windows with quota left and other providers' limits", () => {
     const partial = providerLimits("antigravity", [
       { id: "gemini-5h", usedPercent: 99.5, resetsAt: "2026-12-01T14:07:32Z" },

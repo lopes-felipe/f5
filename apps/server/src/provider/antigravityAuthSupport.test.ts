@@ -391,6 +391,31 @@ describe("Antigravity /usage state", () => {
     expect((await readAntigravityAuthState(directory)).usageCommandRefused).toBeUndefined();
   });
 
+  it("keeps the /credits refusal and verification, and drops malformed ones", async () => {
+    const directory = await profile();
+    await updateAntigravityAuthState(directory, (state) => ({
+      ...state,
+      creditsCommandRefused: "1.6.0",
+      creditsCommandVerifiedVersion: "1.5.15",
+    }));
+    await advanceAntigravityRevision(directory);
+    const state = await readAntigravityAuthState(directory);
+    expect(state.creditsCommandRefused).toBe("1.6.0");
+    expect(state.creditsCommandVerifiedVersion).toBe("1.5.15");
+    await fs.writeFile(
+      path.join(directory, "f5-auth-state.json"),
+      JSON.stringify({
+        version: 1,
+        revision: 2,
+        creditsCommandRefused: { version: "1.6.0" },
+        creditsCommandVerifiedVersion: "",
+      }),
+    );
+    const malformed = await readAntigravityAuthState(directory);
+    expect(malformed.creditsCommandRefused).toBeUndefined();
+    expect(malformed.creditsCommandVerifiedVersion).toBeUndefined();
+  });
+
   it("keys the account by the sign-in's identity, falling back to the revision", async () => {
     const directory = await profile();
     // Unidentified sign-ins at the same revision stay apart per profile.

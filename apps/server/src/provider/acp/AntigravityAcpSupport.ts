@@ -254,6 +254,20 @@ export function antigravityAuthorizationUrl(value: string): string | undefined {
   }
 }
 
+/** The `useG1Credits` F5 last wrote; false when the file is missing or unreadable. */
+export async function storedUseAiCredits(settingsFile: string): Promise<boolean> {
+  try {
+    const value: unknown = JSON.parse(await fs.readFile(settingsFile, "utf8"));
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      (value as Record<string, unknown>).useG1Credits === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareAntigravityProfile(input: {
   stateDir: string;
   instanceId: string;
@@ -288,10 +302,10 @@ export async function prepareAntigravityProfile(input: {
         return reconciledAntigravityState(current, auth, credential);
       });
   // Rewritten on every spawn so a method change never inherits the previous method's type.
-  await publishProfileFile(
-    path.join(home, "antigravity-acp", "settings.json"),
-    antigravityProfileSettings(auth, { useAiCredits: input.useAiCredits === true }),
-  );
+  // Callers without the instance setting (account jobs, capture scripts) keep the stored choice.
+  const settingsFile = path.join(home, "antigravity-acp", "settings.json");
+  const useAiCredits = input.useAiCredits ?? (await storedUseAiCredits(settingsFile));
+  await publishProfileFile(settingsFile, antigravityProfileSettings(auth, { useAiCredits }));
   const userHome =
     process.platform === "win32"
       ? input.environment.USERPROFILE || os.homedir()

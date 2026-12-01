@@ -624,6 +624,15 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
             ...state,
             creditsCommandRefused: version,
           })).then(() => undefined),
+        creditsVerifiedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then(
+            (state) => state.creditsCommandVerifiedVersion,
+          ),
+        verifyCredits: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            creditsCommandVerifiedVersion: version,
+          })).then(() => undefined),
       });
       const textGeneration = yield* makeGrokTextGeneration(
         { enabled, binaryPath: "", customModels: config.customModels },

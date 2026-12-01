@@ -46,10 +46,11 @@ const defaults: AntigravityUsageRunDependencies = {
 };
 
 /**
- * How one Antigravity instance runs `/usage`. Account admission is held from before the sign-in
- * checks until the CLI exits, as for a session launch: Connect, Disconnect and provider updates
- * wait for the run (at most 30 seconds) instead of changing the sign-in files it is using. The
- * executable is resolved once, so the version that is gated is the binary that runs.
+ * How one Antigravity instance runs `/usage` (and `/credits` after it). Account admission is held
+ * from before the sign-in checks until the CLI exits, as for a session launch: Connect,
+ * Disconnect and provider updates are refused for the run (at most 30 seconds per command, so
+ * about a minute with both) instead of changing the sign-in files it is using. The executable is
+ * resolved once, so the version that is gated is the binary that runs.
  */
 export function makeAntigravityUsageRun(input: {
   readonly stateDir: string;

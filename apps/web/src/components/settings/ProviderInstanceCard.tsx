@@ -966,8 +966,8 @@ export function ProviderInstanceCard({
                   <span className="text-xs">
                     Read limits with the Antigravity CLI
                     <span className="block text-muted-foreground">
-                      Runs Antigravity's own /usage command, which Google's terms allow. F5 never
-                      calls Google's quota APIs or uses your sign-in token directly.
+                      Runs Antigravity's own /usage and /credits commands, which Google's terms
+                      allow. F5 never calls Google's quota APIs or uses your sign-in token directly.
                     </span>
                   </span>
                   <Switch
