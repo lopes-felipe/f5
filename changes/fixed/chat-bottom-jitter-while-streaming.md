@@ -1,0 +1,1 @@
+- The chat no longer jitters up and down at the bottom while any thread streams, and switching threads lands steadily at the end. Smooth scrolling still glides new and streaming content.
