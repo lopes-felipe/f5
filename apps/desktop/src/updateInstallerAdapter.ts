@@ -2,11 +2,10 @@ import type { AppUpdater, NsisUpdater, VerifyUpdateCodeSignature } from "electro
 import type { EventEmitter } from "node:events";
 
 /**
- * The NSIS verifier's PowerShell check is killed after 20 s, which endpoint
- * scanning of a freshly downloaded installer can exceed. Retry that timeout
- * once with the same arguments so the update does not fail at 100%.
+ * Fail when NSIS skips verification. Serialize checks while intercepting the
+ * updater's shared logger, and retry a PowerShell timeout once.
  */
-function retrySignatureCheckAfterTimeout(updater: AppUpdater): void {
+function enforceWindowsSignatureCheck(updater: AppUpdater): void {
   const nsis = updater as AppUpdater & Partial<Pick<NsisUpdater, "verifyUpdateCodeSignature">>;
   const verify = nsis.verifyUpdateCodeSignature;
   if (verify === undefined) return;
@@ -99,7 +98,7 @@ export function createUpdaterInstallerAdapter(
       attempt?.spawns.push(spawn);
       return spawn;
     };
-    retrySignatureCheckAfterTimeout(updater);
+    enforceWindowsSignatureCheck(updater);
   }
   type MacAttempt = {
     nativeUpdater: EventEmitter & { checkForUpdates(): void };
