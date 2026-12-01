@@ -428,14 +428,6 @@ export default function ThreadScreen() {
           }}
           ListHeaderComponent={
             <View style={{ gap: 10 }}>
-              {detail?.reviewCheckpoint && (
-                <CheckpointReview
-                  key={threadId}
-                  threadId={threadId}
-                  checkpoint={detail.reviewCheckpoint}
-                  disabled={disabled}
-                />
-              )}
               {detail?.replyModel && shell && (
                 <Text style={styles.muted}>
                   {detail.replyModel} · {shell.interactionMode === "plan" ? "Plan" : "Build"} ·{" "}
@@ -484,6 +476,14 @@ export default function ThreadScreen() {
           }
           ListFooterComponent={
             <View style={{ gap: 12 }}>
+              {detail?.reviewCheckpoint && (
+                <CheckpointReview
+                  key={threadId}
+                  threadId={threadId}
+                  checkpoint={detail.reviewCheckpoint}
+                  disabled={disabled}
+                />
+              )}
               {detail?.plan && (
                 <Card title="Proposed plan">
                   <MessageMarkdown text={detail.plan} />

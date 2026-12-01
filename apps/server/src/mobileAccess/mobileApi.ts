@@ -53,6 +53,7 @@ import type {
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
 import type { CheckpointDiffQueryShape } from "../checkpointing/Services/CheckpointDiffQuery.ts";
+import { readMobileCheckpointReview } from "./mobileCheckpointReview.ts";
 import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
 import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
 import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
@@ -366,7 +367,7 @@ export function makeMobileApi(options: {
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
-  checkpointDiff: Pick<CheckpointDiffQueryShape, "getTurnDiff" | "getFullThreadDiff">;
+  checkpointDiff: Pick<CheckpointDiffQueryShape, "getTurnDiff">;
   replies: ReturnType<typeof makeMobileReplies>;
   conversations: ReturnType<typeof makeMobileNewConversations>;
   pendingApprovals: (
@@ -380,6 +381,7 @@ export function makeMobileApi(options: {
     guard: OrchestrationCommandGuard,
   ) => Promise<unknown>;
 }) {
+  let activeCheckpointReviews = 0;
   async function readModel(): Promise<OrchestrationReadModel> {
     const engine = await options.engine();
     return Effect.runPromise(engine.getReadModel());
@@ -491,20 +493,22 @@ export function makeMobileApi(options: {
           (scope === "turn" && turnCount > 1 && !ready(turnCount - 1))
         )
           throw new MobileRouteError("stale-action");
-        const result = await Effect.runPromise(
-          scope === "turn"
-            ? options.checkpointDiff.getTurnDiff({
-                threadId,
-                fromTurnCount: turnCount - 1,
-                toTurnCount: turnCount,
-              })
-            : options.checkpointDiff.getFullThreadDiff({ threadId, toTurnCount: turnCount }),
-        ).catch(() => {
-          throw new MobileRouteError("workspace-unavailable");
-        });
         if (!authorized()) throw new MobileRouteError("forbidden");
-        const patch = boundedText(result.diff, 256 * 1024);
-        return { patch, truncated: patch !== result.diff };
+        if (activeCheckpointReviews >= 2) throw new MobileRouteError("busy", 1000);
+        activeCheckpointReviews++;
+        try {
+          return await readMobileCheckpointReview(
+            options.checkpointDiff.getTurnDiff,
+            {
+              threadId,
+              fromTurnCount: scope === "turn" ? turnCount - 1 : 0,
+              toTurnCount: turnCount,
+            },
+            authorized,
+          );
+        } finally {
+          activeCheckpointReviews--;
+        }
       }
       if (call.method === "getCommandExecution") {
         const { commandExecution: execution } = await Effect.runPromise(

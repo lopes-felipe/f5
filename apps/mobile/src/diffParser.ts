@@ -1,4 +1,5 @@
 // Vendored from pingdotgg/t3code@b3e8c0334b apps/mobile/src/features/review/diffParser.ts
+import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 export type ParsedDiffLineType = "context" | "add" | "delete" | "meta" | "hunk";
 
 export interface ParsedDiffLine {
@@ -34,7 +35,7 @@ function parseDiffPath(line: string, prefix: "--- " | "+++ "): string | null {
   if (!line.startsWith(prefix)) {
     return null;
   }
-  const raw = line.slice(prefix.length).trim();
+  const raw = unquoteGitPatchPath(line.slice(prefix.length).split("\t")[0] ?? "");
   if (raw === "/dev/null") {
     return null;
   }
@@ -66,10 +67,12 @@ export function parseUnifiedDiff(diff: string): ReadonlyArray<ParsedDiffFile> {
   for (const rawLine of diff.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n")) {
     if (rawLine.startsWith("diff --git ")) {
       pushCurrent();
-      const match = rawLine.match(/^diff --git a\/(.+) b\/(.+)$/);
+      const match = rawLine.match(
+        /^diff --git ("(?:\\.|[^"\\])*"|a\/.+?) ("(?:\\.|[^"\\])*"|b\/.+)$/,
+      );
       current = {
-        oldPath: match?.[1] ?? null,
-        newPath: match?.[2] ?? null,
+        oldPath: match?.[1] ? unquoteGitPatchPath(match[1]).replace(/^a\//, "") : null,
+        newPath: match?.[2] ? unquoteGitPatchPath(match[2]).replace(/^b\//, "") : null,
         lines: [],
       };
       oldLine = null;
@@ -85,6 +88,10 @@ export function parseUnifiedDiff(diff: string): ReadonlyArray<ParsedDiffFile> {
     }
 
     if (oldLine === null && newLine === null) {
+      if (rawLine.startsWith("rename from "))
+        current.oldPath = unquoteGitPatchPath(rawLine.slice(12));
+      if (rawLine.startsWith("rename to "))
+        current.newPath = unquoteGitPatchPath(rawLine.slice(10));
       if (rawLine.startsWith("--- ")) {
         current.oldPath = parseDiffPath(rawLine, "--- ");
         continue;
