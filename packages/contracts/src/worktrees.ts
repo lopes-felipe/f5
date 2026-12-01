@@ -84,7 +84,11 @@ export type WorktreesGetTransitionInput = typeof WorktreesGetTransitionInput.Typ
 
 /** Inventory is informational; every mutation revalidates identity and claims. */
 
-export const WorktreesListInput = Schema.Struct({ projectId: Schema.optional(ProjectId) });
+export const WorktreesListInput = Schema.Struct({
+  projectId: Schema.optional(ProjectId),
+  /** Re-check every worktree's dirty state instead of reusing recent results. */
+  refresh: Schema.optional(Schema.Boolean),
+});
 export type WorktreesListInput = typeof WorktreesListInput.Type;
 
 export const WorktreesMoveThreadInput = Schema.Struct({

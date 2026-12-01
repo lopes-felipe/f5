@@ -316,7 +316,10 @@ export function createWorkspaceTransitionFixture() {
       copyControl,
       copyEntered,
       copyRelease,
-      manager: await runtime.runPromise(makeWorktreeManager),
+      // The scope closes right away, which only works because no GitManager is
+      // provided here: its invalidation subscription would end immediately. Keep
+      // the scope open for the harness's lifetime if a GitManager is added.
+      manager: await runtime.runPromise(Effect.scoped(makeWorktreeManager)),
     };
   }
   return fixture;

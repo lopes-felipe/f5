@@ -84,10 +84,13 @@ export const worktreeRoutes = ({
 
     [WS_METHODS.worktreesDiscardMovedChanges]: (request) =>
       Effect.gen(function* () {
-        const { workspaceTransition } = yield* runtime;
-        return yield* workspaceTransition
-          .discardMovedChanges(withoutTag(request))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
+        const { workspaceTransition, worktreeManager } = yield* runtime;
+        return yield* workspaceTransition.discardMovedChanges(withoutTag(request)).pipe(
+          // Discarding untracked files leaves the index alone, so the listing
+          // cache's stamp would not notice.
+          Effect.ensuring(Effect.sync(() => worktreeManager.invalidateListing?.(null))),
+          Effect.mapError((error) => new RouteRequestError({ message: error.message })),
+        );
       }),
 
     [WS_METHODS.worktreesSwitchWorkspace]: (request) =>

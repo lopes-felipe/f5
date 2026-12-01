@@ -1,6 +1,7 @@
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { readManagedWorktreesDirectories } from "../worktreesDirectory.ts";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
+import os from "node:os";
 import path from "node:path";
 
 import type {
@@ -23,6 +24,12 @@ class WorktreeInventoryError extends Data.TaggedError("WorktreeInventoryError")<
 
 type ReadModel = Effect.Success<ReturnType<OrchestrationEngineShape["getReadModel"]>>;
 
+/** Git processes one inventory runs at once: 4 to 8, by half the logical CPUs. */
+export const WORKTREE_INVENTORY_CONCURRENCY = Math.min(
+  8,
+  Math.max(4, Math.floor((os.availableParallelism?.() || os.cpus().length) / 2)),
+);
+
 /** Local inventory only: no fetch, diff statistics, preparation, or mutation locks. */
 export const listWorktreeInventory = (
   input: WorktreesListInput,
@@ -32,7 +39,7 @@ export const listWorktreeInventory = (
   fs: FileSystem.FileSystem,
 ): Effect.Effect<WorktreesListResult, Error> =>
   Effect.gen(function* () {
-    const permits = yield* Semaphore.make(4);
+    const permits = yield* Semaphore.make(WORKTREE_INVENTORY_CONCURRENCY);
     const asError = (error: unknown) =>
       new WorktreeInventoryError({
         message: error instanceof Error ? error.message : String(error),
@@ -66,7 +73,7 @@ export const listWorktreeInventory = (
               Effect.map((resolved) => [path, resolved] as const),
             ),
           ),
-        { concurrency: 4 },
+        { concurrency: WORKTREE_INVENTORY_CONCURRENCY },
       ),
     );
     const linkedByPath = new Map<string, WorktreeListEntry["linkedThreads"][number][]>();
@@ -200,7 +207,7 @@ export const listWorktreeInventory = (
                   } satisfies WorktreeListEntry;
                 }),
               ),
-            { concurrency: 4 },
+            { concurrency: WORKTREE_INVENTORY_CONCURRENCY },
           );
           const rank = (row: WorktreeListEntry) =>
             row.classification === "projectCheckout" ? 0 : row.linkedThreads.length ? 1 : 2;

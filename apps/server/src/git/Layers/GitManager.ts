@@ -1546,14 +1546,31 @@ export const makeGitManager = Effect.gen(function* () {
     const suffix = relative(parent, child);
     return suffix !== ".." && !suffix.startsWith(".." + sep) && !isAbsolute(suffix);
   };
+  const statusInvalidationListeners = new Set<(cwd: string | null) => void>();
+  const onStatusInvalidated: NonNullable<GitManagerShape["onStatusInvalidated"]> = (listener) => {
+    statusInvalidationListeners.add(listener);
+    return () => {
+      statusInvalidationListeners.delete(listener);
+    };
+  };
   const invalidateStatus: GitManagerShape["invalidateStatus"] = (cwd) =>
     Effect.gen(function* () {
+      let resolved: string | null = null;
       if (cwd == null) statusFlights.clear();
       else {
         const path = yield* flightPath(cwd);
+        resolved = path;
         for (const active of statusFlights.keys()) {
           if (containsPath(path, active) || containsPath(active, path))
             statusFlights.delete(active);
+        }
+      }
+      for (const listener of statusInvalidationListeners) {
+        try {
+          // Listeners get the same resolved path the status flights use.
+          listener(resolved);
+        } catch {
+          // A listener's failure must not break invalidation for the others.
         }
       }
     });
@@ -2066,6 +2083,7 @@ export const makeGitManager = Effect.gen(function* () {
     sourceControlIdentity: resolveSourceControlProviderIdentity,
     status,
     invalidateStatus,
+    onStatusInvalidated,
     pullRequestStateChanges: Stream.fromPubSub(pullRequestStateChanges),
     branchPullRequest,
     resolvePullRequest,
