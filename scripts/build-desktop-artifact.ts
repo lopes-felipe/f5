@@ -33,6 +33,7 @@ import {
 } from "./lib/brand-assets.ts";
 import { stagedDesktopDependencies } from "./lib/desktop-stage.ts";
 import { parseVmBackendPin, VM_BACKEND_MANIFEST_NAME } from "@t3tools/shared/vmBackendPin";
+import { parseRelease, REMOTE_RUNTIME_PINS_FILE, selectArtifact } from "@t3tools/shared/cliRelease";
 import {
   readMacProvisioningProfile,
   renderWebAuthnSigningPlist,
@@ -839,6 +840,25 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
+  if (process.env.F5_REMOTE_RUNTIME_MANIFEST && options.platform !== "win") {
+    const raw = yield* fs.readFileString(process.env.F5_REMOTE_RUNTIME_MANIFEST);
+    const release = yield* Effect.try({
+      try: () => {
+        const pins = parseRelease(JSON.parse(raw));
+        if (pins.version !== (options.version ?? serverPackageJson.version))
+          throw new Error("Remote runtime pins must match the desktop build version.");
+        return {
+          ...pins,
+          artifacts: [selectArtifact(pins, "linux-x64"), selectArtifact(pins, "linux-arm64")],
+        };
+      },
+      catch: (cause) => new BuildScriptError({ message: String(cause) }),
+    });
+    yield* fs.writeFileString(
+      path.join(stageAppDir, REMOTE_RUNTIME_PINS_FILE),
+      JSON.stringify(release),
+    );
+  }
 
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));

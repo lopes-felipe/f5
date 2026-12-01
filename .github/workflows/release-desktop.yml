@@ -57,6 +57,14 @@ jobs:
       - name: Select the Linux VM backend manifest
         if: inputs.platform == 'mac' && inputs.arch == 'arm64'
         run: node scripts/select-vm-backend-manifest.ts vm-backend-manifest "$VERSION"
+      - if: inputs.platform != 'win'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: remote-runtime-*-attempt-*
+          path: remote-runtime-manifest
+      - name: Select the remote runtime pins
+        if: inputs.platform != 'win'
+        run: node scripts/select-remote-runtime-manifest.ts remote-runtime-manifest "$VERSION"
       - name: Compile application without signing credentials
         env:
           NODE_OPTIONS: --max-old-space-size=6144

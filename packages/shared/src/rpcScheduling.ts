@@ -101,6 +101,16 @@ export const RPC_METHOD_POLICY = {
 
   "elicitation.submit": ANSWER_RT,
 
+  "environments.list": READ,
+  "environments.add": MUTATION,
+  "environments.update": long(false, null),
+  "environments.remove": long(false, null),
+  "environments.connect": long(false, null),
+  "environments.disconnect": STOP,
+  "environments.stopServer": long(false, null),
+  "environments.updateRuntime": long(false, null),
+  "environments.uninstall": long(false, null),
+
   "filesystem.browse": READ,
 
   "git.checkout": MUTATION_RT,

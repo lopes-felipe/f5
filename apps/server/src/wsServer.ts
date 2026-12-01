@@ -49,6 +49,8 @@ import { ProjectionThreadProposedPlanRepository } from "./persistence/Services/P
 import { PrHubFederation } from "./prHub/Layers/PrHubFederation.ts";
 import { PrHubReviewGuideService } from "./prHub/Layers/PrHubReviewGuideService.ts";
 import { registerShutdown, ServerShutdown } from "./shutdown.ts";
+import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
+import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
 import { makeClientDiagnosticsReporter } from "./observability/clientDiagnostics.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
@@ -1314,6 +1316,33 @@ export const createServer = Effect.fn(function* (
     launcherDir: githubLauncherDir(serverConfig.stateDir),
   });
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
+  const remoteEnvironments =
+    process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
+    (process.platform === "darwin" || process.platform === "linux")
+      ? new RemoteEnvironments({
+          stateDir: serverConfig.stateDir,
+          installationRoot: defaultProfileStateDir,
+          profileId: activeProfile.id,
+          publish: (view) => {
+            void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+          },
+        })
+      : undefined;
+  if (remoteEnvironments) {
+    yield* Effect.tryPromise({
+      try: () => remoteEnvironments.load(),
+      catch: (cause) => new ServerLifecycleError({ operation: "remoteEnvironments.load", cause }),
+    });
+    yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
+    yield* registerShutdown("remote-environments", "admission", () =>
+      Effect.promise(() => remoteEnvironments.close()),
+    );
+  }
+  const remoteCall = <A>(call: (service: RemoteEnvironments) => Promise<A>) =>
+    routePromise(() => {
+      if (!remoteEnvironments) throw new Error("Remote environments are disabled.");
+      return call(remoteEnvironments);
+    });
   const profileCall = routePromise;
   const computeProfiles = async () => {
     const snapshot = await profilesStore.list(activeProfile.id);
@@ -2227,6 +2256,7 @@ export const createServer = Effect.fn(function* (
   // HTTP server — serves static files or redirects to Vite dev server
   const httpServer = http.createServer(
     createHttpRequestListener({
+      remoteEnvironments,
       port,
       mode,
       devUrl,
@@ -4415,6 +4445,42 @@ export const createServer = Effect.fn(function* (
       return yield* answerFromTable(routeTable, request.body, ws);
     }
     switch (request.body._tag) {
+      case WS_METHODS.environmentsList:
+        return remoteEnvironments?.list() ?? [];
+      case WS_METHODS.environmentsAdd: {
+        const { _tag, ...settings } = request.body;
+        return yield* remoteCall((service) => service.add(settings));
+      }
+      case WS_METHODS.environmentsUpdate: {
+        const { id, settings, forgetIdentity } = request.body;
+        return yield* remoteCall((service) => service.update(id, settings, forgetIdentity));
+      }
+      case WS_METHODS.environmentsRemove: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.remove(id));
+      }
+      case WS_METHODS.environmentsConnect:
+      case WS_METHODS.environmentsUpdateRuntime:
+      case WS_METHODS.environmentsStopServer: {
+        const { id, _tag } = request.body;
+        const action =
+          _tag === WS_METHODS.environmentsUpdateRuntime
+            ? "update"
+            : _tag === WS_METHODS.environmentsStopServer
+              ? "stop"
+              : "connect";
+        yield* remoteCall((service) => service.connect(id, action));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsUninstall: {
+        const { id, confirmation } = request.body;
+        yield* remoteCall((service) => service.uninstall(id, confirmation));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsDisconnect: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.disconnect(id));
+      }
       case WS_METHODS.mobileAccessGetStatus:
         return yield* Effect.promise(mobileAccess.getStatus);
       case WS_METHODS.mobileAccessListDevices:
@@ -6612,6 +6678,11 @@ export const createServer = Effect.fn(function* (
       if (retryAfter === null) rejectUpgrade(socket, 401, "Unauthorized WebSocket connection");
       else
         rejectUpgrade(socket, 429, AUTH_RATE_LIMITED_MESSAGE, { "Retry-After": `${retryAfter}` });
+      return;
+    }
+
+    if (url.pathname.startsWith("/env/")) {
+      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url);
       return;
     }
 

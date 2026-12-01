@@ -2,6 +2,7 @@ import { PR_WATCH_CHANGED_CHANNEL, PullRequestWatchChanged } from "./pullRequest
 import { MobileAccessStatus } from "./mobile/v1";
 import { HTML_RENDER_REQUEST_CHANNEL, HtmlPreviewHostRequest } from "./threadTools";
 import { Schema } from "effect";
+import { RemoteEnvironmentView } from "./remoteEnvironments";
 import {
   FilesystemPath,
   IsoDateTime,
@@ -63,6 +64,7 @@ export { WS_METHODS } from "./wsMethods";
 export { WebSocketRequest } from "./wsRequests";
 
 export const WS_CHANNELS = {
+  environmentsUpdated: "environments.updated",
   scheduledTasksChanged: "scheduledTasks.changed",
   profilesUpdated: "profiles.updated",
   providerAccountEvent: "providerAccount.event",
@@ -180,6 +182,7 @@ export const WsWelcomePayload = Schema.Struct({
 export type WsWelcomePayload = typeof WsWelcomePayload.Type;
 
 export interface WsPushPayloadByChannel {
+  readonly [WS_CHANNELS.environmentsUpdated]: readonly (typeof RemoteEnvironmentView.Type)[];
   readonly [WS_CHANNELS.mobileAccessStatusUpdated]: MobileAccessStatus;
   readonly [PR_WATCH_CHANGED_CHANNEL]: typeof PullRequestWatchChanged.Type;
   readonly [WS_CHANNELS.profilesUpdated]: typeof ProfileListResult.Type;
@@ -240,6 +243,10 @@ const makeWsPushSchema = <const Channel extends string, Payload extends Schema.S
 export const WsPushProfilesUpdated = makeWsPushSchema(
   WS_CHANNELS.profilesUpdated,
   ProfileListResult,
+);
+export const WsPushEnvironmentsUpdated = makeWsPushSchema(
+  WS_CHANNELS.environmentsUpdated,
+  Schema.Array(RemoteEnvironmentView),
 );
 export const WsPushProviderAccountEvent = makeWsPushSchema(
   WS_CHANNELS.providerAccountEvent,
@@ -444,6 +451,7 @@ export const WsPushUpstreamPortsChanged = makeWsPushSchema(
 export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.mobileAccessStatusUpdated,
   WS_CHANNELS.profilesUpdated,
+  WS_CHANNELS.environmentsUpdated,
   WS_CHANNELS.providerAccountEvent,
   AGENTS_WS_CHANNELS.snapshotUpdated,
   AGENT_BRIDGE_WS_CHANNELS.stateChanged,
@@ -489,6 +497,7 @@ export type WsPushChannelSchema = typeof WsPushChannelSchema.Type;
 export const WsPush = Schema.Union([
   makeWsPushSchema(WS_CHANNELS.mobileAccessStatusUpdated, MobileAccessStatus),
   WsPushProfilesUpdated,
+  WsPushEnvironmentsUpdated,
   WsPushProviderAccountEvent,
   WsPushAgentsSnapshotUpdated,
   WsPushAgentBridgeStateChanged,

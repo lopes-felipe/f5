@@ -1,4 +1,6 @@
 import type http from "node:http";
+import { proxyEnvironmentHttp } from "../../remoteEnvironments/gateway";
+import type { RemoteEnvironments } from "../../remoteEnvironments/RemoteEnvironments";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 
@@ -56,6 +58,7 @@ import {
 const gzipSnapshot = promisify(gzip);
 
 export interface HttpRequestHandlerDependencies {
+  readonly remoteEnvironments?: RemoteEnvironments | undefined;
   readonly port: number;
   readonly mode: string;
   readonly devUrl: URL | undefined;
@@ -260,7 +263,7 @@ export function createHttpRequestListener(
         }
         if (
           isPrivatePath &&
-          url.pathname.startsWith("/api/") &&
+          (url.pathname.startsWith("/api/") || url.pathname.startsWith("/env/")) &&
           !serverAuth.isWebSocketOriginAllowed(req)
         ) {
           respond(
@@ -307,6 +310,10 @@ export function createHttpRequestListener(
             },
             image === "unavailable" ? undefined : image?.bytes,
           );
+          return;
+        }
+        if (url.pathname.startsWith("/env/")) {
+          proxyEnvironmentHttp(deps.remoteEnvironments, req, res, url);
           return;
         }
         if (url.pathname.startsWith("/api/html-renders/preview/")) {

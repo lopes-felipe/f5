@@ -156,6 +156,12 @@ describe("RPC method policy", () => {
     expect(longMethods).toEqual(
       [
         "git.prepareWorktree",
+        "environments.connect",
+        "environments.remove",
+        "environments.stopServer",
+        "environments.uninstall",
+        "environments.update",
+        "environments.updateRuntime",
         "git.runStackedAction",
         "mcp.probeServer",
         "mcp.startLogin",
