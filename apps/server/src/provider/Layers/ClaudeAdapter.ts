@@ -91,6 +91,7 @@ import {
 import { randomUUID } from "node:crypto";
 import {
   CLAUDE_PLAN_MODE_EDIT_DENIAL,
+  claudeEndpointSafeShellRefusal,
   claudeMandatoryPolicyOptions,
   claudeReadOnlyShellRefusal,
   evaluateClaudeMandatoryPolicy,
@@ -224,6 +225,7 @@ import {
 } from "effect";
 
 import { ServerConfig } from "../../config.ts";
+import { makeEndpointSafeCommandsFlag } from "../endpointSafeCommandsFlag.ts";
 import { increment, providerSessionContextResetsTotal } from "../../observability/Metrics.ts";
 import { withBrowserOpenThreadToken } from "../../browser/BrowserOpenThreadToken.ts";
 import {
@@ -471,6 +473,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     let mcpAppCaptureCount = 0;
     const mcpAppCaptures = new Map<ThreadId, number>();
     const serverConfig = yield* ServerConfig;
+    const endpointSafeCommands = yield* makeEndpointSafeCommandsFlag(adapterScope);
     const reportedCapabilitiesFor = (
       model: string | undefined,
     ): Effect.Effect<ModelCapabilities | undefined> =>
@@ -6123,6 +6126,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             !writesPreviewArtifact(toolName, toolInput)) ||
           (threadServerName !== undefined &&
             isF5ReadOnlyThreadTool(toolName, mcpServer, threadServerName));
+        // Commands the endpoint-safe policy refused, by tool use id, until the denial receipt is made.
+        const endpointSafeRefusals = new Map<string, string>();
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
           Effect.runPromise(
             Effect.gen(function* () {
@@ -6317,6 +6322,71 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 } satisfies PermissionResult;
               }
 
+              // Records a denial the agent is told about without opening an approval card.
+              const declineWithReceipt = (denial: string, detail: string, method: string) =>
+                Effect.gen(function* () {
+                  const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
+                  const requestType = classifyRequestType(toolName);
+                  const stamp = yield* makeEventStamp(context);
+                  yield* offerRuntimeEvent({
+                    type: "request.opened",
+                    ...stamp,
+                    eventId: stamp.eventId,
+                    provider: PROVIDER,
+                    createdAt: stamp.createdAt,
+                    threadId: context.session.threadId,
+                    ...(context.turnState
+                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
+                      : {}),
+                    requestId: asRuntimeRequestId(requestId),
+                    payload: {
+                      requestType,
+                      detail,
+                      args: { toolName, input: toolInput },
+                      // Denied with a message the model sees; nothing is pending.
+                      autoDeclined: true,
+                    },
+                    providerRefs: nativeProviderRefs(context, {
+                      providerItemId: callbackOptions.toolUseID,
+                    }),
+                    raw: {
+                      source: "claude.sdk.permission",
+                      method,
+                      payload: { toolName, input: toolInput },
+                    },
+                  });
+                  const resolvedStamp = yield* makeEventStamp(context);
+                  yield* offerRuntimeEvent({
+                    type: "request.resolved",
+                    ...resolvedStamp,
+                    eventId: resolvedStamp.eventId,
+                    provider: PROVIDER,
+                    createdAt: resolvedStamp.createdAt,
+                    threadId: context.session.threadId,
+                    ...(context.turnState
+                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
+                      : {}),
+                    requestId: asRuntimeRequestId(requestId),
+                    payload: { requestType, decision: "decline" },
+                    providerRefs: nativeProviderRefs(context, {
+                      providerItemId: callbackOptions.toolUseID,
+                    }),
+                  });
+                  return { behavior: "deny", message: denial } satisfies PermissionResult;
+                });
+
+              const endpointSafeRefusal = endpointSafeRefusals.get(callbackOptions.toolUseID);
+              if (endpointSafeRefusal !== undefined) {
+                // The mandatory hook refused this command and is waiting on this receipt: asking the
+                // user to approve a command that is denied anyway would only stall the turn.
+                endpointSafeRefusals.delete(callbackOptions.toolUseID);
+                return yield* declineWithReceipt(
+                  endpointSafeRefusal,
+                  `${summarizeToolRequest(toolName, toolInput)} (Endpoint-safe commands refused it)`,
+                  "canUseTool/endpoint-safe-denial",
+                );
+              }
+
               if (input.workflowExecutionProfile) {
                 // The same policy the mandatory hook applies to shell and MCP tools; a shell
                 // command F5's read-only classifier accepts runs, like on the other providers.
@@ -6332,58 +6402,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 if (!denial) {
                   return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
                 }
-                const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
-                const requestType = classifyRequestType(toolName);
                 // What was asked, then why: `<command> (<reason>)`, as on the other providers.
                 const shellRefusal = claudeReadOnlyShellRefusal(toolName, toolInput);
                 const subject = summarizeToolRequest(toolName, toolInput);
-                const detail = shellRefusal ? `${subject} (${shellRefusal})` : subject;
-                const stamp = yield* makeEventStamp(context);
-                yield* offerRuntimeEvent({
-                  type: "request.opened",
-                  ...stamp,
-                  eventId: stamp.eventId,
-                  provider: PROVIDER,
-                  createdAt: stamp.createdAt,
-                  threadId: context.session.threadId,
-                  ...(context.turnState
-                    ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
-                    : {}),
-                  requestId: asRuntimeRequestId(requestId),
-                  payload: {
-                    requestType,
-                    detail,
-                    args: { toolName, input: toolInput },
-                    // Denied below with a message the model sees; nothing is pending.
-                    autoDeclined: true,
-                  },
-                  providerRefs: nativeProviderRefs(context, {
-                    providerItemId: callbackOptions.toolUseID,
-                  }),
-                  raw: {
-                    source: "claude.sdk.permission",
-                    method: "canUseTool/workflow-profile-denial",
-                    payload: { toolName, input: toolInput },
-                  },
-                });
-                const resolvedStamp = yield* makeEventStamp(context);
-                yield* offerRuntimeEvent({
-                  type: "request.resolved",
-                  ...resolvedStamp,
-                  eventId: resolvedStamp.eventId,
-                  provider: PROVIDER,
-                  createdAt: resolvedStamp.createdAt,
-                  threadId: context.session.threadId,
-                  ...(context.turnState
-                    ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
-                    : {}),
-                  requestId: asRuntimeRequestId(requestId),
-                  payload: { requestType, decision: "decline" },
-                  providerRefs: nativeProviderRefs(context, {
-                    providerItemId: callbackOptions.toolUseID,
-                  }),
-                });
-                return { behavior: "deny", message: denial } satisfies PermissionResult;
+                return yield* declineWithReceipt(
+                  denial,
+                  shellRefusal ? `${subject} (${shellRefusal})` : subject,
+                  "canUseTool/workflow-profile-denial",
+                );
               }
               const removalDenial = claudeRemovalSafetyDenial(
                 toolName,
@@ -6995,15 +7021,31 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               subagentsEnabled: providerOptions?.subagentsEnabled,
               allowReadOnlyMcpTool,
               // F5's hub enforces configured servers' tool lists itself.
-              evaluateDynamic: async (toolName, mcpServer, call) =>
-                Effect.runPromise(
+              evaluateDynamic: async (toolName, mcpServer, call) => {
+                if (endpointSafeCommands.isEnabled()) {
+                  const endpointSafeRefusal = claudeEndpointSafeShellRefusal(
+                    toolName,
+                    call.input.tool_input,
+                    {
+                      cwd: input.cwd,
+                      workingDirectory: call.input.cwd,
+                      homeDirectory: NodeOS.homedir(),
+                    },
+                  );
+                  if (endpointSafeRefusal) {
+                    endpointSafeRefusals.set(call.input.tool_use_id, endpointSafeRefusal);
+                    return endpointSafeRefusal;
+                  }
+                }
+                return Effect.runPromise(
                   evaluateAgentBrowserToolPolicy(threadId, toolName, {
                     input: call.input.tool_input,
                     mcpServer,
                     toolUseId: call.input.tool_use_id,
                     signal: call.signal,
                   }),
-                ),
+                );
+              },
               plansDirectory,
               failClosed: hookFailClosed,
             },

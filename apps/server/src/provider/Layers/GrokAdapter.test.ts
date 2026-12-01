@@ -24,6 +24,7 @@ import { Cause, Effect, Exit, Fiber, Layer, Schema, ServiceMap, Stream } from "e
 
 import { vi } from "vitest";
 import * as GrokAcpSupport from "../acp/GrokAcpSupport.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { ServerConfig } from "../../config.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import { makeGrokAdapter, type GrokAdapterLiveOptions } from "./GrokAdapter.ts";
@@ -1800,6 +1801,124 @@ rootIt.layer(
       // The reason, not the command: this message reaches the server log.
       assert.notInclude(message, "rm -rf build");
     }).pipe(Effect.scoped),
+  );
+
+  const endpointSafeAntigravityTurn = (
+    name: string,
+    command: string,
+    enabled: boolean,
+    workflowExecutionProfile?: "unattended-readonly",
+  ) =>
+    Effect.gen(function* () {
+      const { adapter, events, requests } = yield* antigravityProfileAdapter({
+        env: {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE: "1",
+          T3_ACP_PERMISSION_COMMAND: command,
+        },
+        ...(workflowExecutionProfile
+          ? {
+              options: () => ({
+                antigravity: {
+                  accountRevision: Effect.succeed(0),
+                  nativeReaders: () => Effect.succeed(false),
+                  readOnlyWorkflowCertified: () => true,
+                },
+              }),
+            }
+          : {}),
+      });
+      const threadId = ThreadId.make(name);
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+      });
+      yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Run it",
+          attachments: [],
+          ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+        })
+        .pipe(Effect.timeout("20 seconds"));
+      const selected = (yield* requests()).flatMap((frame) => {
+        const result = (frame as { result?: { outcome?: { optionId?: string } } }).result;
+        return result?.outcome?.optionId ? [result.outcome.optionId] : [];
+      });
+      yield* adapter.stopSession(threadId);
+      return { events, selected };
+    }).pipe(
+      Effect.provide(ServerSettingsService.layerTest({ endpointSafeCommands: enabled })),
+      Effect.scoped,
+    );
+
+  it.effect("refuses a command that Endpoint-safe commands disallows in full-access mode", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-refusal",
+        "ps aux",
+        true,
+      );
+      const opened = events.find((event) => event.type === "request.opened");
+      assert.isDefined(opened);
+      if (opened?.type === "request.opened") {
+        assert.equal(opened.payload.autoDeclined, true);
+      }
+      const resolved = events.find((event) => event.type === "request.resolved");
+      if (resolved?.type === "request.resolved") {
+        assert.equal(resolved.payload.decision, "decline");
+      } else {
+        assert.fail("expected request.resolved");
+      }
+      assert.deepEqual(selected, ["reject-once"]);
+    }),
+  );
+
+  it.effect("refuses a command a read-only workflow stage would approve", () =>
+    Effect.gen(function* () {
+      const command = "rg -a token /Applications/Warp.app/Contents/MacOS/stable";
+      const on = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly",
+        command,
+        true,
+        "unattended-readonly",
+      );
+      assert.deepEqual(on.selected, ["reject-once"]);
+      const off = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly-off",
+        command,
+        false,
+        "unattended-readonly",
+      );
+      assert.notInclude(off.selected, "reject-once");
+    }),
+  );
+
+  it.effect("leaves the same command alone when Endpoint-safe commands is off", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-off",
+        "ps aux",
+        false,
+      );
+      assert.notOk(events.some((event) => event.type === "request.opened"));
+      assert.notInclude(selected, "reject-once");
+    }),
+  );
+
+  it.effect("lets an ordinary command through when Endpoint-safe commands is on", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-ordinary",
+        "bun typecheck",
+        true,
+      );
+      assert.notOk(events.some((event) => event.type === "request.opened"));
+      assert.notInclude(selected, "reject-once");
+    }),
   );
 
   it.effect("runs a read-only command in a workflow turn without opening a request", () =>

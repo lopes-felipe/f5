@@ -60,6 +60,15 @@ describe("buildCursorAcpSpawnInput", () => {
     expect(buildCursorAcpSpawnInput(undefined, "/tmp/project", undefined, mode).args).toEqual(args);
   });
 
+  it("keeps Cursor asking about commands when Endpoint-safe commands is on", () => {
+    expect(
+      buildCursorAcpSpawnInput(undefined, "/tmp/project", undefined, "full-access", true).args,
+    ).toEqual(["acp"]);
+    expect(
+      buildCursorAcpSpawnInput(undefined, "/tmp/project", undefined, "auto", true).args,
+    ).toEqual(["--auto-review", "acp"]);
+  });
+
   it("builds the default Cursor ACP command", () => {
     expect(buildCursorAcpSpawnInput(undefined, "/tmp/project")).toEqual({
       command: "agent",

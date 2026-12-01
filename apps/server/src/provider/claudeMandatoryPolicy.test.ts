@@ -11,6 +11,7 @@ import {
   CLAUDE_SHELL_COMMAND_TOOLS,
   CLAUDE_WORKSPACE_MUTATION_TOOLS,
   canonicalClaudeToolName,
+  claudeEndpointSafeShellRefusal,
   claudeMandatoryPolicyOptions,
   claudeReadOnlyShellRefusal,
   evaluateClaudeMandatoryHookPolicy,
@@ -488,5 +489,37 @@ describe("mandatory Claude policy before native permissions", () => {
       expect(builtins.has(name) || builtins.has(LEGACY_TOOL_NAME_ALIASES[name] ?? ""), name).toBe(
         true,
       );
+  });
+});
+
+describe("claudeEndpointSafeShellRefusal", () => {
+  const context = { cwd: "/work/tree", homeDirectory: "/Users/dev" };
+
+  it("explains the refusal to the model and tells it not to work around it", () => {
+    const refusal = claudeEndpointSafeShellRefusal("Bash", { command: "ps aux" }, context);
+    expect(refusal).toContain("F5 refused this command, so it did not run");
+    expect(refusal).toContain("Do not retry it or work around it");
+  });
+
+  it("checks Bash and Monitor commands, whatever the tool name's case", () => {
+    expect(
+      claudeEndpointSafeShellRefusal("Bash", { command: "pgrep node" }, context),
+    ).toBeDefined();
+    expect(
+      claudeEndpointSafeShellRefusal("bash", { command: "pgrep node" }, context),
+    ).toBeDefined();
+    expect(
+      claudeEndpointSafeShellRefusal("Monitor", { command: "pgrep node" }, context),
+    ).toBeDefined();
+  });
+
+  it("lets an ordinary command, other tools, PowerShell and a missing command through", () => {
+    expect(claudeEndpointSafeShellRefusal("Bash", { command: "bun fmt" }, context)).toBeUndefined();
+    expect(claudeEndpointSafeShellRefusal("Read", { command: "ps aux" }, context)).toBeUndefined();
+    expect(
+      claudeEndpointSafeShellRefusal("PowerShell", { command: "ps aux" }, context),
+    ).toBeUndefined();
+    expect(claudeEndpointSafeShellRefusal("Bash", {}, context)).toBeUndefined();
+    expect(claudeEndpointSafeShellRefusal("Bash", undefined, context)).toBeUndefined();
   });
 });

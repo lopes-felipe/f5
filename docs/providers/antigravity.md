@@ -257,6 +257,11 @@ Gemini 4 Neon.
 
 ## Good to know
 
+- **Settings → Threads → Endpoint-safe commands** (off by default) also applies here: F5 rejects
+  the agent's request to run a command that endpoint-security software tends to flag, such as listing
+  every process or reading `~/.ssh`, whatever the access mode and also in a read-only stage. The agent
+  only sees that the request was rejected. Commands Antigravity runs in its native Auto mode without
+  asking F5 are not checked. See [Claude](claude.md) for the full list.
 - Native `/compact` is off by default; turn it on in the provider settings to use it instead of
   F5's compaction.
 - Attachments are limited to 50 MiB per turn.

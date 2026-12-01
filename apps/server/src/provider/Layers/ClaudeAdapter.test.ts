@@ -34,6 +34,7 @@ import * as claudeAgentBrowser from "./claudeAgentBrowser";
 import { beginClaudeTranscriptMaintenance } from "../claudeTranscript.ts";
 import { CLAUDE_AUTO_UNAVAILABLE_WARNING } from "../claudeAutoMode.ts";
 import { hasClaudeManagedMcpConfig } from "../claudeInventory.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
@@ -1875,6 +1876,55 @@ describe("ClaudeAdapter agent browser", () => {
       .hookSpecificOutput;
     return output?.permissionDecision ?? "pass";
   };
+
+  it.effect("refuses an endpoint-unsafe command in the hook without opening an approval", () => {
+    const { harness } = makeBrowserHarness({ previewAutomation: false });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const events: ProviderRuntimeEvent[] = [];
+      const listener = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.sync(() => events.push(event)),
+      ).pipe(Effect.forkChild);
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "approval-required",
+      });
+      const options = harness.getLastCreateQueryInput()!.options;
+      const hook = options.hooks!.PreToolUse!.at(-1)!.hooks[0]!;
+      const run = (command: string) =>
+        Effect.promise(() =>
+          hook(
+            { ...preToolUse("Bash"), tool_input: { command }, tool_use_id: `hook-${command}` },
+            undefined,
+            { signal: new AbortController().signal },
+          ),
+        );
+      const response = yield* run("ps aux");
+      assert.equal(hookDecision(response), "deny");
+      assert.include(
+        (response as { hookSpecificOutput: { permissionDecisionReason: string } })
+          .hookSpecificOutput.permissionDecisionReason,
+        "did not run",
+      );
+      assert.equal(hookDecision(yield* run("bun typecheck")), "pass");
+      yield* Effect.promise(() =>
+        vi.waitFor(() => assert.ok(events.some((event) => event.type === "request.resolved"))),
+      );
+      const opened = events.find((event) => event.type === "request.opened");
+      assert.ok(opened);
+      // Declined on the spot: no approval card waits on the user.
+      if (opened.type === "request.opened") assert.equal(opened.payload.autoDeclined, true);
+      yield* Fiber.interrupt(listener);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(
+        harness.layer.pipe(
+          Layer.provideMerge(ServerSettingsService.layerTest({ endpointSafeCommands: true })),
+        ),
+      ),
+    );
+  });
 
   it.effect(
     "keeps uncertified computer use unavailable and denies its tools even when a server connects",

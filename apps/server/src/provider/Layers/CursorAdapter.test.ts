@@ -955,6 +955,110 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
       }),
   );
 
+  const refusedEndpointUnsafeCommand = (name: string, command: string, workflow: boolean) =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const serverSettings = yield* ServerSettingsService;
+      const threadId = ThreadId.make(name);
+      const runtimeEvents: Array<ProviderRuntimeEvent> = [];
+      const turnCompleted = yield* Deferred.make<void>();
+      const tempDir = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-acp-")));
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const argvLogPath = path.join(tempDir, "argv.txt");
+      yield* Effect.promise(() => writeFile(requestLogPath, "", "utf8"));
+      const wrapperPath = yield* Effect.promise(() =>
+        makeProbeWrapper(requestLogPath, argvLogPath, {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_COMMAND: command,
+        }),
+      );
+      yield* serverSettings.updateSettings({
+        endpointSafeCommands: true,
+        providers: { cursor: { binaryPath: wrapperPath } },
+      });
+
+      const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          runtimeEvents.push(event);
+          if (String(event.threadId) === String(threadId) && event.type === "turn.completed") {
+            yield* Deferred.succeed(turnCompleted, undefined).pipe(Effect.orDie);
+          }
+        }),
+      ).pipe(Effect.forkChild);
+
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        ...(workflow ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "run a tool call",
+        attachments: [],
+        ...(workflow ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+      });
+
+      yield* Deferred.await(turnCompleted);
+      yield* Fiber.interrupt(runtimeEventsFiber);
+
+      const threadEvents = runtimeEvents.filter(
+        (event) => String(event.threadId) === String(threadId),
+      );
+      const opened = threadEvents.find((event) => event.type === "request.opened");
+      assert.isDefined(opened);
+      if (opened?.type === "request.opened") {
+        assert.equal(opened.payload.autoDeclined, true);
+        assert.include(opened.payload.detail ?? "", "Endpoint-safe commands refused it");
+      }
+      const resolved = threadEvents.find((event) => event.type === "request.resolved");
+      assert.isDefined(resolved);
+      if (resolved?.type === "request.resolved") {
+        assert.equal(resolved.payload.decision, "decline");
+      }
+
+      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
+      const selected = requests.flatMap((entry) => {
+        const result = "result" in entry ? entry.result : undefined;
+        const outcome =
+          typeof result === "object" && result !== null && "outcome" in result
+            ? result.outcome
+            : undefined;
+        return typeof outcome === "object" &&
+          outcome !== null &&
+          "optionId" in outcome &&
+          typeof outcome.optionId === "string"
+          ? [outcome.optionId]
+          : [];
+      });
+      assert.deepEqual(selected, ["reject-once"]);
+
+      yield* adapter.stopSession(threadId);
+    }).pipe(
+      // The settings service is shared by the file's tests.
+      Effect.ensuring(
+        Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          yield* settings.updateSettings({ endpointSafeCommands: false });
+        }).pipe(Effect.ignore),
+      ),
+    );
+
+  it.effect(
+    "refuses a command that Endpoint-safe commands disallows even in full-access mode",
+    () => refusedEndpointUnsafeCommand("cursor-endpoint-safe-refusal", "ps aux", false),
+  );
+
+  it.effect("refuses a command a read-only workflow stage would approve", () =>
+    refusedEndpointUnsafeCommand(
+      "cursor-endpoint-safe-readonly",
+      "rg -a token /Applications/Warp.app/Contents/MacOS/stable",
+      true,
+    ),
+  );
+
   it.effect("segments assistant messages around ACP tool activity in full-access mode", () =>
     Effect.gen(function* () {
       const adapter = yield* CursorAdapter;

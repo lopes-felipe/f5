@@ -42,3 +42,7 @@ Custom agents share F5's ACP approval handling, streaming, cancellation, resume,
 file-access handling and process cleanup. Thread catalog tools are offered only
 when the agent advertises HTTP MCP support. Preview and computer automation remain
 unverified and unavailable for custom agents.
+
+**Settings → Threads → Endpoint-safe commands** (off by default) applies to custom agents too: F5
+rejects a request to run a command that endpoint-security software tends to flag. The agent only
+sees that the request was rejected, and a command it runs without asking F5 is not checked.

@@ -167,6 +167,8 @@ import {
   acpReadOnlyRefusalDetail,
   acpRequestWithoutToolCallId,
 } from "../acp/AcpReadOnlyWorkflowPolicy.ts";
+import { acpEndpointSafeRefusal } from "../acp/AcpEndpointSafePolicy.ts";
+import { makeEndpointSafeCommandsFlag } from "../endpointSafeCommandsFlag.ts";
 import { acpReadOnlyShellGuide } from "../readOnlyShellGuide.ts";
 import {
   AntigravityModelUnavailableError,
@@ -589,6 +591,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           })
         : Effect.void;
     const adapterScope = yield* Scope.Scope;
+    const endpointSafeCommands = yield* makeEndpointSafeCommandsFlag(adapterScope);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
     const fileSystem = yield* FileSystem.FileSystem;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1618,6 +1621,58 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         outcome: { outcome: "cancelled" as const },
                       }
                     );
+                  }
+                  // Refused whatever the access mode, saved grants, Full access and read-only stage: with
+                  // "Endpoint-safe commands" on, F5 does not run these commands. The agent is told
+                  // only that the request was rejected.
+                  const endpointSafeRefusal = endpointSafeCommands.isEnabled()
+                    ? acpEndpointSafeRefusal(params.toolCall, {
+                        cwd,
+                        homeDirectory: NodeOs.homedir(),
+                      })
+                    : undefined;
+                  if (endpointSafeRefusal !== undefined) {
+                    const refusedRequest = parsePermissionRequest(params);
+                    const refusedParams = boundPermissionRequestPayload(params);
+                    const refusedRequestId = RuntimeRequestId.make(yield* Random.nextUUIDv4);
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestOpenedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: refusedRequestId,
+                        permissionRequest: refusedRequest,
+                        detail: acpReadOnlyRefusalDetail(
+                          refusedRequest.detail ??
+                            encodeJsonStringForDiagnostics(
+                              acpRequestWithoutToolCallId(refusedParams),
+                            )?.slice(0, 2000) ??
+                            "[unserializable params]",
+                          `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
+                        ),
+                        args: refusedParams,
+                        source: "acp.jsonrpc",
+                        method: "session/request_permission",
+                        rawPayload: refusedParams,
+                        autoDeclined: true,
+                      }),
+                    );
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestResolvedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: refusedRequestId,
+                        permissionRequest: refusedRequest,
+                        decision: "decline",
+                      }),
+                    );
+                    const rejectOnce = selectPermissionOptionId(params, "decline");
+                    return rejectOnce === undefined
+                      ? { outcome: { outcome: "cancelled" as const } }
+                      : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
                   }
                   const readOnlyWorkflowProfile =
                     PROVIDER === "antigravity"
