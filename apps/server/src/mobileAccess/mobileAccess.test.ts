@@ -620,6 +620,11 @@ describe("Phone access", () => {
       next.threads.find((thread) => thread.id === threadId)?.attention.pendingApprovalRequestIds,
     ).toEqual([]);
     await expectPendingApprovalIds([]);
+    expect(await rpc("dismissQuestion", { threadId, requestId: questionId })).toMatchObject({
+      ok: true,
+    });
+    const afterDismiss = await rpc("getThreadTail", { threadId, messageLimit: 50 });
+    expect(afterDismiss).toMatchObject({ ok: true, body: { pendingInputs: [] } });
     const projectId = currentThread!.projectId;
     const workflowId = "mobile-archived-workflow";
     const model = { provider: "codex", model: "gpt-5-codex" };
@@ -973,6 +978,8 @@ describe("Phone access", () => {
           expect(
             thread.activities.some((activity) => activity.kind === "approval.response-submitted"),
           ).toBe(true);
+          // Let the phone receive the final batch and refresh its question card.
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
