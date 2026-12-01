@@ -90,19 +90,24 @@ const renderAutomationDiagnostics = (diagnostics: ReadonlyArray<TimelineWorkEntr
 function WorkGroupIssuePills(props: { issues: WorkGroupIssues }) {
   const { errorCount, warningCount } = props.issues;
   if (errorCount === 0 && warningCount === 0) return null;
+  // The separators keep a button's accessible name from running the summary into the counts.
   return (
-    <span data-slot="work-group-issues" className="flex shrink-0 items-center gap-1">
-      {errorCount > 0 ? (
-        <Badge size="sm" variant="error" className="rounded-full px-1.5 tabular-nums">
-          {formatWorkGroupIssueCount(errorCount, "error")}
-        </Badge>
-      ) : null}
-      {warningCount > 0 ? (
-        <Badge size="sm" variant="warning" className="rounded-full px-1.5 tabular-nums">
-          {formatWorkGroupIssueCount(warningCount, "warning")}
-        </Badge>
-      ) : null}
-    </span>
+    <>
+      <span className="sr-only">, </span>
+      <span data-slot="work-group-issues" className="flex shrink-0 items-center gap-1">
+        {errorCount > 0 ? (
+          <Badge size="sm" variant="error" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(errorCount, "error")}
+          </Badge>
+        ) : null}
+        {errorCount > 0 && warningCount > 0 ? <span className="sr-only">, </span> : null}
+        {warningCount > 0 ? (
+          <Badge size="sm" variant="warning" className="rounded-full px-1.5 tabular-nums">
+            {formatWorkGroupIssueCount(warningCount, "warning")}
+          </Badge>
+        ) : null}
+      </span>
+    </>
   );
 }
 

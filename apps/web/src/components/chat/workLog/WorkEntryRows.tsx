@@ -4,7 +4,16 @@ import { SupersededHtmlRender, useHtmlRenderVersions } from "../htmlRenderVersio
 import { ChatAssetImage } from "../../ChatAssetImage";
 import { viewedImageAssetSource } from "~/lib/chatAssetTarget";
 import { type TurnId } from "@t3tools/contracts";
-import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  memo,
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { formatDuration } from "../../../session-logic";
 import { type TurnDiffSummary } from "../../../types";
 import ChatMarkdown from "../../ChatMarkdown";
@@ -278,8 +287,8 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                   "rounded-sm text-left text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   workToneClass(workEntry.tone),
                 )}
-                onClick={() => {
-                  if (!window.getSelection()?.isCollapsed) return;
+                onClick={(event) => {
+                  if (isSelectingTextIn(event)) return;
                   onToggleDetail(workEntry.id);
                 }}
               >
@@ -655,6 +664,19 @@ const SubagentWorkEntryRow = memo(function SubagentWorkEntryRow(props: {
   );
 });
 
+/**
+ * Whether a click ended a drag that selected the clicked control's own text, which is not a
+ * toggle. Keyboard clicks (detail 0) and selections elsewhere on the page always toggle.
+ */
+function isSelectingTextIn(event: ReactMouseEvent<HTMLElement>): boolean {
+  const selection = window.getSelection();
+  return (
+    event.detail > 0 &&
+    selection?.isCollapsed === false &&
+    event.currentTarget.contains(selection.anchorNode)
+  );
+}
+
 const ASIDE_LABEL_PREFIX = "Aside: ";
 
 /** A side question and its answer, styled like the other work rows. */
@@ -668,27 +690,40 @@ const NativeAsideWorkEntryRow = memo(function NativeAsideWorkEntryRow(props: {
     ? workEntry.label.slice(ASIDE_LABEL_PREFIX.length)
     : workEntry.label;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  const heading = (
+    <>
+      <span className="flex size-5 shrink-0 items-center justify-center text-foreground">
+        <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-ui leading-6" title={question}>
+        <span className="text-foreground">Aside</span>
+        {question ? <span className="text-muted-foreground"> - {question}</span> : null}
+      </span>
+    </>
+  );
+  // Without an answer yet there is nothing to expand, so the row is plain text.
+  if (!workEntry.detail) {
+    return (
+      <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
+        <div className="flex min-h-6 w-full min-w-0 items-center gap-2">{heading}</div>
+      </div>
+    );
+  }
   return (
     <div data-slot="native-aside" className="rounded-lg px-1 py-0.5">
       <button
         type="button"
         aria-expanded={expanded}
         className="flex min-h-6 w-full min-w-0 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => {
-          if (!window.getSelection()?.isCollapsed) return;
+        onClick={(event) => {
+          if (isSelectingTextIn(event)) return;
           onToggle(workEntry.id);
         }}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center text-foreground">
-          <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-ui leading-6" title={question}>
-          <span className="text-foreground">Aside</span>
-          {question ? <span className="text-muted-foreground"> - {question}</span> : null}
-        </span>
+        {heading}
         <Chevron aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
       </button>
-      {expanded && workEntry.detail ? (
+      {expanded ? (
         <p className="mt-1 whitespace-pre-wrap pl-7 text-ui text-foreground">{workEntry.detail}</p>
       ) : null}
     </div>

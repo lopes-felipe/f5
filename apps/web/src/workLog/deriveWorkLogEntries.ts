@@ -48,14 +48,17 @@ export function deriveWorkLogEntries(
   const mode = options?.mode ?? "essential";
   const keepEarlierTurnWork = options?.keepEarlierTurnWork === true;
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
+  // Finished collaboration and MCP calls, and any call that failed or was declined.
   const terminalCallKeys = new Set<string>();
   for (const activity of ordered) {
     const payload = readToolActivityPayload(activity.payload);
     const status = inferWorkLogStatus(activity, payload?.status);
     if (
       payload?.providerItemId &&
-      (payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
-      (status === "completed" || status === "failed" || status === "declined")
+      (status === "failed" ||
+        status === "declined" ||
+        ((payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
+          status === "completed"))
     ) {
       terminalCallKeys.add(providerCallKey(activity.turnId, payload.providerItemId));
     }

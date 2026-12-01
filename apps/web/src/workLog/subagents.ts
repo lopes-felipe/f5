@@ -9,11 +9,17 @@ type SubagentCorrelation = Pick<WorkLogEntry, "subagentPath" | "subagentThreadId
 const subagentCorrelationCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
 
 function withSubagentMetadata(entry: WorkLogEntry, metadata: SubagentCorrelation): WorkLogEntry {
+  const subagentThreadId = metadata.subagentThreadId ?? entry.subagentThreadId;
+  const subagentPath = metadata.subagentPath ?? entry.subagentPath;
+  // A parent already correlated by an earlier child keeps its row as more children arrive.
+  if (entry.subagentThreadId === subagentThreadId && entry.subagentPath === subagentPath) {
+    return entry;
+  }
   const cached = subagentCorrelationCache.get(entry);
   if (
     cached &&
-    cached.subagentThreadId === (metadata.subagentThreadId ?? entry.subagentThreadId) &&
-    cached.subagentPath === (metadata.subagentPath ?? entry.subagentPath)
+    cached.subagentThreadId === subagentThreadId &&
+    cached.subagentPath === subagentPath
   ) {
     return cached;
   }

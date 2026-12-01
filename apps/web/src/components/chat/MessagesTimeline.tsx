@@ -106,7 +106,7 @@ import {
   summarizeWorkGroupIssues,
   applyWorkLogFilterToEntry,
   isFileChangeWorkEntry,
-  isWorkEntryError,
+  workEntryHasIssue,
   workEntryHasHook,
   resolveIssueJumpTarget,
   workGroupDurationMs,
@@ -410,15 +410,12 @@ function shownWorkGroupEntries(row: WorkTimelineRow, filter: WorkLogFilter): Tim
   return row.groupedEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, filter) ?? []);
 }
 
-const isIssueWorkEntry = (entry: TimelineWorkEntry) =>
-  isWorkEntryError(entry) || entry.isIssue === true;
-
 /**
  * A row the issue shortcuts stop at: a work group with an error or warning the filter leaves
  * in view, or a failed command.
  */
 function timelineRowHasIssue(row: TimelineRow, filter: WorkLogFilter): boolean {
-  if (row.kind === "work") return shownWorkGroupEntries(row, filter).some(isIssueWorkEntry);
+  if (row.kind === "work") return shownWorkGroupEntries(row, filter).some(workEntryHasIssue);
   return row.kind === "command" && row.commandExecution.status === "failed";
 }
 
@@ -1688,7 +1685,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         const paginated = shownWorkGroupEntries(row, workLogFilter).filter(
           (entry) => !entry.mcpApp && !isFileChangeWorkEntry(entry),
         );
-        const lastIssueIndex = paginated.findLastIndex(isIssueWorkEntry);
+        const lastIssueIndex = paginated.findLastIndex(workEntryHasIssue);
         const revealed = Math.max(
           WORK_LOG_PAGE_SIZE,
           expandedWorkGroups[row.id] ?? WORK_LOG_PAGE_SIZE,

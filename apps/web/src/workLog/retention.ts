@@ -86,8 +86,12 @@ export function shouldKeepHistoricalWorkEntry(
     (inferredStatus === "completed" ||
       inferredStatus === "failed" ||
       inferredStatus === "declined");
-  // Every snapshot of a finished collaboration or MCP call stays, so coalescing keeps the
-  // call's first id and position when its turn ends.
+  // A failed or declined call stays, so its row and its group's issue pill outlive the turn.
+  const isHistoricalFailure =
+    (activity.kind === "tool.updated" || activity.kind === "tool.completed") &&
+    (inferredStatus === "failed" || inferredStatus === "declined");
+  // Every snapshot of a finished collaboration or MCP call, or of a failed call, stays, so
+  // coalescing keeps the call's first id and position when its turn ends.
   const isLifecycleOfTerminalCall = Boolean(
     toolPayload?.providerItemId &&
     terminalCallKeys.has(providerCallKey(activity.turnId, toolPayload.providerItemId)),
@@ -97,6 +101,7 @@ export function shouldKeepHistoricalWorkEntry(
     isHistoricalAutomation ||
     isHistoricalMcpCall ||
     (isHistoricalFileChange && inferredStatus === "completed") ||
+    isHistoricalFailure ||
     isTerminalCodexCollaboration ||
     isLifecycleOfTerminalCall
   );
