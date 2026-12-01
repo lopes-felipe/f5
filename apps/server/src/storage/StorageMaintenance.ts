@@ -103,7 +103,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
-import { checkpointRefsCollectible } from "../checkpointing/checkpointRefGc.ts";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { resolveProviderHomesDir, ServerConfig } from "../config.ts";
 import { getDatabaseDamage } from "../persistence/databaseHealth.ts";
@@ -3290,14 +3290,19 @@ const makeStorageMaintenance = Effect.gen(function* () {
                   );
                 }
               }
-              // Checkpoint-ref collection removes the refs of deleted and
-              // long-archived threads from the recorded repository, so their
-              // absence there is expected. A missing repository still warns.
-              if (
-                checkpointRows.length &&
-                !cwd &&
-                !(inspectedRepository && checkpointRefsCollectible(thread, Date.now()))
-              )
+              // Checkpoint-ref collection removes every ref of a deleted thread
+              // in its live, non-scratch project's repositories, so their absence
+              // there is expected. Archived threads keep their newest ref, and a
+              // missing repository or a deleted or scratch project still warns.
+              const owner =
+                thread.deletedAt === null || !inspectedRepository
+                  ? undefined
+                  : (yield* engine.getReadModel()).projects.find(
+                      (project) => project.id === thread.projectId,
+                    );
+              const collectedByGc =
+                owner !== undefined && owner.deletedAt === null && !isScratchProject(owner);
+              if (checkpointRows.length && !cwd && !collectedByGc)
                 warnings.push(
                   warningFor(
                     thread.threadId,

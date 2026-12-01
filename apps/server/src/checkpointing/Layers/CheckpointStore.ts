@@ -801,13 +801,17 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       const result = yield* git.execute({
         operation: "CheckpointStore.listCheckpointRefs",
         cwd: input.cwd,
-        args: ["for-each-ref", "--format=%(refname)%09%(objectname)", `${CHECKPOINT_REFS_PREFIX}/`],
+        args: [
+          "for-each-ref",
+          "--format=%(refname)%09%(objectname)%09%(symref)",
+          `${CHECKPOINT_REFS_PREFIX}/`,
+        ],
         maxOutputBytes: 64 * 1024 * 1024,
       });
       const resolved: Record<string, string> = {};
       for (const line of result.stdout.split("\n")) {
         if (!line) continue;
-        const [ref, oid] = line.split("\t");
+        const [ref, oid, symref] = line.split("\t");
         if (
           !ref ||
           !isSafeCheckpointRef(ref) ||
@@ -818,6 +822,9 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             operation: "CheckpointStore.listCheckpointRefs",
             detail: "Git returned an invalid checkpoint ref listing.",
           });
+        // F5 never writes symbolic refs here; one listed with its target's
+        // object id must never be handed to a deletion.
+        if (symref) continue;
         resolved[ref] = oid;
       }
       return resolved;
@@ -1104,7 +1111,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       yield* git.execute({
         operation,
         cwd: input.cwd,
-        args: ["update-ref", "--stdin"],
+        // --no-deref: a symbolic ref is deleted itself, never its target.
+        args: ["update-ref", "--no-deref", "--stdin"],
         stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
       });
     });

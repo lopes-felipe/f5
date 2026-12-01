@@ -4,7 +4,10 @@ import { Effect } from "effect";
 import type { CheckpointStoreShape } from "./Services/CheckpointStore.ts";
 import { CHECKPOINT_REFS_PREFIX } from "./Utils.ts";
 
-/** Archived threads keep rewind for this long; afterwards their checkpoint refs are removed. */
+/**
+ * With storage cleanup on, archived threads keep full rewind for this long;
+ * afterwards only their newest checkpoint per repository stays.
+ */
 export const CHECKPOINT_REF_GC_ARCHIVED_RETENTION_DAYS = 30;
 /** Refs per `update-ref --stdin` transaction. */
 export const CHECKPOINT_REF_GC_BATCH_SIZE = 1_000;
@@ -18,33 +21,50 @@ export interface CheckpointRefGcThread {
 }
 
 /**
- * Whether the collector removes the checkpoint refs of a thread this profile
- * knows: deleted threads, and threads archived longer than the retention.
+ * Whether the collector removes checkpoint refs of a thread this profile
+ * knows. Deleted threads always qualify (F5 has no undelete). Archived threads
+ * qualify only when `archivedRetentionDays` is set (storage cleanup is on) and
+ * they have been archived longer than that.
  */
 export function checkpointRefsCollectible(
   thread: Pick<CheckpointRefGcThread, "deletedAt" | "archivedAt">,
   now: number,
-  archivedRetentionDays: number = CHECKPOINT_REF_GC_ARCHIVED_RETENTION_DAYS,
+  archivedRetentionDays: number | null,
 ): boolean {
   if (thread.deletedAt !== null) return true;
-  if (thread.archivedAt === null) return false;
+  if (thread.archivedAt === null || archivedRetentionDays === null) return false;
   const archivedAt = Date.parse(thread.archivedAt);
   return Number.isFinite(archivedAt) && now - archivedAt > archivedRetentionDays * DAY_MS;
 }
 
+export interface ParsedCheckpointRef {
+  readonly threadId: string;
+  readonly turn: number;
+  /** `""` for the workspace root, else the nested repository's `-repo-<sha256>` suffix. */
+  readonly scope: string;
+}
+
+const CHECKPOINT_REF_PATTERN = new RegExp(
+  `^${CHECKPOINT_REFS_PREFIX}/([A-Za-z0-9_-]+)/turn/(0|[1-9][0-9]{0,8})(-repo-[0-9a-f]{64})?$`,
+);
+
 /**
- * The thread id encoded in a checkpoint ref, or null when the ref is not a
- * well-formed thread checkpoint. Both `<prefix>/<thread>/turn/<n>` and the
- * nested-repository `...-repo-<sha256>` form carry the thread in segment 4.
+ * Parses `<prefix>/<thread>/turn/<n>` with an optional nested-repository
+ * `-repo-<sha256>` suffix. Anything else in the namespace is not ours to judge.
  */
-export function checkpointRefThreadId(ref: string): string | null {
-  if (!ref.startsWith(`${CHECKPOINT_REFS_PREFIX}/`)) return null;
-  const segment = ref.slice(CHECKPOINT_REFS_PREFIX.length + 1).split("/")[0];
-  if (!segment || !/^[A-Za-z0-9_-]+$/.test(segment)) return null;
+export function parseCheckpointRef(ref: string): ParsedCheckpointRef | null {
+  const match = CHECKPOINT_REF_PATTERN.exec(ref);
+  if (!match) return null;
+  const segment = match[1]!;
   const decoded = Buffer.from(segment, "base64url").toString("utf8");
   // Only an exact round trip proves the segment was produced by our encoder.
   if (!decoded || Buffer.from(decoded, "utf8").toString("base64url") !== segment) return null;
-  return decoded;
+  return { threadId: decoded, turn: Number(match[2]), scope: match[3] ?? "" };
+}
+
+/** The thread id encoded in a well-formed checkpoint ref, else null. */
+export function checkpointRefThreadId(ref: string): string | null {
+  return parseCheckpointRef(ref)?.threadId ?? null;
 }
 
 export interface CheckpointRefGcPlan {
@@ -53,28 +73,51 @@ export interface CheckpointRefGcPlan {
 }
 
 /**
- * Selects the refs to remove. Refs of threads this profile does not know are
- * kept: another F5 profile can share the repository and its checkpoint
- * namespace, and purge already removes the refs of threads it purges.
+ * Selects the refs to remove.
+ * - Deleted threads lose every ref.
+ * - Archived threads past the retention keep their newest turn per repository
+ *   scope. Resuming an unarchived thread then finds its baseline instead of
+ *   capturing today's workspace under an old turn's name, and older turns
+ *   report their checkpoint as unavailable.
+ * - Refs of threads this profile does not know are kept: another F5 profile
+ *   can share the repository and its checkpoint namespace.
  */
 export function planCheckpointRefGc(input: {
   readonly refs: ReadonlyArray<string>;
   readonly threads: ReadonlyArray<CheckpointRefGcThread>;
   readonly now: number;
-  readonly archivedRetentionDays?: number;
+  readonly archivedRetentionDays: number | null;
 }): CheckpointRefGcPlan {
   const threads = new Map(input.threads.map((thread) => [thread.id, thread]));
-  const remove: string[] = [];
+  const candidates: Array<{ ref: string; parsed: ParsedCheckpointRef; deleted: boolean }> = [];
+  // Newest turn per archived thread and scope.
+  const newest = new Map<string, number>();
   let kept = 0;
   for (const ref of input.refs) {
-    const threadId = checkpointRefThreadId(ref);
-    const thread = threadId === null ? undefined : threads.get(threadId);
+    const parsed = parseCheckpointRef(ref);
+    const thread = parsed === null ? undefined : threads.get(parsed.threadId);
     if (
-      thread !== undefined &&
-      checkpointRefsCollectible(thread, input.now, input.archivedRetentionDays)
-    )
-      remove.push(ref);
-    else kept += 1;
+      parsed === null ||
+      thread === undefined ||
+      !checkpointRefsCollectible(thread, input.now, input.archivedRetentionDays)
+    ) {
+      kept += 1;
+      continue;
+    }
+    const deleted = thread.deletedAt !== null;
+    candidates.push({ ref, parsed, deleted });
+    if (!deleted) {
+      const key = parsed.threadId + "\u0000" + parsed.scope;
+      newest.set(key, Math.max(newest.get(key) ?? -1, parsed.turn));
+    }
+  }
+  const remove: string[] = [];
+  for (const { ref, parsed, deleted } of candidates) {
+    if (!deleted && newest.get(parsed.threadId + "\u0000" + parsed.scope) === parsed.turn) {
+      kept += 1;
+      continue;
+    }
+    remove.push(ref);
   }
   return { remove, kept };
 }
@@ -88,13 +131,17 @@ export interface CheckpointRefGcResult {
 
 /**
  * Removes the planned refs in one repository, a bounded transaction at a time.
- * Each deletion carries the listed object id, so a ref rewritten meanwhile
- * fails its batch instead of being removed.
+ * Before each batch the plan is checked against the current threads, so a
+ * thread unarchived meanwhile keeps its refs. Each deletion carries the listed
+ * object id, so a ref rewritten meanwhile fails its batch instead of being
+ * removed.
  */
-export const collectRepositoryCheckpointRefs = (input: {
+export const collectRepositoryCheckpointRefs = <E, R>(input: {
   readonly cwd: string;
-  readonly threads: ReadonlyArray<CheckpointRefGcThread>;
-  readonly now: number;
+  /** The current threads; read once for the plan and again before every batch. */
+  readonly readThreads: Effect.Effect<ReadonlyArray<CheckpointRefGcThread>, E, R>;
+  readonly now: () => number;
+  readonly archivedRetentionDays: number | null;
   readonly store: Pick<CheckpointStoreShape, "deleteCheckpointRefs"> & {
     readonly listCheckpointRefs: NonNullable<CheckpointStoreShape["listCheckpointRefs"]>;
   };
@@ -102,16 +149,22 @@ export const collectRepositoryCheckpointRefs = (input: {
 }) =>
   Effect.gen(function* () {
     const listed = yield* input.store.listCheckpointRefs({ cwd: input.cwd });
-    const plan = planCheckpointRefGc({
-      refs: Object.keys(listed),
-      threads: input.threads,
-      now: input.now,
-    });
+    const refs = Object.keys(listed);
+    const planFor = (threads: ReadonlyArray<CheckpointRefGcThread>) =>
+      planCheckpointRefGc({
+        refs,
+        threads,
+        now: input.now(),
+        archivedRetentionDays: input.archivedRetentionDays,
+      });
+    const plan = planFor(yield* input.readThreads);
     const batchSize = Math.max(1, input.batchSize ?? CHECKPOINT_REF_GC_BATCH_SIZE);
     let removed = 0;
     let failedBatches = 0;
     for (let start = 0; start < plan.remove.length; start += batchSize) {
-      const batch = plan.remove.slice(start, start + batchSize);
+      const current = new Set(planFor(yield* input.readThreads).remove);
+      const batch = plan.remove.slice(start, start + batchSize).filter((ref) => current.has(ref));
+      if (batch.length === 0) continue;
       const expectedOids: Record<string, string> = {};
       for (const ref of batch) expectedOids[ref] = listed[ref]!;
       const deleted = yield* input.store
@@ -134,7 +187,7 @@ export const collectRepositoryCheckpointRefs = (input: {
     }
     return {
       removed,
-      kept: plan.kept + (plan.remove.length - removed),
+      kept: refs.length - removed,
       failedBatches,
     } satisfies CheckpointRefGcResult;
   });
