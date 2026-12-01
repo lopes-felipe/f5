@@ -755,19 +755,19 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         .digest("hex");
     }).pipe(Effect.orElseSucceed(() => null));
 
-  const makeCheckpointHooksPath = (operation: string) =>
-    fs
-      .makeTempDirectory({ prefix: "f5-checkpoint-hooks-" })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new CheckpointInvariantError({
-              operation,
-              detail: "Could not create an empty Git hooks directory.",
-              cause,
-            }),
-        ),
-      );
+  const makeCheckpointHooksPath = (operation: string) => {
+    const directory = fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" });
+    return directory.pipe(
+      Effect.mapError(
+        (cause) =>
+          new CheckpointInvariantError({
+            operation,
+            detail: "Could not create an empty Git hooks directory.",
+            cause,
+          }),
+      ),
+    );
+  };
 
   const reuseCheckpoint: CheckpointStoreShape["reuseCheckpoint"] = (input) =>
     Effect.gen(function* () {

@@ -236,9 +236,11 @@ export class McpHubAuthManager {
     const endedEarly = () =>
       fail("This sign-in attempt ended before the browser step. Start sign-in again.");
     // Shares token refreshes with the hub's connections, which may hold the same grant.
+    const resourceHeaders =
+      definition.type === "stdio" ? {} : (mcpRemoteHeaders(definition, environment) ?? {});
     const fetchFn = mcpOAuthFetch(
       serverUrl,
-      definition.type === "stdio" ? [] : Object.keys(mcpRemoteHeaders(definition, environment) ?? {}),
+      Object.keys(resourceHeaders),
       this.options.fetchFn,
       deadline.signal,
       definition.type === "stdio" ? undefined : definition.allowPrivateNetwork,
