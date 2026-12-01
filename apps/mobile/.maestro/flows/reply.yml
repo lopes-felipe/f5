@@ -1,0 +1,14 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Replies in the open fixture thread. The fixture's provider accepts the turn, and the fixture
+# checks the message reached the host.
+- tapOn: "Reply"
+- inputText: "Fixture reply from iPhone"
+- tapOn:
+    text: "^Send$"
+    enabled: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible: "Fixture reply from iPhone"
+    timeout: 20000
+- hideKeyboard

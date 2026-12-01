@@ -966,33 +966,55 @@ describe("Phone access", () => {
   it.skipIf(!identityFile)(
     "serves a paired approval fixture for the iOS simulator",
     async () => {
-      const { pairing, engine, origin } = await fixture();
-      async function readThread() {
-        const model = await Effect.runPromise(engine.getReadModel());
-        return model.threads.find((thread) => thread.id === threadId);
-      }
-      const hasQuestion = (thread: Awaited<ReturnType<typeof readThread>>) =>
-        thread?.pendingUserInputs?.some((input) => input.requestId === questionId) ?? false;
-      expect(hasQuestion(await readThread())).toBe(true);
+      // A provider that accepts turns without running an agent, so replies and new
+      // conversations from the phone start real turns on the host.
+      const sends: Array<Parameters<ProviderServiceShape["sendTurn"]>[0]> = [];
+      const { pairing, engine, origin } = await fixture(
+        false,
+        Layer.succeed(ProviderService, h.makeTurnCapturingProviderService(sends)),
+      );
+      const readModel = () => Effect.runPromise(engine.getReadModel());
+      type Model = Awaited<ReturnType<typeof readModel>>;
+      const fixtureThread = (model: Model) => model.threads.find(({ id }) => id === threadId);
+      const hasQuestion = (model: Model) =>
+        fixtureThread(model)?.pendingUserInputs?.some(
+          ({ requestId }) => requestId === questionId,
+        ) ?? false;
+      const userMessage = (model: Model, text: string, thread?: string) =>
+        model.threads.some(
+          (entry) =>
+            (thread === undefined ? entry.id !== threadId : entry.id === thread) &&
+            entry.messages.some((message) => message.role === "user" && message.text === text),
+        );
+      expect(hasQuestion(await readModel())).toBe(true);
       await writeFile(identityFile!, JSON.stringify({ origin, code: pairing.code }), {
         mode: 0o600,
       });
       const deadline = Date.now() + simulatorWaitMs;
       while (Date.now() < deadline) {
-        const thread = await readThread();
-        // Maestro dismisses the question after seeing the approval disappear.
-        // Keep the listener alive through that observation.
-        if (thread && !hasQuestion(thread)) {
+        const model = await readModel();
+        // Maestro answers the approval, dismisses the question, replies in the fixture
+        // thread and then starts a conversation; keep the listener alive until all four land.
+        if (
+          !hasQuestion(model) &&
+          userMessage(model, "Fixture reply from iPhone", threadId) &&
+          userMessage(model, "Fixture conversation from iPhone")
+        ) {
           expect(
-            thread.activities.some((activity) => activity.kind === "approval.response-submitted"),
+            fixtureThread(model)?.activities.some(
+              (activity) => activity.kind === "approval.response-submitted",
+            ),
           ).toBe(true);
-          // Let the phone receive the final batch and refresh its question card.
+          expect(sends.length).toBeGreaterThanOrEqual(2);
+          // Let the phone receive the final batches before the listener closes.
           await new Promise((resolve) => setTimeout(resolve, 5_000));
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      throw new Error("The simulator did not finish the approval and question flow.");
+      throw new Error(
+        "The simulator did not finish the approval, question, reply and new conversation flows.",
+      );
     },
     simulatorWaitMs + 60_000,
   );

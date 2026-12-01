@@ -1,0 +1,26 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Inbox → New conversation → fixture project → first message. The sheet opens the new thread
+# once the host starts it; the fixture checks the message reached the host.
+- tapOn: "New conversation"
+- extendedWaitUntil:
+    visible: "Phone access fixture"
+    timeout: 15000
+- tapOn: "Phone access fixture"
+- extendedWaitUntil:
+    visible:
+      id: "new-conversation-message"
+    timeout: 15000
+- tapOn:
+    id: "new-conversation-message"
+- inputText: "Fixture conversation from iPhone"
+- hideKeyboard
+- tapOn:
+    id: "new-conversation-start"
+    enabled: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    notVisible:
+      id: "new-conversation-start"
+    timeout: 25000
+- assertVisible: "Fixture conversation from iPhone"
