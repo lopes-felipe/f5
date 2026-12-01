@@ -20,6 +20,8 @@ import { appendWorkspaceNote } from "../workspaceNotes.ts";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { ServerConfig } from "../../config.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
+import { GitManager } from "../../git/Services/GitManager.ts";
+import { makeWorktreeDirtyCache } from "../worktreeDirtyCache.ts";
 import { canonicalWorktreePath } from "../../git/worktreePaths.ts";
 import {
   NextTurnQueueDispatcher,
@@ -65,6 +67,17 @@ export const makeWorktreeManager = Effect.gen(function* () {
   const dispatcher = yield* NextTurnQueueDispatcher;
   const fileSystem = yield* FileSystem.FileSystem;
   const withClaimServices = yield* captureOptionalClaimServices();
+  // Listing reuses recent dirty states; removal and inspection ask Git directly.
+  const dirtyCache = makeWorktreeDirtyCache({ isDirty: git.isDirty });
+  const gitManager = yield* Effect.serviceOption(GitManager);
+  if (Option.isSome(gitManager) && gitManager.value.onStatusInvalidated) {
+    const subscribe = gitManager.value.onStatusInvalidated;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => subscribe(dirtyCache.invalidate)),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
+  }
+  const listingGit = { ...git, isDirty: dirtyCache.get };
   const canonical = (path: string) => Effect.tryPromise(() => canonicalWorktreePath(path));
   const projectFor = (id: WorktreesInspectInput["projectId"]) =>
     Effect.gen(function* () {
@@ -593,7 +606,9 @@ export const makeWorktreeManager = Effect.gen(function* () {
     engine
       .getReadModel()
       .pipe(
-        Effect.flatMap((model) => listWorktreeInventory(input, model, git, config, fileSystem)),
+        Effect.flatMap((model) =>
+          listWorktreeInventory(input, model, listingGit, config, fileSystem),
+        ),
       );
   return {
     list,

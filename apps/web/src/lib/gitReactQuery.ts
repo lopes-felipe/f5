@@ -540,7 +540,9 @@ export function worktreesListQueryOptions(projectId: ProjectId | null = null) {
     queryKey: gitQueryKeys.worktrees(projectId),
     queryFn: () => ensureNativeApi().worktrees.list(projectId ? { projectId } : {}),
     staleTime: 30_000,
-    refetchOnWindowFocus: true,
+    // An inventory runs `git status` in every worktree. Opening the picker and
+    // mutations refresh it; regaining window focus does not.
+    refetchOnWindowFocus: false,
     refetchOnReconnect: true,
     refetchInterval: false,
   });

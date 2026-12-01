@@ -203,6 +203,22 @@ describe("GitManager unit", () => {
     expect((await oldRun).hasWorkingTreeChanges).toBe(false);
     expect(runs).toBe(2);
   });
+  it("tells invalidation listeners about every status invalidation until they unsubscribe", async () => {
+    const { manager } = await makeManager({});
+    const seen: Array<string | null> = [];
+    const unsubscribe = manager.onStatusInvalidated!((value) => {
+      seen.push(value);
+    });
+    const failing = manager.onStatusInvalidated!(() => {
+      throw new Error("listener failure");
+    });
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    await Effect.runPromise(manager.invalidateStatus());
+    unsubscribe();
+    failing();
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    expect(seen).toEqual([cwd, null]);
+  });
   it("fails before Git mutations when project settings cannot be resolved", async () => {
     const { manager, git } = await makeManager({
       projectLookup: () =>

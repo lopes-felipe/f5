@@ -391,13 +391,13 @@ describe("gitBranchesQueryOptions", () => {
 });
 
 describe("worktreesListQueryOptions", () => {
-  it("scopes inventories by project, only refreshes stale results on focus, and never polls", () => {
+  it("scopes inventories by project, never refreshes on focus, and never polls", () => {
     const a = worktreesListQueryOptions(ProjectId.makeUnsafe("a"));
     const b = worktreesListQueryOptions(ProjectId.makeUnsafe("b"));
     expect(a.queryKey).not.toEqual(b.queryKey);
     expect(a.queryKey).not.toEqual(worktreesListQueryOptions().queryKey);
     expect(a.staleTime).toBe(30_000);
-    expect(a.refetchOnWindowFocus).toBe(true);
+    expect(a.refetchOnWindowFocus).toBe(false);
     expect(a.refetchInterval).toBe(false);
   });
 });

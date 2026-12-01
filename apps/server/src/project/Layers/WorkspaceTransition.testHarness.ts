@@ -316,7 +316,8 @@ export function createWorkspaceTransitionFixture() {
       copyControl,
       copyEntered,
       copyRelease,
-      manager: await runtime.runPromise(makeWorktreeManager),
+      // No GitManager here, so the manager's invalidation subscription scope is empty.
+      manager: await runtime.runPromise(Effect.scoped(makeWorktreeManager)),
     };
   }
   return fixture;
