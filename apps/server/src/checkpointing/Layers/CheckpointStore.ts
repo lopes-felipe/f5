@@ -487,10 +487,12 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                   timeoutMs: 12_000,
                 });
                 return result.code === 0;
-              }).pipe(Effect.orElseSucceed(() => false));
-              if (untrackedCacheSupport.size >= 256)
-                untrackedCacheSupport.delete(untrackedCacheSupport.keys().next().value!);
-              untrackedCacheSupport.set(input.cwd, useUntrackedCache);
+              }).pipe(Effect.orElseSucceed(() => undefined));
+              if (useUntrackedCache !== undefined) {
+                if (untrackedCacheSupport.size >= 256)
+                  untrackedCacheSupport.delete(untrackedCacheSupport.keys().next().value!);
+                untrackedCacheSupport.set(input.cwd, useUntrackedCache);
+              }
             }
             const stageFiles = (exclusions: ReadonlyArray<string>) =>
               executeCapture({

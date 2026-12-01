@@ -102,7 +102,12 @@ const contains = (parent: string, child: string) => {
  * unchanged, and only on an explicit user request. Recovery verifies read-back
  * before doing anything else and never re-sends.
  */
-export const makeConversationRewind = Effect.gen(function* () {
+export const makeConversationRewind = Effect.fnUntraced(function* (
+  withCheckpointWorkspace?: <A, E, R>(
+    cwd: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>,
+) {
   const sql = yield* SqlClient.SqlClient;
   const queueHolds = makeQueueHolds(sql);
   const provider = yield* ProviderService;
@@ -268,6 +273,12 @@ export const makeConversationRewind = Effect.gen(function* () {
           | undefined;
         const identity = nativeRewindSessionIdentity(session?.resumeCursor, snapshot.threadId);
         const history = yield* listHistory(thread.id);
+        // Checkpoint numbers are storage IDs. A later turn's placeholder can
+        // reserve its ID before an earlier turn starts capturing.
+        const fileCheckpointAt = (count: number) =>
+          count === 0
+            ? checkpointRefForThreadTurn(thread.id, 0)
+            : (history[count - 1]?.checkpointRef ?? null);
         if (!op) {
           if (
             (yield* sql`SELECT operation_id FROM rewind_operations WHERE thread_id = ${thread.id} AND state <> 'completed'`)
@@ -295,14 +306,16 @@ export const makeConversationRewind = Effect.gen(function* () {
           const source = thread.messages.find((message) => message.id === request.targetMessageId);
           if (!source) return yield* fail("Load the selected prompt before rewinding.");
           const at = new Date().toISOString();
+          const targetFileCheckpoint = fileCheckpointAt(target);
           if (
             request.restoreFiles &&
             !nativeFiles &&
-            (yield* checkpointRepositoriesWithRef(
-              checkpoints,
-              repositories,
-              checkpointRefForThreadTurn(thread.id, target),
-            )).length === 0
+            (targetFileCheckpoint === null ||
+              (yield* checkpointRepositoriesWithRef(
+                checkpoints,
+                repositories,
+                targetFileCheckpoint,
+              )).length === 0)
           )
             return yield* fail(
               "The file checkpoint for this boundary is unavailable. Rewind while keeping files instead.",
@@ -537,9 +550,8 @@ export const makeConversationRewind = Effect.gen(function* () {
         }
         if (state !== "files-confirmed") {
           if (!nativeFiles && (request.restoreFiles || caps.rollbackAffectsFiles)) {
-            const ref = request.restoreFiles
-              ? checkpointRefForThreadTurn(thread.id, op.retained_count)
-              : keepFilesRef;
+            const ref = request.restoreFiles ? fileCheckpointAt(op.retained_count) : keepFilesRef;
+            if (ref === null) return yield* fail("The rewind file checkpoint is unavailable.");
             const restore = yield* restoreCheckpointRepositories(checkpoints, repositories, ref);
             if (!restore.restored) return yield* fail("The rewind file checkpoint is unavailable.");
             if (restore.skipped.length > 0) {
@@ -582,15 +594,21 @@ export const makeConversationRewind = Effect.gen(function* () {
           createdAt: new Date().toISOString(),
         });
         yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${request.operationId}`;
+        const retainedIds = new Set(retainedTurns.map((turn) => turn.turnId));
         const stale = thread.checkpoints
-          .filter((checkpoint) => checkpoint.checkpointTurnCount > op!.retained_count)
+          .filter((checkpoint) => !retainedIds.has(checkpoint.turnId))
           .map((checkpoint) => checkpoint.checkpointRef);
         if (workspace && stale.length)
           yield* pruneRepositoryCheckpointRefs(checkpoints, repositories, stale);
         if (workspace && caps.rollbackAffectsFiles && !request.restoreFiles)
           yield* pruneRepositoryCheckpointRefs(checkpoints, repositories, [keepFilesRef]);
       });
-      yield* requiresWorkspace ? withWorktreeLifecycleLock(workspace!, perform) : perform;
+      if (requiresWorkspace) {
+        const locked = withWorktreeLifecycleLock(workspace!, perform);
+        yield* withCheckpointWorkspace ? withCheckpointWorkspace(workspace!, locked) : locked;
+      } else {
+        yield* perform;
+      }
     }).pipe(
       Effect.timeout("30 seconds"),
       Effect.catchCause((cause) =>

@@ -457,7 +457,7 @@ export function NextTurnQueueRow({
                 <PlayIcon />
               </Button>
             ) : null}
-            {!admitted && onSteer ? (
+            {!admitted && onSteer && !condition ? (
               <Button
                 type="button"
                 variant="ghost"

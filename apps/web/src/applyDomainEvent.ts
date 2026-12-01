@@ -1480,11 +1480,14 @@ function reduceDomainEvent(
             lastInteractionAt: event.occurredAt,
           };
         }
+        const explicitRetainedTurnIds =
+          event.payload.retainedTurnIds && new Set(event.payload.retainedTurnIds);
         const turnDiffSummaries = thread.turnDiffSummaries
-          .filter(
-            (summary) =>
-              summary.checkpointTurnCount !== undefined &&
-              summary.checkpointTurnCount <= event.payload.turnCount,
+          .filter((summary) =>
+            explicitRetainedTurnIds
+              ? explicitRetainedTurnIds.has(summary.turnId)
+              : summary.checkpointTurnCount !== undefined &&
+                summary.checkpointTurnCount <= event.payload.turnCount,
           )
           .toSorted(
             (left, right) => (left.checkpointTurnCount ?? 0) - (right.checkpointTurnCount ?? 0),
@@ -1511,7 +1514,11 @@ function reduceDomainEvent(
           retainThreadActivitiesAfterRevert(thread.activities, retainedTurnIds),
           MAX_THREAD_ACTIVITIES,
         );
-        const latestTurnSummary = turnDiffSummaries.at(-1) ?? null;
+        const latestRetainedTurnId = event.payload.retainedTurnIds?.at(-1);
+        const latestTurnSummary =
+          (event.payload.retainedTurnIds
+            ? turnDiffSummaries.find((summary) => summary.turnId === latestRetainedTurnId)
+            : turnDiffSummaries.at(-1)) ?? null;
         const latestTurnStatus =
           latestTurnSummary?.status === "missing" || latestTurnSummary?.status === "error"
             ? latestTurnSummary.status
@@ -1672,11 +1679,7 @@ function reduceDomainEvent(
           return thread;
         }
         const previousTurn = thread.latestTurn;
-        if (
-          event.payload.checkpointOverlappedAt &&
-          previousTurn &&
-          previousTurn.turnId !== event.payload.turnId
-        ) {
+        if (previousTurn && previousTurn.turnId !== event.payload.turnId) {
           return turnDiffSummaries === thread.turnDiffSummaries
             ? thread
             : { ...thread, turnDiffSummaries };

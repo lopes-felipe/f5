@@ -24,7 +24,7 @@ it.layer(SqliteClient.layerMemory())("186_NextTurnQueueHolds", (it) => {
         last_human_send_sequence INTEGER, revision INTEGER, updated_at TEXT
       )`;
         yield* sql`INSERT INTO projection_threads VALUES
-        ('compacted', NULL), ('duplicate', NULL), ('failed', NULL), ('stalled', NULL)`;
+        ('compacted', NULL), ('duplicate', NULL), ('failed', NULL), ('manual-recovery', NULL), ('stalled', NULL)`;
         yield* sql`INSERT INTO projection_turns VALUES ('failed', 'turn-failed', 'error', '2026-01-01', NULL, '2026-01-01')`;
         yield* sql`INSERT INTO rewind_requests VALUES
         ('compacted', 'operation-compacted', '{"paused":1,"pause_reason_code":"thread_compacted","pause_detail":"compacted"}', '2026-01-01'),
@@ -34,6 +34,7 @@ it.layer(SqliteClient.layerMemory())("186_NextTurnQueueHolds", (it) => {
         ('duplicate', 1, 'reconciliation_required', NULL, NULL, NULL, 'unrelated', NULL, 2, '2026-01-02'),
         ('stalled', 1, 'post_processing_stalled', NULL, NULL, NULL, NULL, NULL, 3, '2026-01-02'),
         ('failed', 0, NULL, NULL, '2026-01-02', NULL, NULL, NULL, 4, '2026-01-02'),
+        ('manual-recovery', 1, 'reconciliation_required', 'Needs inspection', NULL, NULL, NULL, NULL, 5, '2026-01-02'),
         ('orphan', 1, 'manual_pause', NULL, NULL, NULL, NULL, NULL, 1, '2026-01-02')`;
         yield* migrate;
 
@@ -45,6 +46,7 @@ it.layer(SqliteClient.layerMemory())("186_NextTurnQueueHolds", (it) => {
             ["compacted", "lifecycle", "thread_compacted", null],
             ["compacted", "rewind", "reconciliation_required", "operation-compacted"],
             ["duplicate", "rewind", "reconciliation_required", "operation-duplicate"],
+            ["manual-recovery", "user", "manual_pause", null],
             ["stalled", "turn", "turn_never_started", null],
           ],
         );
@@ -56,6 +58,7 @@ it.layer(SqliteClient.layerMemory())("186_NextTurnQueueHolds", (it) => {
             ["compacted", null, 7],
             ["duplicate", null, 2],
             ["failed", "turn-failed", 4],
+            ["manual-recovery", null, 5],
             ["stalled", null, 3],
           ],
         );

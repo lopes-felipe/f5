@@ -107,6 +107,7 @@ import {
 } from "../Services/NextTurnQueueDispatcher.ts";
 import { NextTurnQueueStore } from "../Services/NextTurnQueueStore.ts";
 import { holdKindForReason } from "../holdReasons.ts";
+import { queueSessionFailureKey } from "../sessionFailure.ts";
 import { DISPATCH_LEASE_TTL_MS, QUEUE_WORKER_SHARDS } from "../constants.ts";
 import {
   classifyNextTurnDispatchFailure,
@@ -540,10 +541,12 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         return Option.isSome(yield* turns.getPendingTurnStartByThreadId({ threadId }));
       }).pipe(Effect.mapError(storageError)),
     previousTurnSucceeded: (threadId) =>
-      turns.getLatestTerminalByThreadId({ threadId }).pipe(
-        Effect.map((turn) => Option.isSome(turn) && turn.value.state === "completed"),
-        Effect.mapError(storageError),
-      ),
+      Effect.gen(function* () {
+        const session = yield* sessions.getByThreadId({ threadId });
+        if (Option.isSome(session) && session.value.status === "error") return false;
+        const turn = yield* turns.getLatestTerminalByThreadId({ threadId });
+        return Option.isSome(turn) && turn.value.state === "completed";
+      }).pipe(Effect.mapError(storageError)),
     workspaceReady: (threadId, hold) =>
       Effect.gen(function* () {
         if (workspaceRestore.isRestoring(threadId) || (yield* transitionGate(threadId)))
@@ -1705,39 +1708,55 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
     diagnostics: (threadId) =>
       Effect.gen(function* () {
         const snapshot = yield* getSnapshot(threadId);
-        const { thread, session, ...turnsState } = yield* readQueueLifecycle(threadId, {
-          threads,
-          sessions,
-          turns,
-        }).pipe(Effect.mapError(storageError));
+        const { thread, session, runningTurn, terminalTurn, pendingTurnStart } =
+          yield* readQueueLifecycle(threadId, {
+            threads,
+            sessions,
+            turns,
+          }).pipe(Effect.mapError(storageError));
         const { state } = yield* store.listByThread(threadId);
         return {
-          snapshot,
-          holds: snapshot.holds,
-          events: [...(yield* store.listHoldEvents(threadId, 50))],
+          snapshot: {
+            threadId,
+            revision: snapshot.revision,
+            paused: snapshot.paused,
+            quarantinedCount: snapshot.quarantinedCount,
+            wait: snapshot.wait ? { ...snapshot.wait, detail: null } : null,
+            unresolvedDelivery: snapshot.unresolvedDelivery ?? null,
+            items: snapshot.items.map((item) => ({
+              itemId: item.itemId,
+              position: item.position,
+              status: item.status,
+              attemptCount: item.attemptCount,
+              notBefore: item.notBefore,
+              sendCondition: item.sendCondition ?? null,
+              messageLength: item.command.message.text.length,
+              attachmentCount: item.command.message.attachments.length,
+            })),
+          },
+          holds: snapshot.holds.map((hold) => ({ ...hold, detail: null })),
+          events: (yield* store.listHoldEvents(threadId, 50)).map((event) => ({
+            ...event,
+            detail: null,
+          })),
           gateInputs: {
-            ...turnsState,
-            thread: thread
-              ? {
-                  archivedAt: thread.archivedAt,
-                  deletedAt: thread.deletedAt,
-                  worktreePath: thread.worktreePath,
-                }
-              : null,
-            session: session
-              ? {
-                  status: session.status,
-                  activeTurnId: session.activeTurnId,
-                  providerInstanceId: session.providerInstanceId,
-                }
-              : null,
+            threadExists: thread !== null,
+            archived: thread?.archivedAt != null,
+            deleted: thread?.deletedAt != null,
+            hasWorktree: thread?.worktreePath != null,
+            sessionStatus: session?.status ?? null,
+            activeTurnId: session?.activeTurnId ?? null,
+            runningTurnId: runningTurn?.turnId ?? null,
+            terminalTurnId: terminalTurn?.turnId ?? null,
+            terminalTurnState: terminalTurn?.state ?? null,
+            pendingStartAt: pendingTurnStart?.requestedAt ?? null,
             acknowledgedFailedTurnId: state.acknowledgedFailedTurnId,
-            worktreeBlockToken: state.worktreeBlockToken,
+            sessionFailureAcknowledged:
+              session?.status === "error" &&
+              queueSessionFailureKey(session) === state.acknowledgedSessionFailureKey,
+            worktreeBlocked: state.worktreeBlockToken !== null,
             automaticCompaction: (yield* Ref.get(automaticCompacting)).has(threadId),
-            transition: yield* transitionGate(threadId),
-            dispatching: snapshot.items
-              .filter((item) => item.status === "dispatching")
-              .map((item) => item.itemId),
+            transitionReason: (yield* transitionGate(threadId))?.reasonCode ?? null,
           },
         };
       }),

@@ -23,6 +23,7 @@ export interface NextTurnQueueState {
   readonly pauseDetail: string | null;
   readonly holds: ReadonlyArray<QueueHold>;
   readonly acknowledgedFailedTurnId: TurnId | null;
+  readonly acknowledgedSessionFailureKey: string | null;
   readonly interruptSuppressionCommandId: CommandId | null;
   readonly worktreeBlockToken: string | null;
   readonly revision: number;

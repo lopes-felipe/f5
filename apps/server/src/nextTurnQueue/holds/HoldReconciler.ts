@@ -80,7 +80,9 @@ export function makeQueueHoldReconciler(input: {
         const emptyQueueHold =
           queue.items.length === 0 &&
           queue.quarantinedCount === 0 &&
-          (hold.kind === "turn" || hold.kind === "lifecycle" || hold.kind === "usage");
+          (hold.reasonCode === "turn_failed" ||
+            hold.reasonCode === "turn_never_started" ||
+            hold.kind === "usage");
         const release =
           emptyQueueHold ||
           (hold.kind === "item" &&

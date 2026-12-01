@@ -41,6 +41,7 @@ type NextTurnQueueMethod =
   | typeof WS_METHODS.nextTurnQueueDiscardDelivery;
 
 export interface NextTurnQueueRouteDependencies<R> {
+  readonly sql: import("effect/unstable/sql/SqlClient").SqlClient;
   readonly runtime: Effect.Effect<
     {
       readonly nextTurnQueueDispatcher: NextTurnQueueDispatcherShape;
@@ -67,6 +68,7 @@ const toDeliveryRecoveryError = (error: Error) =>
   new RouteRequestError({ code: "NextTurnQueueDeliveryRecoveryError", message: error.message });
 
 export function nextTurnQueueRoutes<R>({
+  sql,
   runtime: awaitOrchestrationRuntimeForRoute,
   nextTurnQueueStore,
   providerService,
@@ -454,39 +456,54 @@ export function nextTurnQueueRoutes<R>({
         const body = stripRequestTag(request);
         const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
           yield* awaitOrchestrationRuntimeForRoute;
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (blocking) {
-          const delivery = yield* providerTurnDeliveryWorker
-            .discard(body.threadId, blocking.deliveryId)
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-          yield* nextTurnQueueStore
-            .discardDelivery({ commandId: delivery.commandId })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueStore
-            .placeHold({
-              threadId: body.threadId,
-              kind: "user",
-              reasonCode: "manual_pause",
-              actor: "user",
-            })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          const remaining = yield* nextTurnQueueDispatcher
-            .getBlockingDelivery(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          if (remaining)
-            yield* nextTurnQueueStore
-              .placeHold({
-                threadId: body.threadId,
-                kind: "delivery",
-                actor: "delivery-recovery",
-                reasonCode:
-                  remaining.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
-                detail: remaining.errorDetail ?? "The provider did not confirm this turn.",
-              })
-              .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const blocking = yield* nextTurnQueueDispatcher
+                .getBlockingDelivery(body.threadId)
+                .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+              if (!blocking) return;
+              const delivery = yield* providerTurnDeliveryWorker
+                .discard(body.threadId, blocking.deliveryId)
+                .pipe(Effect.mapError(toDeliveryRecoveryError));
+              yield* nextTurnQueueStore
+                .discardDelivery({ commandId: delivery.commandId })
+                .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+              const remaining = yield* nextTurnQueueDispatcher
+                .getBlockingDelivery(body.threadId)
+                .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+              if (remaining) {
+                yield* nextTurnQueueStore
+                  .placeHold({
+                    threadId: body.threadId,
+                    kind: "delivery",
+                    actor: "delivery-recovery",
+                    token: remaining.commandId,
+                    reasonCode:
+                      remaining.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
+                    detail: remaining.errorDetail ?? "The provider did not confirm this turn.",
+                  })
+                  .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+              } else {
+                const queue = yield* nextTurnQueueStore
+                  .listByThread(body.threadId)
+                  .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+                if (queue.items.length > 0) {
+                  yield* nextTurnQueueStore
+                    .placeHold({
+                      threadId: body.threadId,
+                      kind: "user",
+                      reasonCode: "manual_pause",
+                      actor: "user",
+                    })
+                    .pipe(Effect.mapError(mapNextTurnQueueRouteError));
+                }
+              }
+            }),
+          )
+          .pipe(
+            Effect.catchTag("SqlError", (error) => Effect.fail(toDeliveryRecoveryError(error))),
+          );
         yield* nextTurnQueueDispatcher
           .reconcileDeliveryPause(body.threadId)
           .pipe(Effect.mapError(mapNextTurnQueueRouteError));

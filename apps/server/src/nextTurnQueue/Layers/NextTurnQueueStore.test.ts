@@ -371,6 +371,120 @@ layer("NextTurnQueueStore", (it) => {
     }),
   );
 
+  it.effect("rejects steering and running now for each send condition", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("conditioned-action");
+      yield* seedThread(threadId);
+      yield* insert(store, 8972, threadId);
+      const itemId = CommandId.makeUnsafe("item-8972");
+      for (const condition of [
+        { kind: "at", at: "2099-01-01T00:00:00.000Z" },
+        { kind: "manual_release" },
+        { kind: "if_previous_succeeded" },
+      ] as const) {
+        const item = (yield* store.getItem(itemId))!;
+        yield* store.setSendCondition({
+          threadId,
+          itemId,
+          expectedUpdatedAt: item.updatedAt,
+          condition,
+        });
+        const before = yield* store.listByThread(threadId);
+        const expectedRevision = before.state.revision;
+        const steer = yield* Effect.flip(
+          store.setSteer(itemId, expectedRevision, TurnId.makeUnsafe("active")),
+        );
+        const promote = yield* Effect.flip(
+          store.promote({
+            itemId,
+            expectedRevision,
+            interruptCommandId: CommandId.makeUnsafe("interrupt"),
+          }),
+        );
+        assert.include(steer.message, "Remove the send condition");
+        assert.include(promote.message, "Remove the send condition");
+        assert.deepEqual((yield* store.listByThread(threadId)).state, before.state);
+      }
+    }),
+  );
+
+  it.effect("acknowledges turnless session failures on resume and human send", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("acknowledge-session-failure");
+      yield* seedThread(threadId);
+      const at = new Date().toISOString();
+      yield* sql`INSERT INTO projection_thread_sessions
+        (thread_id, status, last_error, last_error_id, updated_at)
+        VALUES (${threadId}, 'error', 'Could not start', 'first-error', ${at})`;
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_failed",
+        actor: "dispatcher",
+      });
+      const before = yield* store.listByThread(threadId);
+      yield* store.resume({ threadId, actor: "user", expectedRevision: before.state.revision });
+      const resumed = yield* store.listByThread(threadId);
+      assert.equal(resumed.state.acknowledgedSessionFailureKey, "event:first-error");
+      assert.isNull(resumed.state.acknowledgedFailedTurnId);
+      yield* sql`UPDATE projection_thread_sessions SET last_error_id = 'second-error' WHERE thread_id = ${threadId}`;
+      yield* store.insertSubmission({
+        submissionId: CommandId.makeUnsafe("human-after-session-failure"),
+        requestHash: "human-after-session-failure",
+        itemId: CommandId.makeUnsafe("human-after-session-failure"),
+        command: command(8974, threadId),
+        atHead: false,
+        submissionSource: "human",
+        resumeQueue: true,
+      });
+      assert.equal(
+        (yield* store.listByThread(threadId)).state.acknowledgedSessionFailureKey,
+        "event:second-error",
+      );
+    }),
+  );
+
+  it.effect("keeps an empty queue stopped for a later automatic submission", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("empty-queue-stop");
+      yield* seedThread(threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_interrupted",
+        actor: "user",
+      });
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(false),
+        workspaceReady: () => Effect.succeed(false),
+      });
+      assert.equal(
+        (yield* reconciler.reconcile(threadId)).state.pauseReasonCode,
+        "turn_interrupted",
+      );
+      yield* store.insertSubmission({
+        submissionId: CommandId.makeUnsafe("automatic-after-stop"),
+        requestHash: "automatic-after-stop",
+        itemId: CommandId.makeUnsafe("automatic-after-stop"),
+        command: command(8973, threadId),
+        atHead: false,
+        submissionSource: "automation",
+        resumeQueue: true,
+      });
+      const queue = yield* reconciler.reconcile(threadId);
+      assert.equal(queue.state.pauseReasonCode, "turn_interrupted");
+      assert.equal(queue.items[0]?.status, "queued");
+    }),
+  );
+
   it.effect("quarantines a corrupt send condition without blocking other queued items", () =>
     Effect.gen(function* () {
       const store = yield* NextTurnQueueStore;

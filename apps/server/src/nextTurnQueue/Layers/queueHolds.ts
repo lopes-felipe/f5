@@ -5,6 +5,8 @@ import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import { NextTurnQueueConflictError } from "../Errors.ts";
 import { queueHoldsTotal, queueHoldDuration } from "../../observability/Metrics.ts";
 import { holdKindForReason } from "../holdReasons.ts";
+import { queueSessionFailureKey } from "../sessionFailure.ts";
+import type { ProjectionThreadSession } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import type {
   PlaceQueueHoldInput,
   QueueHold,
@@ -60,7 +62,18 @@ export function makeQueueHolds(sql: SqlClient) {
       yield* sql`
         INSERT INTO next_turn_queue_hold_events (thread_id, kind, action, reason_code, detail, actor, at, notify)
         VALUES (${threadId}, ${hold.kind}, ${action}, ${hold.reasonCode}, ${hold.detail}, ${hold.actor}, ${at},
-          ${action === "placed" && hold.kind !== "user" ? 1 : 0} AND EXISTS (
+          ${
+            action === "placed" &&
+            (hold.kind === "workspace" ||
+              hold.kind === "delivery" ||
+              hold.kind === "usage" ||
+              hold.kind === "item" ||
+              hold.kind === "rewind" ||
+              hold.reasonCode === "turn_failed" ||
+              hold.reasonCode === "turn_never_started")
+              ? 1
+              : 0
+          } AND EXISTS (
             SELECT 1 FROM next_turn_queue WHERE thread_id = ${threadId} AND deleted_at IS NULL
           ))
       `;
@@ -150,7 +163,7 @@ export function makeQueueHolds(sql: SqlClient) {
       }),
     );
 
-  const acknowledgeFailedTurn = (threadId: ThreadId) =>
+  const acknowledgeFailures = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const [terminal] = yield* sql<{ turnId: string; state: string }>`
         SELECT turn_id AS "turnId", state FROM projection_turns
@@ -158,10 +171,26 @@ export function makeQueueHolds(sql: SqlClient) {
           AND state IN ('error', 'completed', 'interrupted')
         ORDER BY COALESCE(completed_at, started_at, requested_at) DESC, turn_id DESC LIMIT 1
       `;
-      if (terminal?.state !== "error") return;
+      const [session] = yield* sql<
+        Pick<
+          ProjectionThreadSession,
+          "status" | "lastErrorId" | "lastError" | "lastErrorOccurredAt"
+        >
+      >`
+        SELECT status, last_error_id AS "lastErrorId", last_error AS "lastError",
+          last_error_occurred_at AS "lastErrorOccurredAt"
+        FROM projection_thread_sessions WHERE thread_id = ${threadId}
+      `;
+      const sessionFailure = queueSessionFailureKey(session ?? null);
+      const failedTurnId = terminal?.state === "error" ? terminal.turnId : null;
       yield* sql`UPDATE next_turn_queue_state
-        SET acknowledged_failed_turn_id = ${terminal.turnId}, revision = revision + 1
-        WHERE thread_id = ${threadId} AND acknowledged_failed_turn_id IS NOT ${terminal.turnId}`;
+        SET acknowledged_failed_turn_id = COALESCE(${failedTurnId}, acknowledged_failed_turn_id),
+          acknowledged_session_failure_key = COALESCE(${sessionFailure}, acknowledged_session_failure_key),
+          revision = revision + 1
+        WHERE thread_id = ${threadId} AND (
+          (${failedTurnId} IS NOT NULL AND acknowledged_failed_turn_id IS NOT ${failedTurnId}) OR
+          (${sessionFailure} IS NOT NULL AND acknowledged_session_failure_key IS NOT ${sessionFailure})
+        )`;
     });
 
   const resume = (input: ResumeQueueInput) =>
@@ -178,7 +207,7 @@ export function makeQueueHolds(sql: SqlClient) {
             actor: input.actor,
           });
         }
-        yield* acknowledgeFailedTurn(input.threadId);
+        yield* acknowledgeFailures(input.threadId);
         return yield* listHolds(input.threadId);
       }),
     );
@@ -200,7 +229,7 @@ export function makeQueueHolds(sql: SqlClient) {
     placeHold,
     releaseHold,
     resume,
-    acknowledgeFailedTurn,
+    acknowledgeFailures,
     listHolds,
     listHoldEvents,
     listHeldThreads,

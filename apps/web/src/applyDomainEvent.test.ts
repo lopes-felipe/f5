@@ -1829,6 +1829,40 @@ it("keeps the actual same-turn reply when a synthetic checkpoint arrives", () =>
   expect(next.threads[0]?.turnDiffSummaries[0]?.assistantMessageId).toBe(replyId);
 });
 
+it.each([false, true])(
+  "preserves the newer turn when a late checkpoint arrives (overlap marker %s)",
+  (overlapped) => {
+    const at = "2026-04-01T09:00:00.000Z";
+    const old = TurnId.makeUnsafe("old-turn");
+    const thread = makeThread({
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("new-turn"),
+        state: "running",
+        requestedAt: at,
+        startedAt: at,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const next = applyDomainEvent(
+      makeState({ threads: [thread] }),
+      makeEvent("thread.turn-diff-completed", {
+        threadId: thread.id,
+        turnId: old,
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.makeUnsafe("refs/f5/checkpoint/1"),
+        status: overlapped ? "ready" : "missing",
+        files: [],
+        assistantMessageId: null,
+        completedAt: at,
+        ...(overlapped ? { checkpointOverlappedAt: at } : {}),
+      }),
+    );
+    expect(next.threads[0]?.latestTurn).toEqual(thread.latestTurn);
+    expect(next.threads[0]?.turnDiffSummaries[0]?.turnId).toBe(old);
+  },
+);
+
 it.each(["running", "interrupted"] as const)(
   "keeps %s turn state when its checkpoint arrives",
   (state) => {

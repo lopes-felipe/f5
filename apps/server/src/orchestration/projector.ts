@@ -1569,8 +1569,14 @@ export function projectEvent(
             };
           }
 
+          const explicitRetainedTurnIds =
+            payload.retainedTurnIds && new Set(payload.retainedTurnIds);
           const checkpoints = thread.checkpoints
-            .filter((entry) => entry.checkpointTurnCount <= payload.turnCount)
+            .filter((entry) =>
+              explicitRetainedTurnIds
+                ? explicitRetainedTurnIds.has(entry.turnId)
+                : entry.checkpointTurnCount <= payload.turnCount,
+            )
             .toSorted((left, right) => left.checkpointTurnCount - right.checkpointTurnCount)
             .slice(-MAX_THREAD_CHECKPOINTS);
           const retainedTurnIds = new Set(
@@ -1588,7 +1594,12 @@ export function projectEvent(
           ).slice(-200);
           const activities = retainThreadActivitiesAfterRevert(thread.activities, retainedTurnIds);
 
-          const latestCheckpoint = checkpoints.at(-1) ?? null;
+          const latestCheckpoint =
+            (payload.retainedTurnIds
+              ? checkpoints.find(
+                  (checkpoint) => checkpoint.turnId === payload.retainedTurnIds!.at(-1),
+                )
+              : checkpoints.at(-1)) ?? null;
           const latestTurn =
             latestCheckpoint === null
               ? null

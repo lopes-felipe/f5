@@ -10,6 +10,7 @@ import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { makeConversationRewind } from "./rewind.ts";
 
@@ -42,6 +43,7 @@ const harness = (
     nativeWorkspace?: string;
     isGit?: boolean;
     gitCheckpointPath?: string;
+    firstCheckpointNumber?: number;
     sibling?: "live" | "deleted";
     usePersistedTurns?: boolean;
   } = {},
@@ -73,6 +75,7 @@ const harness = (
     const activityCommandIds: string[] = [];
     const activityPayloads: unknown[] = [];
     const restoredPaths: string[] = [];
+    const restoredRefs: string[] = [];
     const queueReasonsAtFailure: Array<string | null> = [];
     let rollbackCalls = 0;
     let identity = "provider-session";
@@ -110,7 +113,7 @@ const harness = (
         id: ThreadId.makeUnsafe(`${name}:sibling`),
         deletedAt: options.sibling === "deleted" ? at : null,
       });
-    const rewind = yield* makeConversationRewind.pipe(
+    const rewind = yield* makeConversationRewind().pipe(
       Effect.provideService(ProviderService, {
         getSessionCapabilities: () =>
           Effect.succeed(
@@ -235,11 +238,12 @@ const harness = (
                   : Effect.void;
               })
             : Effect.die("conversation-only must not access Git"),
-        restoreCheckpoint: ({ cwd }: { cwd: string }) =>
+        restoreCheckpoint: ({ cwd, checkpointRef }: { cwd: string; checkpointRef: string }) =>
           worktreePath
             ? Effect.sync(() => {
                 fileActions.push("restore");
                 restoredPaths.push(cwd);
+                restoredRefs.push(checkpointRef);
                 return true;
               })
             : Effect.die("conversation-only must not restore files"),
@@ -259,6 +263,10 @@ const harness = (
                     turnId: "first",
                     pendingMessageId: options.zeroTurnClaude ? messageId : "earlier",
                     requestedAt: at,
+                    checkpointRef: checkpointRefForThreadTurn(
+                      threadId,
+                      options.firstCheckpointNumber ?? 1,
+                    ),
                   },
                   {
                     turnId: "second",
@@ -302,6 +310,7 @@ const harness = (
       activityCommandIds,
       activityPayloads,
       restoredPaths,
+      restoredRefs,
       queueReasonsAtFailure,
       deletedRefs,
       rollbackCalls: () => rollbackCalls,
@@ -491,10 +500,12 @@ layer("conversation rewind recovery", (it) => {
           nativeWorkspace: cwd,
           gitCheckpointPath: cwd,
           isGit: true,
+          firstCheckpointNumber: 2,
         });
         yield* h.rewind.run({ ...h.request, restoreFiles: true });
         assert.equal(h.rollbackCalls(), 1);
         assert.deepEqual(h.restoredPaths, [cwd]);
+        assert.deepEqual(h.restoredRefs, [checkpointRefForThreadTurn(h.request.threadId, 2)]);
         assert.deepEqual(h.activityPayloads, [{ repositories: ["service"] }]);
       }).pipe(Effect.provide(nodeFileSystem)),
   );

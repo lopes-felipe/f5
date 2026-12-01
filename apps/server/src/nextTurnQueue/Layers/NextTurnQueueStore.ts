@@ -83,6 +83,7 @@ interface QueueRow {
 interface StateRow {
   readonly threadId: string;
   readonly acknowledgedFailedTurnId: string | null;
+  readonly acknowledgedSessionFailureKey: string | null;
   readonly interruptSuppressionCommandId: string | null;
   readonly worktreeBlockToken: string | null;
   readonly revision: number;
@@ -139,6 +140,7 @@ function toState(row: StateRow, holds: ReadonlyArray<QueueHold>): NextTurnQueueS
     acknowledgedFailedTurnId: row.acknowledgedFailedTurnId
       ? TurnId.makeUnsafe(row.acknowledgedFailedTurnId)
       : null,
+    acknowledgedSessionFailureKey: row.acknowledgedSessionFailureKey,
     interruptSuppressionCommandId:
       row.interruptSuppressionCommandId === null
         ? null
@@ -239,6 +241,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
         SELECT
           thread_id AS "threadId",
           acknowledged_failed_turn_id AS "acknowledgedFailedTurnId",
+          acknowledged_session_failure_key AS "acknowledgedSessionFailureKey",
           interrupt_suppression_command_id AS "interruptSuppressionCommandId",
           worktree_block_token AS "worktreeBlockToken",
           revision,
@@ -518,6 +521,10 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               });
             }
             yield* rejectAcceptedMutation(item);
+            if (input.condition && item.command.expectedTurnId)
+              return yield* new NextTurnQueueConflictError({
+                message: "This turn is already queued for steering.",
+              });
             if (
               input.sendAnyway &&
               (input.condition ||
@@ -540,7 +547,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               onlyIfToken: input.itemId,
             });
             if (input.sendAnyway) {
-              yield* holds.acknowledgeFailedTurn(input.threadId);
+              yield* holds.acknowledgeFailures(input.threadId);
               yield* holds.releaseHold({
                 threadId: input.threadId,
                 kind: "turn",
@@ -949,7 +956,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                 onlyIfReason: "turn_failed",
                 actor: "human-send",
               });
-              yield* holds.acknowledgeFailedTurn(threadId);
+              yield* holds.acknowledgeFailures(threadId);
             }
             if (input.worktreeBlockToken !== undefined) {
               yield* sql`
@@ -1034,6 +1041,10 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           Effect.gen(function* () {
             const item = yield* requireItem(itemId);
             yield* rejectAcceptedMutation(item);
+            if (item.sendCondition)
+              return yield* new NextTurnQueueConflictError({
+                message: "Remove the send condition before steering this turn.",
+              });
             const state = yield* readState(item.threadId);
             if (state.revision !== expectedRevision || item.status !== "queued")
               return yield* new NextTurnQueueConflictError({
@@ -1259,6 +1270,10 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             if (state.revision !== input.expectedRevision)
               return yield* new NextTurnQueueConflictError({
                 message: "The queue changed in another client. Refresh and try again.",
+              });
+            if (item.sendCondition)
+              return yield* new NextTurnQueueConflictError({
+                message: "Remove the send condition before running this turn now.",
               });
             if (item.status === "failed" && isAdmittedDeliveryQueueItem(item))
               return yield* new NextTurnQueueConflictError({

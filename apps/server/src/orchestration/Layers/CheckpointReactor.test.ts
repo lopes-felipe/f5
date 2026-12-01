@@ -926,6 +926,39 @@ describe("CheckpointReactor", () => {
     ]);
   });
 
+  it("reserves the older turn before the next turn's diff placeholder reserves its number", async () => {
+    const harness = await createHarness({ deferStart: true, seedFilesystemCheckpoints: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const older = asTurnId("checkpoint-waiting-for-workspace");
+    const later = asTurnId("checkpoint-diff-reserved-first");
+    for (const [index, turnId] of [older, null, later].entries()) {
+      const createdAt = new Date(Date.UTC(2026, 8, 1, 0, 0, index)).toISOString();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`checkpoint-order-session-${index}`),
+          threadId,
+          session: {
+            threadId,
+            status: turnId ? "running" : "ready",
+            activeTurnId: turnId,
+            providerName: "codex",
+            runtimeMode: "full-access",
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+    }
+    expect(await Effect.runPromise(reserveCheckpointTurnCount(harness.sql, threadId, later))).toBe(
+      2,
+    );
+    expect(await Effect.runPromise(reserveCheckpointTurnCount(harness.sql, threadId, older))).toBe(
+      1,
+    );
+  });
+
   it("settles historical turns without capturing newer files and exposes interrupted capture retry", async () => {
     const capture = vi.fn(fakeCheckpointStore.captureCheckpoint);
     const harness = await createHarness({

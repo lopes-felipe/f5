@@ -299,6 +299,31 @@ const insert = (index: number, threadId: ThreadId) =>
     });
   });
 
+layer("Queue diagnostics", (it) => {
+  it.effect("reports queue metadata without prompts or provider error details", () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* NextTurnQueueDispatcher;
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("redacted-queue-diagnostics");
+      yield* seedThread(threadId);
+      yield* insert(103, threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_failed",
+        actor: "dispatcher",
+        detail: "private provider output",
+      });
+      const diagnostics = yield* dispatcher.diagnostics(threadId);
+      assert.equal(diagnostics.snapshot.items[0]?.messageLength, "Turn 103".length);
+      assert.equal(diagnostics.snapshot.items[0]?.attachmentCount, 0);
+      const json = JSON.stringify(diagnostics);
+      assert.notInclude(json, "Turn 103");
+      assert.notInclude(json, "private provider output");
+    }),
+  );
+});
+
 const seedAcceptedPending = (threadId: ThreadId, withTurn: boolean) =>
   Effect.gen(function* () {
     const turns = yield* ProjectionTurnRepository;

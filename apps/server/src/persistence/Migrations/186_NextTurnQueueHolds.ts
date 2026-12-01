@@ -75,6 +75,9 @@ export default Effect.gen(function* () {
     UNION ALL
     SELECT thread_id, updated_at, operation_id, current_reason, current_detail FROM legacy
     WHERE current_reason = 'reconciliation_required' AND operation_id IS NOT NULL
+    UNION ALL
+    SELECT thread_id, updated_at, NULL, 'manual_pause', current_detail FROM legacy
+    WHERE current_reason = 'reconciliation_required' AND operation_id IS NULL
   `;
   for (const [reason, kind] of Object.entries(holdKindForReason)) {
     yield* sql`

@@ -16,6 +16,7 @@ import type { ProjectionThread } from "../persistence/Services/ProjectionThreads
 import type { NextTurnQueueState } from "./Services/NextTurnQueueStore.ts";
 import { STALE_PENDING_TURN_MS } from "./constants.ts";
 import type { WorktreeSetupGateState } from "../project/Services/WorktreeSetupGate.ts";
+import { queueSessionFailureKey } from "./sessionFailure.ts";
 
 export const WORKTREE_SETUP_INTERRUPTED_DETAIL =
   "Worktree setup was interrupted before the agent started. Retry, continue in Local, or discard the message.";
@@ -102,6 +103,12 @@ export function resolveNextTurnQueueGate(input: {
           : "This thread's worktree is not on disk.",
     };
   }
+  const sessionFailure = queueSessionFailureKey(input.session);
+  const terminalFailure =
+    input.terminalTurn?.state === "error" &&
+    input.terminalTurn.turnId !== input.state.acknowledgedFailedTurnId
+      ? input.terminalTurn.turnId
+      : null;
   if (
     input.item.scheduleReason === "usage_limit_reset" &&
     (input.providerContextChanged ||
@@ -126,14 +133,17 @@ export function resolveNextTurnQueueGate(input: {
       usageLimitKey({ usageLimit: input.usageLimit ?? input.session?.usageLimit }) ===
         input.scheduleLimitKey
     ) &&
-    input.terminalTurn?.state === "error" &&
-    input.terminalTurn.turnId !== input.state.acknowledgedFailedTurnId
+    (terminalFailure !== null ||
+      (sessionFailure !== null && sessionFailure !== input.state.acknowledgedSessionFailureKey))
   ) {
     return {
       kind: "hold",
       holdKind: "turn",
       reasonCode: "turn_failed",
-      turnId: input.terminalTurn.turnId,
+      ...(terminalFailure ? { turnId: terminalFailure } : {}),
+      ...(input.session?.status === "error" && input.session.lastError
+        ? { detail: input.session.lastError }
+        : {}),
     };
   }
   if (
@@ -173,7 +183,7 @@ export function resolveNextTurnQueueGate(input: {
     if (input.pendingTurnStart !== null) return { kind: "wait", reasonCode: "turn_starting" };
     if (hasActiveThreadTurn(input.runningTurn, input.session))
       return { kind: "wait", reasonCode: "active_turn" };
-    if (input.terminalTurn?.state !== "completed")
+    if (sessionFailure !== null || input.terminalTurn?.state !== "completed")
       return {
         kind: "hold",
         holdKind: "item",

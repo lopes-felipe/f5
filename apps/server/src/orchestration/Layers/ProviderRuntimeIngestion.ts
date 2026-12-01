@@ -5324,6 +5324,8 @@ const make = Effect.gen(function* () {
               activeTurnId: null,
               lastError:
                 "Provider session did not survive a server restart. Send a new message to continue.",
+              lastErrorId: `orphaned-session:${thread.session.updatedAt}`,
+              lastErrorOccurredAt: reconciledAt,
               updatedAt: reconciledAt,
             },
           });

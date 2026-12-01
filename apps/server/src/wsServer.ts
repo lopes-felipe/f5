@@ -4329,6 +4329,7 @@ export const createServer = Effect.fn(function* (
     )
     .and(
       nextTurnQueueRoutes({
+        sql,
         runtime: awaitOrchestrationRuntimeForRoute,
         nextTurnQueueStore,
         providerService,

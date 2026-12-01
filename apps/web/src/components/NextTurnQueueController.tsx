@@ -4,7 +4,8 @@ import { readNativeApi } from "~/nativeApi";
 import { useNextTurnQueueStore } from "~/nextTurnQueueStore";
 import { useWsConnectionState } from "~/wsConnectionState";
 import { describeQueueReason } from "./chat/NextTurnQueuePanel.logic";
-import { notify } from "../notificationCenter/notify";
+import { notify, threadFailureNotificationKey } from "../notificationCenter/notify";
+import { useStore } from "../store";
 
 export function NextTurnQueueController() {
   const connection = useWsConnectionState();
@@ -24,9 +25,16 @@ export function NextTurnQueueController() {
     const unsubscribeHolds = queueApi.onHoldPlaced?.((event) => {
       const id = `queue:${event.threadId}:${event.id}:${event.at}`;
       const detail = describeQueueReason(event.reasonCode, event.detail);
+      const failureKey =
+        event.reasonCode === "turn_failed"
+          ? threadFailureNotificationKey(
+              useStore.getState().threads.find((thread) => thread.id === event.threadId),
+            )
+          : undefined;
       notify({
         id,
         dedupeKey: id,
+        ...(failureKey ? { failureKey } : {}),
         source: "queue",
         severity: "attention",
         title: "Next turns paused",

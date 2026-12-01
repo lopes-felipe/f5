@@ -6,6 +6,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ThreadId,
+  TurnId,
   TrimmedNonEmptyString,
 } from "./baseSchemas";
 import { ProviderModelOptions } from "./model";
@@ -236,10 +237,45 @@ export const NextTurnQueueHoldPlacement = Schema.Struct({
 export type NextTurnQueueHoldPlacement = typeof NextTurnQueueHoldPlacement.Type;
 
 export const NextTurnQueueDiagnostics = Schema.Struct({
-  snapshot: NextTurnQueueSnapshot,
+  snapshot: Schema.Struct({
+    threadId: ThreadId,
+    revision: NonNegativeInt,
+    paused: Schema.Boolean,
+    quarantinedCount: NonNegativeInt,
+    wait: Schema.NullOr(NextTurnQueueWait),
+    unresolvedDelivery: NextTurnQueueSnapshot.fields.unresolvedDelivery,
+    items: Schema.Array(
+      Schema.Struct({
+        itemId: CommandId,
+        position: NonNegativeInt,
+        status: NextTurnQueueItemStatus,
+        attemptCount: NonNegativeInt,
+        notBefore: Schema.NullOr(IsoDateTime),
+        sendCondition: Schema.NullOr(NextTurnQueueSendCondition),
+        messageLength: NonNegativeInt,
+        attachmentCount: NonNegativeInt,
+      }),
+    ),
+  }),
   holds: Schema.Array(NextTurnQueueHold),
   events: Schema.Array(NextTurnQueueHoldEvent),
-  gateInputs: Schema.Unknown,
+  gateInputs: Schema.Struct({
+    threadExists: Schema.Boolean,
+    archived: Schema.Boolean,
+    deleted: Schema.Boolean,
+    hasWorktree: Schema.Boolean,
+    sessionStatus: Schema.NullOr(Schema.String),
+    activeTurnId: Schema.NullOr(TurnId),
+    runningTurnId: Schema.NullOr(TurnId),
+    terminalTurnId: Schema.NullOr(TurnId),
+    terminalTurnState: Schema.NullOr(Schema.String),
+    pendingStartAt: Schema.NullOr(IsoDateTime),
+    acknowledgedFailedTurnId: Schema.NullOr(TurnId),
+    sessionFailureAcknowledged: Schema.Boolean,
+    worktreeBlocked: Schema.Boolean,
+    automaticCompaction: Schema.Boolean,
+    transitionReason: Schema.NullOr(QueueWaitReason),
+  }),
 });
 export type NextTurnQueueDiagnostics = typeof NextTurnQueueDiagnostics.Type;
 
