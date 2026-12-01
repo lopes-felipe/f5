@@ -1,1 +1,1 @@
-- Answer supported approval requests and single free-text questions from iPhone notification actions when previews are enabled.
+- Deny supported approval requests and reply to single free-text questions from iPhone notifications when request details are enabled.

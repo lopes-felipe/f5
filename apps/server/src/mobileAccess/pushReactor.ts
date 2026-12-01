@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { OrchestrationEvent } from "@t3tools/contracts";
+import type { NextTurnQueueHoldPlacement, OrchestrationEvent } from "@t3tools/contracts";
 import {
   MobileNotificationPrefs,
   type MobileShell,
@@ -12,18 +12,24 @@ import type { MobilePeer } from "./listener.ts";
 import { mobileEventAffectsShell } from "./mobileApi.ts";
 
 type Shell = typeof MobileThreadShell.Type;
-type Kind = Exclude<keyof MobileNotificationPrefs, "previews">;
-type Push = { threadId: string; kind: Kind; identity: string };
+type Kind = Exclude<keyof MobileNotificationPrefs, "previews" | "requestDetails">;
+type Push =
+  | { threadId: string; kind: Exclude<Kind, "queue">; identity: string }
+  | { threadId: string; kind: "queue"; identity: string; placement: NextTurnQueueHoldPlacement };
 type Store = Effect.Success<typeof makeMobileDeviceStore>;
 type Client = ReturnType<typeof makeApnsClient>;
 const RETRY_MS = [1000, 5000, 30_000];
+const FAILURE_DEDUPE_MS = 60_000;
+const MAX_RECENT_FAILURE_PUSHES = 4_096;
 
 export const defaultNotificationPrefs: MobileNotificationPrefs = {
+  requestDetails: false,
   approval: true,
   input: true,
   failed: true,
   "plan-ready": true,
   completed: false,
+  queue: true,
   previews: false,
 };
 const titleByKind: Record<Kind, string> = {
@@ -32,12 +38,16 @@ const titleByKind: Record<Kind, string> = {
   failed: "Turn failed",
   "plan-ready": "Plan ready",
   completed: "Turn completed",
+  queue: "Next turns paused",
 };
 
 export function deviceNotificationPrefs(device: MobileDevice): MobileNotificationPrefs {
   if (!device.notify_json) return defaultNotificationPrefs;
   try {
-    return Schema.decodeUnknownSync(MobileNotificationPrefs)(JSON.parse(device.notify_json));
+    return {
+      ...defaultNotificationPrefs,
+      ...Schema.decodeUnknownSync(MobileNotificationPrefs)(JSON.parse(device.notify_json)),
+    };
   } catch {
     return defaultNotificationPrefs;
   }
@@ -54,7 +64,11 @@ function visible(thread: Shell) {
 
 function notifications(thread: Shell): Push[] {
   const { attention, id } = thread;
-  const make = (kind: Kind, identity: string): Push => ({ threadId: id, kind, identity });
+  const make = (kind: Exclude<Kind, "queue">, identity: string): Push => ({
+    threadId: id,
+    kind,
+    identity,
+  });
   return [
     ...attention.pendingApprovalRequestIds.map((request) => make("approval", request)),
     ...attention.pendingInputRequestIds.map((request) => make("input", request)),
@@ -81,9 +95,10 @@ export function makeMobilePushReactor(options: {
     threadId: string,
     kind: "approval" | "input",
     requestId: string,
-  ) => Promise<{ category: string; preview: string } | undefined>;
+  ) => Promise<{ category: string; preview: string } | "missing" | undefined>;
   store: Pick<Store, "active" | "devices" | "clearPush">;
   client: () => { client: Client; baseBundleId: string } | null;
+  isQueueHoldCurrent: (placement: NextTurnQueueHoldPlacement) => Promise<boolean>;
 }) {
   const dirty = new Set<string>();
   const previous = new Map<string, Shell>();
@@ -91,6 +106,7 @@ export function makeMobilePushReactor(options: {
   const leases = new Map<MobilePeer, { threadId: string; expiresAt: number }>();
   const observedPeers = new WeakSet<MobilePeer>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const recentFailurePushes = new Map<string, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight = false;
   let generation = 0;
@@ -127,13 +143,16 @@ export function makeMobilePushReactor(options: {
       if (
         !current ||
         !visible(current) ||
-        !notifications(current).some(
-          (currentPush) => currentPush.kind === push.kind && currentPush.identity === push.identity,
-        )
+        (push.kind !== "queue" &&
+          !notifications(current).some(
+            (currentPush) =>
+              currentPush.kind === push.kind && currentPush.identity === push.identity,
+          ))
       )
         return;
       thread = current;
     }
+    if (push.kind === "queue" && !(await options.isQueueHoldCurrent(push.placement))) return;
     const now = Date.now();
     for (const [peer, lease] of leases) {
       if (lease.expiresAt <= now) leases.delete(peer);
@@ -153,30 +172,56 @@ export function makeMobilePushReactor(options: {
       (environment !== "sandbox" && environment !== "production")
     )
       return;
+    // Both events can arrive first. Coalesce only when an alert is actually
+    // attempted, so an already-failed thread can still notify for a new hold.
+    const failedTurnId =
+      push.kind === "failed"
+        ? push.identity
+        : push.kind === "queue" && push.placement.reasonCode === "turn_failed" && preference.failed
+          ? notifications(thread).find((entry) => entry.kind === "failed")?.identity
+          : undefined;
+    if (attempt === 0 && failedTurnId !== undefined) {
+      const key = JSON.stringify([device.device_id, push.threadId, failedTurnId]);
+      if ((recentFailurePushes.get(key) ?? 0) > now) return;
+      recentFailurePushes.delete(key);
+      if (recentFailurePushes.size >= MAX_RECENT_FAILURE_PUSHES)
+        recentFailurePushes.delete(recentFailurePushes.keys().next().value!);
+      recentFailurePushes.set(key, now + FAILURE_DEDUPE_MS);
+    }
     const projectName = thread.projectId ? projects.get(thread.projectId) : undefined;
     const preview = [projectName, thread.title].filter(Boolean).join(" · ").slice(0, 120);
-    const action =
-      preference.previews && (push.kind === "approval" || push.kind === "input")
-        ? await options.notificationAction(push.threadId, push.kind, push.identity)
+    const candidate =
+      push.kind === "approval" || push.kind === "input"
+        ? await options
+            .notificationAction(push.threadId, push.kind, push.identity)
+            .catch(() => undefined)
         : undefined;
+    if (candidate === "missing") return;
+    const action = preference.requestDetails ? candidate : undefined;
+    const currentPrefs = deviceNotificationPrefs(device);
     if (
       !enabled ||
       generation !== originalGeneration ||
       !options.store.active(device) ||
       device.push_token !== originalToken ||
-      deviceNotificationPrefs(device)[push.kind] !== true ||
-      preference.previews !== deviceNotificationPrefs(device).previews
+      currentPrefs[push.kind] !== true ||
+      preference.previews !== currentPrefs.previews ||
+      preference.requestDetails !== currentPrefs.requestDetails
     )
       return;
     const collapseId = createHash("sha256")
-      .update(JSON.stringify(push))
+      .update(JSON.stringify({ threadId: push.threadId, kind: push.kind, identity: push.identity }))
       .digest("base64url")
       .slice(0, 32);
     const payload = JSON.stringify({
       aps: {
         alert: {
           title: "F5: " + titleByKind[push.kind],
-          ...(preference.previews ? { body: action?.preview.slice(0, 240) ?? preview } : {}),
+          ...(action
+            ? { body: action.preview, ...(preference.previews ? { subtitle: preview } : {}) }
+            : preference.previews
+              ? { body: preview }
+              : {}),
         },
         sound: "default",
         ...(action && { category: action.category }),
@@ -277,6 +322,7 @@ export function makeMobilePushReactor(options: {
         timer = undefined;
         for (const retry of retries.values()) clearTimeout(retry);
         retries.clear();
+        recentFailurePushes.clear();
         previous.clear();
         projects.clear();
         leases.clear();
@@ -290,6 +336,21 @@ export function makeMobilePushReactor(options: {
       if (event.aggregateKind === "project") projectsDirty = true;
       else dirty.add(event.aggregateId);
       schedule(250);
+    },
+    async queueHold(placement: NextTurnQueueHoldPlacement) {
+      if (!enabled) return;
+      const { threadId, id, at } = placement;
+      const currentGeneration = generation;
+      const thread = (await options.readShell([threadId])).threads.find(
+        (entry) => entry.id === threadId,
+      );
+      if (!enabled || generation !== currentGeneration || !thread || !visible(thread)) return;
+      for (const device of options.store.devices())
+        void deliver(
+          device,
+          { threadId, kind: "queue", identity: `${id}:${at}`, placement },
+          thread,
+        ).catch(() => {});
     },
     presence(peer: MobilePeer, foreground: boolean, viewingThreadId: string | null) {
       if (!foreground || !viewingThreadId) {

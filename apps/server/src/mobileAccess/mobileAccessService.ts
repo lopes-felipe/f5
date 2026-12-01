@@ -2,6 +2,7 @@ import {
   ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_IMAGE_BYTES,
   ATTACHMENT_MAX_IMAGES_BYTES,
+  type NextTurnQueueHoldPlacement,
   type OrchestrationEvent,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -14,6 +15,8 @@ import {
   type MobileApnsUpdate,
 } from "@t3tools/contracts/mobile/v1";
 import { Effect } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { isCurrentQueueHoldPlacement } from "../nextTurnQueue/holds/holdPlacements.ts";
 import type { ServerSecretStoreShape } from "../auth/Services/ServerSecretStore.ts";
 import { makeMobileDeviceStore } from "./deviceStore.ts";
 import { makeMobileListener, MobileRouteError } from "./listener.ts";
@@ -52,6 +55,7 @@ export const makeMobileAccessService = (options: {
 }) =>
   Effect.gen(function* () {
     const store = yield* makeMobileDeviceStore;
+    const sql = yield* SqlClient.SqlClient;
     const auth = makeMobileAuth(store.byHash);
     const live = makeMobileLiveBatches({
       backendIncarnation: options.incarnation,
@@ -73,6 +77,8 @@ export const makeMobileAccessService = (options: {
       notificationAction: options.api.notificationAction,
       store,
       client: () => apns,
+      isQueueHoldCurrent: (placement) =>
+        Effect.runPromise(isCurrentQueueHoldPlacement(sql, placement)),
     });
 
     const minOverride = process.env.F5_MOBILE_API_MIN_SUPPORTED_OVERRIDE;
@@ -316,6 +322,9 @@ export const makeMobileAccessService = (options: {
           live.event(event);
           pushes.event(event);
         }
+      },
+      queueHold(placement: NextTurnQueueHoldPlacement) {
+        if (running) void pushes.queueHold(placement).catch(() => {});
       },
       getStatus,
       async setEnabled(enabled: boolean) {

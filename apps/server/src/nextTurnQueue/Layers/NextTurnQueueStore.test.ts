@@ -26,7 +26,9 @@ import {
   type NextTurnQueueStoreShape,
 } from "../Services/NextTurnQueueStore.ts";
 import { NextTurnQueueStoreLive } from "./NextTurnQueueStore.ts";
-import { resolveNextTurnQueueGate } from "../gate.ts";
+import { holdKindForReason } from "../holdReasons.ts";
+import { makeQueueHoldReconciler } from "../holds/HoldReconciler.ts";
+import { isCurrentQueueHoldPlacement, makeHoldPlacementReader } from "../holds/holdPlacements.ts";
 
 const testLayer = NextTurnQueueStoreLive.pipe(
   Layer.provideMerge(SqlitePersistenceMemory),
@@ -114,7 +116,12 @@ layer("NextTurnQueueStore", (it) => {
         const threadId = ThreadId.makeUnsafe("queue-human-resume");
         yield* seedThread(threadId);
         yield* insert(store, 8900, threadId);
-        yield* store.setPaused({ threadId, paused: true, reasonCode: "turn_interrupted" });
+        yield* store.placeHold({
+          threadId,
+          kind: "turn",
+          actor: "test",
+          reasonCode: "turn_interrupted",
+        });
         const submission = (index: number) => ({
           submissionId: CommandId.makeUnsafe("resume-submission-" + index),
           requestHash: "resume-" + index,
@@ -135,12 +142,17 @@ layer("NextTurnQueueStore", (it) => {
         const resumed = yield* store.listByThread(threadId);
         assert.isFalse(resumed.state.paused);
         assert.equal(resumed.state.pauseReasonCode, null);
-        assert.isNull(resumed.state.resumedAt);
+        assert.isNull(resumed.state.acknowledgedFailedTurnId);
         assert.deepEqual(
           resumed.items.map((item) => item.command.message.text),
           ["Turn 8900", "Turn 8901", "Turn 8902", "Turn 8903"],
         );
-        yield* store.setPaused({ threadId, paused: true, reasonCode: "manual_pause" });
+        yield* store.placeHold({
+          threadId,
+          kind: "user",
+          actor: "test",
+          reasonCode: "manual_pause",
+        });
         yield* store.insertSubmission({ ...submission(8903), submissionSource: "human" });
         assert.isTrue((yield* store.listByThread(threadId)).state.paused);
         yield* store.insertSubmission({ ...submission(8904), submissionSource: "human" });
@@ -148,56 +160,457 @@ layer("NextTurnQueueStore", (it) => {
       }),
   );
 
-  for (const reasonCode of ["manual_pause", "turn_interrupted"] as const) {
-    it.effect("sending after " + reasonCode + " does not acknowledge a provider failure", () =>
-      Effect.gen(function* () {
-        const store = yield* NextTurnQueueStore;
-        const sql = yield* SqlClient.SqlClient;
-        const threadId = ThreadId.makeUnsafe("failure-during-hold-" + reasonCode);
-        yield* seedThread(threadId);
-        const acknowledgedAt = "2026-01-01T00:00:00.000Z";
-        yield* store.setPaused({ threadId, paused: true, reasonCode });
-        yield* sql`UPDATE next_turn_queue_state SET resumed_at=${acknowledgedAt} WHERE thread_id=${threadId}`;
-        const inserted = yield* store.insertSubmission({
-          submissionId: CommandId.makeUnsafe("held-failure-" + reasonCode),
-          requestHash: reasonCode,
-          itemId: CommandId.makeUnsafe("held-failure-item-" + reasonCode),
-          command: {
-            ...command(8920, threadId),
-            commandId: CommandId.makeUnsafe("held-failure-command-" + reasonCode),
-          },
-          submissionSource: "human",
-          resumeQueue: true,
-          atHead: false,
+  it.effect("resumes only resumable kinds and keeps the last 50 hold events", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("queue-hold-history");
+      yield* seedThread(threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "workspace",
+        reasonCode: "worktree_missing",
+        actor: "workspace",
+      });
+      yield* store.placeHold({
+        threadId,
+        kind: "delivery",
+        reasonCode: "delivery_rejected",
+        actor: "dispatcher",
+      });
+      yield* store.placeHold({ threadId, kind: "user", reasonCode: "manual_pause", actor: "user" });
+      const old = (yield* store.listByThread(threadId)).state.revision;
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_interrupted",
+        actor: "stop",
+      });
+      const stale = yield* store
+        .resume({ threadId, actor: "user", expectedRevision: old })
+        .pipe(Effect.flip);
+      assert.equal(stale._tag, "NextTurnQueueConflictError");
+      const revision = (yield* store.listByThread(threadId)).state.revision;
+      const remaining = yield* store.resume({
+        threadId,
+        actor: "user",
+        expectedRevision: revision,
+      });
+      assert.sameMembers(
+        remaining.map((hold) => hold.kind),
+        ["workspace", "delivery"],
+      );
+      for (let index = 0; index < 60; index++) {
+        yield* store.placeHold({
+          threadId,
+          kind: "delivery",
+          reasonCode: "delivery_rejected",
+          actor: "dispatcher",
+          detail: String(index),
         });
-        assert.equal(inserted.kind, "created");
-        if (inserted.kind !== "created") return;
-        const { state } = yield* store.listByThread(threadId);
-        assert.isFalse(state.paused);
-        assert.equal(state.resumedAt, acknowledgedAt);
-        assert.deepEqual(
-          resolveNextTurnQueueGate({
-            item: inserted.item,
-            state,
-            thread: { threadId, deletedAt: null, archivedAt: null, worktreePath: null } as never,
-            session: {
-              status: "error",
-              lastError: "Provider failed while held",
-              updatedAt: "2026-01-01T00:00:01.000Z",
-              activeTurnId: null,
-            } as never,
-            pendingTurnStart: null,
-            runningTurn: null,
-            hasDispatchingItem: false,
-            automaticCompaction: false,
-            worktreeExists: null,
-          }),
-          { kind: "autoPause", reasonCode: "turn_failed", detail: "Provider failed while held" },
-        );
-      }),
-    );
-  }
+      }
+      yield* store.purgeSettledSubmissions;
+      const events = yield* store.listHoldEvents(threadId, 50);
+      assert.lengthOf(events, 50);
+      assert.equal(events[0]?.detail, "59");
+      assert.equal(events[0]?.action, "updated");
+      assert.equal(events[49]?.detail, "10");
+    }),
+  );
 
+  it.effect("reconciles finished causes while preserving the user's pause", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("queue-hold-reconciliation");
+      yield* seedThread(threadId);
+      yield* insert(store, 8960, threadId);
+      for (const reasonCode of [
+        "worktree_missing",
+        "delivery_ambiguous",
+        "turn_never_started",
+        "manual_pause",
+        "usage_limit_context_changed",
+      ] as const) {
+        yield* store.placeHold({
+          threadId,
+          kind: holdKindForReason[reasonCode],
+          reasonCode,
+          actor: "test",
+        });
+      }
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(false),
+        workspaceReady: () => Effect.succeed(true),
+      });
+      const recovered = yield* reconciler.reconcile(threadId);
+      assert.sameMembers(
+        recovered.state.holds.map((hold) => hold.kind),
+        ["user", "usage"],
+      );
+      yield* store.softDelete({ itemId: CommandId.makeUnsafe("item-8960") });
+      const empty = yield* reconciler.reconcile(threadId);
+      assert.deepEqual(
+        empty.state.holds.map((hold) => hold.kind),
+        ["user"],
+      );
+    }),
+  );
+
+  it.effect("keeps a rewind hold separate from the pause it obscured", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("independent-rewind-hold");
+      yield* seedThread(threadId);
+      yield* insert(store, 8963, threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "lifecycle",
+        reasonCode: "thread_compacted",
+        actor: "test",
+      });
+      yield* store.placeHold({
+        threadId,
+        kind: "rewind",
+        reasonCode: "reconciliation_required",
+        actor: "rewind",
+        token: "op",
+      });
+      const remaining = yield* store.resume({
+        threadId,
+        actor: "user",
+        expectedRevision: (yield* store.listByThread(threadId)).state.revision,
+      });
+      assert.deepEqual(
+        remaining.map((hold) => hold.reasonCode),
+        ["reconciliation_required"],
+      );
+      yield* store.placeHold({
+        threadId,
+        kind: "lifecycle",
+        reasonCode: "thread_reverted",
+        actor: "test",
+      });
+      assert.isTrue(
+        yield* store.releaseHold({ threadId, kind: "rewind", actor: "rewind", onlyIfToken: "op" }),
+      );
+      assert.deepEqual(
+        (yield* store.listHolds(threadId)).map((hold) => hold.reasonCode),
+        ["thread_reverted"],
+      );
+    }),
+  );
+
+  it.effect("resolves a delivery hold while an unrelated failed item remains", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("delivery-with-unrelated-failure");
+      yield* seedThread(threadId);
+      const itemId = CommandId.makeUnsafe("item-8964");
+      yield* insert(store, 8964, threadId);
+      yield* insert(store, 8965, threadId);
+      yield* store.markFailed({
+        itemId,
+        leaseOwner: null,
+        errorCode: "rejected",
+        errorDetail: "Unrelated",
+      });
+      yield* store.placeHold({
+        threadId,
+        kind: "delivery",
+        reasonCode: "delivery_ambiguous",
+        actor: "test",
+      });
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(false),
+        workspaceReady: () => Effect.succeed(false),
+      });
+      const queue = yield* reconciler.reconcile(threadId);
+      assert.isFalse(queue.state.paused);
+      assert.equal(queue.items.find((item) => item.itemId === itemId)?.status, "failed");
+    }),
+  );
+
+  it.effect("promotes a row without arming an interrupt while a workspace hold remains", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("promote-held-queue");
+      yield* seedThread(threadId);
+      yield* insert(store, 8966, threadId);
+      yield* insert(store, 8967, threadId);
+      const itemId = CommandId.makeUnsafe("item-8967");
+      yield* store.placeHold({
+        threadId,
+        kind: "workspace",
+        reasonCode: "worktree_missing",
+        actor: "test",
+      });
+      yield* store.placeHold({ threadId, kind: "user", reasonCode: "manual_pause", actor: "user" });
+      const queue = yield* store.listByThread(threadId);
+      const input = {
+        itemId,
+        expectedRevision: queue.state.revision,
+        interruptCommandId: CommandId.makeUnsafe("interrupt"),
+      };
+      yield* Effect.flip(store.promote({ ...input, expectedRevision: input.expectedRevision - 1 }));
+      assert.deepEqual((yield* store.listByThread(threadId)).items, queue.items);
+      assert.isNull((yield* store.promote(input)).interruptCommandId);
+      const promoted = yield* store.listByThread(threadId);
+      assert.equal(promoted.items[0]?.itemId, itemId);
+      assert.isNull(promoted.state.interruptSuppressionCommandId);
+      assert.deepEqual(
+        promoted.state.holds.map((hold) => hold.kind),
+        ["workspace"],
+      );
+    }),
+  );
+
+  it.effect("rejects steering and running now for each send condition", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("conditioned-action");
+      yield* seedThread(threadId);
+      yield* insert(store, 8972, threadId);
+      const itemId = CommandId.makeUnsafe("item-8972");
+      for (const condition of [
+        { kind: "at", at: "2099-01-01T00:00:00.000Z" },
+        { kind: "manual_release" },
+        { kind: "if_previous_succeeded" },
+      ] as const) {
+        const item = (yield* store.getItem(itemId))!;
+        yield* store.setSendCondition({
+          threadId,
+          itemId,
+          expectedUpdatedAt: item.updatedAt,
+          condition,
+        });
+        const before = yield* store.listByThread(threadId);
+        const expectedRevision = before.state.revision;
+        const steer = yield* Effect.flip(
+          store.setSteer(itemId, expectedRevision, TurnId.makeUnsafe("active")),
+        );
+        const promote = yield* Effect.flip(
+          store.promote({
+            itemId,
+            expectedRevision,
+            interruptCommandId: CommandId.makeUnsafe("interrupt"),
+          }),
+        );
+        assert.include(steer.message, "Remove the send condition");
+        assert.include(promote.message, "Remove the send condition");
+        assert.deepEqual((yield* store.listByThread(threadId)).state, before.state);
+      }
+    }),
+  );
+
+  it.effect("acknowledges turnless session failures on resume and human send", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("acknowledge-session-failure");
+      yield* seedThread(threadId);
+      const at = new Date().toISOString();
+      yield* sql`INSERT INTO projection_thread_sessions
+        (thread_id, status, last_error, last_error_id, updated_at)
+        VALUES (${threadId}, 'error', 'Could not start', 'first-error', ${at})`;
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_failed",
+        actor: "dispatcher",
+      });
+      const before = yield* store.listByThread(threadId);
+      yield* store.resume({ threadId, actor: "user", expectedRevision: before.state.revision });
+      const resumed = yield* store.listByThread(threadId);
+      assert.equal(resumed.state.acknowledgedSessionFailureKey, "event:first-error");
+      assert.isNull(resumed.state.acknowledgedFailedTurnId);
+      yield* sql`UPDATE projection_thread_sessions SET last_error_id = 'second-error' WHERE thread_id = ${threadId}`;
+      yield* store.insertSubmission({
+        submissionId: CommandId.makeUnsafe("human-after-session-failure"),
+        requestHash: "human-after-session-failure",
+        itemId: CommandId.makeUnsafe("human-after-session-failure"),
+        command: command(8974, threadId),
+        atHead: false,
+        submissionSource: "human",
+        resumeQueue: true,
+      });
+      assert.equal(
+        (yield* store.listByThread(threadId)).state.acknowledgedSessionFailureKey,
+        "event:second-error",
+      );
+    }),
+  );
+
+  it.effect("keeps an empty queue stopped for a later automatic submission", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("empty-queue-stop");
+      yield* seedThread(threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_interrupted",
+        actor: "user",
+      });
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(false),
+        workspaceReady: () => Effect.succeed(false),
+      });
+      assert.equal(
+        (yield* reconciler.reconcile(threadId)).state.pauseReasonCode,
+        "turn_interrupted",
+      );
+      yield* store.insertSubmission({
+        submissionId: CommandId.makeUnsafe("automatic-after-stop"),
+        requestHash: "automatic-after-stop",
+        itemId: CommandId.makeUnsafe("automatic-after-stop"),
+        command: command(8973, threadId),
+        atHead: false,
+        submissionSource: "automation",
+        resumeQueue: true,
+      });
+      const queue = yield* reconciler.reconcile(threadId);
+      assert.equal(queue.state.pauseReasonCode, "turn_interrupted");
+      assert.equal(queue.items[0]?.status, "queued");
+    }),
+  );
+
+  it.effect("quarantines a corrupt send condition without blocking other queued items", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("corrupt-send-condition");
+      yield* seedThread(threadId);
+      yield* insert(store, 8968, threadId);
+      yield* insert(store, 8969, threadId);
+      yield* sql`UPDATE next_turn_queue SET send_condition_json = '{"kind":"unknown"}' WHERE item_id = 'item-8968'`;
+      const queue = yield* store.listByThread(threadId);
+      assert.equal(queue.quarantinedCount, 1);
+      assert.deepEqual(
+        queue.items.map((item) => item.itemId),
+        ["item-8969"],
+      );
+    }),
+  );
+
+  it.effect("rechecks a conditional hold after a later turn succeeds", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("condition-after-success");
+      yield* seedThread(threadId);
+      yield* insert(store, 8970, threadId);
+      const itemId = CommandId.makeUnsafe("item-8970");
+      const item = (yield* store.getItem(itemId))!;
+      yield* store.setSendCondition({
+        threadId,
+        itemId,
+        expectedUpdatedAt: item.updatedAt,
+        condition: { kind: "if_previous_succeeded" },
+      });
+      yield* store.placeHold({
+        threadId,
+        kind: "item",
+        reasonCode: "condition_unmet",
+        actor: "dispatcher",
+        token: itemId,
+      });
+      let completed = false;
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(completed),
+        workspaceReady: () => Effect.succeed(false),
+      });
+      assert.isTrue((yield* reconciler.reconcile(threadId)).state.paused);
+      completed = true;
+      const queue = yield* reconciler.reconcile(threadId);
+      assert.isFalse(queue.state.paused);
+      assert.deepEqual(queue.items[0]?.sendCondition, { kind: "if_previous_succeeded" });
+    }),
+  );
+
+  it.effect("reads new hold placements once and suppresses released notifications", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("hold-placement-reader");
+      yield* seedThread(threadId);
+      yield* insert(store, 8971, threadId);
+      const input = {
+        threadId,
+        kind: "workspace",
+        reasonCode: "worktree_missing",
+        actor: "test",
+      } as const;
+      yield* store.placeHold(input);
+      const readPlacements = yield* makeHoldPlacementReader(sql);
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.placeHold({ ...input, detail: "Updated" });
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.releaseHold({ threadId, kind: "workspace", actor: "test" });
+      yield* store.placeHold(input);
+      const [placement] = yield* readPlacements;
+      assert.exists(placement);
+      assert.isTrue(yield* isCurrentQueueHoldPlacement(sql, placement!));
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.releaseHold({ threadId, kind: "workspace", actor: "test" });
+      assert.isFalse(yield* isCurrentQueueHoldPlacement(sql, placement!));
+    }),
+  );
+
+  it.effect("mutates only the matching queued item and releases only its item hold", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("queue-send-condition-mutation");
+      yield* seedThread(threadId);
+      yield* insert(store, 8961, threadId);
+      const itemId = CommandId.makeUnsafe("item-8961");
+      const pending = yield* store.getItem(itemId);
+      assert.exists(pending);
+      if (!pending) return;
+      yield* store.placeHold({ threadId, kind: "user", reasonCode: "manual_pause", actor: "user" });
+      yield* store.setSendCondition({
+        threadId,
+        itemId,
+        expectedUpdatedAt: pending.updatedAt,
+        condition: { kind: "manual_release" },
+      });
+      const changed = (yield* store.getItem(itemId))!;
+      assert.deepEqual(changed.sendCondition, { kind: "manual_release" });
+      const rejected = yield* store
+        .setSendCondition({
+          threadId,
+          itemId,
+          expectedUpdatedAt: pending.updatedAt,
+          condition: null,
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "NextTurnQueueConflictError");
+      yield* store.setSendCondition({
+        threadId,
+        itemId,
+        expectedUpdatedAt: changed.updatedAt,
+        condition: null,
+      });
+      assert.isNull((yield* store.getItem(itemId))?.sendCondition);
+      assert.deepEqual(
+        (yield* store.listHolds(threadId)).map((hold) => hold.kind),
+        ["user"],
+      );
+    }),
+  );
   it.effect(
     "ignores a delayed Stop after a human send, preserving newer holds and later Stops",
     () =>
@@ -228,25 +641,31 @@ layer("NextTurnQueueStore", (it) => {
         assert.equal(sent.kind, "created");
         if (sent.kind !== "created") return;
         const stop = (interruptRequestedSequence: number) =>
-          store.setPaused({
+          store.placeHold({
             threadId,
-            paused: true,
+            kind: "turn",
+            actor: "test",
             reasonCode: "turn_interrupted",
             interruptRequestedSequence,
           });
         yield* stop(priorStop);
         assert.isFalse((yield* store.listByThread(threadId)).state.paused);
-        yield* store.setPaused({ threadId, paused: true, reasonCode: "manual_pause" });
+        yield* store.placeHold({
+          threadId,
+          kind: "user",
+          actor: "test",
+          reasonCode: "manual_pause",
+        });
         yield* stop(priorStop);
         assert.equal((yield* store.listByThread(threadId)).state.pauseReasonCode, "manual_pause");
         yield* store.insertSubmission(input);
         const laterStop = (yield* addStop(2))[0]!.sequence;
         yield* stop(laterStop);
-        assert.equal(
-          (yield* store.listByThread(threadId)).state.pauseReasonCode,
-          "turn_interrupted",
+        assert.sameMembers(
+          (yield* store.listHolds(threadId)).map((hold) => hold.reasonCode),
+          ["manual_pause", "turn_interrupted"],
         );
-        assert.isNull((yield* store.listByThread(threadId)).state.resumedAt);
+        assert.isNull((yield* store.listByThread(threadId)).state.acknowledgedFailedTurnId);
       }),
   );
 
@@ -255,15 +674,20 @@ layer("NextTurnQueueStore", (it) => {
     "worktree_setup_cancelled",
     "worktree_missing",
     "delivery_ambiguous",
-    "turn_failed",
-    "rewind_in_progress",
+    "turn_never_started",
+    "reconciliation_required",
   ] as const) {
     it.effect("sending preserves the recovery gate for " + reasonCode, () =>
       Effect.gen(function* () {
         const store = yield* NextTurnQueueStore;
         const threadId = ThreadId.makeUnsafe("resume-gate-" + reasonCode);
         yield* seedThread(threadId);
-        yield* store.setPaused({ threadId, paused: true, reasonCode });
+        yield* store.placeHold({
+          threadId,
+          kind: holdKindForReason[reasonCode],
+          reasonCode,
+          actor: "test",
+        });
         yield* store.insertSubmission({
           submissionId: CommandId.makeUnsafe("resume-" + reasonCode),
           requestHash: reasonCode,
@@ -294,6 +718,7 @@ layer("NextTurnQueueStore", (it) => {
         command: command(8801, threadId),
         atHead: false,
         submissionSource: "human",
+        sendCondition: { kind: "manual_release" },
       });
       assert.equal(
         yield* readSubmissionSource(command(8801, threadId).commandId, threadId),
@@ -309,6 +734,7 @@ layer("NextTurnQueueStore", (it) => {
       assert.equal(human.kind, "created");
       if (human.kind !== "created") return;
       const duplicate = yield* store.duplicate({ itemId: human.item.itemId });
+      assert.deepEqual(duplicate.sendCondition, { kind: "manual_release" });
       assert.equal(yield* readSubmissionSource(duplicate.command.commandId, threadId), "human");
       const retried = yield* store.retry({ itemId: human.item.itemId });
       assert.equal(yield* readSubmissionSource(retried.command.commandId, threadId), "human");
@@ -445,7 +871,7 @@ layer("NextTurnQueueStore", (it) => {
         source: "manual" as const,
         notBefore: new Date(Date.now() + 60_000).toISOString(),
       };
-      yield* store.setPaused({ threadId, paused: true, reasonCode: "turn_failed" });
+      yield* store.placeHold({ threadId, kind: "turn", actor: "test", reasonCode: "turn_failed" });
       assert.equal(yield* store.scheduleUsageLimitResume(input), "created");
       assert.equal(yield* store.scheduleUsageLimitResume(input), "already_scheduled");
       const queue = yield* store.listByThread(threadId);
@@ -458,7 +884,7 @@ layer("NextTurnQueueStore", (it) => {
         yield* store.scheduleUsageLimitResume({ ...input, source: "auto" }),
         "suppressed",
       );
-      yield* store.setPaused({ threadId, paused: true, reasonCode: "manual_pause" });
+      yield* store.placeHold({ threadId, kind: "user", actor: "test", reasonCode: "manual_pause" });
       assert.equal(yield* store.scheduleUsageLimitResume(input), "rebound");
       assert.equal((yield* store.listByThread(threadId)).state.paused, true);
       assert.equal((yield* store.listByThread(threadId)).items.length, 1);
@@ -1000,9 +1426,8 @@ layer("NextTurnQueueStore", (it) => {
             items: data.items,
             revision: data.state.revision,
             paused: data.state.paused,
-            blockedKind: null,
-            reasonCode: null,
-            reasonDetail: null,
+            holds: [],
+            wait: null,
             maxItems: 20,
             quarantinedCount: data.quarantinedCount,
           },

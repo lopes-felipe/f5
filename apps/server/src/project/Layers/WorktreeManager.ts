@@ -467,15 +467,16 @@ export const makeWorktreeManager = Effect.gen(function* () {
   const resume = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const { state } = yield* queue.listByThread(threadId);
-      const reason = state.pauseReasonCode;
+      const reason = state.holds.find((hold) => hold.kind === "workspace")?.reasonCode;
       if (
-        state.paused &&
-        (reason === "worktree_missing" ||
-          (isSetupFailure(reason) && state.worktreeBlockToken === null))
+        reason === "worktree_missing" ||
+        (isSetupFailure(reason) && state.worktreeBlockToken === null)
       )
-        yield* queue.setPaused({
+        yield* queue.releaseHold({
           threadId,
-          paused: false,
+          kind: "workspace",
+          actor: "worktree-manager",
+          onlyIfReason: reason,
           expectedRevision: state.revision,
         });
       yield* dispatcher.notify(threadId);

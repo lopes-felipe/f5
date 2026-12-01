@@ -32,10 +32,7 @@ interface ContinuationWorkerDependencies {
   ) => Effect.Effect<"queued" | "wait" | "rejected", ProviderContinuationError>;
   readonly snapshot: (
     request: ProviderContinuationRequest,
-  ) => Effect.Effect<
-    Pick<NextTurnQueueSnapshot, "paused" | "blockedKind" | "items">,
-    ProviderContinuationError
-  >;
+  ) => Effect.Effect<Pick<NextTurnQueueSnapshot, "paused" | "items">, ProviderContinuationError>;
   readonly notify: (request: ProviderContinuationRequest) => Effect.Effect<void>;
   /** Removes only this continuation's still-queued item, never a sending/user item. */
   readonly discardQueued: (
@@ -78,8 +75,7 @@ export const processProviderContinuation = (
         const own = snapshot.items.find(
           (item) => item.command.continuationRequestId === request.requestId,
         );
-        if (!own || snapshot.paused || snapshot.blockedKind === "error" || own.status === "failed")
-          return false;
+        if (!own || snapshot.paused || own.status === "failed") return false;
         yield* deps.delay;
       }
       return false;

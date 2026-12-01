@@ -146,6 +146,7 @@ layer("accepted pending turn reconciliation", (it) => {
             startedAt: at,
             completedAt: terminal ? at : null,
             processingQuiescedAt: terminal ? at : null,
+            checkpointOverlappedAt: null,
             checkpointTurnCount: null,
             checkpointRef: null,
             checkpointStatus: null,

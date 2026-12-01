@@ -2,9 +2,13 @@ import type {
   CommandId,
   NextTurnQueueItem,
   NextTurnQueueSummary,
+  NextTurnQueueSetSendConditionInput,
+  QueueHoldKind,
+  QueueHoldReason,
   QueueReasonCode,
   ThreadId,
   ThreadTurnStartCommand,
+  TurnId,
   TurnSubmissionResult,
 } from "@t3tools/contracts";
 import { ServiceMap } from "effect";
@@ -17,11 +21,59 @@ export interface NextTurnQueueState {
   readonly paused: boolean;
   readonly pauseReasonCode: QueueReasonCode | null;
   readonly pauseDetail: string | null;
-  readonly resumedAt: string | null;
+  readonly holds: ReadonlyArray<QueueHold>;
+  readonly acknowledgedFailedTurnId: TurnId | null;
+  readonly acknowledgedSessionFailureKey: string | null;
   readonly interruptSuppressionCommandId: CommandId | null;
   readonly worktreeBlockToken: string | null;
   readonly revision: number;
   readonly updatedAt: string;
+}
+
+export interface QueueHold {
+  readonly kind: QueueHoldKind;
+  readonly reasonCode: QueueHoldReason;
+  readonly detail: string | null;
+  readonly actor: string;
+  readonly turnId: TurnId | null;
+  readonly token: string | null;
+  readonly placedAt: string;
+}
+
+export interface QueueHoldEvent {
+  readonly id: number;
+  readonly kind: QueueHoldKind;
+  readonly action: "placed" | "updated" | "released";
+  readonly reasonCode: QueueHoldReason;
+  readonly detail: string | null;
+  readonly actor: string;
+  readonly at: string;
+}
+
+interface QueueHoldMutation {
+  readonly threadId: ThreadId;
+  readonly actor: string;
+  readonly expectedRevision?: number | undefined;
+}
+
+export interface PlaceQueueHoldInput extends QueueHoldMutation {
+  readonly kind: QueueHoldKind;
+  readonly reasonCode: QueueHoldReason;
+  readonly detail?: string | null | undefined;
+  readonly turnId?: TurnId | null | undefined;
+  readonly token?: string | null | undefined;
+  /** A delayed Stop must not hold a plain human send admitted after this event. */
+  readonly interruptRequestedSequence?: number | undefined;
+}
+
+export interface ReleaseQueueHoldInput extends QueueHoldMutation {
+  readonly kind: QueueHoldKind;
+  readonly onlyIfReason?: QueueHoldReason | undefined;
+  readonly onlyIfToken?: string | null | undefined;
+}
+
+export interface ResumeQueueInput extends QueueHoldMutation {
+  readonly expectedRevision: number;
 }
 
 export interface NextTurnQueueSubmissionRecord {
@@ -160,6 +212,7 @@ export interface NextTurnQueueStoreShape {
     readonly command: ThreadTurnStartCommand;
     readonly atHead: boolean;
     readonly notBefore?: string | undefined;
+    readonly sendCondition?: NextTurnQueueItem["sendCondition"];
     readonly scheduleReason?: "usage_limit_reset" | "pull_request_watch" | undefined;
     readonly scheduleLimitKey?: string | undefined;
     readonly scheduleProviderInstanceId?: string | undefined;
@@ -208,6 +261,14 @@ export interface NextTurnQueueStoreShape {
     readonly clearScheduleItemId?: CommandId | undefined;
     readonly expectedRevision: number;
   }) => Effect.Effect<void, NextTurnQueueError>;
+  readonly promote: (input: {
+    readonly itemId: CommandId;
+    readonly expectedRevision: number;
+    readonly interruptCommandId: CommandId | null;
+  }) => Effect.Effect<
+    { threadId: ThreadId; interruptCommandId: CommandId | null },
+    NextTurnQueueError
+  >;
   /**
    * Writes (or clears, with null) the worktree setup block token. With
    * `expectedToken`, only replaces a token that still matches.
@@ -217,21 +278,31 @@ export interface NextTurnQueueStoreShape {
     readonly token: string | null;
     readonly expectedToken?: string | null | undefined;
   }) => Effect.Effect<void, NextTurnQueueError>;
-  readonly setPaused: (input: {
-    readonly threadId: ThreadId;
-    readonly paused: boolean;
-    readonly reasonCode?: QueueReasonCode | null | undefined;
-    readonly detail?: string | null | undefined;
-    readonly expectedRevision?: number | undefined;
-    /** A delayed Stop must not hold a plain human send admitted after this event. */
-    readonly interruptRequestedSequence?: number | undefined;
-  }) => Effect.Effect<void, NextTurnQueueError>;
+  readonly placeHold: (input: PlaceQueueHoldInput) => Effect.Effect<void, NextTurnQueueError>;
+  readonly setSendCondition: (
+    input: NextTurnQueueSetSendConditionInput,
+  ) => Effect.Effect<void, NextTurnQueueError>;
+  readonly releaseHold: (
+    input: ReleaseQueueHoldInput,
+  ) => Effect.Effect<boolean, NextTurnQueueError>;
+  readonly resume: (
+    input: ResumeQueueInput,
+  ) => Effect.Effect<ReadonlyArray<QueueHold>, NextTurnQueueError>;
+  readonly listHolds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<QueueHold>, NextTurnQueueError>;
+  readonly listHoldEvents: (
+    threadId: ThreadId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<QueueHoldEvent>, NextTurnQueueError>;
+  readonly listHeldThreads: Effect.Effect<ReadonlyArray<ThreadId>, NextTurnQueueError>;
   readonly setInterruptSuppression: (input: {
     readonly threadId: ThreadId;
     readonly commandId: CommandId | null;
   }) => Effect.Effect<void, NextTurnQueueError>;
   readonly claim: (input: {
     readonly itemId: CommandId;
+    readonly expectedRevision?: number | undefined;
     readonly leaseOwner: string;
     readonly now: string;
     readonly leaseExpiresAt: string;
@@ -251,6 +322,7 @@ export interface NextTurnQueueStoreShape {
     readonly errorCode: string;
     readonly errorDetail: string;
     readonly rejectSubmission?: true;
+    readonly holdOnFailure?: true;
   }) => Effect.Effect<void, NextTurnQueueError>;
   readonly complete: (input: {
     readonly itemId: CommandId;

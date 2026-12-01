@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { answerNotification, notificationTarget } from "./notificationActions";
+import {
+  answerNotification,
+  notificationTarget,
+  targetFromNotification,
+} from "./notificationActions";
 
 const mocks = vi.hoisted(() => ({ connect: vi.fn(), rpc: vi.fn() }));
 vi.mock("./wsClient", () => ({
@@ -40,12 +44,12 @@ it("authorizes a single approval and closes the temporary connection", async () 
     .mockResolvedValueOnce({ approvals: [approval] })
     .mockResolvedValueOnce({ sequence: 10 });
   await expect(
-    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
+    answerNotification(server, target, "F5_DENY", preview, undefined, () => true),
   ).resolves.toBe("sent");
   expect(mocks.rpc).toHaveBeenLastCalledWith("respondToApproval", {
     threadId: "thread",
     requestId: "request",
-    decision: "accept",
+    decision: "decline",
   });
   expect(mocks.connect.mock.calls[0]?.[1].aborted).toBe(true);
 });
@@ -54,10 +58,10 @@ it("takes no action when the paired device changed or an approval defaults to no
   const approvals = [{ ...approval, defaultToNo: true }];
   mocks.rpc.mockResolvedValue({ approvals });
   await expect(
-    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
+    answerNotification(server, target, "F5_DENY", preview, undefined, () => true),
   ).resolves.toBe("open");
   await expect(
-    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => false),
+    answerNotification(server, target, "F5_DENY", preview, undefined, () => false),
   ).resolves.toBe("open");
   expect(mocks.rpc.mock.calls.map(([method]) => method)).toEqual([
     "getThreadTail",
@@ -68,9 +72,18 @@ it("takes no action when the paired device changed or an approval defaults to no
 it("does not act when the current request differs from the notification preview", async () => {
   mocks.rpc.mockResolvedValue({ approvals: [{ ...approval, detail: "Write a file" }] });
   await expect(
-    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
+    answerNotification(server, target, "F5_DENY", preview, undefined, () => true),
   ).resolves.toBe("open");
   expect(mocks.rpc).toHaveBeenCalledTimes(1);
+});
+
+it("reads the direct APNs payload exposed by Expo's iOS push trigger", () => {
+  expect(
+    targetFromNotification({
+      content: { data: {} },
+      trigger: { type: "push", payload: { f5: target } },
+    }),
+  ).toEqual(target);
 });
 
 it("submits a native free-text answer with the current question id", async () => {

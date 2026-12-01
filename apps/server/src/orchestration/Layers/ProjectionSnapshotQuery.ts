@@ -211,6 +211,7 @@ const ProjectionThreadSessionDbRowSchema = ProjectionThreadSession.mapFields(
 const ProjectionCheckpointDbRowSchema = ProjectionCheckpoint.mapFields(
   Struct.assign({
     files: Schema.fromJsonString(Schema.Array(OrchestrationCheckpointFile)),
+    checkpointOverlappedAt: Schema.NullOr(IsoDateTime),
   }),
 );
 const ProjectionLatestTurnDbRowSchema = Schema.Struct({
@@ -568,6 +569,7 @@ function toReadModelCheckpoint(
     files: row.files,
     assistantMessageId: row.assistantMessageId,
     completedAt: row.completedAt,
+    ...(row.checkpointOverlappedAt ? { checkpointOverlappedAt: row.checkpointOverlappedAt } : {}),
   };
 }
 
@@ -806,6 +808,7 @@ function toProjectionCheckpointRecord(
     files: row.files,
     assistantMessageId: row.assistantMessageId,
     completedAt: row.completedAt,
+    ...(row.checkpointOverlappedAt ? { checkpointOverlappedAt: row.checkpointOverlappedAt } : {}),
   };
 }
 
@@ -1526,6 +1529,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           turn_id AS "turnId",
           checkpoint_turn_count AS "checkpointTurnCount",
           checkpoint_ref AS "checkpointRef",
+          checkpoint_overlapped_at AS "checkpointOverlappedAt",
           checkpoint_status AS "status",
           checkpoint_files_json AS "files",
           assistant_message_id AS "assistantMessageId",
@@ -1547,6 +1551,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             turn_id AS "turnId",
             checkpoint_turn_count AS "checkpointTurnCount",
             checkpoint_ref AS "checkpointRef",
+            checkpoint_overlapped_at AS "checkpointOverlappedAt",
             checkpoint_status AS "status",
             checkpoint_files_json AS "files",
             assistant_message_id AS "assistantMessageId",
@@ -1563,6 +1568,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           "turnId",
           "checkpointTurnCount",
           "checkpointRef",
+          "checkpointOverlappedAt",
           "status",
           "files",
           "assistantMessageId",
@@ -1985,6 +1991,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           turn_id AS "turnId",
           checkpoint_turn_count AS "checkpointTurnCount",
           checkpoint_ref AS "checkpointRef",
+          checkpoint_overlapped_at AS "checkpointOverlappedAt",
           checkpoint_status AS "status",
           checkpoint_files_json AS "files",
           assistant_message_id AS "assistantMessageId",
@@ -2043,6 +2050,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",
@@ -2070,6 +2078,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",
@@ -2084,6 +2093,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",

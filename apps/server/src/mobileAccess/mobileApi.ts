@@ -426,16 +426,24 @@ export function makeMobileApi(options: {
     shell,
     readModel,
     async notificationAction(threadId: string, kind: "approval" | "input", requestId: string) {
+      if (kind === "approval") {
+        const engine = await options.engine();
+        await Effect.runPromise(
+          engine.ensureThreadActivities?.([ThreadId.makeUnsafe(threadId)]) ?? Effect.void,
+        );
+      }
       const thread = (await readModel()).threads.find(
         (item) => item.id === threadId && item.deletedAt === null,
       );
-      if (!thread) return;
+      if (!thread) return "missing" as const;
       if (kind === "approval") {
         const approval = readApprovals(thread).find((item) => item.requestId === requestId);
+        if (!approval) return "missing" as const;
         const preview = approvalNotificationPreview(approval);
         return preview ? { category: "F5_APPROVAL", preview } : undefined;
       }
       const input = readInputs(thread).find((item) => item.requestId === requestId);
+      if (!input) return "missing" as const;
       const question = notificationTextQuestion(input);
       if (question) return { category: "F5_INPUT", preview: question.question };
     },

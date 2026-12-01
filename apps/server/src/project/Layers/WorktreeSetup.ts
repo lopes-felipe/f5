@@ -552,13 +552,27 @@ export const makeWorktreeSetup = Effect.gen(function* () {
   const queueItem = (snapshot: WorktreeSetupSnapshot) =>
     store.getItem(snapshot.itemId).pipe(Effect.orElseSucceed(() => null));
 
-  const pauseQueue = (threadId: ThreadId, reasonCode: QueueReasonCode, detail: string) =>
+  const pauseQueue = (
+    threadId: ThreadId,
+    reasonCode:
+      | "worktree_setup_failed"
+      | "worktree_setup_cancelled"
+      | "worktree_setup_cancelled_kept",
+    detail: string,
+  ) =>
     Effect.gen(function* () {
       yield* store
         .setWorktreeBlockToken({ threadId, token: null })
         .pipe(Effect.ignoreCause({ log: true }));
       yield* store
-        .setPaused({ threadId, paused: true, reasonCode, detail })
+        .placeHold({
+          threadId,
+          kind: "workspace",
+          actor: "worktree-setup",
+          reasonCode,
+          detail,
+          token: tracked.get(threadId)?.snapshot.operationId,
+        })
         .pipe(Effect.ignoreCause({ log: true }));
       yield* dispatcher.notify(threadId);
     });
@@ -1873,9 +1887,11 @@ export const makeWorktreeSetup = Effect.gen(function* () {
       }
       // Hold the turn first so a dispatcher waiting on the path lock sees the pause.
       yield* store
-        .setPaused({
+        .placeHold({
           threadId,
-          paused: true,
+          kind: "workspace",
+          actor: "worktree-setup",
+          token: snapshot.operationId,
           reasonCode: "worktree_setup_cancelled",
           detail: "Setup cancelled.",
         })
@@ -1996,7 +2012,7 @@ export const makeWorktreeSetup = Effect.gen(function* () {
         .setWorktreeBlockToken({ threadId, token: operationId })
         .pipe(Effect.mapError((error) => failFor(error.message)));
       yield* store
-        .setPaused({ threadId, paused: false })
+        .releaseHold({ threadId, kind: "workspace", actor: "worktree-setup" })
         .pipe(Effect.mapError((error) => failFor(error.message)));
       yield* persistNow(threadId, true);
       pushNow(threadId);
@@ -2037,10 +2053,17 @@ export const makeWorktreeSetup = Effect.gen(function* () {
       if (
         (currentPause.worktreeBlockToken === null ||
           currentPause.worktreeBlockToken === entry.snapshot.operationId) &&
-        currentPause.pauseReasonCode?.startsWith("worktree_setup")
+        currentPause.holds.some(
+          (hold) => hold.kind === "workspace" && hold.reasonCode.startsWith("worktree_setup"),
+        )
       )
         yield* store
-          .setPaused({ threadId, paused: false, expectedRevision: currentPause.revision })
+          .releaseHold({
+            threadId,
+            kind: "workspace",
+            actor: "worktree-setup",
+            expectedRevision: currentPause.revision,
+          })
           .pipe(Effect.mapError((error) => failFor(error.message)));
       yield* dispatcher.notify(threadId);
       return settled;
@@ -2075,27 +2098,29 @@ export const makeWorktreeSetup = Effect.gen(function* () {
       if (queued === null) {
         return yield* failFor("The queued first turn is gone; send the message again.");
       }
-      const previousPause = (yield* store.listByThread(threadId)).state;
-      const keepPause =
-        previousPause.paused && !previousPause.pauseReasonCode?.startsWith("worktree_setup");
-      if (!keepPause)
-        yield* store
-          .setPaused({
-            threadId,
-            paused: true,
-            reasonCode: "worktree_setup_cancelled",
-            detail: "Switching to the project checkout.",
-          })
-          .pipe(Effect.ignoreCause({ log: true }));
+      yield* store
+        .placeHold({
+          threadId,
+          kind: "workspace",
+          actor: "worktree-setup",
+          token: entry.snapshot.operationId,
+          reasonCode: "worktree_setup_cancelled",
+          detail: "Switching to the project checkout.",
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
       yield* gate.unregister(threadId, entry.snapshot.operationId);
       yield* stopRunning(entry);
       if (yield* isTurnAccepted(queued.command.commandId)) {
         // The handoff won the race: the agent is running in the worktree, so
         // keep it and leave the queue running.
-        if (!keepPause)
-          yield* store
-            .setPaused({ threadId, paused: false })
-            .pipe(Effect.ignoreCause({ log: true }));
+        yield* store
+          .releaseHold({
+            threadId,
+            kind: "workspace",
+            actor: "worktree-setup",
+            onlyIfToken: entry.snapshot.operationId,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
         yield* commit(threadId, (current) => ({
           ...settle(current, "done", null),
           agentStarted: true,

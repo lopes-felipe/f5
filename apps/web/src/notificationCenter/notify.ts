@@ -47,6 +47,7 @@ export interface NotifyInput {
   readonly items?: readonly NotificationItem[];
   readonly moreCount?: number;
   readonly dedupeKey?: string;
+  readonly failureKey?: string;
   /** Approvals and input requests: they break through Do Not Disturb when allowed. */
   readonly urgent?: boolean;
   readonly threadId?: ThreadId;
@@ -263,6 +264,21 @@ function buildToastActions(input: NotifyInput, open: () => void): ToastActionSpe
 
 let lastSoundAtMs = 0;
 let notificationSequence = 0;
+const recentThreadFailureAlerts = new Map<string, number>();
+
+export function threadFailureNotificationKey(
+  thread:
+    | {
+        readonly id: ThreadId;
+        readonly session?: { readonly lastErrorId?: string | null } | null;
+        readonly latestTurn?: { readonly turnId: string } | null;
+      }
+    | undefined,
+): string | undefined {
+  if (!thread) return;
+  const identity = thread.session?.lastErrorId ?? thread.latestTurn?.turnId;
+  return identity ? JSON.stringify([thread.id, identity]) : undefined;
+}
 
 export function readDeliveryEnvironment(): DeliveryEnvironment {
   const settings = readAppSettingsSnapshot();
@@ -289,6 +305,14 @@ export function notify(input: NotifyInput, env: DeliveryEnvironment = readDelive
   const plan = planNotificationDelivery(input, env);
   const onScreen =
     env.appFocused && input.threadId !== undefined && input.threadId === env.activeThreadId;
+  if (input.source === "queue" && onScreen) return id;
+  if (input.failureKey && (plan.toast || plan.os || plan.sound)) {
+    if ((recentThreadFailureAlerts.get(input.failureKey) ?? 0) > env.nowMs) return id;
+    recentThreadFailureAlerts.delete(input.failureKey);
+    if (recentThreadFailureAlerts.size >= 4096)
+      recentThreadFailureAlerts.delete(recentThreadFailureAlerts.keys().next().value!);
+    recentThreadFailureAlerts.set(input.failureKey, env.nowMs + 60_000);
+  }
   if (plan.record) recorder?.({ ...input, id, createdAt: env.nowMs, read: onScreen });
 
   if (plan.sound) playThrottledSound(env.nowMs);

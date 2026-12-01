@@ -44,6 +44,7 @@ export const ProjectionTurn = Schema.Struct({
   checkpointTurnCount: Schema.NullOr(NonNegativeInt),
   checkpointRef: Schema.NullOr(CheckpointRef),
   checkpointStatus: Schema.NullOr(OrchestrationCheckpointStatus),
+  checkpointOverlappedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   checkpointFiles: Schema.Array(OrchestrationCheckpointFile),
 });
 export type ProjectionTurn = typeof ProjectionTurn.Type;
@@ -61,6 +62,7 @@ export const ProjectionTurnById = Schema.Struct({
   checkpointTurnCount: Schema.NullOr(NonNegativeInt),
   checkpointRef: Schema.NullOr(CheckpointRef),
   checkpointStatus: Schema.NullOr(OrchestrationCheckpointStatus),
+  checkpointOverlappedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   checkpointFiles: Schema.Array(OrchestrationCheckpointFile),
 });
 export type ProjectionTurnById = typeof ProjectionTurnById.Type;

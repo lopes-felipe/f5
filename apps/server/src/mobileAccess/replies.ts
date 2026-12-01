@@ -319,7 +319,12 @@ export function makeMobileReplies(options: {
         implementation?.revision,
       );
       if (result.disposition === "queued")
-        return { disposition: result.snapshot.paused ? "paused" : "queued" };
+        return result.snapshot.holds.length > 0
+          ? {
+              disposition: "paused",
+              holdReasons: result.snapshot.holds.map((hold) => hold.reasonCode),
+            }
+          : { disposition: "queued" };
       if (result.disposition === "started" || result.disposition === "steered")
         return { disposition: result.disposition };
       if (knownRejectionReasons.has(result.reasonCode))

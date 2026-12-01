@@ -11,19 +11,16 @@ export async function registerNotificationActions() {
   if (!pushAvailable) return;
   // Expo delivers foreground actions after a cold launch, including after authentication.
   const options = { isAuthenticationRequired: true, opensAppToForeground: true };
-  await Promise.all([
-    Notifications.setNotificationCategoryAsync("F5_APPROVAL", [
-      { identifier: "F5_APPROVE", buttonTitle: "Approve once", options },
-      { identifier: "F5_DENY", buttonTitle: "Deny", options },
-    ]),
-    Notifications.setNotificationCategoryAsync("F5_INPUT", [
-      {
-        identifier: "F5_ANSWER",
-        buttonTitle: "Reply",
-        textInput: { submitButtonTitle: "Send", placeholder: "Your answer" },
-        options,
-      },
-    ]),
+  await Notifications.setNotificationCategoryAsync("F5_APPROVAL", [
+    { identifier: "F5_DENY", buttonTitle: "Deny", options },
+  ]);
+  await Notifications.setNotificationCategoryAsync("F5_INPUT", [
+    {
+      identifier: "F5_ANSWER",
+      buttonTitle: "Reply",
+      textInput: { submitButtonTitle: "Send", placeholder: "Your answer" },
+      options,
+    },
   ]);
 }
 

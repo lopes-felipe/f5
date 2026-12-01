@@ -6,6 +6,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ThreadId,
+  TurnId,
   TrimmedNonEmptyString,
 } from "./baseSchemas";
 import { ProviderModelOptions } from "./model";
@@ -28,42 +29,89 @@ export const BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE = "BootstrapThreadNotCreate
 export const NextTurnQueueItemStatus = Schema.Literals(["queued", "dispatching", "failed"]);
 export type NextTurnQueueItemStatus = typeof NextTurnQueueItemStatus.Type;
 
-export const NextTurnQueueBlockedKind = Schema.Literals(["waiting", "paused", "error"]);
-export type NextTurnQueueBlockedKind = typeof NextTurnQueueBlockedKind.Type;
+export const QueueHoldKind = Schema.Literals([
+  "user",
+  "turn",
+  "delivery",
+  "workspace",
+  "lifecycle",
+  "archive",
+  "rewind",
+  "usage",
+  "item",
+]);
+export type QueueHoldKind = typeof QueueHoldKind.Type;
 
-export const QueueReasonCode = Schema.Literals([
-  "scheduled_task_wait",
-  "scheduled_task_canceled",
+export const QueueHoldReason = Schema.Literals([
   "manual_pause",
-  "active_turn",
-  "turn_starting",
-  "dispatch_in_flight",
-  "turn_post_processing",
-  "post_processing_stalled",
   "turn_failed",
-  "turn_never_started",
   "turn_interrupted",
-  "delivery_retrying",
-  "usage_limit_reset",
-  "usage_limit_context_changed",
+  "turn_never_started",
   "delivery_rejected",
   "delivery_ambiguous",
-  "thread_archived",
-  "thread_reverted",
-  "rewind_in_progress",
-  "reconciliation_required",
-  "thread_compacting",
-  "thread_compacted",
-  "thread_deleted",
-  "worktree_missing",
-  "workspace_switch",
   "dispatch_rejected",
-  "worktree_setup",
+  "worktree_missing",
   "worktree_setup_failed",
   "worktree_setup_cancelled",
   "worktree_setup_cancelled_kept",
+  "thread_archived",
+  "thread_reverted",
+  "thread_compacted",
+  "reconciliation_required",
+  "usage_limit_context_changed",
+  "condition_unmet",
+]);
+export type QueueHoldReason = typeof QueueHoldReason.Type;
+
+export const QueueResumableHoldReason = Schema.Literals([
+  "manual_pause",
+  "turn_failed",
+  "turn_interrupted",
+  "turn_never_started",
+  "thread_reverted",
+  "thread_compacted",
+  "usage_limit_context_changed",
+]);
+
+export const QueueWaitReason = Schema.Literals([
+  "active_turn",
+  "turn_starting",
+  "dispatch_in_flight",
+  "delivery_retrying",
+  "usage_limit_reset",
+  "thread_compacting",
+  "worktree_setup",
+  "workspace_switch",
+  "scheduled_task_wait",
+  "rewind_in_progress",
+  "scheduled_send",
+  "item_held",
+]);
+export type QueueWaitReason = typeof QueueWaitReason.Type;
+
+export const QueueReasonCode = Schema.Literals([
+  ...QueueHoldReason.literals,
+  ...QueueWaitReason.literals,
+  "scheduled_task_canceled",
+  "thread_deleted",
 ]);
 export type QueueReasonCode = typeof QueueReasonCode.Type;
+
+export const NextTurnQueueSendCondition = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("at"), at: IsoDateTime }),
+  Schema.Struct({ kind: Schema.Literal("if_previous_succeeded") }),
+  Schema.Struct({ kind: Schema.Literal("manual_release") }),
+]);
+export type NextTurnQueueSendCondition = typeof NextTurnQueueSendCondition.Type;
+
+export const NextTurnQueueSetSendConditionInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: CommandId,
+  expectedUpdatedAt: IsoDateTime,
+  condition: Schema.NullOr(NextTurnQueueSendCondition),
+  sendAnyway: Schema.optionalKey(Schema.Boolean),
+});
+export type NextTurnQueueSetSendConditionInput = typeof NextTurnQueueSetSendConditionInput.Type;
 
 export const NextTurnQueueItem = Schema.Struct({
   itemId: CommandId,
@@ -74,6 +122,7 @@ export const NextTurnQueueItem = Schema.Struct({
   command: ThreadTurnStartCommand,
   attemptCount: NonNegativeInt,
   notBefore: Schema.NullOr(IsoDateTime),
+  sendCondition: Schema.optionalKey(Schema.NullOr(NextTurnQueueSendCondition)),
   scheduleReason: Schema.optional(
     Schema.NullOr(Schema.Literals(["usage_limit_reset", "pull_request_watch"])),
   ).pipe(Schema.withDecodingDefault(() => null)),
@@ -96,6 +145,32 @@ export function isAdmittedDeliveryQueueItem(item: NextTurnQueueItem): boolean {
   );
 }
 
+export const QueueHoldAction = Schema.Literals([
+  "resume",
+  "retry_delivery",
+  "recheck_delivery",
+  "discard_delivery",
+  "workspace",
+  "send_anyway",
+  "release_item",
+]);
+export const NextTurnQueueHold = Schema.Struct({
+  kind: QueueHoldKind,
+  reasonCode: QueueHoldReason,
+  detail: Schema.NullOr(Schema.String),
+  since: IsoDateTime,
+  actor: Schema.String,
+  actions: Schema.Array(QueueHoldAction),
+});
+export type NextTurnQueueHold = typeof NextTurnQueueHold.Type;
+
+export const NextTurnQueueWait = Schema.Struct({
+  reasonCode: QueueWaitReason,
+  detail: Schema.NullOr(Schema.String),
+  retryAt: Schema.NullOr(IsoDateTime),
+});
+export type NextTurnQueueWait = typeof NextTurnQueueWait.Type;
+
 export const NextTurnQueueSnapshot = Schema.Struct({
   /** The thread's workspace status; absent when the thread or its project is gone. */
   workspace: Schema.optional(Schema.NullOr(ThreadWorkspaceStatus)),
@@ -103,9 +178,8 @@ export const NextTurnQueueSnapshot = Schema.Struct({
   items: Schema.Array(NextTurnQueueItem),
   revision: NonNegativeInt,
   paused: Schema.Boolean,
-  blockedKind: Schema.NullOr(NextTurnQueueBlockedKind),
-  reasonCode: Schema.NullOr(QueueReasonCode),
-  reasonDetail: Schema.NullOr(Schema.String),
+  holds: Schema.Array(NextTurnQueueHold),
+  wait: Schema.NullOr(NextTurnQueueWait),
   maxItems: NonNegativeInt,
   quarantinedCount: NonNegativeInt,
   /**
@@ -142,6 +216,69 @@ export const NextTurnQueueSnapshot = Schema.Struct({
 });
 export type NextTurnQueueSnapshot = typeof NextTurnQueueSnapshot.Type;
 
+export const NextTurnQueueHoldEvent = Schema.Struct({
+  id: NonNegativeInt,
+  kind: QueueHoldKind,
+  action: Schema.Literals(["placed", "updated", "released"]),
+  reasonCode: QueueHoldReason,
+  detail: Schema.NullOr(Schema.String),
+  actor: Schema.String,
+  at: IsoDateTime,
+});
+export type NextTurnQueueHoldEvent = typeof NextTurnQueueHoldEvent.Type;
+
+export const NextTurnQueueHoldPlacement = Schema.Struct({
+  id: NonNegativeInt,
+  at: IsoDateTime,
+  threadId: ThreadId,
+  reasonCode: QueueHoldReason,
+  detail: Schema.NullOr(Schema.String),
+});
+export type NextTurnQueueHoldPlacement = typeof NextTurnQueueHoldPlacement.Type;
+
+export const NextTurnQueueDiagnostics = Schema.Struct({
+  snapshot: Schema.Struct({
+    threadId: ThreadId,
+    revision: NonNegativeInt,
+    paused: Schema.Boolean,
+    quarantinedCount: NonNegativeInt,
+    wait: Schema.NullOr(NextTurnQueueWait),
+    unresolvedDelivery: NextTurnQueueSnapshot.fields.unresolvedDelivery,
+    items: Schema.Array(
+      Schema.Struct({
+        itemId: CommandId,
+        position: NonNegativeInt,
+        status: NextTurnQueueItemStatus,
+        attemptCount: NonNegativeInt,
+        notBefore: Schema.NullOr(IsoDateTime),
+        sendCondition: Schema.NullOr(NextTurnQueueSendCondition),
+        messageLength: NonNegativeInt,
+        attachmentCount: NonNegativeInt,
+      }),
+    ),
+  }),
+  holds: Schema.Array(NextTurnQueueHold),
+  events: Schema.Array(NextTurnQueueHoldEvent),
+  gateInputs: Schema.Struct({
+    threadExists: Schema.Boolean,
+    archived: Schema.Boolean,
+    deleted: Schema.Boolean,
+    hasWorktree: Schema.Boolean,
+    sessionStatus: Schema.NullOr(Schema.String),
+    activeTurnId: Schema.NullOr(TurnId),
+    runningTurnId: Schema.NullOr(TurnId),
+    terminalTurnId: Schema.NullOr(TurnId),
+    terminalTurnState: Schema.NullOr(Schema.String),
+    pendingStartAt: Schema.NullOr(IsoDateTime),
+    acknowledgedFailedTurnId: Schema.NullOr(TurnId),
+    sessionFailureAcknowledged: Schema.Boolean,
+    worktreeBlocked: Schema.Boolean,
+    automaticCompaction: Schema.Boolean,
+    transitionReason: Schema.NullOr(QueueWaitReason),
+  }),
+});
+export type NextTurnQueueDiagnostics = typeof NextTurnQueueDiagnostics.Type;
+
 export const NextTurnQueueThreadSummary = Schema.Struct({
   threadId: ThreadId,
   queuedCount: NonNegativeInt,
@@ -151,6 +288,7 @@ export const NextTurnQueueThreadSummary = Schema.Struct({
     Schema.withDecodingDefault(() => null),
   ),
   paused: Schema.Boolean,
+  holdReasons: Schema.Array(QueueHoldReason),
 });
 export type NextTurnQueueThreadSummary = typeof NextTurnQueueThreadSummary.Type;
 
@@ -262,6 +400,7 @@ export const NextTurnQueueSetPausedInput = Schema.Struct({
   threadId: ThreadId,
   paused: Schema.Boolean,
   expectedRevision: NonNegativeInt,
+  userOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type NextTurnQueueSetPausedInput = typeof NextTurnQueueSetPausedInput.Type;
 

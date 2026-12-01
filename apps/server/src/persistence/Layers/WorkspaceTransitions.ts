@@ -123,8 +123,10 @@ export const makeWorkspaceTransitions = Effect.gen(function* () {
       const setup = yield* sql<{
         token: string | null;
         reason: string | null;
-        paused: number;
-      }>`SELECT worktree_block_token AS token, pause_reason_code AS reason, paused FROM next_turn_queue_state WHERE thread_id = ${record.threadId}`;
+      }>`SELECT state.worktree_block_token AS token, hold.reason_code AS reason
+        FROM next_turn_queue_state state LEFT JOIN next_turn_queue_holds hold
+          ON hold.thread_id = state.thread_id AND hold.kind = 'workspace'
+        WHERE state.thread_id = ${record.threadId}`;
       if (setup[0]?.token && setup[0].token !== record.setupOwnerToken)
         return yield* fail("Workspace setup owns this conversation.");
       // Recovery remains available for the paused message that exposed a missing checkout.
@@ -142,7 +144,6 @@ export const makeWorkspaceTransitions = Effect.gen(function* () {
         ["recreate", "recreate_from_base", "use_project_checkout", "attach_existing"].includes(
           record.intent,
         ) &&
-        setup[0]?.paused === 1 &&
         [
           "worktree_missing",
           "worktree_setup_failed",

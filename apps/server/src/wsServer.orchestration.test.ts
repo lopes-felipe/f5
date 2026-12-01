@@ -2059,9 +2059,15 @@ describe("WebSocket Server", () => {
         expect(failed?.error).toContain("missing-base");
         const queue = (
           await sendRequest(ws, WS_METHODS.nextTurnQueueList, { threadId: "thread-fail" })
-        ).result as { readonly paused: boolean; readonly reasonCode: string | null };
+        ).result as {
+          readonly paused: boolean;
+          readonly holds: ReadonlyArray<{ reasonCode: string }>;
+        };
         expect(queue).toEqual(
-          expect.objectContaining({ paused: true, reasonCode: "worktree_setup_failed" }),
+          expect.objectContaining({
+            paused: true,
+            holds: [expect.objectContaining({ reasonCode: "worktree_setup_failed" })],
+          }),
         );
         expect(sentTurns).toHaveLength(0);
 
@@ -2219,9 +2225,15 @@ describe("WebSocket Server", () => {
         expect(branchExists(repo, "f5/thread-cancel-clean")).toBe(false);
         const queue = (
           await sendRequest(ws, WS_METHODS.nextTurnQueueList, { threadId: "thread-cancel-clean" })
-        ).result as { readonly paused: boolean; readonly reasonCode: string | null };
+        ).result as {
+          readonly paused: boolean;
+          readonly holds: ReadonlyArray<{ reasonCode: string }>;
+        };
         expect(queue).toEqual(
-          expect.objectContaining({ paused: true, reasonCode: "worktree_setup_cancelled" }),
+          expect.objectContaining({
+            paused: true,
+            holds: [expect.objectContaining({ reasonCode: "worktree_setup_cancelled" })],
+          }),
         );
         expect(sentTurns).toHaveLength(0);
       });
@@ -2278,8 +2290,8 @@ describe("WebSocket Server", () => {
         expect(branchExists(repo, "f5/thread-cancel-kept")).toBe(true);
         const queue = (
           await sendRequest(ws, WS_METHODS.nextTurnQueueList, { threadId: "thread-cancel-kept" })
-        ).result as { readonly reasonCode: string | null };
-        expect(queue.reasonCode).toBe("worktree_setup_cancelled_kept");
+        ).result as { readonly holds: ReadonlyArray<{ reasonCode: string }> };
+        expect(queue.holds[0]?.reasonCode).toBe("worktree_setup_cancelled_kept");
         expect(sentTurns).toHaveLength(0);
       });
 
@@ -2472,7 +2484,10 @@ describe("WebSocket Server", () => {
           );
           const queue = (
             await sendRequest(ws, WS_METHODS.nextTurnQueueList, { threadId: "thread-restart" })
-          ).result as { readonly paused: boolean; readonly reasonCode: string | null };
+          ).result as {
+            readonly paused: boolean;
+            readonly holds: ReadonlyArray<{ reasonCode: string }>;
+          };
           return { ws, script, running: running!, settled: settled!, queue, sentTurns, restart };
         }
 

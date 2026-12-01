@@ -123,8 +123,8 @@ it.layer(WorkspaceTransitionsLive.pipe(Layer.provideMerge(SqlitePersistenceMemor
         const sql = yield* SqlClient.SqlClient;
         yield* seed("pause");
         const active = yield* store.reserve(record("pause"));
-        yield* sql`INSERT INTO next_turn_queue_state(thread_id,paused,pause_reason_code,revision,updated_at) VALUES ('pause',1,'manual_pause',1,'now')`;
-        yield* sql`UPDATE next_turn_queue_state SET paused=0, pause_reason_code=NULL, revision=revision+1 WHERE thread_id='pause'`;
+        yield* sql`INSERT INTO next_turn_queue_state(thread_id,revision,updated_at) VALUES ('pause',1,'now')`;
+        yield* sql`UPDATE next_turn_queue_state SET revision=revision+1 WHERE thread_id='pause'`;
         expect(yield* store.forThread(active.threadId, true)).toEqual(active);
       }),
     );

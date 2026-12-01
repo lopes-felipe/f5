@@ -688,12 +688,7 @@ export function makeThreadTools(deps: ThreadToolsDeps): ReadonlyArray<AgentBridg
         }
         if (thread.latestTurn !== null) continue;
         const queue = yield* host.getQueueSnapshot(thread.id).pipe(hostError);
-        if (
-          queue.items.length > 0 &&
-          queue.blockedKind !== "paused" &&
-          queue.blockedKind !== "error"
-        )
-          busy.add(thread.id);
+        if (queue.items.length > 0 && !queue.paused) busy.add(thread.id);
       }
       return busy.size;
     });

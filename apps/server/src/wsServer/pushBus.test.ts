@@ -107,9 +107,8 @@ describe("makeServerPushBus", () => {
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });
@@ -118,9 +117,8 @@ describe("makeServerPushBus", () => {
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });

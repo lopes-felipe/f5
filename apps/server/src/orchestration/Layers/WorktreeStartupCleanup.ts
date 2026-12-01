@@ -82,18 +82,14 @@ export const cleanupStaleWorktrees = Effect.fn("server.startup.worktree.cleanup"
         ));
       if (inPlace && Option.isSome(queue)) {
         const store = queue.value;
-        yield* store.listByThread(thread.id).pipe(
-          Effect.flatMap(({ state }) =>
-            state.paused && state.pauseReasonCode === "worktree_missing"
-              ? store.setPaused({
-                  threadId: thread.id,
-                  paused: false,
-                  expectedRevision: state.revision,
-                })
-              : Effect.void,
-          ),
-          Effect.ignore,
-        );
+        yield* store
+          .releaseHold({
+            threadId: thread.id,
+            kind: "workspace",
+            actor: "worktree-startup",
+            onlyIfReason: "worktree_missing",
+          })
+          .pipe(Effect.ignore);
       }
       if (!probe.exists || !project) {
         preservedCount += 1;

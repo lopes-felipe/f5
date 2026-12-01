@@ -1,7 +1,11 @@
 import type { CommandId, NextTurnQueueSnapshot, WorktreeSetupSnapshot } from "@t3tools/contracts";
 
 import type { TaskItem } from "~/types";
-import { buildQueueRowDisplay, isFoldedUsageLimitItem } from "../NextTurnQueuePanel.logic";
+import {
+  buildQueueRowDisplay,
+  describeQueueBlockedState,
+  isFoldedUsageLimitItem,
+} from "../NextTurnQueuePanel.logic";
 import { workspaceIsWorking } from "../WorkspaceStatusCard.logic";
 import { isWorktreeSetupCollapsible } from "../WorktreeSetupCard";
 
@@ -30,6 +34,7 @@ export interface QueueChipSummary {
   readonly preview: string | null;
   readonly paused: boolean;
   readonly warning: boolean;
+  readonly reason?: string | null;
 }
 
 /**
@@ -49,11 +54,9 @@ export function summarizeQueueChip(input: {
   if (!snapshot || input.syncError) return null;
   if (
     (snapshot.unresolvedDelivery ?? null) !== null ||
-    snapshot.reasonCode === "delivery_rejected" ||
-    snapshot.reasonCode === "delivery_ambiguous" ||
     snapshot.quarantinedCount > 0 ||
-    snapshot.blockedKind === "error" ||
-    (snapshot.paused && snapshot.reasonCode !== "manual_pause")
+    snapshot.items.some((item) => item.status === "failed") ||
+    snapshot.holds.some((hold) => hold.kind !== "user")
   ) {
     return null;
   }
@@ -69,8 +72,8 @@ export function summarizeQueueChip(input: {
     count,
     preview: label ? truncateChipText(label, QUEUE_CHIP_PREVIEW_MAX_LENGTH) : null,
     paused: snapshot.paused,
-    warning:
-      snapshot.paused || (snapshot.blockedKind !== null && snapshot.blockedKind !== "waiting"),
+    warning: snapshot.paused,
+    reason: describeQueueBlockedState(snapshot),
   };
 }
 
