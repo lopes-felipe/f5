@@ -13,6 +13,8 @@ import {
   workflowParticipantLabel,
 } from "@t3tools/shared/workflowParticipants";
 import { Effect } from "effect";
+import { canRetryFailedPlanningWorkflow } from "@t3tools/shared/planningWorkflow";
+import { canRetryConsolidation, canRetryFailedReviewers } from "@t3tools/shared/workflowStatus";
 import type { WorkflowServiceShape } from "../orchestration/Services/WorkflowService.ts";
 import type { CodeReviewWorkflowServiceShape } from "../orchestration/Services/CodeReviewWorkflowService.ts";
 import { MobileRouteError } from "./listener.ts";
@@ -108,13 +110,7 @@ function workflowRows(model: OrchestrationReadModel): Workflow[] {
                 ]
               : []),
           ],
-          workflow.merge.status === "error" ||
-            workflow.implementation?.status === "error" ||
-            planningBranches(workflow).some(
-              (branch) =>
-                branch.status === "error" ||
-                branch.reviews.some((review) => review.status === "error"),
-            ),
+          canRetryFailedPlanningWorkflow(workflow),
         ),
       ),
     ...model.codeReviewWorkflows
@@ -171,35 +167,37 @@ function workflowRows(model: OrchestrationReadModel): Workflow[] {
 }
 
 function reviewRetryScope(workflow: OrchestrationReadModel["codeReviewWorkflows"][number]) {
-  const reviewers = codeReviewReviewers(workflow);
-  if (reviewers.some(({ reviewer }) => reviewer.status === "error")) return "failed";
-  if (
-    workflow.consolidation.status === "error" &&
-    reviewers.every(({ reviewer }) => reviewer.status === "completed")
-  )
-    return "consolidation";
+  if (canRetryFailedReviewers(workflow)) return "failed";
+  if (canRetryConsolidation(workflow)) return "consolidation";
   return null;
 }
 
 export function listMobileWorkflows(model: OrchestrationReadModel) {
+  const activeStages = new Set([
+    "running",
+    "pending_start",
+    "authoring",
+    "reviews_requested",
+    "revising",
+    "in_progress",
+    "manual_review",
+    "reading",
+    "polishing",
+    "implementing",
+    "code_reviews_requested",
+    "applying_reviews",
+  ]);
+  const priority = (row: Workflow) =>
+    row.stages.some((stage) => stage.needsAnswer)
+      ? 2
+      : row.canRetry || row.stages.some((stage) => activeStages.has(stage.status))
+        ? 1
+        : 0;
   return {
     workflows: workflowRows(model)
       .sort(
         (left, right) =>
-          Number(right.stages.some((stage) => stage.needsAnswer)) -
-            Number(left.stages.some((stage) => stage.needsAnswer)) ||
-          Number(
-            right.canRetry ||
-              right.stages.some(
-                (stage) => stage.threadId && !["completed", "skipped"].includes(stage.status),
-              ),
-          ) -
-            Number(
-              left.canRetry ||
-                left.stages.some(
-                  (stage) => stage.threadId && !["completed", "skipped"].includes(stage.status),
-                ),
-            ) ||
+          priority(right) - priority(left) ||
           right.updatedAt.localeCompare(left.updatedAt) ||
           left.id.localeCompare(right.id),
       )
