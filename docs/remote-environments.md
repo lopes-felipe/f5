@@ -103,3 +103,25 @@ The profile-scoped connector, lifecycle management and gateway live in
 `apps/server/src/remoteEnvironments`. Keep the flag on the experimental path
 until the [real-host acceptance checks](computer-certification/2026-12-01-remote-environment-gate.json)
 are complete.
+
+## Release gate
+
+The kit in `scripts/remote-gate/` certifies real hosts. It needs one host on a direct route
+and one behind a `ProxyCommand` or `ProxyJump`. Both phases write tab-separated results to
+`$F5_REMOTE_GATE_DIR` (default `~/.f5-remote-gate`)`/results`.
+
+1. In Terminal, outside F5, run `scripts/remote-gate/terminal.sh ALIAS...`. It checks
+   OpenSSH, the host-key policy, non-interactive login, platform, glibc, disk and host tools.
+   It measures upload throughput and then walks through a sleep and resume during a turn.
+2. Connect each host from F5. Then, from an F5 agent shell, run
+   `node scripts/remote-gate/agent.ts check ALIAS... --idle-minutes 60`. It checks the runtime
+   status, file modes under `~/.f5/remote`, and credentials in process arguments and shell
+   history. It also watches for non-loopback connections from F5 processes while the host is idle.
+3. Record the manual checks with
+   `node scripts/remote-gate/agent.ts record ALIAS CHECK pass|fail EVIDENCE`. The checks are
+   `provider-turn`, `terminal`, `diff`, `update-path`, `failure-modes` and `workspace-guards`.
+4. Uninstall each host from Settings and run `node scripts/remote-gate/agent.ts uninstalled ALIAS...`.
+5. Run `node scripts/remote-gate/agent.ts summarize` to write
+   `docs/computer-certification/<date>-remote-environment-gate.json`. The record names hosts
+   `host-1`, `host-2` and so on, never their aliases. The verdict is `pass` only when every
+   required check passed on every host.
