@@ -31,12 +31,14 @@ const BLOCKED_F5_SERVER_ENV = new Set<string>([
   "F5_LOG_WS_EVENTS",
   "F5_LOG_THREAD_OPEN_TIMINGS",
   "F5_LOG_PROJECTION_TIMINGS",
+  "F5_MCP_TOKEN",
+  "F5_PI_MCP_BEARER_TOKEN",
   BROWSER_OPEN_TOKEN_ENV,
   ...SERVER_AUTH_TOKEN_ENV_NAMES,
 ]);
 const CODEX_PACKAGE_MANAGER_ENV = new Set<string>(CODEX_PACKAGE_MANAGER_ENV_NAMES);
 
-function isBlockedProviderEnvKey(key: string): boolean {
+export function isBlockedProviderEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
   return (
     // Only the spawn site that knows the thread may set a browser-open token; an inherited one
@@ -45,6 +47,7 @@ function isBlockedProviderEnvKey(key: string): boolean {
     // as a client, answer its own approval requests and open terminals.
     BLOCKED_F5_SERVER_ENV.has(normalizedKey) ||
     normalizedKey === SECRET_STORE_KEY_ENV ||
+    /^F5_(?:MCP_HUB|PREVIEW_MCP|COMPUTER_MCP)_TOKEN_/u.test(normalizedKey) ||
     CODEX_PACKAGE_MANAGER_ENV.has(normalizedKey) ||
     BLOCKED_PROVIDER_ENV_PREFIXES.some((prefix) => normalizedKey.startsWith(prefix))
   );

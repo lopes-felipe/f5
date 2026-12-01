@@ -42,7 +42,7 @@ export class RotatingFileSink {
         this.rotate();
       }
 
-      fs.appendFileSync(this.filePath, buffer);
+      fs.appendFileSync(this.filePath, buffer, { mode: 0o600 });
       this.currentSize += buffer.length;
 
       if (this.currentSize > this.maxBytes) {

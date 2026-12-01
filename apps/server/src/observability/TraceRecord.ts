@@ -1,6 +1,7 @@
 import { Cause, Exit, Tracer } from "effect";
 
 import { compactTraceAttributes, truncateTraceAttributes } from "./Attributes.ts";
+import { redactDiagnosticText } from "../diagnostics/redactDiagnosticText.ts";
 
 interface TraceRecordEvent {
   readonly name: string;
@@ -69,12 +70,12 @@ function formatTraceExit(exit: Exit.Exit<unknown, unknown>): EffectTraceRecord["
   if (Cause.hasInterruptsOnly(exit.cause)) {
     return {
       _tag: "Interrupted",
-      cause: Cause.pretty(exit.cause),
+      cause: redactDiagnosticText(Cause.pretty(exit.cause)),
     };
   }
   return {
     _tag: "Failure",
-    cause: Cause.pretty(exit.cause),
+    cause: redactDiagnosticText(Cause.pretty(exit.cause)),
   };
 }
 

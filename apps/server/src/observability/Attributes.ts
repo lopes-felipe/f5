@@ -1,4 +1,5 @@
 import { Cause, Exit } from "effect";
+import { redactDiagnosticText } from "../diagnostics/redactDiagnosticText.ts";
 
 export type MetricAttributeValue = string;
 export type MetricAttributes = Readonly<Record<string, MetricAttributeValue>>;
@@ -18,10 +19,10 @@ function markSeen(value: object, seen: WeakSet<object>): boolean {
 }
 
 function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (typeof value === "string") return redactDiagnosticText(value);
   if (
     value === null ||
     value === undefined ||
-    typeof value === "string" ||
     typeof value === "number" ||
     typeof value === "boolean"
   ) {
@@ -36,8 +37,8 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
   if (value instanceof Error) {
     return {
       name: value.name,
-      message: value.message,
-      ...(value.stack ? { stack: value.stack } : {}),
+      message: redactDiagnosticText(value.message),
+      ...(value.stack ? { stack: redactDiagnosticText(value.stack) } : {}),
     };
   }
   if (Array.isArray(value)) {
@@ -79,7 +80,13 @@ export function compactTraceAttributes(
 ): TraceAttributes {
   return Object.fromEntries(
     Object.entries(attributes)
-      .filter(([, value]) => value !== undefined)
+      .filter(
+        ([key, value]) =>
+          value !== undefined &&
+          key !== "db.query.text" &&
+          key !== "db.statement" &&
+          !key.startsWith("db.query.parameter"),
+      )
       .map(([key, value]) => [key, normalizeJsonValue(value)]),
   );
 }
@@ -116,10 +123,7 @@ export function truncateTraceAttributes(attributes: TraceAttributes): TraceAttri
     return value;
   };
   return Object.fromEntries(
-    Object.entries(attributes).map(([key, value]) => [
-      key,
-      truncate(value, key === "db.query.text" ? 200 : 500),
-    ]),
+    Object.entries(attributes).map(([key, value]) => [key, truncate(value)]),
   );
 }
 

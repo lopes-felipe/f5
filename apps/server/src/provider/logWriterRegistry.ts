@@ -85,7 +85,7 @@ async function append(writer: Writer, text: string) {
   // can otherwise leave a missing log uncreated. Never truncate an existing log.
   const handle = await fs.open(writer.path, "r+").catch(async (error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
-    return fs.open(writer.path, "wx+").catch((creationError: NodeJS.ErrnoException) => {
+    return fs.open(writer.path, "wx+", 0o600).catch((creationError: NodeJS.ErrnoException) => {
       if (creationError.code !== "EEXIST") throw creationError;
       return fs.open(writer.path, "r+");
     });
