@@ -153,6 +153,7 @@ export function proxyEnvironmentUpgrade(
   socket: Duplex,
   head: Buffer,
   url: URL,
+  isActive: () => boolean = () => true,
 ) {
   const destination = target(url);
   if (!remotes || !destination || destination.path !== "/") return respondUpgrade(socket, 404);
@@ -201,8 +202,9 @@ export function proxyEnvironmentUpgrade(
     remote.setTimeout(0);
     remote.on("error", () => socket.destroy());
     remote.once("close", () => socket.destroy());
-    if (socket.destroyed || !response.headers["sec-websocket-accept"]) {
+    if (socket.destroyed || !isActive() || !response.headers["sec-websocket-accept"]) {
       remote.destroy();
+      socket.destroy();
       return;
     }
     const headers = pick(response.headers, upgradeResponseHeaders);

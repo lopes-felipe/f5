@@ -27,6 +27,7 @@ import {
   hasToolActivityForTurn,
   isLatestTurnSettled,
   formatElapsed,
+  matchesWorkLogFilter,
 } from "./session-logic";
 import {
   DEFAULT_INTERACTION_MODE,
@@ -35,6 +36,7 @@ import {
   type Thread,
 } from "./types";
 import { formatUsageResumeTime } from "./lib/usageLimits";
+import { summarizeWorkGroupIssues } from "./components/chat/MessagesTimeline.logic";
 
 function makeActivity(overrides: {
   id?: string;
@@ -1572,9 +1574,13 @@ describe("deriveWorkLogEntries", () => {
         ],
         TurnId.makeUnsafe("turn-4"),
       );
-      // turn-2's completed call is shown by its card; the failure and the
-      // request-less turn-4 call keep their rows.
-      expect(entries.map((entry) => entry.id)).toEqual(["q-requested", "ask-rejected"]);
+      // turn-2's completed call is shown by its card; the failure (kept in history like any
+      // failed call) and the request-less turn-4 call keep their rows.
+      expect(entries.map((entry) => entry.id)).toEqual([
+        "ask-failed",
+        "q-requested",
+        "ask-rejected",
+      ]);
       const currentTurn = deriveWorkLogEntries(
         [
           askTool("ask-failed", "turn-2", "failed"),
@@ -1872,6 +1878,51 @@ describe("deriveWorkLogEntries", () => {
       }),
     ];
     expect(deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))).toEqual([]);
+  });
+
+  it("keeps failed and declined historical calls for the issue pill", () => {
+    const activities = [
+      makeActivity({
+        id: "command-running",
+        kind: "tool.updated",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "inProgress",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "command-failed",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "failed",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "edit-declined",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "file_change", status: "declined", changedFiles: ["a.ts"] },
+      }),
+      makeActivity({
+        id: "read-done",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "dynamic_tool_call", status: "completed", detail: "Skill: x" },
+      }),
+    ];
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => [entry.id, entry.status])).toEqual([
+      ["command-failed", "failed"],
+      ["edit-declined", "declined"],
+    ]);
+    expect(summarizeWorkGroupIssues(entries)).toEqual({ errorCount: 1, warningCount: 1 });
   });
 
   it.each([
@@ -2370,9 +2421,9 @@ describe("deriveWorkLogEntries", () => {
     expect(entries[0]?.label).toBe("Switching to topic did not finish.");
     // The filter that lists what went wrong includes it.
     expect(
-      deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), { filter: "issues" }).map(
-        (entry) => entry.id,
-      ),
+      deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))
+        .filter((entry) => matchesWorkLogFilter(entry, "issues"))
+        .map((entry) => entry.id),
     ).toEqual(["switch-unfinished"]);
   });
 
@@ -2997,8 +3048,7 @@ describe("deriveWorkLogEntries", () => {
 
     const diagnostics = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(diagnostics.find((entry) => entry.id === "hook-output-replaced")).toMatchObject({
       label: "postToolUse hook applied output replacement",
       isIssue: false,
@@ -3055,8 +3105,7 @@ describe("deriveWorkLogEntries", () => {
 
     const entries = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
       id: "hook-completed",
@@ -3109,9 +3158,9 @@ describe("deriveWorkLogEntries", () => {
     ];
 
     const idsFor = (filter: "all" | "tools" | "hooks" | "issues") =>
-      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics", filter }).map(
-        (entry) => entry.id,
-      );
+      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics" })
+        .filter((entry) => matchesWorkLogFilter(entry, filter))
+        .map((entry) => entry.id);
 
     expect(idsFor("all")).toEqual(["hook-failed", "hook-success", "tool", "warning"]);
     expect(idsFor("tools")).toEqual(["tool"]);
@@ -4950,5 +4999,284 @@ describe("runtime errors in the work log", () => {
     );
 
     expect(entry?.detail).toBeUndefined();
+  });
+});
+
+describe("deriveWorkLogEntries row identity", () => {
+  const unrelated = (id: string) =>
+    makeActivity({
+      id,
+      createdAt: "2026-02-23T00:01:00.000Z",
+      kind: "tool.completed",
+      summary: "Ran command",
+      payload: { itemType: "command_execution", command: "ls", status: "completed" },
+    });
+
+  it("keeps a counted protocol warning row when an unrelated activity arrives", () => {
+    const warnings = ["one", "two"].map((id, index) =>
+      makeActivity({
+        id,
+        createdAt: `2026-02-23T00:00:0${index + 1}.000Z`,
+        kind: "runtime.warning",
+        summary: "Protocol warning",
+        tone: "info",
+        payload: { message: "Unsupported event", category: "protocol", actionable: true },
+      }),
+    );
+    const first = deriveWorkLogEntries(warnings, undefined);
+    const second = deriveWorkLogEntries([...warnings, unrelated("later")], undefined);
+    expect(first[0]?.warningCount).toBe(2);
+    expect(second[0]).toBe(first[0]);
+    // A new count is a new row.
+    const third = deriveWorkLogEntries(
+      [
+        ...warnings,
+        makeActivity({
+          id: "three",
+          createdAt: "2026-02-23T00:00:03.000Z",
+          kind: "runtime.warning",
+          summary: "Protocol warning",
+          tone: "info",
+          payload: { message: "Unsupported event", category: "protocol", actionable: true },
+        }),
+      ],
+      undefined,
+    );
+    expect(third[0]).not.toBe(first[0]);
+    expect(third[0]?.warningCount).toBe(3);
+  });
+
+  it("keeps a correlated subagent parent row when an unrelated activity arrives", () => {
+    const activities = [
+      makeActivity({
+        id: "collab",
+        kind: "tool.completed",
+        summary: "Subagent activity",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "collab-call-1",
+          data: {
+            item: {
+              type: "collabAgentToolCall",
+              tool: "spawnAgent",
+              receiverThreadIds: ["agent-thread-1"],
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "subagent-activity",
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "subagent-activity-1",
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      }),
+    ];
+    const first = deriveWorkLogEntries(activities, undefined);
+    const second = deriveWorkLogEntries([...activities, unrelated("later")], undefined);
+    expect(first[0]).toMatchObject({ id: "collab", subagentPath: "/root/reviewer" });
+    expect(second[0]).toBe(first[0]);
+
+    // More activity from the same subagent leaves the parent's correlation, and its row, alone.
+    const child = (id: string) =>
+      makeActivity({
+        id,
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: id,
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      });
+    const third = deriveWorkLogEntries([...activities, child("subagent-activity-2")], undefined);
+    const fourth = deriveWorkLogEntries(
+      [...activities, child("subagent-activity-2"), child("subagent-activity-3")],
+      undefined,
+    );
+    expect(third[0]).toBe(first[0]);
+    expect(fourth[0]).toBe(first[0]);
+  });
+
+  it("keeps an incomplete hook row when an unrelated activity arrives", () => {
+    const hook = makeActivity({
+      id: "hook-open",
+      kind: "hook.started",
+      summary: "Running postToolUse hook",
+      tone: "info",
+      payload: { hookId: "hook-open", hookEvent: "postToolUse" },
+    });
+    const first = deriveWorkLogEntries([hook], undefined);
+    const second = deriveWorkLogEntries([hook, unrelated("later")], undefined);
+    expect(first[0]?.diagnostic?.status).toBe("incomplete");
+    expect(second[0]).toBe(first[0]);
+  });
+});
+
+describe("deriveWorkLogEntries category filter", () => {
+  it("delimits automation runs before the filter hides the work between them", () => {
+    const computer = { computerTool: true, mcpToolName: "computer_click" };
+    const activities = [
+      makeActivity({
+        id: "first-run",
+        sequence: 1,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "first", ...computer },
+      }),
+      makeActivity({
+        id: "between",
+        sequence: 2,
+        turnId: "turn-1",
+        kind: "session.note",
+        summary: "Workspace note",
+        tone: "info",
+      }),
+      makeActivity({
+        id: "second-run",
+        sequence: 3,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "second", ...computer },
+      }),
+    ];
+    const all = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"));
+    expect(all.map((entry) => entry.id)).toEqual(["first-run", "between", "second-run"]);
+    // The Tools filter, applied to the rows, hides the note between them; the runs stay separate.
+    const tools = all.filter((entry) => matchesWorkLogFilter(entry, "tools"));
+    expect(tools.map((entry) => entry.id)).toEqual(["first-run", "second-run"]);
+    expect(tools[0]!.automationRunId).not.toBe(tools[1]!.automationRunId);
+  });
+
+  it("matches entries by category and issue flag", () => {
+    expect(matchesWorkLogFilter({ category: "tool" }, "tools")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "hook" }, "tools")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "hook" }, "hooks")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool", isIssue: true }, "issues")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool" }, "issues")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "other" }, "all")).toBe(true);
+  });
+});
+
+describe("deriveWorkLogEntries keepEarlierTurnWork", () => {
+  const activities = [
+    makeActivity({
+      id: "earlier-read",
+      sequence: 1,
+      turnId: "turn-1",
+      kind: "tool.completed",
+      summary: "Read file",
+      payload: { itemType: "dynamic_tool_call", requestKind: "file-read", status: "completed" },
+    }),
+    makeActivity({
+      id: "earlier-orphan",
+      sequence: 2,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "orphan-call",
+        command: "sleep 100",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "earlier-subagent",
+      sequence: 3,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Subagent",
+      payload: {
+        itemType: "collab_agent_tool_call",
+        providerItemId: "subagent-call",
+        subagentType: "explore",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "latest-running",
+      sequence: 4,
+      turnId: "turn-2",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "live-call",
+        command: "bun test",
+        status: "inProgress",
+      },
+    }),
+  ];
+
+  it("drops a finished turn's reads and running calls by default", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => entry.id)).toEqual(["latest-running"]);
+  });
+
+  it("keeps a finished turn's work and settles its lost completions", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    expect([...byId.keys()]).toEqual([
+      "earlier-read",
+      "earlier-orphan",
+      "earlier-subagent",
+      "latest-running",
+    ]);
+    expect(byId.get("earlier-read")?.status).toBe("completed");
+    expect(byId.get("earlier-orphan")?.status).toBeUndefined();
+    // A subagent a steer left running and the live turn's call keep their spinner.
+    expect(byId.get("earlier-subagent")?.status).toBe("inProgress");
+    expect(byId.get("latest-running")?.status).toBe("inProgress");
+    // Settled rows keep their identity across derivations.
+    const again = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    expect(again[1]).toBe(entries[1]);
+  });
+
+  it("leaves automation, MCP calls and warnings to their own rules", () => {
+    const earlier = (id: string, sequence: number, kind: string, payload: object) =>
+      makeActivity({ id, sequence, turnId: "turn-1", kind, summary: id, payload: { ...payload } });
+    const entries = deriveWorkLogEntries(
+      [
+        earlier("earlier-click", 1, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "click-call",
+          mcpServerName: "f5_computer",
+          mcpToolName: "computer_click",
+          computerTool: true,
+          status: "inProgress",
+        }),
+        earlier("earlier-mcp", 2, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "mcp-call",
+          mcpServerName: "docs",
+          mcpToolName: "search",
+          status: "inProgress",
+        }),
+        earlier("earlier-warning", 3, "runtime.warning", {
+          message: "Slow response",
+          category: "protocol",
+        }),
+        makeActivity({ id: "latest", sequence: 4, turnId: "turn-2", summary: "Latest" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { keepEarlierTurnWork: true },
+    );
+    // The interrupted click stays interrupted on its card instead of reading as done.
+    expect(entries.find((entry) => entry.id === "earlier-click")?.status).toBe("inProgress");
+    // An unfinished MCP call from a finished turn stays out, as with the setting off.
+    expect(entries.some((entry) => entry.id === "earlier-mcp")).toBe(false);
+    expect(entries.some((entry) => entry.id === "earlier-warning")).toBe(false);
   });
 });
