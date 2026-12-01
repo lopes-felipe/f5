@@ -158,11 +158,36 @@ export function createHttpRequestListener(
         const isCapabilityAssetPath =
           isThemeBackgroundPath || url.pathname.startsWith("/api/workspace-assets/");
         const isPrivatePath = isPrivateHttpPath(url.pathname) && !isCapabilityAssetPath;
+        const isAuthPath = url.pathname.startsWith("/auth/");
         const requestOrigin = req.headers.origin;
+        const fetchSite = req.headers["sec-fetch-site"];
+        const desktopAssetRequest =
+          mode === "desktop" &&
+          serverAuth.enabled &&
+          isPrivatePath &&
+          (req.method === "GET" || req.method === "HEAD") &&
+          typeof req.headers.authorization === "string" &&
+          /^Bearer /iu.test(req.headers.authorization);
+        if (
+          (isAuthPath || isPrivatePath) &&
+          (requestOrigin !== undefined
+            ? !serverAuth.isWebSocketOriginAllowed(req)
+            : !desktopAssetRequest &&
+              fetchSite !== undefined &&
+              fetchSite !== "same-origin" &&
+              fetchSite !== "none")
+        ) {
+          respond(
+            403,
+            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+            JSON.stringify({ error: "Request origin is not allowed." }),
+          );
+          return;
+        }
         // Attachment URLs are also loaded by <img>, whose requests do not
         // carry an Origin header. Keep those cache entries separate from
         // authenticated CORS fetches used by copy and download actions.
-        if (isPrivatePath || isCapabilityAssetPath) {
+        if (isPrivatePath || isCapabilityAssetPath || isAuthPath) {
           res.setHeader("Vary", "Origin");
         }
         const isExplicitPrivateCorsOrigin =
@@ -179,7 +204,7 @@ export function createHttpRequestListener(
           res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range");
         }
         const isAllowedPrivateCorsRequest =
-          isPrivatePath &&
+          (isPrivatePath || isAuthPath) &&
           typeof requestOrigin === "string" &&
           isExplicitPrivateCorsOrigin &&
           serverAuth.isWebSocketOriginAllowed(req);
@@ -188,7 +213,7 @@ export function createHttpRequestListener(
           res.setHeader("Access-Control-Allow-Origin", requestOrigin);
           res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
         }
-        if (req.method === "OPTIONS" && isPrivatePath) {
+        if (req.method === "OPTIONS" && (isPrivatePath || isAuthPath)) {
           if (!isAllowedPrivateCorsRequest) {
             respond(
               403,
@@ -261,19 +286,11 @@ export function createHttpRequestListener(
           );
           return;
         }
-        if (
-          isPrivatePath &&
-          (url.pathname.startsWith("/api/") || url.pathname.startsWith("/env/")) &&
-          !serverAuth.isWebSocketOriginAllowed(req)
-        ) {
-          respond(
-            403,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify({ error: "Request origin is not allowed." }),
-          );
-          return;
+        if (isPrivatePath) {
+          const access = serverAuth.trackAuthenticatedSession(req, () => res.destroy());
+          if (!access.isActive()) return;
+          res.once("close", access.release);
         }
-
         if (
           isPrivatePath &&
           !["GET", "HEAD", "OPTIONS"].includes(req.method ?? "") &&

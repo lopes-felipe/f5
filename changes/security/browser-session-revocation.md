@@ -1,0 +1,1 @@
+- Close existing WebSockets, private downloads, and gateway tunnels when their browser session is logged out, expires, or is evicted.

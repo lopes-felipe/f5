@@ -5,7 +5,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import { ORCHESTRATION_STARTUP_SNAPSHOT_PATH } from "@t3tools/shared/backendPaths";
+import {
+  BROWSER_SESSION_TOKEN_PREFIX,
+  ORCHESTRATION_STARTUP_SNAPSHOT_PATH,
+} from "@t3tools/shared/backendPaths";
 import type { RemoteEnvironments } from "./RemoteEnvironments";
 
 const requestHeaders = [
@@ -150,6 +153,7 @@ export function proxyEnvironmentUpgrade(
   socket: Duplex,
   head: Buffer,
   url: URL,
+  isActive: () => boolean = () => true,
 ) {
   const destination = target(url);
   if (!remotes || !destination || destination.path !== "/") return respondUpgrade(socket, 404);
@@ -162,11 +166,22 @@ export function proxyEnvironmentUpgrade(
     upstreamSocket?.destroy();
     route.release();
   });
+  const headers = pick(req.headers, upgradeRequestHeaders);
+  const offeredProtocols = headers["sec-websocket-protocol"]
+    ?.split(",")
+    .map((protocol) => protocol.trim());
+  if (offeredProtocols) {
+    const publicProtocols = offeredProtocols.filter(
+      (protocol) => !protocol.startsWith(BROWSER_SESSION_TOKEN_PREFIX),
+    );
+    if (publicProtocols.length) headers["sec-websocket-protocol"] = publicProtocols.join(", ");
+    else delete headers["sec-websocket-protocol"];
+  }
   const upstream = request({
     socketPath: route.socket,
     path: targetPath(destination),
     headers: {
-      ...pick(req.headers, upgradeRequestHeaders),
+      ...headers,
       host: "localhost",
       authorization: "Bearer " + route.token,
       connection: "Upgrade",
@@ -187,8 +202,9 @@ export function proxyEnvironmentUpgrade(
     remote.setTimeout(0);
     remote.on("error", () => socket.destroy());
     remote.once("close", () => socket.destroy());
-    if (socket.destroyed || !response.headers["sec-websocket-accept"]) {
+    if (socket.destroyed || !isActive() || !response.headers["sec-websocket-accept"]) {
       remote.destroy();
+      socket.destroy();
       return;
     }
     const headers = pick(response.headers, upgradeResponseHeaders);

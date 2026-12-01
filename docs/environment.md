@@ -34,6 +34,8 @@ Prefer `F5_*` variables for F5-owned state. The legacy `T3CODE_*` prefix remains
 | `F5_BACKUP_MIN_FREE_BYTES`               | Free disk space restore staging leaves; defaults to 512 MiB                                                                         |
 | `F5_RELEASE_REPOSITORY`                  | Marketing site build: GitHub `owner/name` for download links; defaults to `lopes-felipe/f5`                                         |
 | `F5_TRUSTED_PROXIES`                     | Reverse proxies whose `X-Forwarded-For` is believed: comma-separated IP addresses or CIDR ranges (see [REMOTE.md](../REMOTE.md))    |
+| `F5_EXTERNAL_ORIGIN`                     | Browser-facing HTTP(S) origin for a trusted proxy or direct remote access                                                           |
+| `F5_INSECURE_NO_AUTH`                    | Set to `1` to disable authentication on a loopback web server with no configured credential                                         |
 | `T3CODE_PORT`                            | Legacy alias for `F5_PORT`                                                                                                          |
 | `T3CODE_MODE`                            | Legacy alias for `F5_MODE`                                                                                                          |
 | `T3CODE_AUTH_TOKEN`                      | Legacy alias for `F5_AUTH_TOKEN`                                                                                                    |

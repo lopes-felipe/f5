@@ -2557,7 +2557,7 @@ describe("WebSocket Server", () => {
         Origin: "https://attacker.example",
       },
     });
-    expect(attachmentResponse.status).toBe(200);
+    expect(attachmentResponse.status).toBe(403);
     expect(attachmentResponse.headers.get("access-control-allow-origin")).toBeNull();
   });
 
@@ -2654,11 +2654,13 @@ describe("WebSocket Server", () => {
       connectWs(port, "secret-token", 1, { Origin: "https://attacker.example" }),
     ).rejects.toThrow("WebSocket connection failed");
 
+    const closed = new Promise<void>((resolve) => authorizedWs.once("close", () => resolve()));
     const logoutResponse = await fetch(`${origin}/auth/logout`, {
       method: "POST",
       headers: { Cookie: cookie ?? "" },
     });
     expect(logoutResponse.status).toBe(204);
+    await closed;
     expect((await fetch(attachmentUrl, { headers: { Cookie: cookie ?? "" } })).status).toBe(401);
   });
 });

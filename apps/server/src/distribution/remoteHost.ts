@@ -94,7 +94,7 @@ function answers(socket: string, token: string): Promise<boolean> {
       {
         socketPath: socket,
         path: "/auth/status",
-        headers: { authorization: "Bearer " + token },
+        headers: { host: "localhost", authorization: "Bearer " + token },
         signal: AbortSignal.timeout(1000),
       },
       (response) => {
