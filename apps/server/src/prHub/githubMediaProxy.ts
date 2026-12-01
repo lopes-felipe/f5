@@ -9,15 +9,8 @@ export interface GitHubMediaProxyOptions {
   readonly fetch?: (url: string | URL, init?: RequestInit) => Promise<Response>;
 }
 
-export function isAllowedGitHubMediaUrl(
-  url: URL,
-  configuredHosts: readonly string[] = [],
-): boolean {
-  return (
-    isGitHubPublicMediaUrl(url) ||
-    isGitHubAttachmentUrl(url, "github.com") ||
-    configuredHosts.some((host) => isGitHubAttachmentUrl(url, host))
-  );
+export function isAllowedGitHubMediaUrl(url: URL, accountHost: string = "github.com"): boolean {
+  return isGitHubPublicMediaUrl(url) || isGitHubAttachmentUrl(url, accountHost);
 }
 
 /** The caller must authenticate the local HTTP request before invoking this handler. */
@@ -61,7 +54,7 @@ export function createGitHubMediaProxy(options: GitHubMediaProxyOptions) {
         return;
       }
       let credentialEligible = isGitHubAttachmentUrl(url, host);
-      if (!credentialEligible && !isGitHubPublicMediaUrl(url)) {
+      if (!isAllowedGitHubMediaUrl(url, host)) {
         fail(400, "Media URL is not allowed");
         return;
       }
