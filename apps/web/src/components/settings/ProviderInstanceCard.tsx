@@ -961,30 +961,63 @@ export function ProviderInstanceCard({
               "authMethod" in instance.config &&
               instance.config.authMethod === "gemini-api-key"
             ) ? (
-              <label className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-5">
-                <span className="text-xs">
-                  Read limits with the Antigravity CLI
-                  <span className="block text-muted-foreground">
-                    Runs Antigravity's own /usage command. F5 never calls Google's quota APIs, which
-                    have led to account flags.
+              <>
+                <label className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-5">
+                  <span className="text-xs">
+                    Read limits with the Antigravity CLI
+                    <span className="block text-muted-foreground">
+                      Runs Antigravity's own /usage and /credits commands, which Google's terms
+                      allow. F5 never calls Google's quota APIs or uses your sign-in token directly.
+                    </span>
                   </span>
-                </span>
-                <Switch
-                  aria-label="Read limits with the Antigravity CLI"
-                  checked={
-                    typeof instance.config === "object" &&
-                    instance.config !== null &&
-                    "readLimitsWithCli" in instance.config &&
-                    instance.config.readLimitsWithCli === true
-                  }
-                  onCheckedChange={(value) =>
-                    onUpdate({
-                      ...instance,
-                      config: nextConfigBlobWithValue(instance.config, "readLimitsWithCli", value),
-                    })
-                  }
-                />
-              </label>
+                  <Switch
+                    aria-label="Read limits with the Antigravity CLI"
+                    // On by default: only an explicit false turns reads off.
+                    checked={
+                      !(
+                        typeof instance.config === "object" &&
+                        instance.config !== null &&
+                        "readLimitsWithCli" in instance.config &&
+                        instance.config.readLimitsWithCli === false
+                      )
+                    }
+                    onCheckedChange={(value) =>
+                      onUpdate({
+                        ...instance,
+                        config: nextConfigBlobWithValue(
+                          instance.config,
+                          "readLimitsWithCli",
+                          value,
+                        ),
+                      })
+                    }
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-5">
+                  <span className="text-xs">
+                    Use AI credits when quota runs out
+                    <span className="block text-muted-foreground">
+                      Lets Antigravity spend your Google AI credits after a 5-hour or weekly quota
+                      runs out. Applies to sessions started after the change.
+                    </span>
+                  </span>
+                  <Switch
+                    aria-label="Use AI credits when quota runs out"
+                    checked={
+                      typeof instance.config === "object" &&
+                      instance.config !== null &&
+                      "useAiCredits" in instance.config &&
+                      instance.config.useAiCredits === true
+                    }
+                    onCheckedChange={(value) =>
+                      onUpdate({
+                        ...instance,
+                        config: nextConfigBlobWithValue(instance.config, "useAiCredits", value),
+                      })
+                    }
+                  />
+                </label>
+              </>
             ) : null}
             {driverKind === "claudeAgent" && (
               <div className="space-y-3 border-t px-4 py-3">

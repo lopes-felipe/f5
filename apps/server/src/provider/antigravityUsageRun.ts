@@ -46,10 +46,11 @@ const defaults: AntigravityUsageRunDependencies = {
 };
 
 /**
- * How one Antigravity instance runs `/usage`. Account admission is held from before the sign-in
- * checks until the CLI exits, as for a session launch: Connect, Disconnect and provider updates
- * wait for the run (at most 30 seconds) instead of changing the sign-in files it is using. The
- * executable is resolved once, so the version that is gated is the binary that runs.
+ * How one Antigravity instance runs `/usage` (and `/credits` after it). Account admission is held
+ * from before the sign-in checks until the CLI exits, as for a session launch: Connect,
+ * Disconnect and provider updates are refused for the run (at most 30 seconds per command, so
+ * about a minute with both) instead of changing the sign-in files it is using. The executable is
+ * resolved once, so the version that is gated is the binary that runs.
  */
 export function makeAntigravityUsageRun(input: {
   readonly stateDir: string;
@@ -57,6 +58,8 @@ export function makeAntigravityUsageRun(input: {
   readonly profileDirectory: string;
   readonly auth: AntigravityAuthConfig;
   readonly keyUnavailable: boolean;
+  /** Written to `settings.json` like a session launch does, so the run never resets it. */
+  readonly useAiCredits?: boolean;
   /** The instance's process environment (`buildAccountExecutionEnvironment`). */
   readonly environment: NodeJS.ProcessEnv;
   readonly dependencies?: Partial<AntigravityUsageRunDependencies>;
@@ -87,6 +90,7 @@ export function makeAntigravityUsageRun(input: {
           instanceId,
           environment: input.environment,
           auth,
+          useAiCredits: input.useAiCredits === true,
         });
       } catch (cause) {
         if (cause instanceof AntigravityReconnectRequired)
@@ -113,13 +117,14 @@ export function makeAntigravityUsageRun(input: {
       const value = await body({
         version: prepared.executable.version ?? null,
         account,
-        spawn: () =>
+        spawn: (command = "/usage") =>
           deps
             .runCommand({
               executablePath: prepared.executable.executablePath,
               profileDirectory: prepared.home,
               environment,
               signal,
+              command,
             })
             .catch(() => {
               throw new AccountUsageReadError("process-unavailable");

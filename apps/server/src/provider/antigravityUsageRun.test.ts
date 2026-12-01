@@ -11,7 +11,10 @@ import {
 
 const ok: ProcessRunResult = { stdout: "{}", stderr: "", code: 0, signal: null, timedOut: false };
 
-const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
+const setup = (
+  overrides: Partial<AntigravityUsageRunDependencies> = {},
+  options: { readonly useAiCredits?: boolean } = {},
+) => {
   const events: Array<string> = [];
   let revision = 4;
   const dependencies: Partial<AntigravityUsageRunDependencies> = {
@@ -58,6 +61,7 @@ const setup = (overrides: Partial<AntigravityUsageRunDependencies> = {}) => {
     keyUnavailable: false,
     environment: { PATH: "/usr/bin", agy_cli_force_file_token_storage: "0" },
     dependencies,
+    ...options,
   });
   return {
     events,
@@ -75,6 +79,35 @@ const code = (promise: Promise<unknown>) =>
   );
 
 describe("makeAntigravityUsageRun", () => {
+  it("keeps the AI credits setting in settings.json and runs the command it is given", async () => {
+    const prepared: Array<boolean | undefined> = [];
+    const commands: Array<string | undefined> = [];
+    const { run } = setup(
+      {
+        prepare: async (input) => {
+          prepared.push(input.useAiCredits);
+          return {
+            executable: { executablePath: "/runtime/antigravity", version: "1.5.15" },
+            home: "/profile",
+            browser: "browser",
+            credential: undefined,
+          } as unknown as Awaited<ReturnType<typeof prepareAntigravityProfile>>;
+        },
+        runCommand: async (input) => {
+          commands.push(input.command);
+          return ok;
+        },
+      },
+      { useAiCredits: true },
+    );
+    await run(new AbortController().signal, async ({ spawn }) => {
+      await spawn();
+      await spawn("/credits");
+    });
+    expect(prepared).toEqual([true]);
+    expect(commands).toEqual(["/usage", "/credits"]);
+  });
+
   it("holds admission until the CLI exits and gates the binary it runs", async () => {
     const { events, run } = setup();
     const result = await run(new AbortController().signal, async ({ version, account, spawn }) => {

@@ -247,6 +247,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                   Effect.runFork(refreshSnapshot.pipe(Effect.forkIn(instanceScope))),
                 environment: processEnv,
                 auth,
+                useAiCredits: config.useAiCredits,
               }),
             ),
           ),
@@ -354,6 +355,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           expectedAccountRevision: entry.revision,
           environment: processEnv,
           auth,
+          useAiCredits: config.useAiCredits,
           childProcessSpawner,
           cwd,
         });
@@ -520,11 +522,14 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           );
         });
       // Turning limit reads off and on again is how a user retries a refused CLI version.
-      if (!config.readLimitsWithCli && before.usageCommandRefused)
+      if (!config.readLimitsWithCli && (before.usageCommandRefused || before.creditsCommandRefused))
         yield* Effect.promise(() =>
-          updateAntigravityAuthState(profileDirectory, ({ usageCommandRefused: _, ...rest }) => ({
-            ...rest,
-          })).catch(() => undefined),
+          updateAntigravityAuthState(
+            profileDirectory,
+            ({ usageCommandRefused: _usage, creditsCommandRefused: _credits, ...rest }) => ({
+              ...rest,
+            }),
+          ).catch(() => undefined),
         );
 
       const previewMcp = Option.getOrUndefined(yield* Effect.serviceOption(PreviewMcpHttpServer));
@@ -593,6 +598,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           profileDirectory,
           auth,
           keyUnavailable,
+          useAiCredits: config.useAiCredits,
           environment: processEnv,
         }),
         refusal: () =>
@@ -610,6 +616,22 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           updateAntigravityAuthState(profileDirectory, (state) => ({
             ...state,
             usageCommandVerifiedVersion: version,
+          })).then(() => undefined),
+        creditsRefusedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then((state) => state.creditsCommandRefused),
+        refuseCredits: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            creditsCommandRefused: version,
+          })).then(() => undefined),
+        creditsVerifiedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then(
+            (state) => state.creditsCommandVerifiedVersion,
+          ),
+        verifyCredits: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            creditsCommandVerifiedVersion: version,
           })).then(() => undefined),
       });
       const textGeneration = yield* makeGrokTextGeneration(

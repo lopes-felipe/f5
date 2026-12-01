@@ -284,7 +284,7 @@ describe("ProviderInstanceCard advisory", () => {
     }
   });
 
-  it("keeps Antigravity CLI limit reads off until opted in, and hides them for API keys", async () => {
+  it("reads Antigravity limits by default, keeps AI credits opt-in, and hides both for API keys", async () => {
     const onUpdate = vi.fn();
     const antigravity = ProviderDriverKind.make("antigravity");
     const screen = await renderCard({
@@ -294,13 +294,30 @@ describe("ProviderInstanceCard advisory", () => {
     });
     try {
       const toggle = page.getByRole("switch", { name: "Read limits with the Antigravity CLI" });
-      await expect.element(toggle).not.toBeChecked();
+      await expect.element(toggle).toBeChecked();
       await toggle.click();
       expect(onUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ config: { readLimitsWithCli: true } }),
+        expect.objectContaining({ config: { readLimitsWithCli: false } }),
+      );
+      const credits = page.getByRole("switch", { name: "Use AI credits when quota runs out" });
+      await expect.element(credits).not.toBeChecked();
+      await credits.click();
+      expect(onUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { useAiCredits: true } }),
       );
     } finally {
       await screen.unmount();
+    }
+    const off = await renderCard({
+      instance: makeInstance({ driver: antigravity, config: { readLimitsWithCli: false } }),
+      isExpanded: true,
+    });
+    try {
+      await expect
+        .element(page.getByRole("switch", { name: "Read limits with the Antigravity CLI" }))
+        .not.toBeChecked();
+    } finally {
+      await off.unmount();
     }
     const keyed = await renderCard({
       instance: makeInstance({ driver: antigravity, config: { authMethod: "gemini-api-key" } }),
@@ -312,6 +329,9 @@ describe("ProviderInstanceCard advisory", () => {
         .toBeInTheDocument();
       expect(
         page.getByRole("switch", { name: "Read limits with the Antigravity CLI" }).elements(),
+      ).toHaveLength(0);
+      expect(
+        page.getByRole("switch", { name: "Use AI credits when quota runs out" }).elements(),
       ).toHaveLength(0);
     } finally {
       await keyed.unmount();

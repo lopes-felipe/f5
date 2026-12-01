@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import { ProjectId } from "./baseSchemas";
 import { ProviderInstanceId } from "./providerInstance";
 import {
+  AntigravitySettings,
   ClientSettingsSchema,
   DEFAULT_SERVER_SETTINGS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -16,6 +17,16 @@ const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeProjectSettingsResult = Schema.decodeUnknownSync(ProjectSettingsResult);
+
+it("reads Antigravity limits by default and keeps AI credit spending opt-in", () => {
+  const decode = Schema.decodeUnknownSync(AntigravitySettings);
+  expect(decode({})).toMatchObject({ readLimitsWithCli: true, useAiCredits: false });
+  expect(decode({ readLimitsWithCli: false, useAiCredits: true })).toMatchObject({
+    readLimitsWithCli: false,
+    useAiCredits: true,
+  });
+  expect(decodeServerSettings({}).providers.antigravity.readLimitsWithCli).toBe(true);
+});
 
 it("rejects text generators that shadow native or configured provider ids on settings load", () => {
   const generator = {

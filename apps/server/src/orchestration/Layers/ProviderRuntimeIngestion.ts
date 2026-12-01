@@ -4976,6 +4976,7 @@ const make = Effect.gen(function* () {
                       resolved,
                       refreshed.snapshot,
                       failure.createdAt,
+                      { model: thread.modelSelection?.model ?? thread.model },
                     );
                   }
                 }
