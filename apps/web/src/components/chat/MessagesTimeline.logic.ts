@@ -147,7 +147,8 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import type { WorkLogEntry } from "../../session-logic";
+import { matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -651,6 +652,73 @@ export function summarizeWorkGroupIssues(
 
 export function formatWorkGroupIssueCount(count: number, kind: "error" | "warning"): string {
   return plural(count, kind);
+}
+
+type WorkEntryTiming = Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt" | "status">;
+
+function isTerminalWorkStatus(status: WorkLogEntry["status"]): boolean {
+  return status === "completed" || status === "failed" || status === "declined";
+}
+
+/**
+ * How long a finished call ran. A call folded from several snapshots keeps its first
+ * snapshot's `createdAt` and records the finish in `completedAt`; a single completion
+ * snapshot carries its start in `startedAt`. Unknown while running or without a start.
+ */
+export function workEntryDurationMs(entry: WorkEntryTiming): number | undefined {
+  if (!isTerminalWorkStatus(entry.status)) return undefined;
+  const end = Date.parse(entry.completedAt ?? entry.createdAt);
+  const startIso = entry.startedAt ?? (entry.completedAt ? entry.createdAt : undefined);
+  if (!startIso) return undefined;
+  const start = Date.parse(startIso);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** A row shows its duration once it took at least this long, or whenever it failed. */
+export const WORK_ENTRY_DURATION_MIN_MS = 1_000;
+
+export function shouldShowWorkEntryDuration(
+  entry: Pick<WorkLogEntry, "status">,
+  durationMs: number | undefined,
+): durationMs is number {
+  return (
+    durationMs !== undefined &&
+    (durationMs >= WORK_ENTRY_DURATION_MIN_MS || entry.status === "failed")
+  );
+}
+
+/** From the group's first start to its last finish; unknown when that is negative. */
+export function workGroupDurationMs(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt">>,
+): number | undefined {
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const entryStart = Date.parse(entry.startedAt ?? entry.createdAt);
+    const entryEnd = Date.parse(entry.completedAt ?? entry.createdAt);
+    if (!Number.isNaN(entryStart)) start = Math.min(start, entryStart);
+    if (!Number.isNaN(entryEnd)) end = Math.max(end, entryEnd);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** Details longer than this, or spanning lines, expand under their row instead of truncating. */
+export const WORK_ENTRY_DETAIL_INLINE_MAX_CHARS = 120;
+
+/** Whether a plain row offers its full detail (output, error text, an aside's answer). */
+export function isWorkEntryDetailExpandable(
+  entry: Pick<WorkLogEntry, "detail" | "tone" | "status" | "activityKind">,
+): boolean {
+  const detail = entry.detail?.trim();
+  if (!detail) return false;
+  return (
+    entry.activityKind === "native.aside" ||
+    isWorkEntryError(entry) ||
+    detail.includes("\n") ||
+    detail.length > WORK_ENTRY_DETAIL_INLINE_MAX_CHARS
+  );
 }
 
 /**
@@ -1189,6 +1257,51 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
+const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
+
+/**
+ * A plain work group's row under the thread's work log filter. A row shows when it or any
+ * hook or review result attached to it matches, and only the matching results stay attached.
+ * A pending approval always shows: the agent is waiting on it.
+ */
+export function applyWorkLogFilterToEntry<T extends WorkLogEntry>(
+  entry: T,
+  filter: WorkLogFilter,
+): T | null {
+  if (filter === "all" || entry.pendingApproval) return entry;
+  let byFilter = filteredWorkEntries.get(entry);
+  if (byFilter?.has(filter)) return byFilter.get(filter) as T | null;
+  const nested = entry.nestedDiagnostics ?? [];
+  const matchingNested = nested.filter((diagnostic) => matchesWorkLogFilter(diagnostic, filter));
+  let result: T | null;
+  if (!matchesWorkLogFilter(entry, filter) && matchingNested.length === 0) {
+    result = null;
+  } else if (matchingNested.length === nested.length) {
+    result = entry;
+  } else {
+    const { nestedDiagnostics: _all, ...rest } = entry;
+    result = (
+      matchingNested.length > 0 ? { ...rest, nestedDiagnostics: matchingNested } : rest
+    ) as T;
+  }
+  if (!byFilter) {
+    byFilter = new Map();
+    filteredWorkEntries.set(entry, byFilter);
+  }
+  byFilter.set(filter, result);
+  return result;
+}
+
+/** Whether the "Hooks" filter can match anything: a hook row or a hook attached to a call. */
+export function workEntryHasHook(entry: WorkLogEntry): boolean {
+  return (
+    entry.category === "hook" ||
+    entry.hookApproval !== undefined ||
+    (entry.nestedDiagnostics ?? []).some((diagnostic) => diagnostic.category === "hook")
+  );
 }
 
 export function deriveCodexCollaborationResponseRows(

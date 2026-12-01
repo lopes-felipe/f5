@@ -1577,7 +1577,6 @@ export default memo(function ChatView({
   const alwaysExpandAgentCommandTranscripts = settings.alwaysExpandAgentCommandTranscripts;
   const showFileChangeDiffsInline = settings.showFileChangeDiffsInline;
   const workLogMode = settings.workLogMode;
-  const workLogFilter = settings.workLogFilter;
   const threadFileChangesQueryKey = useMemo(
     () => orchestrationQueryKeys.threadFileChanges(threadId),
     [threadId],
@@ -1900,7 +1899,6 @@ export default memo(function ChatView({
         runtimeWarningVisibility: settings.runtimeWarningVisibility,
         suppressCommandToolLifecycle: showAgentCommandTranscripts && commandExecutions.length > 0,
         mode: workLogMode,
-        filter: workLogFilter,
         pendingUserInputRequestIds,
       }),
     [
@@ -1910,7 +1908,6 @@ export default memo(function ChatView({
       settings.runtimeWarningVisibility,
       showAgentCommandTranscripts,
       workLogActivities,
-      workLogFilter,
       workLogMode,
     ],
   );
@@ -1920,7 +1917,6 @@ export default memo(function ChatView({
         ? []
         : deriveWorkLogEntries(workLogActivities, activeLatestTurn?.turnId ?? undefined, {
             mode: "diagnostics",
-            filter: "all",
             pendingUserInputRequestIds,
           }),
     [
@@ -3615,7 +3611,7 @@ export default memo(function ChatView({
   useEffect(() => {
     setExpandedWorkGroups({});
     setWorkGroupCollapseOverrides({});
-  }, [workLogFilter, workLogMode]);
+  }, [workLogMode]);
 
   useEffect(() => {
     if (!composerMenuOpen) {
@@ -7734,6 +7730,9 @@ export default memo(function ChatView({
             ),
     }));
   });
+  const onShowAllWorkGroup = useStableCallback((groupId: string) => {
+    setExpandedWorkGroups((existing) => ({ ...existing, [groupId]: Infinity }));
+  });
   const onExpandTimelineImage = useStableCallback((preview: ExpandedImagePreview) => {
     setExpandedImage(preview);
   });
@@ -8121,7 +8120,6 @@ export default memo(function ChatView({
     if (quote.reply && activeThread && source) {
       const subagents = deriveWorkLogEntries(workLogActivities, source.turnId ?? undefined, {
         mode: "diagnostics",
-        filter: "all",
         pendingUserInputRequestIds,
       })
         .filter((entry) => entry.turnId === source.turnId && entry.subagentThreadId)
@@ -8843,6 +8841,7 @@ export default memo(function ChatView({
                         }
                         loadingEarlierWork={loadingEarlierWork || historyStage === "backfilling"}
                         onLoadEarlierWork={loadEarlierWork}
+                        onShowAllWorkGroup={onShowAllWorkGroup}
                         emptyState={timelineEmptyState}
                         onOpenTurnDiff={onOpenTurnDiff}
                         revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}

@@ -103,6 +103,9 @@ export function makeAssistantEntry(id: string, text: string, offsetSeconds: numb
 export interface HarnessProps {
   threadId?: ThreadId;
   initialEntries: TimelineEntry[];
+  /** The oldest loaded activity, when older history can still be loaded. */
+  olderActivityBoundaryId?: string;
+  onLoadEarlierWork?: (groupId: string) => void;
   onIsAtEndChangeSpy: (value: boolean) => void;
   onListRefChange?: (ref: LegendListRef | null) => void;
   headerContent?: React.ReactNode;
@@ -363,6 +366,8 @@ export function TimelineHarness(
             {...(props.onQuoteAssistantMessage
               ? { onQuoteAssistantMessage: props.onQuoteAssistantMessage }
               : {})}
+            olderActivityBoundaryId={props.olderActivityBoundaryId}
+            onLoadEarlierWork={props.onLoadEarlierWork}
             hasMessages={entries.length > 0}
             isWorking={isWorking}
             activeTurnStartedAt={activeTurnStartedAt}
@@ -387,6 +392,9 @@ export function TimelineHarness(
                       : Math.min(paginatedEntryCount, revealedEntries + WORK_LOG_PAGE_SIZE),
                 };
               });
+            }}
+            onShowAllWorkGroup={(groupId) => {
+              setExpandedWorkGroups((current) => ({ ...current, [groupId]: Infinity }));
             }}
             workGroupCollapseOverrides={workGroupCollapseOverrides}
             onSetWorkGroupExpanded={(groupId, expanded) => {

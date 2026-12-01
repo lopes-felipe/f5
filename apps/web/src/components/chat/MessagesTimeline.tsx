@@ -42,6 +42,7 @@ import {
 import {
   createContext,
   Fragment,
+  type MouseEvent as ReactMouseEvent,
   lazy,
   Suspense,
   memo,
@@ -104,7 +105,9 @@ import { ComposerDockSpacer } from "./composer/ComposerDock";
 import { CHAT_CONTENT_GUTTERS_CLASS_NAME } from "./chatLayout";
 import { openFileInEditor } from "../../lib/openFileInEditor";
 import { useFileNavigation } from "../../fileNavigationContext";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { Badge } from "../ui/badge";
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { Button } from "../ui/button";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -166,8 +169,15 @@ import {
   sampleTimelineMinimapRowIndices,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  applyWorkLogFilterToEntry,
+  workEntryHasHook,
   formatWorkGroupIssueCount,
   type WorkGroupIssues,
+  isWorkEntryDetailExpandable,
+  shouldShowWorkEntryDuration,
+  workEntryDurationMs,
+  workGroupDurationMs,
+  WORK_ENTRY_DURATION_MIN_MS,
   TIMELINE_TURN_RAIL_MIN_ITEMS,
   advanceRowArrivals,
   FINISHED_WITHOUT_REPLY_LABEL,
@@ -207,7 +217,12 @@ import {
 import { answerDeliveryDisplayText } from "~/lib/answerDelivery";
 import { relativePathForDisplay } from "~/lib/attachedFiles";
 import { cn } from "~/lib/utils";
-import { type AppSettings, type TimestampFormat, useAppSettingsSelector } from "../../appSettings";
+import {
+  type AppSettings,
+  type TimestampFormat,
+  type WorkLogFilter,
+  useAppSettingsSelector,
+} from "../../appSettings";
 import { resolvePathLinkTarget } from "../../terminal-links";
 import { formatTimestamp } from "../../timestampFormat";
 import {
@@ -391,6 +406,8 @@ interface MessagesTimelineProps {
   olderActivityBoundaryId?: string | undefined;
   loadingEarlierWork?: boolean | undefined;
   onLoadEarlierWork?: ((groupId: string) => void) | undefined;
+  /** Reveals every row of a work group; omitted pages through with "Show N more" only. */
+  onShowAllWorkGroup?: ((groupId: string) => void) | undefined;
   /** Context for the empty-thread state; omitted renders the plain hint. */
   emptyState?: MessagesTimelineEmptyState | undefined;
   onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
@@ -534,8 +551,17 @@ function selectTimelineSettings(settings: AppSettings) {
     showReasoningExpanded: settings.showReasoningExpanded,
     composerRichTextEnabled: settings.composerRichTextEnabled,
     timelineFollowMotion: settings.timelineFollowMotion,
+    workLogFilter: settings.workLogFilter,
   };
 }
+
+/** Per-thread timeline state that resets when another thread opens. */
+interface ThreadScoped<T> {
+  readonly threadId: ThreadId | null;
+  readonly value: T;
+}
+
+const NO_EXPANDED_WORK_ENTRY_DETAILS: Readonly<Record<string, true>> = {};
 
 export const MessagesTimeline = memo(function MessagesTimeline({
   approvalActions,
@@ -568,6 +594,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   olderActivityBoundaryId,
   loadingEarlierWork = false,
   onLoadEarlierWork,
+  onShowAllWorkGroup,
   emptyState,
   onOpenTurnDiff,
   revertTurnCountByUserMessageId,
@@ -604,6 +631,25 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onRetryOlderHistory,
 }: MessagesTimelineProps) {
   const settings = useAppSettingsSelector(selectTimelineSettings);
+  // A filter picked in the timeline applies to this thread only; Settings keeps the default.
+  const [workLogFilterOverride, setWorkLogFilterOverride] =
+    useState<ThreadScoped<WorkLogFilter> | null>(null);
+  const workLogFilter =
+    workLogFilterOverride?.threadId === threadId
+      ? workLogFilterOverride.value
+      : settings.workLogFilter;
+  // Kept above the rows so an open detail survives its row scrolling out of the list.
+  const [expandedWorkEntryDetailsState, setExpandedWorkEntryDetails] = useState<
+    ThreadScoped<Readonly<Record<string, true>>>
+  >({ threadId, value: NO_EXPANDED_WORK_ENTRY_DETAILS });
+  const expandedWorkEntryDetails =
+    expandedWorkEntryDetailsState.threadId === threadId
+      ? expandedWorkEntryDetailsState.value
+      : NO_EXPANDED_WORK_ENTRY_DETAILS;
+  const threadHasHookEntries = useMemo(
+    () => timelineEntries.some((entry) => entry.kind === "work" && workEntryHasHook(entry.entry)),
+    [timelineEntries],
+  );
   // The working label can be picked up and steered (see WorkingRibbon).
   const reducedMotion = useReducedMotion();
   const [ribbonOrigin, setRibbonOrigin] = useState<RibbonPoint | null>(null);
@@ -1713,6 +1759,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     onToggleWorkGroup,
     onSetWorkGroupExpanded,
     onLoadEarlierWork,
+    onShowAllWorkGroup,
+    threadId,
     onOpenTurnDiff,
     onImageExpand,
     onImageActionMenu,
@@ -1742,6 +1790,26 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         latestRowInputsRef.current.onSetWorkGroupExpanded?.(groupId, expanded, needsEarlierWork);
       },
       onLoadEarlierWork: (groupId) => latestRowInputsRef.current.onLoadEarlierWork?.(groupId),
+      onShowAllWorkGroup: (groupId) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        latestRowInputsRef.current.onShowAllWorkGroup?.(groupId);
+      },
+      setWorkLogFilter: (filter) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        setWorkLogFilterOverride({ threadId: latestRowInputsRef.current.threadId, value: filter });
+      },
+      onToggleWorkEntryDetail: (workEntryId) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        const currentThreadId = latestRowInputsRef.current.threadId;
+        setExpandedWorkEntryDetails((current) => {
+          const value = current.threadId === currentThreadId ? current.value : {};
+          if (value[workEntryId]) {
+            const { [workEntryId]: _closed, ...rest } = value;
+            return { threadId: currentThreadId, value: rest };
+          }
+          return { threadId: currentThreadId, value: { ...value, [workEntryId]: true } };
+        });
+      },
       onOpenTurnDiff: (turnId, filePath) =>
         latestRowInputsRef.current.onOpenTurnDiff(turnId, filePath),
       onImageExpand: (preview) => latestRowInputsRef.current.onImageExpand(preview),
@@ -1834,6 +1902,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       usesCustomImageContextMenu,
       hasImageActionMenu: onImageActionMenu !== undefined,
       canSetWorkGroupExpanded: onSetWorkGroupExpanded !== undefined,
+      canShowAllWorkGroup: onShowAllWorkGroup !== undefined,
+      threadHasHookEntries,
       isWorking,
       reducedMotion,
       userMessageMarkup: settings.composerRichTextEnabled,
@@ -1855,6 +1925,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       nativeSessionCapabilities,
       onImageActionMenu,
       onSetWorkGroupExpanded,
+      onShowAllWorkGroup,
+      threadHasHookEntries,
       reducedMotion,
       resolvedTheme,
       revertPreferenceKey,
@@ -1894,6 +1966,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         newestTurnDiffId,
         expandedCommandExecutions,
         ribbonActive,
+        workLogFilter,
+        expandedWorkEntryDetails,
       },
     };
     const committed = committedRowExternalsRef.current;
@@ -1924,6 +1998,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     turnDiffSummaryByAssistantMessageId,
     turnDiffSummaryByTurnId,
     workGroupCollapseOverrides,
+    workLogFilter,
+    expandedWorkEntryDetails,
   ]);
   const rowExternals = rowExternalsState.externals;
   useLayoutEffect(() => {
@@ -2541,6 +2617,8 @@ type TimelineRow =
       workSummary: string;
       /** Errors and other issues in the group, shown as pills beside the summary. */
       workIssues: WorkGroupIssues;
+      /** From the group's first start to its last finish, when known. */
+      workDurationMs: number | undefined;
       /** Another tool row follows, so this one keeps a tighter bottom gap. */
       compactBottom?: boolean;
     }
@@ -3070,6 +3148,28 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   );
 });
 
+/** A work row's full detail in a scrollable mono block, with a Copy button. */
+function WorkEntryDetailBlock(props: { detail: string }) {
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  return (
+    <div data-slot="work-entry-detail" className="relative mt-1 ml-7 min-w-0">
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 p-2 pr-16 font-mono text-xs text-foreground">
+        {props.detail}
+      </pre>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-slot="work-entry-detail-copy"
+        className="absolute top-1.5 right-1.5 h-6 px-2 text-2xs"
+        onClick={() => copyToClipboard(props.detail)}
+      >
+        {isCopied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+  );
+}
+
 const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
   workEntry: TimelineWorkEntry;
   turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
@@ -3078,6 +3178,8 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
   showFileChangeDiffsInline: boolean;
   chatDiffContext: ChatDiffContext;
   onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
+  detailExpanded: boolean;
+  onToggleDetail: (workEntryId: string) => void;
 }) {
   const {
     workEntry,
@@ -3087,6 +3189,8 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
     showFileChangeDiffsInline,
     chatDiffContext,
     onOpenTurnDiff,
+    detailExpanded,
+    onToggleDetail,
   } = props;
   const [imageExpanded, setImageExpanded] = useState(false);
   const iconConfig = workToneIcon(workEntry.tone);
@@ -3176,6 +3280,14 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
     typeof fileChangeCheckpointTurnCount === "number" &&
     fileChangeFiles.length > 0;
   const canRenderInlineDiff = canRenderExactInlineFileDiff || canRenderTurnFallbackInlineDiff;
+  // Image and inline-diff headings keep their own click; other rows open their full detail.
+  const isImageRow =
+    workEntry.itemType === "image_view" &&
+    Boolean(workEntry.imagePath) &&
+    workEntry.status !== "failed";
+  const detailExpandable =
+    !isImageRow && !canRenderInlineDiff && isWorkEntryDetailExpandable(workEntry);
+  const DetailChevron = detailExpanded ? ChevronDownIcon : ChevronRightIcon;
   const inlineDiffExpanded = isInlineFileChangeDiffExpanded(
     workEntry.id,
     chatDiffContext.expandedFileChangeDiffs,
@@ -3239,6 +3351,22 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
               >
                 {heading}
               </button>
+            ) : detailExpandable ? (
+              <button
+                type="button"
+                aria-expanded={detailExpanded}
+                data-slot="work-entry-detail-toggle"
+                className={cn(
+                  "rounded-sm text-left text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  workToneClass(workEntry.tone),
+                )}
+                onClick={(event) => {
+                  if (isSelectingTextIn(event)) return;
+                  onToggleDetail(workEntry.id);
+                }}
+              >
+                {heading}
+              </button>
             ) : (
               <span className={cn("text-foreground", workToneClass(workEntry.tone))}>
                 {heading}
@@ -3278,7 +3406,21 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
             </div>
           )}
         </div>
+        {detailExpandable ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint-foreground hover:text-foreground"
+            onClick={() => onToggleDetail(workEntry.id)}
+          >
+            <DetailChevron className="size-3.5" />
+          </button>
+        ) : null}
       </div>
+      {detailExpandable && detailExpanded && workEntry.detail ? (
+        <WorkEntryDetailBlock detail={workEntry.detail} />
+      ) : null}
       {hasChangedFiles && !previewIsChangedFiles && (
         <div className="mt-1 flex flex-wrap gap-1 pl-7">
           {(fileChangeEntry
@@ -4136,14 +4278,28 @@ const NestedDiagnosticList = memo(function NestedDiagnosticList(props: {
   );
 });
 
+/**
+ * Whether a click ended a drag that selected the clicked control's own text, which is not a
+ * toggle. Keyboard clicks (detail 0) and selections elsewhere on the page always toggle.
+ */
+function isSelectingTextIn(event: ReactMouseEvent<HTMLElement>): boolean {
+  const selection = window.getSelection();
+  return (
+    event.detail > 0 &&
+    selection?.isCollapsed === false &&
+    event.currentTarget.contains(selection.anchorNode)
+  );
+}
+
 const ASIDE_LABEL_PREFIX = "Aside: ";
 
 /** A side question and its answer, styled like the other work rows. */
 const NativeAsideWorkEntryRow = memo(function NativeAsideWorkEntryRow(props: {
   workEntry: TimelineWorkEntry;
+  expanded: boolean;
+  onToggle: (workEntryId: string) => void;
 }) {
-  const { workEntry } = props;
-  const [expanded, setExpanded] = useState(false);
+  const { workEntry, expanded, onToggle } = props;
   const question = workEntry.label.startsWith(ASIDE_LABEL_PREFIX)
     ? workEntry.label.slice(ASIDE_LABEL_PREFIX.length)
     : workEntry.label;
@@ -4174,16 +4330,8 @@ const NativeAsideWorkEntryRow = memo(function NativeAsideWorkEntryRow(props: {
         aria-expanded={expanded}
         className="flex min-h-6 w-full min-w-0 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={(event) => {
-          // A drag that selected the row's text is not a toggle; keyboard clicks (detail 0) are.
-          const selection = window.getSelection();
-          if (
-            event.detail > 0 &&
-            selection?.isCollapsed === false &&
-            event.currentTarget.contains(selection.anchorNode)
-          ) {
-            return;
-          }
-          setExpanded((value) => !value);
+          if (isSelectingTextIn(event)) return;
+          onToggle(workEntry.id);
         }}
       >
         {heading}
@@ -4209,6 +4357,9 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
   chatDiffContext: ChatDiffContext;
   onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
   onImageExpand: (preview: ExpandedImagePreview) => void;
+  /** The row's full detail is open (output, error text, an aside's answer). */
+  detailExpanded: boolean;
+  onToggleDetail: (workEntryId: string) => void;
 }) {
   const { workEntry } = props;
   const { threadId, approvalActions } = useTimelineRowContext();
@@ -4242,20 +4393,27 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
     );
   }
   if (workEntry.activityKind === "native.aside") {
-    return <NativeAsideWorkEntryRow workEntry={workEntry} />;
+    return (
+      <NativeAsideWorkEntryRow
+        workEntry={workEntry}
+        expanded={props.detailExpanded}
+        onToggle={props.onToggleDetail}
+      />
+    );
   }
   const timestamp = (className: string) => (
     <time
       dateTime={workEntry.createdAt}
       title={new Date(workEntry.createdAt).toLocaleString()}
       className={cn(
-        "text-2xs tabular-nums text-muted-foreground opacity-0 group-hover/work-entry:opacity-100 group-focus-within/work-entry:opacity-100 pointer-coarse:opacity-100",
+        "text-2xs tabular-nums text-muted-foreground opacity-0 transition-opacity duration-(--duration-fast) group-hover/work-entry:opacity-100 group-focus-within/work-entry:opacity-100 pointer-coarse:opacity-100",
         className,
       )}
     >
       {formatTimestamp(workEntry.createdAt, props.timestampFormat)}
     </time>
   );
+  const durationMs = workEntryDurationMs(workEntry);
   // A bordered MCP card spans the full row and keeps its time in the duration tooltip; a
   // time in the shared right gutter overlapped the card's corner whenever it was wider.
   const mcpCard =
@@ -4321,11 +4479,23 @@ const WorkEntryRow = memo(function WorkEntryRow(props: {
       showFileChangeDiffsInline={props.showFileChangeDiffsInline}
       chatDiffContext={props.chatDiffContext}
       onOpenTurnDiff={props.onOpenTurnDiff}
+      detailExpanded={props.detailExpanded}
+      onToggleDetail={props.onToggleDetail}
     />
   );
+  // The gutter shows how long the call took; hovering swaps in when it happened.
+  const showDuration = !ownsTimestamp && shouldShowWorkEntryDuration(workEntry, durationMs);
 
   return (
     <div className={cn("group/work-entry relative min-w-0", !ownsTimestamp && "pr-14")}>
+      {showDuration ? (
+        <span
+          data-slot="work-entry-duration"
+          className="pointer-events-none absolute right-1 top-1.5 text-2xs tabular-nums text-muted-foreground transition-opacity duration-(--duration-fast) group-hover/work-entry:opacity-0 group-focus-within/work-entry:opacity-0 pointer-coarse:hidden"
+        >
+          {formatDuration(durationMs)}
+        </span>
+      ) : null}
       {ownsTimestamp ? null : timestamp("absolute right-1 top-1.5")}
       {row}
       {/* MCP cards list their calls' diagnostics under each call. */}
@@ -4360,6 +4530,10 @@ type TimelineRowExternals =
       loadingEarlierWork: boolean;
       turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
       chatDiffContext: ChatDiffContext;
+      /** The thread's effective work log filter; plain groups apply it to their rows. */
+      workLogFilter: WorkLogFilter;
+      /** Ids of this group's rows whose full detail is open. */
+      expandedDetailIds: ReadonlySet<string>;
     }
   | {
       kind: "user-message";
@@ -4392,6 +4566,10 @@ interface TimelineRowActions {
   onToggleWorkGroup: (groupId: string, paginatedEntryCount: number) => void;
   onSetWorkGroupExpanded: (groupId: string, expanded: boolean, needsEarlierWork?: boolean) => void;
   onLoadEarlierWork: (groupId: string) => void;
+  onShowAllWorkGroup: (groupId: string) => void;
+  /** Sets this thread's work log filter, leaving the Settings default alone. */
+  setWorkLogFilter: (filter: WorkLogFilter) => void;
+  onToggleWorkEntryDetail: (workEntryId: string) => void;
   onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onImageActionMenu: (item: ImageAttachmentActionItem, position: { x: number; y: number }) => void;
@@ -4434,6 +4612,10 @@ interface TimelineRowContextValue {
   usesCustomImageContextMenu: boolean;
   hasImageActionMenu: boolean;
   canSetWorkGroupExpanded: boolean;
+  /** The parent reveals a whole group at once; without it, groups page through "Show N more". */
+  canShowAllWorkGroup: boolean;
+  /** Offers the "Hooks" work log filter only where it can match something. */
+  threadHasHookEntries: boolean;
   isWorking: boolean;
   reducedMotion: boolean;
   /** User bubbles render code spans, fences and bold (the rich-text composer setting). */
@@ -4569,6 +4751,61 @@ function WorkGroupIssuePills(props: { issues: WorkGroupIssues }) {
   );
 }
 
+/** How long a work group ran, beside its summary; hidden below a second. */
+function WorkGroupDuration(props: { durationMs: number | undefined }) {
+  if (props.durationMs === undefined || props.durationMs < WORK_ENTRY_DURATION_MIN_MS) return null;
+  return (
+    <span
+      data-slot="work-group-duration"
+      className="ml-auto shrink-0 pl-1 text-2xs font-normal tabular-nums text-muted-foreground"
+    >
+      {formatDuration(props.durationMs)}
+    </span>
+  );
+}
+
+const WORK_LOG_FILTER_CHIPS: ReadonlyArray<{ value: WorkLogFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "tools", label: "Tools" },
+  { value: "hooks", label: "Hooks" },
+  { value: "issues", label: "Issues" },
+];
+
+/** Filters this thread's work log; the Settings value stays the default for other threads. */
+function WorkLogFilterChips(props: {
+  value: WorkLogFilter;
+  showHooks: boolean;
+  onChange: (filter: WorkLogFilter) => void;
+}) {
+  return (
+    <ToggleGroup
+      variant="outline"
+      size="xs"
+      aria-label="Filter work log"
+      data-slot="work-log-filter"
+      className="p-px"
+      value={[props.value]}
+      onValueChange={(value) => {
+        const next = WORK_LOG_FILTER_CHIPS.find((chip) => chip.value === value[0]);
+        // Pressing the active chip again would leave no selection; keep it.
+        if (next) props.onChange(next.value);
+      }}
+    >
+      {WORK_LOG_FILTER_CHIPS.filter((chip) => chip.value !== "hooks" || props.showHooks).map(
+        (chip) => (
+          <ToggleGroupItem
+            key={chip.value}
+            value={chip.value}
+            className="h-5 min-w-0 px-1.5 text-2xs sm:h-5 sm:min-w-0"
+          >
+            {chip.label}
+          </ToggleGroupItem>
+        ),
+      )}
+    </ToggleGroup>
+  );
+}
+
 function WorkGroupRowContent(props: {
   row: WorkTimelineRow;
   externals: TimelineRowExternalsOf<"work">;
@@ -4578,6 +4815,7 @@ function WorkGroupRowContent(props: {
   const {
     actions,
     canSetWorkGroupExpanded,
+    canShowAllWorkGroup,
     collapseCompletedWorkLogs,
     expandMcpToolCallCardsByDefault,
     expandMcpToolCalls,
@@ -4585,12 +4823,20 @@ function WorkGroupRowContent(props: {
     resolvedTheme,
     showFileChangeDiffsInline,
     timestampFormat,
+    threadHasHookEntries,
     workspaceRoot,
   } = useTimelineRowContext();
   const groupId = row.id;
   const appEntries = row.groupedEntries.filter((entry) => entry.mcpApp);
   const logEntries = row.groupedEntries.filter((entry) => !entry.mcpApp);
-  const groupState = resolveWorkGroupRenderState(logEntries, externals.expandedCount);
+  const { workLogFilter } = externals;
+  const filterActive = workLogFilter !== "all";
+  // Only plain groups filter; automation, MCP and standalone cards keep every row.
+  const filteredLogEntries = filterActive
+    ? logEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, workLogFilter) ?? [])
+    : logEntries;
+  const hiddenByFilterCount = logEntries.length - filteredLogEntries.length;
+  const groupState = resolveWorkGroupRenderState(filteredLogEntries, externals.expandedCount);
   const entryProps = {
     timestampFormat,
     expandMcpToolCalls,
@@ -4603,9 +4849,15 @@ function WorkGroupRowContent(props: {
     chatDiffContext: externals.chatDiffContext,
     onOpenTurnDiff: actions.onOpenTurnDiff,
     onImageExpand: actions.onImageExpand,
+    onToggleDetail: actions.onToggleWorkEntryDetail,
   };
   const appRows = appEntries.map((entry) => (
-    <WorkEntryRow key={`app:${entry.id}`} workEntry={entry} {...entryProps} />
+    <WorkEntryRow
+      key={`app:${entry.id}`}
+      workEntry={entry}
+      detailExpanded={externals.expandedDetailIds.has(entry.id)}
+      {...entryProps}
+    />
   ));
   const loadEarlierControl = externals.containsOlderActivityBoundary ? (
     <Button
@@ -4675,12 +4927,33 @@ function WorkGroupRowContent(props: {
   if (!appEntries.length && standaloneExpandedMcpEntry) {
     return (
       <div className="min-w-0 px-1 py-0.5">
-        <WorkEntryRow workEntry={standaloneExpandedMcpEntry} {...entryProps} />
+        <WorkEntryRow
+          workEntry={standaloneExpandedMcpEntry}
+          detailExpanded={externals.expandedDetailIds.has(standaloneExpandedMcpEntry.id)}
+          {...entryProps}
+        />
         {loadEarlierControl}
       </div>
     );
   }
 
+  const clearFilterButton = (
+    <button
+      type="button"
+      data-slot="work-log-clear-filter"
+      className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={() => actions.setWorkLogFilter("all")}
+    >
+      Show all
+    </button>
+  );
+  const showHeader = groupState.showHeader || canCollapse || filterActive;
+  const canShowAll = canShowAllWorkGroup && groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
+  const filterCount = (
+    <span className="ml-1.5 tabular-nums" data-slot="work-log-filter-count">
+      {filteredLogEntries.length} of {logEntries.length}
+    </span>
+  );
   const log = !expanded ? (
     <div className="min-w-0 px-1 py-0.5">
       <button
@@ -4695,16 +4968,32 @@ function WorkGroupRowContent(props: {
         <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
         <span className="min-w-0 truncate">{row.workSummary}</span>
         <WorkGroupIssuePills issues={row.workIssues} />
+        <WorkGroupDuration durationMs={row.workDurationMs} />
       </button>
+    </div>
+  ) : filteredLogEntries.length === 0 ? (
+    // Everything here is hidden by the filter: one muted line keeps the group findable.
+    <div className="min-w-0">
+      <div
+        data-slot="work-group-filtered-out"
+        className="flex min-h-7 min-w-0 items-center gap-1 px-3 text-2xs text-muted-foreground"
+      >
+        <span className="min-w-0 truncate">{row.workSummary}</span>
+        <span className="shrink-0">· hidden by filter ·</span>
+        <span className="shrink-0">{clearFilterButton}</span>
+      </div>
+      {/* Older history may hold what the filter is looking for. */}
+      {loadEarlierControl}
     </div>
   ) : (
     <div className="rounded-xl border border-border bg-card/50 px-2 py-1.5">
-      {(groupState.showHeader || canCollapse) && (
+      {showHeader && (
         <div className="mb-1 flex min-h-6 items-center justify-between gap-2 px-0.5">
           {canCollapse ? (
             <button
               type="button"
               aria-expanded
+              data-slot="work-group-collapse"
               className="flex min-w-0 items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => actions.onSetWorkGroupExpanded(groupId, false)}
             >
@@ -4713,36 +5002,74 @@ function WorkGroupRowContent(props: {
                 className="size-3.5 shrink-0 text-faint-foreground"
               />
               <span className="truncate">{row.workSummary}</span>
+              {filterActive ? filterCount : null}
               <WorkGroupIssuePills issues={row.workIssues} />
+              <WorkGroupDuration durationMs={row.workDurationMs} />
             </button>
+          ) : filterActive ? (
+            <SectionLabel as="span" className="min-h-0">
+              Work log
+              {filterCount}
+            </SectionLabel>
           ) : (
             <SectionLabel as="span" count={logEntries.length} className="min-h-0">
               {groupState.groupLabel}
             </SectionLabel>
           )}
-          {groupState.hasOverflow && (
-            <button
-              type="button"
-              className="shrink-0 rounded-sm text-2xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() =>
-                actions.onToggleWorkGroup(
-                  groupId,
-                  groupState.isExpanded ? 0 : groupState.paginatedEntryCount,
-                )
-              }
-            >
-              {groupState.isExpanded
-                ? "Show less"
-                : `Show ${Math.min(WORK_LOG_PAGE_SIZE, groupState.hiddenCount)} more`}
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {groupState.hasOverflow && (
+              <button
+                type="button"
+                className="shrink-0 rounded-sm text-2xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() =>
+                  actions.onToggleWorkGroup(
+                    groupId,
+                    groupState.isExpanded ? 0 : groupState.paginatedEntryCount,
+                  )
+                }
+              >
+                {groupState.isExpanded
+                  ? "Show less"
+                  : `Show ${Math.min(WORK_LOG_PAGE_SIZE, groupState.hiddenCount)} more`}
+              </button>
+            )}
+            {canShowAll && (
+              <button
+                type="button"
+                data-slot="work-group-show-all"
+                className="shrink-0 rounded-sm text-2xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => actions.onShowAllWorkGroup(groupId)}
+              >
+                Show all {groupState.hiddenCount}
+              </button>
+            )}
+            <WorkLogFilterChips
+              value={workLogFilter}
+              showHooks={threadHasHookEntries || workLogFilter === "hooks"}
+              onChange={actions.setWorkLogFilter}
+            />
+          </div>
         </div>
       )}
       <div className="space-y-0.5">
         {loadEarlierControl}
         {groupState.visibleEntries.map((workEntry) => (
-          <WorkEntryRow key={`work-row:${workEntry.id}`} workEntry={workEntry} {...entryProps} />
+          <WorkEntryRow
+            key={`work-row:${workEntry.id}`}
+            workEntry={workEntry}
+            detailExpanded={externals.expandedDetailIds.has(workEntry.id)}
+            {...entryProps}
+          />
         ))}
+        {hiddenByFilterCount > 0 ? (
+          <p
+            data-slot="work-log-hidden-by-filter"
+            className="flex min-h-6 items-center gap-1 pl-8 text-2xs text-muted-foreground"
+          >
+            {hiddenByFilterCount} {hiddenByFilterCount === 1 ? "step" : "steps"} hidden by filter ·{" "}
+            {clearFilterButton}
+          </p>
+        ) : null}
       </div>
     </div>
   );
@@ -5800,6 +6127,7 @@ export function buildTimelineRows(input: {
               ? summarizeAutomationRun(automationSurface, groupedEntries, automationActive)
               : summarizeWorkGroup(groupedEntries),
             workIssues: summarizeWorkGroupIssues(groupedEntries),
+            workDurationMs: workGroupDurationMs(groupedEntries),
           }),
         ),
       );
@@ -5976,7 +6304,13 @@ export interface TimelineRowExternalsInputs {
   newestTurnDiffId: TurnId | null;
   expandedCommandExecutions: Readonly<Record<string, boolean>>;
   ribbonActive: boolean;
+  /** Defaults to "all" (no filtering). */
+  workLogFilter?: WorkLogFilter | undefined;
+  /** Work rows whose full detail is open, by entry id. */
+  expandedWorkEntryDetails?: Readonly<Record<string, true>> | undefined;
 }
+
+const NO_EXPANDED_DETAILS: ReadonlySet<string> = new Set();
 
 export interface TimelineRowExternalsEntry {
   /** Covers exactly the external inputs the row reads. */
@@ -6036,6 +6370,11 @@ function describeTimelineRowExternals(
             : "collapsed",
         ].join(",");
       });
+      const workLogFilter = inputs.workLogFilter ?? "all";
+      const expandedDetails = inputs.expandedWorkEntryDetails;
+      const expandedDetailList = expandedDetails
+        ? row.groupedEntries.filter((entry) => expandedDetails[entry.id]).map((entry) => entry.id)
+        : [];
       return {
         version: [
           "work",
@@ -6045,6 +6384,8 @@ function describeTimelineRowExternals(
           loadingEarlierWork,
           chatDiffContext.threadId ?? "",
           chatDiffContext.isGitRepo ? "git" : "no-git",
+          workLogFilter,
+          `details=${expandedDetailList.join(",")}`,
           ...entryVersions,
         ].join(":"),
         build: () => ({
@@ -6055,6 +6396,9 @@ function describeTimelineRowExternals(
           loadingEarlierWork,
           turnDiffSummaryByTurnId: inputs.turnDiffSummaryByTurnId,
           chatDiffContext,
+          workLogFilter,
+          expandedDetailIds:
+            expandedDetailList.length > 0 ? new Set(expandedDetailList) : NO_EXPANDED_DETAILS,
         }),
       };
     }
