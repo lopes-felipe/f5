@@ -12,6 +12,7 @@ export const MOBILE_HTML_RENDER_MAX_BYTES = 8 * 1024 * 1024;
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const OptionalId = Schema.NullOr(Id);
+const MobileWorkflowKind = Schema.Literals(["planning", "review", "investigation"]);
 export const MobileUploadId = UploadId;
 export const MobileImageUpload = Schema.Struct({
   uploadId: MobileUploadId,
@@ -238,7 +239,6 @@ export const MobileStartConversation = Schema.Struct({
   ),
 });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
-const MobileWorkflowKind = Schema.Literals(["planning", "review", "investigation"]);
 export const mobileMethods = {
   subscribe: Schema.Struct({
     selectedThreadId: OptionalId,
