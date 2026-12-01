@@ -3,6 +3,7 @@ import { createDesktopProcessMetrics } from "./desktopProcessMetrics";
 import { systemLocale } from "./systemLocale";
 import { installKeepAwake } from "./keepAwake/install";
 import { registerHtmlPreviewIpc } from "./htmlPreview";
+import { registerActiveHtmlFilePreview } from "./activeHtmlFilePreview";
 import {
   appZoomMenu,
   selectAppZoomWindow,
@@ -28,6 +29,7 @@ import {
 import {
   createEmbeddedFrameNavigationGuard,
   installAppFramePermissionPolicy,
+  isAppRendererUrl,
 } from "./appFramePolicy";
 import { createDesktopCliInstaller } from "./cliCommand";
 import { compileCachePreloadArgs } from "./compileCachePreload";
@@ -100,11 +102,11 @@ import {
 } from "./preview/automationControl";
 import { pathToFileURL } from "node:url";
 import { installGuestControls } from "./preview/guestControls";
-import { BrowserProfiles } from "./preview/BrowserProfiles";
+import { BrowserProfiles, browserProfileAllowsAgents } from "./preview/BrowserProfiles";
 import { BrowserImport } from "./browserImport/BrowserImport";
 import {
   createDeferredNavigationStopper,
-  gateMainFrameRequests,
+  gatePreviewRequests,
 } from "./preview/previewNavigationGuard";
 import { registerPreviewWindowOpen } from "./preview/previewWindowOpen";
 import { installAgentDownloadHandler } from "./preview/agentDownloads";
@@ -543,9 +545,12 @@ function authorizeAppMainFrame(event: Electron.IpcMainInvokeEvent, purpose: stri
       const profileId = profileByWebContentsId.get(id);
       return profileId && backends.has(profileId) ? profileId : undefined;
     },
-    expectedOrigin: isDevelopment ? new URL(mainRendererUrl()).origin : `${DESKTOP_SCHEME}://app`,
+    expectedOrigin: appRendererOrigin(),
     purpose,
   });
+}
+function appRendererOrigin(): string {
+  return isDevelopment ? new URL(mainRendererUrl()).origin : `${DESKTOP_SCHEME}://app`;
 }
 let computerSystem:
   | {
@@ -1017,6 +1022,7 @@ const previewTabs = previewRuntime.tabs;
 const previewAutomationControl = new PreviewAutomationControl();
 const previewDiagnostics = new PreviewDiagnostics();
 interface PreviewRecordingOwnership {
+  readonly agent: boolean;
   readonly ownerWebContentsId: number;
   readonly scopedTabId: string;
 }
@@ -1113,7 +1119,10 @@ const locationPromptsByGuest = new WeakMap<Electron.WebContents, AbortController
 
 function markAgentNavigation(tabId: string): void {
   const entry = lookupPreviewTabEntry(tabId);
-  if (entry) entry.agentNavigationUntil = Date.now() + AGENT_NAVIGATION_GRACE_MS;
+  if (entry) {
+    entry.agentNavigationUntil = Date.now() + AGENT_NAVIGATION_GRACE_MS;
+    entry.agentNetworkRestricted = true;
+  }
   const guest = getPreviewWebContents(tabId);
   if (guest) locationPromptsByGuest.get(guest)?.abort();
 }
@@ -1122,7 +1131,11 @@ function markAgentNavigation(tabId: string): void {
 function isAgentPreviewNavigation(tabId: string): boolean {
   if (previewAutomationControl.isActive(tabId)) return true;
   const entry = lookupPreviewTabEntry(tabId);
-  return entry?.agentNavigationActive === true || (entry?.agentNavigationUntil ?? 0) > Date.now();
+  return (
+    entry?.agentNetworkRestricted === true ||
+    entry?.agentNavigationActive === true ||
+    (entry?.agentNavigationUntil ?? 0) > Date.now()
+  );
 }
 
 function recordBlockedAgentNavigation(tabId: string, url: string): void {
@@ -1132,6 +1145,7 @@ function recordBlockedAgentNavigation(tabId: string, url: string): void {
 
 /** Fails an automation action when the tab is showing a page outside the allowed sites. */
 function requireAllowedPreviewPage(tabId: string, guest: Electron.WebContents): void {
+  requireAgentBrowserProfile(tabId);
   const entry = lookupPreviewTabEntry(tabId);
   const blockedHost = entry?.blockedHost;
   if (entry && blockedHost) {
@@ -1149,6 +1163,11 @@ function requireAllowedPreviewPage(tabId: string, guest: Electron.WebContents): 
       `The preview is showing ${hostOfUrl(url) ?? "a page"}, which is not in the allowed sites list.`,
     );
   }
+}
+
+function requireAgentBrowserProfile(tabId: string): void {
+  if (lookupPreviewTabEntry(tabId)?.browserProfileAllowsAgents !== true)
+    throw new Error("Enable agent access for this browser profile in Settings before using it.");
 }
 
 function getSafeTheme(rawTheme: unknown): DesktopTheme | null {
@@ -1485,14 +1504,18 @@ function registerPreviewWebContents(tabId: string, webContentsId: number): boole
   const isRefusedPreviewUrl = (url: string): boolean =>
     url !== "about:blank" && !getSafePreviewUrl(url, previewTabExternalHosts(tabId));
   const navigationStopper = createDeferredNavigationStopper(guest);
-  const removeRequestGate = gateMainFrameRequests(guest, isRefusedPreviewUrl);
+  const removeRequestGate = gatePreviewRequests(guest, (url, type) => {
+    if (type !== "mainFrame" && !lookupPreviewTabEntry(tabId)?.agentNetworkRestricted) return false;
+    return isRefusedPreviewUrl(url.replace(/^ws(s?):/u, "http$1:"));
+  });
   const onDidStartNavigation = (
     details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => {
     if (!details.isMainFrame || details.isSameDocument) return;
-    navigationStopper.navigationStarted();
     // A load that starts agent-driven stays so through every redirect until it settles.
     const currentEntry = lookupPreviewTabEntry(tabId);
+    if (currentEntry?.webContentsId === webContentsId) currentEntry.documentGeneration += 1;
+    navigationStopper.navigationStarted();
     if (currentEntry && isAgentPreviewNavigation(tabId)) currentEntry.agentNavigationActive = true;
     // Backstop for navigations that bypass will-navigate (history, reload, renderer-initiated).
     if (!isRefusedPreviewUrl(details.url)) return;
@@ -1789,8 +1812,8 @@ function requirePreviewWebContents(tabId: unknown): Electron.WebContents {
  */
 function previewAutomationStatus(tabId: string): PreviewAutomationStatus {
   const guest = getPreviewWebContents(tabId);
-  if (!guest) {
-    const entry = lookupPreviewTabEntry(tabId);
+  const entry = lookupPreviewTabEntry(tabId);
+  if (!guest || !entry?.browserProfileAllowsAgents) {
     return {
       available: false,
       visible: false,
@@ -1800,7 +1823,6 @@ function previewAutomationStatus(tabId: string): PreviewAutomationStatus {
       loading: false,
     };
   }
-  const entry = lookupPreviewTabEntry(tabId);
   const popupOpen = (entry?.popupCount ?? 0) > 0;
   return {
     available: true,
@@ -1836,7 +1858,7 @@ async function runPreviewAutomationAction<T>(
         return value;
       } finally {
         // The page load a click triggers may start after the action returns.
-        markAgentNavigation(tabId);
+        if (!checkpoint.signal?.aborted) markAgentNavigation(tabId);
       }
     });
     complete("succeeded");
@@ -1856,7 +1878,9 @@ function cancelPreviewAutomation(tabId: string): void {
   // The user took over: their own navigations are theirs again.
   const entry = lookupPreviewTabEntry(tabId);
   if (!entry) return;
+  entry.documentGeneration += 1;
   entry.agentNavigationUntil = 0;
+  entry.agentNetworkRestricted = false;
   if (entry.agentNavigationActive) {
     entry.agentNavigationActive = false;
     // A slow agent load must not replace the page the user now controls.
@@ -1866,6 +1890,7 @@ function cancelPreviewAutomation(tabId: string): void {
 
 /** A small JPEG of the visible page for the live agent card; never sent to providers. */
 async function capturePreviewThumbnail(tabId: string): Promise<string | null> {
+  if (!lookupPreviewTabEntry(tabId)?.browserProfileAllowsAgents) return null;
   const guest = getPreviewWebContents(tabId);
   if (!guest) return null;
   const image = await withPreviewWake(guest, () =>
@@ -1982,6 +2007,7 @@ async function previewAutomationSnapshot(
         )
       : null;
     const image = await captureBoundedPage(guest, rect ?? undefined);
+    requireAllowedPreviewPage(tabId, guest);
     const size = image.getSize();
     const encoded = encodeBoundedPreviewImage(image);
     return assertSnapshotResponseSize({
@@ -2180,7 +2206,7 @@ async function previewAutomationScroll(
         ${automationSelectorResolverScript(input)}
         const target = ${input.selector || input.locator ? "targetFromSelectorOrLocator()" : "window"};
         if (!target) return false;
-        target.scrollBy({ left: ${input.deltaX ?? 0}, top: ${input.deltaY ?? 0}, behavior: "instant" });
+        target.scrollBy(${JSON.stringify({ left: input.deltaX ?? 0, top: input.deltaY ?? 0, behavior: "instant" })});
         return true;
       })()`,
     );
@@ -2206,14 +2232,17 @@ async function evaluateInPreview(
 ): Promise<unknown> {
   // Arbitrary script runs only against the user's own loopback apps, never allowed external sites.
   const host = hostOfUrl(guest.getURL());
-  if (host && !isLoopbackPreviewHost(host)) {
+  if (!host || !isLoopbackPreviewHost(host)) {
     throw taggedAutomationError(
       "PreviewAutomationNavigationBlockedError",
-      `preview_evaluate is only available on local development servers, not ${host}.`,
+      "preview_evaluate is only available on local development servers.",
     );
   }
   checkpoint.check();
-  const timeoutMs = input.timeoutMs ?? PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.max(
+    100,
+    Math.min(60_000, input.timeoutMs ?? PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS),
+  );
   const result = await executePreviewJavaScript(
     guest,
     `(() => {
@@ -2263,12 +2292,24 @@ async function previewAutomationWaitFor(
   const checkpoint = previewAutomationControl.checkpoint(tabId);
   const deadline = Date.now() + (input.timeoutMs ?? 15_000);
   const guest = requirePreviewWebContents(tabId);
+  const generation = lookupPreviewTabEntry(tabId)?.documentGeneration;
+  const check = () => {
+    checkpoint.check();
+    previewPicker.assertAutomationAllowed(guest);
+    requireAllowedPreviewPage(tabId, guest);
+    if (
+      getPreviewWebContents(tabId) !== guest ||
+      lookupPreviewTabEntry(tabId)?.documentGeneration !== generation
+    )
+      throw new Error("Preview document changed while waiting.");
+  };
+  check();
   await withPreviewWake(guest, async () => {
     while (Date.now() < deadline) {
-      checkpoint.check();
-      if (await executePreviewJavaScript<boolean>(guest, checkScript)) {
-        return;
-      }
+      check();
+      const matched = await executePreviewJavaScript<boolean>(guest, checkScript);
+      check();
+      if (matched) return;
       await waitPreviewAutomationPoll();
     }
     throw new Error(`Preview wait timed out after ${input.timeoutMs ?? 15_000}ms.`);
@@ -4157,6 +4198,11 @@ function registerIpcHandlers(): void {
     },
     writeDesktopLogHeader,
   );
+  const closeActiveHtmlPreview = registerActiveHtmlFilePreview(ipcMain, (event) => {
+    const profileId = authorizeAppMainFrame(event, "Active HTML file previews");
+    const runtime = runtimeForRenderer(event.sender.id);
+    return { profileId, authToken: runtime.backendAuthToken };
+  });
   // Startup diagnostics: only the first marker per main window is logged.
   ipcMain.on("desktop:startup-marker", (event, marker: unknown) => {
     try {
@@ -4206,6 +4252,14 @@ function registerIpcHandlers(): void {
     ipcMain,
     authorize: authorizeAppMainFrame,
   });
+  handleAppIpc(
+    "desktop:close-active-html-file-preview",
+    "Active HTML file previews",
+    ({ profileId }, projectId: unknown) => {
+      if (typeof projectId !== "string" || !projectId) throw new Error("Invalid preview project.");
+      closeActiveHtmlPreview(profileId, projectId);
+    },
+  );
   handleAppIpc("desktop:get-process-metrics", "Process metrics", readDesktopProcessMetrics);
   handleAppIpc("desktop:take-prompt-links", "Prompt links", ({ event }) => {
     const runtime = runtimeForRenderer(event.sender.id);
@@ -4242,14 +4296,17 @@ function registerIpcHandlers(): void {
     "Notification activation",
     ({ event, profileId }) => desktopNotifications.take(profileId, event.sender.id),
   );
-  handleAppIpc("desktop:switch-profile", "Profile switch", async (_ctx, id: unknown) => {
+  handleAppIpc("desktop:switch-profile", "Profile switch", async ({ profileId }, id: unknown) => {
     if (typeof id !== "string") return false;
-    return openProfile(id);
+    const opened = await openProfile(id);
+    if (opened && profileId !== id) closeActiveHtmlPreview(profileId);
+    return opened;
   });
   handleAppIpc("desktop:stop-profile", "Profile stop", async (_ctx, id: unknown) => {
     if (typeof id !== "string") return false;
     const runtime = backends.get(id);
     if (!runtime) return true;
+    closeActiveHtmlPreview(id);
     await stopBackendAndWaitForExit(5000, runtime);
     for (const window of BrowserWindow.getAllWindows())
       if (profileByWebContentsId.get(window.webContents.id) === id) window.close();
@@ -4530,6 +4587,23 @@ function registerIpcHandlers(): void {
     await browserStore(id).profiles.select(value);
     browserSelection.set(id, value);
   });
+  previewHandle("browser-profiles:set-agents-allowed", async (id, profile, allowed) => {
+    if (typeof allowed !== "boolean") throw new Error("Invalid browser profile permission.");
+    const partition = await browserStore(id).profiles.setAgentsAllowed(stringArg(profile), allowed);
+    for (const [tabId, tab] of previewTabs) {
+      if (tab.partition !== partition) continue;
+      tab.browserProfileAllowsAgents = allowed;
+      if (!allowed) {
+        cancelPreviewAutomation(tabId);
+        for (const [recordingId, recording] of previewRecordingOwnerById) {
+          if (recording.agent && recording.scopedTabId === tabId) {
+            previewRecordingOwnerById.delete(recordingId);
+            await previewRuntime.discardRecording(recordingId);
+          }
+        }
+      }
+    }
+  });
   previewHandle("browser-profiles:delete", async (id, profile) => {
     const profileId = stringArg(profile);
     const partition = (await browserStore(id).profiles.config(profileId)).partition;
@@ -4664,6 +4738,7 @@ function registerIpcHandlers(): void {
             entry.ownerWebContentsId = ownerWebContentsId;
             entry.partition = config.partition;
             entry.browserProfileId = config.id;
+            entry.browserProfileAllowsAgents = browserProfileAllowsAgents(config);
             browserSelection.set(ownerWebContentsId, config.id);
             return config;
           },
@@ -4697,8 +4772,11 @@ function registerIpcHandlers(): void {
         const guest = getPreviewWebContents(scopedTabId);
         const url = getSafePreviewUrl(rawUrl, previewTabExternalHosts(scopedTabId));
         if (!guest || !url) throw new Error("Preview navigation target is invalid.");
+        const entry = lookupPreviewTabEntry(scopedTabId);
+        if (entry) entry.documentGeneration += 1;
         if (!agent) return loadPreviewURL(guest, url);
         await previewAutomationControl.run(scopedTabId, async (takeover) => {
+          requireAgentBrowserProfile(scopedTabId);
           if (getPreviewWebContents(scopedTabId) !== guest)
             throw new Error("Preview navigation target changed.");
           previewPicker.assertAutomationAllowed(guest);
@@ -4745,18 +4823,30 @@ function registerIpcHandlers(): void {
       setViewport: (tabId, viewport) => previewRuntime.setViewport(scopeTabId(tabId), viewport),
       setColorScheme: (tabId, colorScheme) =>
         previewRuntime.setColorScheme(scopeTabId(tabId), colorScheme),
-      captureScreenshot: (tabId) => previewRuntime.captureScreenshot(scopeTabId(tabId)),
+      captureScreenshot: async (tabId, agent) => {
+        const scopedTabId = scopeTabId(tabId);
+        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+        const artifact = await previewRuntime.captureScreenshot(scopedTabId);
+        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+        return artifact;
+      },
       setArtifactRetention: (days) =>
         previewRuntime.setArtifactRetention(
           runtimeForRenderer(ownerWebContentsId).profile.id,
           days,
         ),
-      recordingStart: async (tabId) => {
+      recordingStart: async (tabId, agent) => {
         const scopedTabId = scopeTabId(tabId);
+        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
         const recording = await previewRuntime.startRecording(scopedTabId);
+        if (agent && !lookupPreviewTabEntry(scopedTabId)?.browserProfileAllowsAgents) {
+          await previewRuntime.discardRecording(recording.recordingId);
+          requireAgentBrowserProfile(scopedTabId);
+        }
         previewRecordingOwnerById.set(recording.recordingId, {
           ownerWebContentsId,
           scopedTabId,
+          agent,
         });
         return recording;
       },
@@ -4807,7 +4897,8 @@ function createWindow(
     ? electronSession.fromPartition(partition)
     : electronSession.defaultSession;
   registerDesktopProtocol(appSession);
-  installAppFramePermissionPolicy(appSession);
+  const rendererOrigin = appRendererOrigin();
+  installAppFramePermissionPolicy(appSession, rendererOrigin);
   const rendererUrl = rendererUrlForThread(mainRendererUrl(), initialThreadId);
   const createdAt = performance.now();
   const placementPath =
@@ -5023,8 +5114,19 @@ function createWindow(
     );
     void rendererCrashRecovery.handleCrash();
   });
-  window.webContents.on("will-navigate", (_event, url) => {
+  const allowRendererNavigation = (event: Electron.Event, url: string) => {
+    if (isAppRendererUrl(url, rendererOrigin)) return true;
+    event.preventDefault();
+    const externalUrl = getSafeExternalUrl(url);
+    if (externalUrl) void shell.openExternal(externalUrl);
+    return false;
+  };
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!allowRendererNavigation(event, url)) return;
     if (url === rendererUrl) rendererCrashRecovery.beginManualRetry();
+  });
+  window.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame && !isAppRendererUrl(event.url, rendererOrigin)) event.preventDefault();
   });
   const blocksEmbeddedFrameNavigation = createEmbeddedFrameNavigationGuard();
   window.webContents.on("will-frame-navigate", (event) => {
@@ -5191,7 +5293,7 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-installDesktopAttention((id) => profileByWebContentsId.get(id));
+installDesktopAttention((id) => profileByWebContentsId.get(id), authorizeAppMainFrame);
 
 let shutdownPending = false;
 let shutdownComplete = false;

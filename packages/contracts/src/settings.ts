@@ -800,7 +800,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Global within this profile. Fast masking can miss fields omitted by accessibility. */
   computerUsePasswordMasking: ComputerPasswordMasking.pipe(
-    Schema.withDecodingDefault(() => "fast" as const),
+    Schema.withDecodingDefault(() => "conservative" as const),
   ),
   /** Allow agents to request control of apps. Each app still requires approval. */
   enableAgentComputerUse: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),

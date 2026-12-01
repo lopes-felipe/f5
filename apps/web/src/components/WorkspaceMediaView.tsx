@@ -2,7 +2,6 @@ import { AssetDocumentContext } from "./AssetDocumentContext";
 import { isHomeRelativePath } from "@t3tools/shared/path";
 import { AssetTextView } from "./AssetTextView";
 import { isElectron } from "../env";
-import { useRightPanelStore } from "../rightPanelStore";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import type { ProjectId, ThreadId, ProjectIssueAssetUrlInput } from "@t3tools/contracts";
@@ -46,6 +45,52 @@ function WorkspacePdfFrame({ url, name }: { url: string; name: string }) {
       referrerPolicy="no-referrer"
       className="min-h-96 flex-1 border-0"
     />
+  );
+}
+
+function ActiveHtmlPreviewControls({
+  identity,
+  relativePath,
+  onError,
+}: {
+  identity: ProjectIssueAssetUrlInput["identity"];
+  relativePath: string;
+  onError: (message: string) => void;
+}) {
+  const [includeFolder, setIncludeFolder] = useState(false);
+  const directory = relativePath
+    .replace(/\\/gu, "/")
+    .replace(/[^/]+$/u, "")
+    .replace(/\/$/u, "");
+  return (
+    <>
+      {identity.kind !== "attachments" && (
+        <label className="self-end text-xs">
+          <input
+            type="checkbox"
+            checked={includeFolder}
+            onChange={(event) => setIncludeFolder(event.currentTarget.checked)}
+          />
+          Allow preview scripts to read supported files in{" "}
+          <code>{directory || "the workspace root"}</code>
+        </label>
+      )}
+      <button
+        className="self-end underline"
+        onClick={() => {
+          const api = readNativeApi();
+          if (!api) return;
+          void api.projects
+            .openHtmlPreview({ identity, relativePath, includeFolder })
+            .then((grant) => window.desktopBridge!.openActiveHtmlFilePreview!(grant))
+            .catch((error: unknown) =>
+              onError(error instanceof Error ? error.message : "Unable to open preview"),
+            );
+        }}
+      >
+        Open active preview
+      </button>
+    </>
   );
 }
 
@@ -156,25 +201,13 @@ export function WorkspaceMediaView({
         {kind === "mermaid" && <MermaidFileViewer key={url} src={url} />}
       </Suspense>
       {actionError && <p role="alert">{actionError}</p>}
-      {kind === "html" && isElectron && threadId && (
-        <button
-          className="self-end underline"
-          onClick={() => {
-            const api = readNativeApi();
-            if (!api) return;
-            void api.projects
-              .openHtmlPreview({ identity: identity ?? { kind: "thread", threadId }, relativePath })
-              .then(async ({ url }) => {
-                await api.preview.open({ threadId, url });
-                useRightPanelStore.getState().open(threadId, "preview");
-              })
-              .catch((error: unknown) =>
-                setActionError(error instanceof Error ? error.message : "Unable to open preview"),
-              );
-          }}
-        >
-          Open in preview browser
-        </button>
+      {kind === "html" && isElectron && window.desktopBridge?.openActiveHtmlFilePreview && (
+        <ActiveHtmlPreviewControls
+          key={JSON.stringify([assetIdentity, cwd, relativePath])}
+          identity={assetIdentity}
+          relativePath={relativePath}
+          onError={setActionError}
+        />
       )}
       {identity?.kind === "attachments" && (kind === "html" || isMarkdown) && (
         <button className="self-end underline" onClick={() => setSource(!source)}>

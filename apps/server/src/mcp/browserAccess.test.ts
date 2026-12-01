@@ -20,7 +20,7 @@ it.effect("ANDs every agent capability with the browser access master switch", (
       codexChrome: false,
       computerUse: true,
       computerUseExecutionMode: "background",
-      computerUsePasswordMasking: "fast",
+      computerUsePasswordMasking: "conservative",
     });
     yield* settings.updateSettings({
       previewExternalHosts: ["example.com"],
@@ -39,7 +39,7 @@ it.effect("ANDs every agent capability with the browser access master switch", (
       codexChrome: false,
       computerUse: true,
       computerUseExecutionMode: "background",
-      computerUsePasswordMasking: "fast",
+      computerUsePasswordMasking: "conservative",
     });
     yield* settings.updateSettings({ enableAgentBrowserAccess: false });
     assert.deepEqual(yield* resolveAgentBrowserPolicy(one), {
@@ -49,7 +49,7 @@ it.effect("ANDs every agent capability with the browser access master switch", (
       codexChrome: false,
       computerUse: false,
       computerUseExecutionMode: "foreground",
-      computerUsePasswordMasking: "fast",
+      computerUsePasswordMasking: "conservative",
     });
   }).pipe(
     Effect.provide(Layer.mergeAll(SqliteClient.layerMemory(), ServerSettingsService.layerTest())),

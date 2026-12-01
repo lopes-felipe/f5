@@ -1,0 +1,3 @@
+- Keep active HTML folder consent scoped to the selected file and permit same-document preview navigation during waits.
+- Allow an explicitly configured origin for direct remote access and preserve desktop attachment reads authenticated by the desktop app.
+- Check state directory ownership before changing permissions and handle stale linked Git metadata paths during workspace writes.
