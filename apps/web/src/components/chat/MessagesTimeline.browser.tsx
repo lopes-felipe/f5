@@ -1025,6 +1025,153 @@ describe("MessagesTimeline (LegendList)", () => {
       }
     });
 
+    it("matches hooks attached to a tool call under each filter", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const hook = {
+        id: "nested-hook",
+        createdAt: at(3),
+        label: "postToolUse hook (failed)",
+        tone: "error",
+        category: "hook",
+        isIssue: true,
+        activityKind: "hook.completed",
+        diagnostic: {
+          type: "hook",
+          id: "nested-hook",
+          status: "failed",
+          outcome: "error",
+          hookEvent: "postToolUse",
+        },
+      };
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("nested-user", "Edit it", 0),
+            noteEntry("nested-note", 1),
+            readEntry("nested-read", 2, "src/read.ts"),
+            workEntry("nested-tool", 3, {
+              label: "bun run lint",
+              itemType: "command_execution",
+              command: "bun run lint",
+              status: "completed",
+              nestedDiagnostics: [hook],
+            }),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        // The only hook is attached to the call, and the chip is still offered.
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Hooks")).toBeTruthy();
+        });
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+        buttonWithText(host, "Hooks")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("src/read.ts");
+        });
+        expect(host.textContent).toContain("bun run lint");
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+
+        // A successful call with a failed hook is an issue.
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-log-filter-count"]')?.textContent).toBe(
+            "1 of 3",
+          );
+        });
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+
+        // Tools keeps the call and leaves its hooks out, as the old filter did.
+        buttonWithText(host, "Tools")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("postToolUse hook (failed)");
+        });
+        expect(host.textContent).toContain("bun run lint");
+        expect(host.textContent).toContain("src/read.ts");
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("shows the filtered count on an expanded earlier-turn group", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("prior-user", "Check it", 0),
+            noteEntry("prior-note", 1),
+            readEntry("prior-read", 2, "src/prior.ts"),
+            failedEntry("prior-failed", 3),
+            makeUserEntry("later-user", "Thanks", 10),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(
+            host.querySelector(
+              '[data-slot="work-group-summary"], [data-slot="work-group-collapse"]',
+            ),
+          ).not.toBeNull();
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]')?.click();
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Issues")).toBeTruthy();
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(
+            host.querySelector(
+              '[data-slot="work-group-collapse"] [data-slot="work-log-filter-count"]',
+            )?.textContent,
+          ).toBe("1 of 3");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("keeps Load earlier work on a group the filter empties", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const onLoadEarlierWork = vi.fn();
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("boundary-user", "Look around", 0),
+            noteEntry("boundary-note", 1),
+            readEntry("boundary-read", 2, "src/boundary.ts"),
+          ]}
+          olderActivityBoundaryId="boundary-note"
+          onLoadEarlierWork={onLoadEarlierWork}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Issues")).toBeTruthy();
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-filtered-out"]')).not.toBeNull();
+        });
+        buttonWithText(host, "Load earlier work")!.click();
+        expect(onLoadEarlierWork).toHaveBeenCalledTimes(1);
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
     it("reveals every row of a long group with Show all", async () => {
       const host = document.createElement("div");
       document.body.append(host);
@@ -1061,6 +1208,7 @@ describe("MessagesTimeline (LegendList)", () => {
 
     it("opens a failed row's output, copies it, and keeps it open across scrolling", async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
+      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
       const host = document.createElement("div");
       document.body.append(host);
@@ -1146,6 +1294,8 @@ describe("MessagesTimeline (LegendList)", () => {
       } finally {
         await screen.unmount();
         host.remove();
+        if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
       }
     });
 

@@ -2371,9 +2371,9 @@ describe("deriveWorkLogEntries", () => {
     expect(entries[0]?.label).toBe("Switching to topic did not finish.");
     // The filter that lists what went wrong includes it.
     expect(
-      deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), { filter: "issues" }).map(
-        (entry) => entry.id,
-      ),
+      deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))
+        .filter((entry) => matchesWorkLogFilter(entry, "issues"))
+        .map((entry) => entry.id),
     ).toEqual(["switch-unfinished"]);
   });
 
@@ -2998,8 +2998,7 @@ describe("deriveWorkLogEntries", () => {
 
     const diagnostics = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(diagnostics.find((entry) => entry.id === "hook-output-replaced")).toMatchObject({
       label: "postToolUse hook applied output replacement",
       isIssue: false,
@@ -3056,8 +3055,7 @@ describe("deriveWorkLogEntries", () => {
 
     const entries = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
       id: "hook-completed",
@@ -3110,9 +3108,9 @@ describe("deriveWorkLogEntries", () => {
     ];
 
     const idsFor = (filter: "all" | "tools" | "hooks" | "issues") =>
-      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics", filter }).map(
-        (entry) => entry.id,
-      );
+      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics" })
+        .filter((entry) => matchesWorkLogFilter(entry, filter))
+        .map((entry) => entry.id);
 
     expect(idsFor("all")).toEqual(["hook-failed", "hook-success", "tool", "warning"]);
     expect(idsFor("tools")).toEqual(["tool"]);
@@ -5079,9 +5077,8 @@ describe("deriveWorkLogEntries category filter", () => {
     ];
     const all = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"));
     expect(all.map((entry) => entry.id)).toEqual(["first-run", "between", "second-run"]);
-    const tools = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"), {
-      filter: "tools",
-    });
+    // The Tools filter, applied to the rows, hides the note between them; the runs stay separate.
+    const tools = all.filter((entry) => matchesWorkLogFilter(entry, "tools"));
     expect(tools.map((entry) => entry.id)).toEqual(["first-run", "second-run"]);
     expect(tools[0]!.automationRunId).not.toBe(tools[1]!.automationRunId);
   });
@@ -5173,5 +5170,41 @@ describe("deriveWorkLogEntries keepEarlierTurnWork", () => {
       keepEarlierTurnWork: true,
     });
     expect(again[1]).toBe(entries[1]);
+  });
+
+  it("leaves automation, MCP calls and warnings to their own rules", () => {
+    const earlier = (id: string, sequence: number, kind: string, payload: object) =>
+      makeActivity({ id, sequence, turnId: "turn-1", kind, summary: id, payload: { ...payload } });
+    const entries = deriveWorkLogEntries(
+      [
+        earlier("earlier-click", 1, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "click-call",
+          mcpServerName: "f5_computer",
+          mcpToolName: "computer_click",
+          computerTool: true,
+          status: "inProgress",
+        }),
+        earlier("earlier-mcp", 2, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "mcp-call",
+          mcpServerName: "docs",
+          mcpToolName: "search",
+          status: "inProgress",
+        }),
+        earlier("earlier-warning", 3, "runtime.warning", {
+          message: "Slow response",
+          category: "protocol",
+        }),
+        makeActivity({ id: "latest", sequence: 4, turnId: "turn-2", summary: "Latest" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { keepEarlierTurnWork: true },
+    );
+    // The interrupted click stays interrupted on its card instead of reading as done.
+    expect(entries.find((entry) => entry.id === "earlier-click")?.status).toBe("inProgress");
+    // An unfinished MCP call from a finished turn stays out, as with the setting off.
+    expect(entries.some((entry) => entry.id === "earlier-mcp")).toBe(false);
+    expect(entries.some((entry) => entry.id === "earlier-warning")).toBe(false);
   });
 });

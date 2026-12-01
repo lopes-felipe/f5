@@ -106,6 +106,32 @@ export function shouldKeepHistoricalWorkEntry(
 const settledEarlierTurnEntries = new WeakMap<WorkLogEntry, WorkLogEntry>();
 
 /**
+ * A read, search, command or other tool call. Automation, MCP and collaboration calls keep
+ * their own retention rules and cards.
+ */
+function isPlainToolCall(
+  payload: Parameters<typeof automationToolSurface>[0] & {
+    readonly codexCollaborationTool?: unknown;
+  },
+): boolean {
+  return (
+    payload.itemType !== "mcp_tool_call" &&
+    !payload.codexCollaborationTool &&
+    automationToolSurface(payload) === undefined
+  );
+}
+
+/**
+ * What "Keep earlier turns' work" adds back: finished turns' plain tool calls. Warnings,
+ * hooks and other turn-scoped rows still stay with their turn.
+ */
+export function isPlainToolCallActivity(activity: OrchestrationThreadActivity): boolean {
+  if (activity.kind !== "tool.updated" && activity.kind !== "tool.completed") return false;
+  const toolPayload = readToolActivityPayload(activity.payload);
+  return toolPayload !== null && isPlainToolCall(toolPayload);
+}
+
+/**
  * A finished turn's call still marked running lost its completion; it shows without a
  * spinner. A subagent a steer left running stays live, as the timeline already allows.
  */
@@ -118,7 +144,9 @@ export function settleEarlierTurnEntry(
     entry.subagentType ||
     !entry.turnId ||
     !latestTurnId ||
-    entry.turnId === latestTurnId
+    entry.turnId === latestTurnId ||
+    // Their cards tell an interrupted call from a finished one by this status.
+    !isPlainToolCall(entry)
   ) {
     return entry;
   }

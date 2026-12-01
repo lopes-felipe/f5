@@ -7,6 +7,7 @@ import { useFreshSessionStore } from "../freshSessionStore";
 import {
   shouldOfferComposerFocus,
   isDiffSearchEditingKey,
+  isEditableFocused,
   isEventInFindScope,
 } from "../lib/keyboardFocus";
 import { ThreadTokenUsageProvider } from "./chat/MessageTokenUsage";
@@ -1903,8 +1904,6 @@ export default memo(function ChatView({
         runtimeWarningVisibility: settings.runtimeWarningVisibility,
         suppressCommandToolLifecycle: showAgentCommandTranscripts && commandExecutions.length > 0,
         mode: workLogMode,
-        // The timeline filters each group itself (per thread), so grouping holds when it changes.
-        filter: "all",
         pendingUserInputRequestIds,
         keepEarlierTurnWork: settings.keepEarlierTurnWork,
       }),
@@ -1925,7 +1924,6 @@ export default memo(function ChatView({
         ? []
         : deriveWorkLogEntries(workLogActivities, activeLatestTurn?.turnId ?? undefined, {
             mode: "diagnostics",
-            filter: "all",
             pendingUserInputRequestIds,
           }),
     [
@@ -4333,6 +4331,8 @@ export default memo(function ChatView({
         terminalFocus: isTerminalFocused(),
         terminalOpen: Boolean(terminalState.terminalOpen),
         dialogFocus: isEventInDialogKeybindingContext(event),
+        // Rules like the work log issue keys stay out of text fields, where Alt+arrows move the caret.
+        editableFocus: isEditableFocused(event.target),
         composerFocus,
         newThreadComposer: composerFocus && !isServerThread,
         modelPickerOpen: isModelPickerOpen,
@@ -4376,7 +4376,8 @@ export default memo(function ChatView({
         return;
       }
       if (command === "timeline.nextIssue" || command === "timeline.previousIssue") {
-        if (dialogFocus || isTerminalFocused()) return;
+        // A rebinding without the default `when` still never takes a key from the composer.
+        if (composerFocused || dialogFocus || isTerminalFocused()) return;
         event.preventDefault();
         event.stopPropagation();
         const direction = command === "timeline.nextIssue" ? 1 : -1;
@@ -8140,7 +8141,6 @@ export default memo(function ChatView({
     if (quote.reply && activeThread && source) {
       const subagents = deriveWorkLogEntries(workLogActivities, source.turnId ?? undefined, {
         mode: "diagnostics",
-        filter: "all",
         pendingUserInputRequestIds,
       })
         .filter((entry) => entry.turnId === source.turnId && entry.subagentThreadId)

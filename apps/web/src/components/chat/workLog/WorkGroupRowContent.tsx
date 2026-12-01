@@ -1,5 +1,5 @@
 import { AutomationSessionCard } from "../AutomationSessionCard";
-import { formatDuration, matchesWorkLogFilter } from "../../../session-logic";
+import { formatDuration } from "../../../session-logic";
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import { SectionLabel } from "../../ui/section-label";
 import { writeTextToClipboard } from "../../../hooks/useCopyToClipboard";
@@ -10,6 +10,8 @@ import { ToggleGroup, ToggleGroupItem } from "../../ui/toggle-group";
 import { Button } from "../../ui/button";
 import { type TimelineWorkEntry, toolWorkEntryHeading } from "../timeline/timelineWorkEntryHelpers";
 import {
+  applyWorkLogFilterToEntry,
+  hasWorkGroupMarkdownContent,
   isFileChangeWorkEntry,
   summarizeWorkGroupIssues,
   formatWorkGroupIssueCount,
@@ -142,6 +144,8 @@ function WorkGroupCopyMenu(props: {
     );
   };
   const hasIssues = props.issues.errorCount > 0 || props.issues.warningCount > 0;
+  // A group of thinking rows alone would copy an empty heading.
+  if (!hasWorkGroupMarkdownContent(props.entries)) return null;
   return (
     <Menu>
       <MenuTrigger
@@ -216,6 +220,7 @@ export function WorkGroupRowContent(props: {
   const {
     actions,
     canSetWorkGroupExpanded,
+    canShowAllWorkGroup,
     collapseCompletedWorkLogs,
     expandMcpToolCallCardsByDefault,
     expandMcpToolCalls,
@@ -233,7 +238,7 @@ export function WorkGroupRowContent(props: {
   const filterActive = workLogFilter !== "all";
   // Only plain groups filter; automation, MCP and standalone cards keep every row.
   const filteredLogEntries = filterActive
-    ? logEntries.filter((entry) => matchesWorkLogFilter(entry, workLogFilter))
+    ? logEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, workLogFilter) ?? [])
     : logEntries;
   const hiddenByFilterCount = logEntries.length - filteredLogEntries.length;
   const groupState = resolveWorkGroupRenderState(filteredLogEntries, externals.expandedCount);
@@ -348,7 +353,12 @@ export function WorkGroupRowContent(props: {
     </button>
   );
   const showHeader = groupState.showHeader || canCollapse || filterActive;
-  const canShowAll = groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
+  const canShowAll = canShowAllWorkGroup && groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
+  const filterCount = (
+    <span className="ml-1.5 tabular-nums" data-slot="work-log-filter-count">
+      {filteredLogEntries.length} of {logEntries.length}
+    </span>
+  );
   const log = !expanded ? (
     <div className="group/work-summary flex min-w-0 items-center gap-1 px-1 py-0.5">
       <button
@@ -374,13 +384,17 @@ export function WorkGroupRowContent(props: {
     </div>
   ) : filteredLogEntries.length === 0 ? (
     // Everything here is hidden by the filter: one muted line keeps the group findable.
-    <div
-      data-slot="work-group-filtered-out"
-      className="flex min-h-7 min-w-0 items-center gap-1 px-3 text-2xs text-muted-foreground"
-    >
-      <span className="min-w-0 truncate">{row.workSummary}</span>
-      <span className="shrink-0">· hidden by filter ·</span>
-      <span className="shrink-0">{clearFilterButton}</span>
+    <div className="min-w-0">
+      <div
+        data-slot="work-group-filtered-out"
+        className="flex min-h-7 min-w-0 items-center gap-1 px-3 text-2xs text-muted-foreground"
+      >
+        <span className="min-w-0 truncate">{row.workSummary}</span>
+        <span className="shrink-0">· hidden by filter ·</span>
+        <span className="shrink-0">{clearFilterButton}</span>
+      </div>
+      {/* Older history may hold what the filter is looking for. */}
+      {loadEarlierControl}
     </div>
   ) : (
     <div className="rounded-xl border border-border bg-card/50 px-2 py-1.5">
@@ -399,15 +413,14 @@ export function WorkGroupRowContent(props: {
                 className="size-3.5 shrink-0 text-faint-foreground"
               />
               <span className="truncate">{row.workSummary}</span>
+              {filterActive ? filterCount : null}
               <WorkGroupIssuePills issues={row.workIssues} />
               <WorkGroupDuration durationMs={row.workDurationMs} />
             </button>
           ) : filterActive ? (
             <SectionLabel as="span" className="min-h-0">
               Work log
-              <span className="ml-1.5 tabular-nums" data-slot="work-log-filter-count">
-                {filteredLogEntries.length} of {logEntries.length}
-              </span>
+              {filterCount}
             </SectionLabel>
           ) : (
             <SectionLabel as="span" count={logEntries.length} className="min-h-0">

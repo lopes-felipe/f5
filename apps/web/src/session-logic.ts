@@ -941,6 +941,8 @@ function commandTimelineEntry(
           : {}),
         changedFiles: commandClassification.fileRead.filePaths,
         requestKind: "file-read" as const,
+        // The Tools work log filter matches it like the tool row it replaces.
+        category: "tool" as const,
         toolTitle: label,
         ...(commandClassification.fileRead.lineSummary
           ? { detail: commandClassification.fileRead.lineSummary }
@@ -967,6 +969,7 @@ function commandTimelineEntry(
           : {}),
         itemType: "command_execution" as const,
         requestKind: "command" as const,
+        category: "tool" as const,
         toolTitle: label,
       },
     };

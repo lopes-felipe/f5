@@ -3,5 +3,4 @@
   longer hides work silently.
 - Long work groups offer "Show all" next to "Show 6 more".
 - Failed or long work rows expand to show their full output, with a Copy button.
-- Finished tool rows show how long they ran, and collapsed work groups show their total duration and
-  a warning count next to the error count.
+- Finished tool rows show how long they ran, and collapsed work groups show their total duration.

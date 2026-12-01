@@ -147,7 +147,8 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import { formatDuration, type WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -701,12 +702,28 @@ export type WorkGroupMarkdownEntry = Pick<
 const MARKDOWN_PATHS_MAX = 5;
 const MARKDOWN_DETAIL_MAX_CHARS = 160;
 
-/** Inline code that survives backticks and newlines in the value. */
+/** Text on one line, so it cannot break out of its list item. */
+function singleLine(value: string): string {
+  return value.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * Inline code that survives backticks and newlines in the value: the fence is one backtick
+ * longer than the longest run inside, padded when the value starts or ends with one.
+ */
 function markdownCode(value: string): string {
-  const text = value.replace(/\s*\n\s*/g, " ").trim();
-  const fence = text.includes("`") ? "``" : "`";
-  const pad = fence === "``" ? " " : "";
+  const text = singleLine(value);
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = longestRun > 0 ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Whether a group has anything to copy; thinking rows are left out of the export. */
+export function hasWorkGroupMarkdownContent(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "tone">>,
+): boolean {
+  return entries.some((entry) => entry.tone !== "thinking");
 }
 
 function sameText(left: string, right: string): boolean {
@@ -721,7 +738,7 @@ function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string
     const more = paths.length - MARKDOWN_PATHS_MAX;
     return more > 0 ? `${shown} +${more} more` : shown;
   }
-  const search = entry.searchSummary?.trim();
+  const search = entry.searchSummary ? singleLine(entry.searchSummary) : "";
   if (search) return search;
   const detail = entry.detail?.trim().split("\n")[0]?.trim();
   if (!detail || sameText(detail, heading)) return null;
@@ -748,7 +765,7 @@ export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
   for (const entry of entries) {
     if (entry.tone === "thinking") continue;
     if (options.issuesOnly && !entry.isIssue && !isWorkEntryError(entry)) continue;
-    const heading = (options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry)).trim();
+    const heading = singleLine(options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry));
     const preview = workEntryMarkdownPreview(entry, heading);
     const outcome =
       entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
@@ -767,8 +784,10 @@ export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
 }
 
 /**
- * The row an issue jump lands on: the next or previous issue row after the last one jumped
- * to while it is still in view, else after the first visible row. `undefined` at either end.
+ * The row an issue jump lands on. After a jump whose row is still in view, the next or
+ * previous issue row past it. Otherwise the first issue in view or below it going down, and
+ * the last one in view or above it going up, so an issue already on screen is reached first.
+ * `undefined` at either end.
  */
 export function resolveIssueJumpTarget(input: {
   readonly issueRowIndices: ReadonlyArray<number>;
@@ -778,13 +797,18 @@ export function resolveIssueJumpTarget(input: {
   readonly lastJumpIndex: number;
 }): number | undefined {
   const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
-  const anchor =
-    lastJumpIndex >= 0 && lastJumpIndex >= firstVisibleIndex && lastJumpIndex <= lastVisibleIndex
-      ? lastJumpIndex
-      : firstVisibleIndex;
+  if (
+    lastJumpIndex >= 0 &&
+    lastJumpIndex >= firstVisibleIndex &&
+    lastJumpIndex <= lastVisibleIndex
+  ) {
+    return direction > 0
+      ? issueRowIndices.find((index) => index > lastJumpIndex)
+      : issueRowIndices.findLast((index) => index < lastJumpIndex);
+  }
   return direction > 0
-    ? issueRowIndices.find((index) => index > anchor)
-    : issueRowIndices.findLast((index) => index < anchor);
+    ? issueRowIndices.find((index) => index >= firstVisibleIndex)
+    : issueRowIndices.findLast((index) => index <= lastVisibleIndex);
 }
 
 /** Details longer than this, or spanning lines, expand under their row instead of truncating. */
@@ -1340,6 +1364,51 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
+const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
+
+/**
+ * A plain work group's row under the thread's work log filter. A row shows when it or any
+ * hook or review result attached to it matches, and only the matching results stay attached.
+ * A pending approval always shows: the agent is waiting on it.
+ */
+export function applyWorkLogFilterToEntry<T extends WorkLogEntry>(
+  entry: T,
+  filter: WorkLogFilter,
+): T | null {
+  if (filter === "all" || entry.pendingApproval) return entry;
+  let byFilter = filteredWorkEntries.get(entry);
+  if (byFilter?.has(filter)) return byFilter.get(filter) as T | null;
+  const nested = entry.nestedDiagnostics ?? [];
+  const matchingNested = nested.filter((diagnostic) => matchesWorkLogFilter(diagnostic, filter));
+  let result: T | null;
+  if (!matchesWorkLogFilter(entry, filter) && matchingNested.length === 0) {
+    result = null;
+  } else if (matchingNested.length === nested.length) {
+    result = entry;
+  } else {
+    const { nestedDiagnostics: _all, ...rest } = entry;
+    result = (
+      matchingNested.length > 0 ? { ...rest, nestedDiagnostics: matchingNested } : rest
+    ) as T;
+  }
+  if (!byFilter) {
+    byFilter = new Map();
+    filteredWorkEntries.set(entry, byFilter);
+  }
+  byFilter.set(filter, result);
+  return result;
+}
+
+/** Whether the "Hooks" filter can match anything: a hook row or a hook attached to a call. */
+export function workEntryHasHook(entry: WorkLogEntry): boolean {
+  return (
+    entry.category === "hook" ||
+    entry.hookApproval !== undefined ||
+    (entry.nestedDiagnostics ?? []).some((diagnostic) => diagnostic.category === "hook")
+  );
 }
 
 export function deriveCodexCollaborationResponseRows(

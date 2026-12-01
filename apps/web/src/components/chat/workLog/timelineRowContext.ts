@@ -216,6 +216,8 @@ export interface TimelineRowContextValue {
   usesCustomImageContextMenu: boolean;
   hasImageActionMenu: boolean;
   canSetWorkGroupExpanded: boolean;
+  /** The parent reveals a whole group at once; without it, groups page through "Show N more". */
+  canShowAllWorkGroup: boolean;
   /** Offers the "Hooks" work log filter only where it can match something. */
   threadHasHookEntries: boolean;
   isWorking: boolean;

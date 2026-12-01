@@ -279,8 +279,11 @@ import {
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  applyWorkLogFilterToEntry,
+  workEntryHasHook,
   isWorkEntryDetailExpandable,
   formatWorkGroupMarkdown,
+  hasWorkGroupMarkdownContent,
   resolveIssueJumpTarget,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
@@ -1002,6 +1005,25 @@ describe("formatWorkGroupMarkdown", () => {
         headingOf: () => "Shell",
       }),
     ).toBe(["## Work log", "", "- Shell - `` echo `date` ``"].join("\n"));
+    // A longer run of backticks gets a longer fence.
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "printf '``'" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - ``` printf '``' ```"].join("\n"));
+  });
+
+  it("keeps multi-line headings and searches on their list line", () => {
+    expect(
+      formatWorkGroupMarkdown([
+        { label: "Searched\n# not a heading", tone: "tool" as const, searchSummary: "a\nb" },
+      ]),
+    ).toBe(["## Work log", "", "- Searched # not a heading - a b"].join("\n"));
+  });
+
+  it("has nothing to copy for thinking rows alone", () => {
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }])).toBe(false);
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }, { tone: "tool" }])).toBe(true);
   });
 
   it("says a command once when the row heading is the command", () => {
@@ -1024,9 +1046,16 @@ describe("formatWorkGroupMarkdown", () => {
 describe("resolveIssueJumpTarget", () => {
   const base = { issueRowIndices: [2, 8, 15], firstVisibleIndex: 5, lastVisibleIndex: 12 };
 
-  it("moves on from the first visible row without a previous jump", () => {
+  it("reaches an issue already in view first, either way", () => {
     expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: -1 })).toBe(8);
-    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(2);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(8);
+  });
+
+  it("works in a thread that fits on screen, including its first row", () => {
+    const short = { issueRowIndices: [0, 3], firstVisibleIndex: 0, lastVisibleIndex: 5 };
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: -1 })).toBe(3);
+    expect(resolveIssueJumpTarget({ ...short, direction: 1, lastJumpIndex: -1 })).toBe(0);
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: 3 })).toBe(0);
   });
 
   it("continues from the last jump while it is still in view", () => {
@@ -1049,11 +1078,81 @@ describe("resolveIssueJumpTarget", () => {
       }),
     ).toBeUndefined();
     expect(
-      resolveIssueJumpTarget({ ...base, direction: -1, firstVisibleIndex: 0, lastJumpIndex: -1 }),
+      resolveIssueJumpTarget({
+        issueRowIndices: [8, 15],
+        direction: -1,
+        firstVisibleIndex: 0,
+        lastVisibleIndex: 5,
+        lastJumpIndex: -1,
+      }),
     ).toBeUndefined();
     expect(
       resolveIssueJumpTarget({ ...base, issueRowIndices: [], direction: 1, lastJumpIndex: -1 }),
     ).toBeUndefined();
+  });
+});
+
+describe("applyWorkLogFilterToEntry", () => {
+  const hook = {
+    id: "hook",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "postToolUse hook (failed)",
+    tone: "error" as const,
+    category: "hook" as const,
+    isIssue: true,
+  };
+  const review = {
+    id: "review",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "Approval review",
+    tone: "info" as const,
+    category: "review" as const,
+  };
+  const tool = {
+    id: "tool",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "bun run lint",
+    tone: "tool" as const,
+    category: "tool" as const,
+    nestedDiagnostics: [hook, review],
+  };
+
+  it("keeps a row whose attached results match and narrows them to the matches", () => {
+    expect(applyWorkLogFilterToEntry(tool, "all")).toBe(tool);
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toMatchObject({
+      id: "tool",
+      nestedDiagnostics: [hook],
+    });
+    expect(applyWorkLogFilterToEntry(tool, "issues")?.nestedDiagnostics).toEqual([hook]);
+    const tools = applyWorkLogFilterToEntry(tool, "tools");
+    expect(tools?.id).toBe("tool");
+    expect(tools && "nestedDiagnostics" in tools).toBe(false);
+    // The same row and filter give the same copy back.
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toBe(applyWorkLogFilterToEntry(tool, "hooks"));
+  });
+
+  it("drops rows with no match and always keeps pending approvals", () => {
+    const read = { ...tool, id: "read", nestedDiagnostics: [] };
+    expect(applyWorkLogFilterToEntry(read, "hooks")).toBeNull();
+    const approval = {
+      id: "approval",
+      createdAt: "2026-03-04T12:00:00.000Z",
+      label: "Approve command",
+      tone: "info" as const,
+      pendingApproval: {
+        requestId: "request-1",
+        requestKind: "command",
+        createdAt: "2026-03-04T12:00:00.000Z",
+      },
+    } as unknown as Parameters<typeof applyWorkLogFilterToEntry>[0];
+    for (const filter of ["tools", "hooks", "issues"] as const) {
+      expect(applyWorkLogFilterToEntry(approval, filter)).toBe(approval);
+    }
+  });
+
+  it("finds hooks attached to a call", () => {
+    expect(workEntryHasHook(tool)).toBe(true);
+    expect(workEntryHasHook({ ...tool, nestedDiagnostics: [review] })).toBe(false);
   });
 });
 
