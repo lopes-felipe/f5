@@ -2,7 +2,11 @@ import { ThreadId } from "@t3tools/contracts";
 import type { ProcessRow, ProcessTable } from "@t3tools/shared/processResources";
 import { Duration, Effect, Metric } from "effect";
 import { describe, expect, it } from "vitest";
-import { attributeResourceTable, makeResourcePressure } from "./ResourceMonitor.ts";
+import {
+  attributeResourceTable,
+  COARSE_RESOURCE_INTERVAL_MS,
+  makeResourcePressure,
+} from "./ResourceMonitor.ts";
 import { makeProcessOwners } from "./processOwners.ts";
 import { makeProcessTableSampler } from "./processTableSampler.ts";
 import { diffResourceActivity, projectResourceActivity } from "./resourceActivity.ts";
@@ -111,15 +115,21 @@ it("shares a live probe, uses cache-only terminal reads, and backs off after fai
 it("requires sustained pressure, clears with hysteresis and resets admission at gaps", () => {
   const assess = makeResourcePressure();
   const values = (eventLoop: number) => ({ eventLoop, memory: null, cpu: null });
+  const interval = COARSE_RESOURCE_INTERVAL_MS;
+  const resumedAt = 2 * interval + 1;
+  const highAt = resumedAt + 120_000;
+  const coolingAt = highAt + 2 * interval;
+  const clearedAt = coolingAt + 120_000;
+
   expect(assess(0, values(600)).level).toBe("elevated");
-  expect(assess(120_000, values(600)).level).toBe("elevated");
-  for (let at = 135_000; at < 240_000; at += 15_000)
+  expect(assess(resumedAt, values(600)).level).toBe("elevated");
+  for (let at = resumedAt + interval; at < highAt; at += interval)
     expect(assess(at, values(600)).level).toBe("elevated");
-  expect(assess(240_000, values(600))).toEqual({ level: "high", reasons: ["eventLoop"] });
-  expect(assess(255_000, values(410)).level).toBe("high");
-  for (let at = 270_000; at < 390_000; at += 15_000)
+  expect(assess(highAt, values(600))).toEqual({ level: "high", reasons: ["eventLoop"] });
+  expect(assess(highAt + interval, values(410)).level).toBe("high");
+  for (let at = coolingAt; at < clearedAt; at += interval)
     expect(assess(at, values(100)).level).toBe("high");
-  expect(assess(390_000, values(100)).level).toBe("ok");
+  expect(assess(clearedAt, values(100)).level).toBe("ok");
 });
 
 it("projects the default metric registry with no exporter and drops unknown labels", async () => {
