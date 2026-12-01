@@ -3615,9 +3615,7 @@ export default memo(function ChatView({
       return;
     }
     setComposerHighlightedItemId((existing) =>
-      existing && composerMenuItems.some((item) => item.id === existing)
-        ? existing
-        : (composerMenuItems[0]?.id ?? null),
+      existing && composerMenuItems.some((item) => item.id === existing) ? existing : null,
     );
   }, [composerMenuItems, composerMenuOpen]);
 
@@ -7433,7 +7431,7 @@ export default memo(function ChatView({
         return;
       }
       const highlightedIndex = composerMenuItems.findIndex(
-        (item) => item.id === composerHighlightedItemId,
+        (item) => item.id === activeComposerMenuItem?.id,
       );
       const normalizedIndex =
         highlightedIndex >= 0 ? highlightedIndex : key === "ArrowDown" ? -1 : 0;
@@ -7443,7 +7441,7 @@ export default memo(function ChatView({
       const nextItem = composerMenuItems[nextIndex];
       setComposerHighlightedItemId(nextItem?.id ?? null);
     },
-    [composerHighlightedItemId, composerMenuItems],
+    [activeComposerMenuItem, composerMenuItems],
   );
   const isComposerMenuLoading =
     composerTriggerKind === "path" &&

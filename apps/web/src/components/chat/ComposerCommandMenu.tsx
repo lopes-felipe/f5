@@ -105,7 +105,9 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   return (
     <Command
       mode="none"
-      onItemHighlighted={(highlightedValue) => {
+      onItemHighlighted={(highlightedValue, details) => {
+        // The composer owns the default selection. Only user navigation sets an explicit one.
+        if (details.reason === "none") return;
         props.onHighlightedItemChange(
           typeof highlightedValue === "string" ? highlightedValue : null,
         );

@@ -4,6 +4,21 @@ import { useCommandPaletteStore } from "../commandPaletteStore";
 const CLOSED_FOCUS_SURFACE =
   '[data-closed],[data-ending-style],[data-state="closed"],[aria-hidden="true"],[hidden],[inert]';
 
+function resolveDeepFocus(element: Element | null): Element | null {
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+}
+
+/** A keyboard event from a shadow tree can target the host outside that tree. */
+export function isEditableFocused(target: EventTarget | null = document.activeElement): boolean {
+  const element = resolveDeepFocus(target instanceof Element ? target : null);
+  return (
+    element instanceof HTMLElement &&
+    (element.isContentEditable ||
+      element.closest('input, textarea, select, [role="textbox"]') !== null)
+  );
+}
+
 /** Popups own initial focus even before their input has received it. */
 export function hasVisibleFocusPopup(): boolean {
   return [
@@ -20,8 +35,7 @@ export function hasVisibleFocusPopup(): boolean {
 
 /** Passive focus may leave navigation controls, but never interrupt editing. */
 export function shouldOfferComposerFocus(): boolean {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const active = resolveDeepFocus(document.activeElement);
   const editing =
     active instanceof HTMLElement &&
     (active.isContentEditable || active.matches("input,textarea,select,iframe")) &&
@@ -52,8 +66,7 @@ export function isEventInFindScope(event: ShortcutEventLike, scope: "diff" | "pr
 /** Shadow inputs retarget keyboard events to their host at the window listener. */
 export function isDiffSearchInputFocused(event: ShortcutEventLike): boolean {
   if (!isEventInFindScope(event, "diff")) return false;
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const active = resolveDeepFocus(document.activeElement);
   return (
     active instanceof HTMLElement &&
     (active.matches("input, textarea, select") || active.isContentEditable)

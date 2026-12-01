@@ -52,6 +52,7 @@ import {
 import type { ChatMessage } from "../types";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { createTestServerProvider } from "../testServerProvider";
+import { detectComposerTrigger } from "../composer-logic";
 
 describe("composer fallback option seeding", () => {
   const requested = ProviderInstanceId.make("codex_old");
@@ -588,6 +589,21 @@ describe("resolveClaudeSubagentModel", () => {
 });
 
 describe("buildSlashComposerMenuItems", () => {
+  it.each([
+    { prompt: "/compact", names: ["compact", "autocompact"], provider: "claudeAgent" },
+    { prompt: "/COMPACT", names: ["autocompact", "compact"], provider: "claudeAgent" },
+    { prompt: "$compact", names: ["autocompact", "compact"], provider: "codex" },
+  ] as const)("ranks the exact provider match first for $prompt", ({ prompt, names, provider }) => {
+    const trigger = detectComposerTrigger(prompt, prompt.length);
+    expect(trigger?.kind).toBe(provider === "codex" ? "skill" : "slash-command");
+    const items = buildSlashComposerMenuItems({
+      query: trigger?.query ?? "",
+      provider,
+      runtimeSlashCommands: names.map((name) => ({ name, description: name })),
+    });
+    expect(items.map((item) => item.label)).toEqual(["/compact", "/autocompact"]);
+  });
+
   it("shows Codex runtime skills in the slash menu", () => {
     expect(
       buildSlashComposerMenuItems({

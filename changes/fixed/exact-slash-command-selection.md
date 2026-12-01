@@ -1,0 +1,1 @@
+- The slash menu defaults to an exact command match, so typing `/compact` can no longer default to `/autocompact`.
