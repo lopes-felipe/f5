@@ -285,6 +285,10 @@ export function formatKeybindingCommandLabel(
       return "Scroll to bottom";
     case "chat.find":
       return "Find in thread";
+    case "timeline.nextIssue":
+      return "Jump to next work log issue";
+    case "timeline.previousIssue":
+      return "Jump to previous work log issue";
     case "chat.queueTurn":
       return "Queue turn at end";
     case "chat.queueTurnNext":

@@ -2292,24 +2292,25 @@ async function previewAutomationWaitFor(
   const checkpoint = previewAutomationControl.checkpoint(tabId);
   const deadline = Date.now() + (input.timeoutMs ?? 15_000);
   const guest = requirePreviewWebContents(tabId);
-  const generation = lookupPreviewTabEntry(tabId)?.documentGeneration;
   const check = () => {
     checkpoint.check();
+    if (getPreviewWebContents(tabId) !== guest)
+      throw new Error("Preview tab changed while waiting.");
     previewPicker.assertAutomationAllowed(guest);
     requireAllowedPreviewPage(tabId, guest);
-    if (
-      getPreviewWebContents(tabId) !== guest ||
-      lookupPreviewTabEntry(tabId)?.documentGeneration !== generation
-    )
-      throw new Error("Preview document changed while waiting.");
+    return lookupPreviewTabEntry(tabId)?.documentGeneration;
   };
   check();
   await withPreviewWake(guest, async () => {
     while (Date.now() < deadline) {
-      check();
-      const matched = await executePreviewJavaScript<boolean>(guest, checkScript);
-      check();
-      if (matched) return;
+      const generation = check();
+      let matched;
+      try {
+        matched = await executePreviewJavaScript<boolean>(guest, checkScript);
+      } catch (error) {
+        if (check() === generation) throw error;
+      }
+      if (check() === generation && matched) return;
       await waitPreviewAutomationPoll();
     }
     throw new Error(`Preview wait timed out after ${input.timeoutMs ?? 15_000}ms.`);
@@ -4590,6 +4591,7 @@ function registerIpcHandlers(): void {
   previewHandle("browser-profiles:set-agents-allowed", async (id, profile, allowed) => {
     if (typeof allowed !== "boolean") throw new Error("Invalid browser profile permission.");
     const partition = await browserStore(id).profiles.setAgentsAllowed(stringArg(profile), allowed);
+    const discards: Promise<unknown>[] = [];
     for (const [tabId, tab] of previewTabs) {
       if (tab.partition !== partition) continue;
       tab.browserProfileAllowsAgents = allowed;
@@ -4598,11 +4600,12 @@ function registerIpcHandlers(): void {
         for (const [recordingId, recording] of previewRecordingOwnerById) {
           if (recording.agent && recording.scopedTabId === tabId) {
             previewRecordingOwnerById.delete(recordingId);
-            await previewRuntime.discardRecording(recordingId);
+            discards.push(previewRuntime.discardRecording(recordingId));
           }
         }
       }
     }
+    await Promise.all(discards);
   });
   previewHandle("browser-profiles:delete", async (id, profile) => {
     const profileId = stringArg(profile);
@@ -4825,9 +4828,14 @@ function registerIpcHandlers(): void {
         previewRuntime.setColorScheme(scopeTabId(tabId), colorScheme),
       captureScreenshot: async (tabId, agent) => {
         const scopedTabId = scopeTabId(tabId);
+        const generation = lookupPreviewTabEntry(scopedTabId)?.documentGeneration;
         if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
         const artifact = await previewRuntime.captureScreenshot(scopedTabId);
-        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+        if (agent) {
+          requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+          if (lookupPreviewTabEntry(scopedTabId)?.documentGeneration !== generation)
+            throw new Error("Preview document changed during screenshot capture.");
+        }
         return artifact;
       },
       setArtifactRetention: (days) =>
@@ -4837,11 +4845,18 @@ function registerIpcHandlers(): void {
         ),
       recordingStart: async (tabId, agent) => {
         const scopedTabId = scopeTabId(tabId);
+        const generation = lookupPreviewTabEntry(scopedTabId)?.documentGeneration;
         if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
         const recording = await previewRuntime.startRecording(scopedTabId);
-        if (agent && !lookupPreviewTabEntry(scopedTabId)?.browserProfileAllowsAgents) {
-          await previewRuntime.discardRecording(recording.recordingId);
-          requireAgentBrowserProfile(scopedTabId);
+        if (agent) {
+          try {
+            requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+            if (lookupPreviewTabEntry(scopedTabId)?.documentGeneration !== generation)
+              throw new Error("Preview document changed during recording setup.");
+          } catch (error) {
+            await previewRuntime.discardRecording(recording.recordingId);
+            throw error;
+          }
         }
         previewRecordingOwnerById.set(recording.recordingId, {
           ownerWebContentsId,

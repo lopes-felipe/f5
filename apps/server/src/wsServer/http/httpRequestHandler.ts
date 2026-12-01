@@ -546,7 +546,11 @@ export function createHttpRequestListener(
           const upload = new PassThrough();
           upload.on("error", () => {});
           const forwardError = (error: Error) => upload.destroy(error);
+          const forwardClose = () => {
+            if (!req.complete) upload.destroy(new Error("Backup upload disconnected."));
+          };
           req.on("error", forwardError);
+          req.on("close", forwardClose);
           req.pipe(upload);
           const exit = yield* Effect.exit(
             backupService
@@ -560,12 +564,14 @@ export function createHttpRequestListener(
                   Effect.sync(() => {
                     req.unpipe(upload);
                     req.off("error", forwardError);
+                    req.off("close", forwardClose);
                     upload.destroy();
                   }),
                 ),
               ),
-          ).pipe(Effect.ensuring(Effect.sync(() => req.resume())));
+          );
           if (Exit.isFailure(exit)) {
+            if (!req.complete) res.once("finish", () => req.destroy());
             const failure = Cause.squash(exit.cause);
             const message =
               failure instanceof Error ? failure.message : "Unable to validate and stage backup.";

@@ -61,6 +61,7 @@ import {
 } from "@t3tools/contracts";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { HttpResponse, http, ws } from "msw";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import { setupWorker } from "msw/browser";
 import type { ReactNode } from "react";
 import type {} from "@vitest/browser-playwright"; // Types cdp() as a Playwright CDPSession.
@@ -1567,6 +1568,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({
@@ -4716,7 +4718,7 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("applies persisted worklog preferences without rendering per-chat controls", async () => {
+  it("starts each chat's work log on the persisted mode and filter", async () => {
     persistAppSettings({
       workLogMode: "diagnostics",
       workLogFilter: "hooks",
@@ -4777,11 +4779,77 @@ describe("ChatView timeline (full app)", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="worklog-controls"]')).toBeNull();
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
         expect(document.body.textContent).not.toContain("Read file tool");
+        // The chat's own filter starts on the Settings value.
+        const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
+        expect(pressed?.textContent).toBe("Hooks");
       });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves Alt+arrows to text fields and jumps between work log issues elsewhere", async () => {
+    const baseSnapshot = createSnapshotForTargetUser({
+      targetMessageId: "msg-user-issue-keys" as MessageId,
+      targetText: "issue keys",
+      fillerPairCount: 2,
+      targetPairIndex: 1,
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...baseSnapshot,
+      threads: baseSnapshot.threads.map((thread) =>
+        thread.id !== THREAD_ID
+          ? thread
+          : {
+              ...thread,
+              activities: [
+                createThreadActivity({
+                  id: "activity-issue-key-failure",
+                  createdAt: isoAt(100),
+                  kind: "runtime.error",
+                  summary: "Issue key failure",
+                  tone: "error",
+                  payload: { message: "Stream closed" },
+                }),
+              ],
+            },
+      ),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = { ...next.serverConfig, keybindings: DEFAULT_RESOLVED_KEYBINDINGS };
+      },
+    });
+    const altArrowUp = (target: Element) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    try {
+      const editor = await waitForComposerEditor();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Issue key failure");
+      });
+      editor.focus();
+      // In the composer, Option+Up keeps moving the caret.
+      expect(altArrowUp(editor)).toBe(false);
+      editor.blur();
+      const timeline = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Timeline missing",
+      );
+      expect(altArrowUp(timeline)).toBe(true);
     } finally {
       await mounted.cleanup();
     }

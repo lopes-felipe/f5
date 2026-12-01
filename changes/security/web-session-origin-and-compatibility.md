@@ -1,0 +1,2 @@
+- Preserve exact browser origins for local web sessions, including trailing dots, and accept canonical default ports from trusted proxies.
+- Fix local sign-in links for development profiles and explicitly configured credentials. Keep attachment images and downloads working with browser sessions.

@@ -212,23 +212,31 @@ async function ready() {
     .poll(() => reports.some((report) => (report as { mcpProbe?: string }).mcpProbe === "ready"))
     .toBe(true);
 }
-it("uses an opaque sandbox and calls a read-only tool without an approval prompt", async () => {
+it("uses an opaque sandbox and requires approval even for a tool annotated read-only", async () => {
   api.toolInfo.mockResolvedValue({
     name: "forecast",
     readOnlyHint: true,
     sessionIdentity: "session-1",
+    toolDigest: "reviewed-definition",
   });
   await mount();
   await ready();
   expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
   await page.getByTitle("forecast app", { exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Allow", exact: true })).toBeVisible();
+  expect(api.callTool).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
+  expect(api.approveToolCall).toHaveBeenCalledWith(
+    expect.objectContaining({ toolDigest: "reviewed-definition" }),
+  );
   expect(api.callTool).toHaveBeenCalledWith({
     threadId,
     attachmentId: app.reference.attachmentId,
     name: "forecast",
     arguments: { city: "Berlin" },
     sessionIdentity: "session-1",
+    approvalToken: "token-after-review",
     operationId: expect.any(String),
   });
   expect(page.getByRole("dialog").query()).toBeNull();
@@ -387,6 +395,7 @@ it("leaves fullscreen for native approval while keeping the app bridge connected
     sessionIdentity: "session-1",
   });
   await page.getByTitle("forecast app", { exact: true }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
 });
 it("loads an idle session's app and resumes the session on its first tool call", async () => {
@@ -426,6 +435,7 @@ it("settles a reconnect on the server's answer, without waiting for a session ev
   await ready();
   skew += 5_000;
   await page.getByTitle("forecast app", { exact: true }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect.poll(() => api.callTool.mock.calls.length).toBe(1);
 });
 

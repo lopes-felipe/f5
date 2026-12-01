@@ -571,8 +571,8 @@ export class McpHubUpstream {
   // ── Tools ─────────────────────────────────────────────────────────────
 
   /** All pages of the upstream tool list, cached until `tools/list_changed`. */
-  async listTools(): Promise<Tool[]> {
-    if (this.tools) return this.tools;
+  async listTools(refresh = false): Promise<Tool[]> {
+    if (!refresh && this.tools) return this.tools;
     if (this.toolsLoading) return this.toolsLoading;
     const loading = (async () => {
       const client = await this.ensureConnected();

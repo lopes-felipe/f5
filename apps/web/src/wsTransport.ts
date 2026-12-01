@@ -1,6 +1,6 @@
 import { registerBrowserResourceReader } from "./lib/performanceCounters";
 import { BROWSER_SESSION_PROTOCOL } from "@t3tools/shared/backendPaths";
-import { originBrowserSession } from "./lib/browserSessionAuth";
+import { clearOriginBrowserSession, originBrowserSession } from "./lib/browserSessionAuth";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 import {
   isReadOnlyRpc,
@@ -288,7 +288,11 @@ async function ensureBrowserAuthSession(
     if (!response.ok) {
       throw new Error("F5 authentication failed. Open a fresh sign-in link.");
     }
-    if (response.status === 204) return undefined;
+    if (response.status === 204) {
+      pendingOriginSession = undefined;
+      await clearOriginBrowserSession(backendOrigin, signal);
+      return undefined;
+    }
     const result = (await response.json()) as { session?: string };
     pendingOriginSession = result.session;
   }
@@ -302,14 +306,22 @@ async function ensureBrowserAuthSession(
       signal,
       credentials,
       cache: "no-store",
-      ...(session ? { headers: { Authorization: "Bearer " + session } } : {}),
+      // An explicit header bypasses the worker's cached bearer during mode discovery.
+      headers: { Authorization: session ? "Bearer " + session : "" },
     });
   const response = await status();
   const authStatus = (await response.json().catch(() => null)) as { originBound?: boolean } | null;
   if (authStatus?.originBound) {
     const session = await originBrowserSession(backendOrigin, signal);
-    if (session && (response.ok || (await status(session)).ok)) return session;
-  } else if (response.ok) return undefined;
+    if (session) {
+      const verified = await status(session);
+      await verified.body?.cancel();
+      if (verified.ok) return session;
+    }
+  } else if (authStatus) {
+    await clearOriginBrowserSession(backendOrigin, signal);
+    if (response.ok) return undefined;
+  }
   throw new Error("F5 authentication is required. Open the authenticated remote access URL.");
 }
 

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { constants } from "node:fs";
 import path from "node:path";
 import { createLogger } from "../logger.ts";
 const logger = createLogger("provider-log");
@@ -66,6 +67,23 @@ async function rotate(writer: Writer) {
 async function append(writer: Writer, text: string) {
   await fs.mkdir(path.dirname(writer.path), { recursive: true });
   const needsTailCheck = writer.size === undefined;
+  if (needsTailCheck && process.platform !== "win32") {
+    for (let index = 0; index <= writer.maxFiles; index++) {
+      const file = index === 0 ? writer.path : `${writer.path}.${index}`;
+      const existing = await fs
+        .open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        });
+      if (!existing) continue;
+      try {
+        if ((await existing.stat()).isFile()) await existing.chmod(0o600);
+      } finally {
+        await existing.close();
+      }
+    }
+  }
   let size =
     writer.size ??
     (await fs.stat(writer.path).then(

@@ -304,7 +304,7 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
     return yield* new OpenError({ message: "Invalid editor target." });
   }
   const pathFormat = platform === "win32" ? NodePath.win32 : NodePath;
-  const absolutePath = pathFormat.isAbsolute(path) ? path : pathFormat.resolve(path);
+  const absolutePath = pathFormat.resolve(path);
   const target = parsed
     ? absolutePath + ":" + parsed.line + (parsed.column ? ":" + parsed.column : "")
     : absolutePath;
@@ -558,7 +558,7 @@ const make = Effect.gen(function* () {
   const revealInFileManager = Effect.fn("open.reveal-in-file-manager")(function* (
     targetPath: string,
   ) {
-    const path = parseTargetPosition(targetPath)?.path ?? targetPath;
+    const path = targetPath;
     if (!path || path.startsWith("-") || path.includes("\0"))
       return yield* new OpenError({ message: "Invalid file manager target." });
     const env = yield* readGraphicalSessionEnvironment(launchedAppEnvironment());
@@ -588,11 +588,11 @@ const make = Effect.gen(function* () {
       }
       if (!/^https?:\/\//iu.test(target) || /\p{Cc}/u.test(target) || url.username || url.password)
         return Effect.fail(new OpenError({ message: "Invalid browser URL." }));
-      const launch = resolveBrowserLaunch(target);
+      const launch = resolveBrowserLaunch(url.href);
       return launch
         ? launchDetached(launch, false)
         : Effect.tryPromise({
-            try: () => open.default(target),
+            try: () => open.default(url.href),
             catch: () => new OpenError({ message: "Browser auto-open failed" }),
           }).pipe(Effect.asVoid);
     },

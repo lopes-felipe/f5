@@ -658,8 +658,12 @@ function shouldKeepHistoricalWorkEntry(
     (inferredStatus === "completed" ||
       inferredStatus === "failed" ||
       inferredStatus === "declined");
-  // Every snapshot of a finished collaboration or MCP call stays, so coalescing keeps the
-  // call's first id and position when its turn ends.
+  // A failed or declined call stays, so its row and its group's issue pill outlive the turn.
+  const isHistoricalFailure =
+    (activity.kind === "tool.updated" || activity.kind === "tool.completed") &&
+    (inferredStatus === "failed" || inferredStatus === "declined");
+  // Every snapshot of a finished collaboration or MCP call, or of a failed call, stays, so
+  // coalescing keeps the call's first id and position when its turn ends.
   const isLifecycleOfTerminalCall = Boolean(
     toolPayload?.providerItemId &&
     terminalCallKeys.has(providerCallKey(activity.turnId, toolPayload.providerItemId)),
@@ -669,6 +673,7 @@ function shouldKeepHistoricalWorkEntry(
     isHistoricalAutomation ||
     isHistoricalMcpCall ||
     (isHistoricalFileChange && inferredStatus === "completed") ||
+    isHistoricalFailure ||
     isTerminalCodexCollaboration ||
     isLifecycleOfTerminalCall
   );
@@ -1234,6 +1239,9 @@ function isWorkLogIssue(entry: WorkLogEntry): boolean {
   return false;
 }
 
+/** Incomplete copies by their started entry, which they derive from alone. */
+const incompleteDiagnosticCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
 function pairDiagnosticLifecycles(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
   const completedKeys = new Set(
     entries.flatMap((entry) => {
@@ -1259,22 +1267,24 @@ function pairDiagnosticLifecycles(entries: ReadonlyArray<WorkLogEntry>): WorkLog
     if (completedKeys.has(key)) {
       return [];
     }
+    const cached = incompleteDiagnosticCache.get(entry);
+    if (cached) return [cached];
     const label =
       entry.diagnostic.type === "hook"
         ? `${entry.diagnostic.hookEvent ?? "Hook"} (incomplete)`
         : `${entry.diagnostic.actionType ?? "Approval"} review (incomplete)`;
-    return [
-      {
-        ...entry,
-        label,
-        isIssue: true,
-        diagnostic: {
-          ...entry.diagnostic,
-          status: "incomplete",
-          incomplete: true,
-        },
+    const incomplete: WorkLogEntry = {
+      ...entry,
+      label,
+      isIssue: true,
+      diagnostic: {
+        ...entry.diagnostic,
+        status: "incomplete",
+        incomplete: true,
       },
-    ];
+    };
+    incompleteDiagnosticCache.set(entry, incomplete);
+    return [incomplete];
   });
 }
 
@@ -1387,9 +1397,13 @@ function collapseHookApprovalFailures(entries: ReadonlyArray<WorkLogEntry>): Wor
   return result;
 }
 
+/** Counted protocol-warning rows by their first warning, so an unchanged count keeps its row. */
+const protocolWarningRowCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
 function coalesceProtocolWarnings(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
   const result: WorkLogEntry[] = [];
   const indexBySignature = new Map<string, number>();
+  const countByIndex = new Map<number, number>();
   for (const entry of entries) {
     if (entry.activityKind !== "runtime.warning" || entry.warningCategory !== "protocol") {
       result.push(entry);
@@ -1408,16 +1422,45 @@ function coalesceProtocolWarnings(entries: ReadonlyArray<WorkLogEntry>): WorkLog
       result.push(entry);
       continue;
     }
-    const existing = result[existingIndex];
-    if (!existing) {
+    countByIndex.set(existingIndex, (countByIndex.get(existingIndex) ?? 1) + 1);
+  }
+  for (const [index, count] of countByIndex) {
+    const first = result[index]!;
+    const cached = protocolWarningRowCache.get(first);
+    if (cached?.warningCount === count) {
+      result[index] = cached;
       continue;
     }
-    result[existingIndex] = {
-      ...existing,
-      warningCount: (existing.warningCount ?? 1) + 1,
-    };
+    const row = { ...first, warningCount: count };
+    protocolWarningRowCache.set(first, row);
+    result[index] = row;
   }
   return result;
+}
+
+type SubagentCorrelation = Pick<WorkLogEntry, "subagentPath" | "subagentThreadId">;
+
+/** Correlated copies by their source entry, so an unchanged correlation keeps its row. */
+const subagentCorrelationCache = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
+function withSubagentMetadata(entry: WorkLogEntry, metadata: SubagentCorrelation): WorkLogEntry {
+  const subagentThreadId = metadata.subagentThreadId ?? entry.subagentThreadId;
+  const subagentPath = metadata.subagentPath ?? entry.subagentPath;
+  // A parent already correlated by an earlier child keeps its row as more children arrive.
+  if (entry.subagentThreadId === subagentThreadId && entry.subagentPath === subagentPath) {
+    return entry;
+  }
+  const cached = subagentCorrelationCache.get(entry);
+  if (
+    cached &&
+    cached.subagentThreadId === subagentThreadId &&
+    cached.subagentPath === subagentPath
+  ) {
+    return cached;
+  }
+  const correlated = { ...entry, ...metadata };
+  subagentCorrelationCache.set(entry, correlated);
+  return correlated;
 }
 
 function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
@@ -1435,7 +1478,7 @@ function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): Work
         ? metadataByProviderItemId.get(entry.providerItemId)
         : undefined;
       if (correlatedMetadata) {
-        correlated[index] = { ...entry, ...correlatedMetadata };
+        correlated[index] = withSubagentMetadata(entry, correlatedMetadata);
       }
       const normalizedSubagentType = normalizeCodexCollaborationTool(entry.subagentType);
       for (const threadId of entry.subagentReceiverThreadIds ?? []) {
@@ -1464,10 +1507,7 @@ function correlateSubagentActivities(entries: ReadonlyArray<WorkLogEntry>): Work
       subagentThreadId: entry.subagentThreadId,
       ...(entry.subagentPath ? { subagentPath: entry.subagentPath } : {}),
     };
-    correlated[parentIndex] = {
-      ...parent,
-      ...metadata,
-    };
+    correlated[parentIndex] = withSubagentMetadata(parent, metadata);
     if (parent.providerItemId) {
       metadataByProviderItemId.set(parent.providerItemId, metadata);
     }
@@ -1731,6 +1771,23 @@ export function deriveLiveWorkActivity(
   return { kind: "idle" };
 }
 
+/** Whether a work entry passes the work log category filter. */
+export function matchesWorkLogFilter(
+  entry: Pick<WorkLogEntry, "category" | "isIssue">,
+  filter: WorkLogFilter,
+): boolean {
+  switch (filter) {
+    case "tools":
+      return entry.category === "tool";
+    case "hooks":
+      return entry.category === "hook";
+    case "issues":
+      return entry.isIssue === true;
+    case "all":
+      return true;
+  }
+}
+
 // Activities keep their identity across store updates, so a streamed append
 // reuses every earlier row instead of rebuilding it. Entries are never mutated
 // after derivation; later passes copy the ones they change.
@@ -1746,23 +1803,27 @@ export function deriveWorkLogEntries(
     readonly suppressCommandToolLifecycle?: boolean;
     readonly runtimeWarningVisibility?: RuntimeWarningVisibility;
     readonly mode?: WorkLogMode;
-    readonly filter?: WorkLogFilter;
     /** The requests the composer still offers; open Q&A cards follow it when given. */
     readonly pendingUserInputRequestIds?: ReadonlySet<string>;
+    /** Keep every work row of finished turns, not only their edits, MCP and automation calls. */
+    readonly keepEarlierTurnWork?: boolean;
   },
 ): WorkLogEntry[] {
   const runtimeWarningVisibility = options?.runtimeWarningVisibility ?? "hidden";
   const mode = options?.mode ?? "essential";
-  const selectedFilter = options?.filter ?? "all";
+  const keepEarlierTurnWork = options?.keepEarlierTurnWork === true;
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
+  // Finished collaboration and MCP calls, and any call that failed or was declined.
   const terminalCallKeys = new Set<string>();
   for (const activity of ordered) {
     const payload = readToolActivityPayload(activity.payload);
     const status = inferWorkLogStatus(activity, payload?.status);
     if (
       payload?.providerItemId &&
-      (payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
-      (status === "completed" || status === "failed" || status === "declined")
+      (status === "failed" ||
+        status === "declined" ||
+        ((payload.codexCollaborationTool || payload.itemType === "mcp_tool_call") &&
+          status === "completed"))
     ) {
       terminalCallKeys.add(providerCallKey(activity.turnId, payload.providerItemId));
     }
@@ -1816,6 +1877,7 @@ export function deriveWorkLogEntries(
     ordered
       .filter(
         (activity) =>
+          (keepEarlierTurnWork && isPlainToolCallActivity(activity)) ||
           shouldKeepHistoricalWorkEntry(activity, latestTurnId, terminalCallKeys) ||
           // Q&A cards stay in the timeline after their turn ends.
           isQuestionUserInputActivity(activity),
@@ -2206,27 +2268,76 @@ export function deriveWorkLogEntries(
     }
     return true;
   });
-  const filtered = modeFiltered.filter((entry) => {
-    switch (selectedFilter) {
-      case "tools":
-        return entry.category === "tool";
-      case "hooks":
-        return entry.category === "hook";
-      case "issues":
-        return entry.isIssue === true;
-      case "all":
-        return true;
-    }
-  });
+  // Runs are delimited while every row is present. The category filter applies when
+  // rows render, so work it hides cannot join two runs.
+  const filtered = preserveAutomationRunBoundaries(modeFiltered);
   const automationDiagnosticCallKey = diagnosticCallKeyResolver(
     filtered.filter((entry) => automationToolSurface(entry) !== undefined),
   );
-  const historical = preserveAutomationRunBoundaries(filtered).filter(
+  const historical = filtered.filter(
     (entry) =>
       retainedActivityIds.has(entry.id) ||
       (entry.diagnostic !== undefined && automationDiagnosticCallKey(entry) !== undefined),
   );
-  return coalesceProtocolWarnings(collapseHookApprovalFailures(historical));
+  const settled = keepEarlierTurnWork
+    ? historical.map((entry) => settleEarlierTurnEntry(entry, latestTurnId))
+    : historical;
+  return coalesceProtocolWarnings(collapseHookApprovalFailures(settled));
+}
+
+/** Settled copies by their source entry, so a finished turn keeps its rows' identity. */
+const settledEarlierTurnEntries = new WeakMap<WorkLogEntry, WorkLogEntry>();
+
+/**
+ * A read, search, command or other tool call. Automation, MCP and collaboration calls keep
+ * their own retention rules and cards.
+ */
+function isPlainToolCall(
+  payload: Parameters<typeof automationToolSurface>[0] & {
+    readonly codexCollaborationTool?: unknown;
+  },
+): boolean {
+  return (
+    payload.itemType !== "mcp_tool_call" &&
+    !payload.codexCollaborationTool &&
+    automationToolSurface(payload) === undefined
+  );
+}
+
+/**
+ * What "Keep earlier turns' work" adds back: finished turns' plain tool calls. Warnings,
+ * hooks and other turn-scoped rows still stay with their turn.
+ */
+function isPlainToolCallActivity(activity: OrchestrationThreadActivity): boolean {
+  if (activity.kind !== "tool.updated" && activity.kind !== "tool.completed") return false;
+  const toolPayload = readToolActivityPayload(activity.payload);
+  return toolPayload !== null && isPlainToolCall(toolPayload);
+}
+
+/**
+ * A finished turn's call still marked running lost its completion; it shows without a
+ * spinner. A subagent a steer left running stays live, as the timeline already allows.
+ */
+function settleEarlierTurnEntry(
+  entry: WorkLogEntry,
+  latestTurnId: TurnId | undefined,
+): WorkLogEntry {
+  if (
+    entry.status !== "inProgress" ||
+    entry.subagentType ||
+    !entry.turnId ||
+    !latestTurnId ||
+    entry.turnId === latestTurnId ||
+    // Their cards tell an interrupted call from a finished one by this status.
+    !isPlainToolCall(entry)
+  ) {
+    return entry;
+  }
+  const cached = settledEarlierTurnEntries.get(entry);
+  if (cached) return cached;
+  const { status: _status, ...settled } = entry;
+  settledEarlierTurnEntries.set(entry, settled);
+  return settled;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -2667,6 +2778,8 @@ function commandTimelineEntry(
           : {}),
         changedFiles: commandClassification.fileRead.filePaths,
         requestKind: "file-read" as const,
+        // The Tools work log filter matches it like the tool row it replaces.
+        category: "tool" as const,
         toolTitle: label,
         ...(commandClassification.fileRead.lineSummary
           ? { detail: commandClassification.fileRead.lineSummary }
@@ -2693,6 +2806,7 @@ function commandTimelineEntry(
           : {}),
         itemType: "command_execution" as const,
         requestKind: "command" as const,
+        category: "tool" as const,
         toolTitle: label,
       },
     };
