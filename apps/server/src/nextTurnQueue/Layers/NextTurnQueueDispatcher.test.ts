@@ -382,24 +382,12 @@ layer("NextTurnQueueDispatcher", (it) => {
         yield* turns.upsertByTurnId({ ...turn, state: "completed", completedAt });
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
-        assert.deepEqual(dispatched, []);
-        assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "turn_post_processing");
-
-        // Reproduce an existing false pause and stale placeholder from before the fix.
-        yield* turns.replacePendingTurnStart({
-          threadId,
-          messageId,
-          requestedAt: at,
-          sourceProposedPlanThreadId: null,
-          sourceProposedPlanId: null,
-        });
+        assert.deepEqual(dispatched, [CommandId.makeUnsafe("dispatcher-command-3")]);
         yield* turns.markProcessingQuiesced({
           threadId,
           turnId,
           processingQuiescedAt: completedAt,
         });
-        yield* store.setPaused({ threadId, paused: true, reasonCode: "turn_never_started" });
-        yield* store.setPaused({ threadId, paused: false });
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
         yield* dispatcher.notify(threadId);

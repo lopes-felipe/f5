@@ -1432,6 +1432,9 @@ export function projectEvent(
             files: payload.files,
             assistantMessageId,
             completedAt: payload.completedAt,
+            ...(payload.checkpointOverlappedAt
+              ? { checkpointOverlappedAt: payload.checkpointOverlappedAt }
+              : {}),
           },
           event.type,
           "checkpoint",
@@ -1501,7 +1504,10 @@ export function projectEvent(
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
             checkpoints,
-            latestTurn: nextLatestTurn,
+            latestTurn:
+              payload.checkpointOverlappedAt && thread.latestTurn?.turnId !== payload.turnId
+                ? (thread.latestTurn ?? nextLatestTurn)
+                : nextLatestTurn,
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
           }),

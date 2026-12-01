@@ -217,6 +217,7 @@ import Migration0097 from "./Migrations/097_RestartTurnMarkers.ts";
 import Migration0098 from "./Migrations/098_StorageAutomationAudit.ts";
 
 import Migration0099 from "./Migrations/099_RewindDraftThreadIndex.ts";
+import Migration0185 from "./Migrations/185_QueueCheckpointOverlap.ts";
 
 import Migration0100 from "./Migrations/100_ProjectionThreadTitleState.ts";
 
@@ -241,6 +242,7 @@ export const MIGRATIONS = {
   "182_McpAppToolCallReceipts": Migration0182,
   "183_AppContextDeliveries": Migration0183,
   "184_HtmlRenderModelContext": Migration0184,
+  "185_QueueCheckpointOverlap": Migration0185,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,

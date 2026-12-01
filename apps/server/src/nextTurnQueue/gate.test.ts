@@ -203,7 +203,7 @@ describe("resolveNextTurnQueueGate", () => {
     ).toEqual({ kind: "ready" });
   });
 
-  it("turns stale pending starts and stalled post-processing into visible pauses", () => {
+  it("pauses for stale pending starts and sends during slow checkpoint capture", () => {
     expect(gate({ pendingTurnStart: { requestedAt: "2026-01-01T00:04:00.000Z" } })).toEqual({
       kind: "autoPause",
       reasonCode: "turn_never_started",
@@ -217,10 +217,10 @@ describe("resolveNextTurnQueueGate", () => {
           requestedAt: "2026-01-01T00:07:00.000Z",
         },
       }),
-    ).toEqual({ kind: "autoPause", reasonCode: "post_processing_stalled" });
+    ).toEqual({ kind: "ready" });
   });
 
-  it("releases queued work after a repaired terminal turn reaches quiescence", () => {
+  it("sends before and after checkpoint capture completes", () => {
     const repairedSession = {
       status: "ready",
       activeTurnId: null,
@@ -234,10 +234,7 @@ describe("resolveNextTurnQueueGate", () => {
       requestedAt: "2026-01-01T00:00:00.000Z",
     };
 
-    expect(gate({ session: repairedSession, terminalTurn })).toEqual({
-      kind: "wait",
-      reasonCode: "turn_post_processing",
-    });
+    expect(gate({ session: repairedSession, terminalTurn })).toEqual({ kind: "ready" });
     expect(
       gate({
         session: repairedSession,

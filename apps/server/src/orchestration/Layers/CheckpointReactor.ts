@@ -1,4 +1,5 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import path from "node:path";
 import { AcceptedShutdownWork, registerShutdown } from "../../shutdown.ts";
 import {
   nestedCheckpointPaths,
@@ -43,6 +44,7 @@ import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { RuntimeReceiptBus } from "../Services/RuntimeReceiptBus.ts";
 import { resolveTurnAssistantMessage } from "../turnAssistantMessage.ts";
 import { listWorkspaceRepositories } from "../../project/discoverProjectRepositories.ts";
+import { makeOperationGate } from "../../provider/operationGate.ts";
 
 type ReactorInput =
   | {
@@ -56,13 +58,6 @@ type ReactorInput =
 
 function toTurnId(value: string | undefined): TurnId | null {
   return value === undefined ? null : TurnId.makeUnsafe(String(value));
-}
-
-function sameId(left: string | null | undefined, right: string | null | undefined): boolean {
-  if (left === null || left === undefined || right === null || right === undefined) {
-    return false;
-  }
-  return left === right;
 }
 
 function checkpointStatusFromRuntime(status: string | undefined): "ready" | "missing" | "error" {
@@ -101,6 +96,11 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
   const receiptBus = yield* RuntimeReceiptBus;
   const turns = yield* ProjectionTurnRepository;
+  const withWorkspaceCapture = makeOperationGate<string>();
+  const captureWorkspaceKey = (cwd: string) =>
+    Option.isSome(fileSystem)
+      ? fileSystem.value.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)))
+      : Effect.succeed(path.resolve(cwd));
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
   const conversationRewind = Option.isSome(sqlOption)
     ? yield* makeConversationRewind.pipe(
@@ -614,6 +614,16 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    const savedAt = new Date().toISOString();
+    const latestTurn = (yield* orchestrationEngine.getReadModel()).threads.find(
+      (thread) => thread.id === input.threadId,
+    )?.latestTurn;
+    const checkpointOverlappedAt =
+      latestTurn &&
+      latestTurn.turnId !== input.turnId &&
+      (latestTurn.startedAt ?? latestTurn.requestedAt) >= input.createdAt
+        ? savedAt
+        : undefined;
     const assistantMessageId =
       resolveTurnAssistantMessage(input.thread.messages, input.turnId)?.id ??
       input.assistantMessageId ??
@@ -630,7 +640,8 @@ const make = Effect.gen(function* () {
       files,
       assistantMessageId,
       checkpointTurnCount: input.turnCount,
-      createdAt: input.createdAt,
+      ...(checkpointOverlappedAt ? { checkpointOverlappedAt } : {}),
+      createdAt: checkpointOverlappedAt ?? input.createdAt,
     });
     yield* receiptBus.publish({
       type: "checkpoint.diff.finalized",
@@ -659,16 +670,39 @@ const make = Effect.gen(function* () {
       },
       createdAt: input.createdAt,
     });
+    if (checkpointOverlappedAt) {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.activity.append",
+        commandId: serverCommandId("checkpoint-overlapped"),
+        threadId: input.threadId,
+        activity: {
+          id: EventId.makeUnsafe(timeOrderedUuid()),
+          tone: "info",
+          kind: "checkpoint.overlapped",
+          summary:
+            "Checkpoint saved while the next turn had started; it may include that turn's first edits.",
+          payload: { turnCount: input.turnCount, checkpointOverlappedAt },
+          turnId: input.turnId,
+          createdAt: savedAt,
+        },
+        createdAt: savedAt,
+      });
+    }
     return true;
   });
 
   // Captures a real git checkpoint when a turn completes via a runtime event.
-  const captureCheckpointForTerminalTurn = Effect.fnUntraced(function* (input: {
+  interface TerminalTurnInput {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;
     readonly createdAt: string;
     readonly status: "ready" | "missing" | "error";
-  }) {
+  }
+
+  const captureInWorkspace = Effect.fnUntraced(function* (
+    input: TerminalTurnInput,
+    checkpointCwd: string,
+  ) {
     const turnId = input.turnId;
 
     const readModel = yield* orchestrationEngine.getReadModel();
@@ -677,9 +711,11 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    // When a primary turn is active, only that turn may produce completion checkpoints.
-    if (thread.session?.activeTurnId && !sameId(thread.session.activeTurnId, turnId)) {
-      return;
+    // Ignore completion notifications for auxiliary turns, but allow a previous
+    // primary turn to finish capturing after the next turn has already started.
+    if (thread.session?.activeTurnId && thread.session.activeTurnId !== turnId) {
+      const turn = yield* turns.getByTurnId(input);
+      if (Option.isNone(turn) || turn.value.completedAt === null) return;
     }
 
     // Only skip if a real (non-placeholder) checkpoint already exists for this turn.
@@ -692,16 +728,6 @@ const make = Effect.gen(function* () {
       // The runtime event may capture before ingestion publishes the terminal
       // session. Its durable fallback must still report the checkpoint count.
       return captured.checkpointTurnCount;
-    }
-
-    const checkpointCwd = yield* resolveCheckpointCwd({
-      threadId: thread.id,
-      thread,
-      projects: readModel.projects,
-      preferSessionRuntime: true,
-    });
-    if (!checkpointCwd) {
-      return;
     }
 
     // If a placeholder checkpoint exists for this turn, reuse its turn count
@@ -739,6 +765,21 @@ const make = Effect.gen(function* () {
     return supported ? nextTurnCount : undefined;
   });
 
+  const captureCheckpointForTerminalTurn = Effect.fnUntraced(function* (input: TerminalTurnInput) {
+    const readModel = yield* orchestrationEngine.getReadModel();
+    const thread = readModel.threads.find((entry) => entry.id === input.threadId);
+    if (!thread) return;
+    const cwd = yield* resolveCheckpointCwd({
+      threadId: thread.id,
+      thread,
+      projects: readModel.projects,
+      preferSessionRuntime: true,
+    });
+    if (!cwd) return;
+    const key = yield* captureWorkspaceKey(cwd);
+    return yield* withWorkspaceCapture(key, captureInWorkspace(input, cwd));
+  });
+
   interface SettleTerminalTurnInput {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;
@@ -747,18 +788,17 @@ const make = Effect.gen(function* () {
     readonly checkpointProcessed?: boolean | undefined;
     readonly checkpointTurnCount?: number | undefined;
   }
-  // Fingerprint confirmations run after quiescence, which is what the queue waits on.
+  // Fingerprint confirmations run after turn settlement.
   const settleTerminalTurnProcessing = (input: SettleTerminalTurnInput) =>
     quiesceTerminalTurn(input).pipe(Effect.ensuring(runPendingFingerprintSettles(input.threadId)));
 
   const quiesceTerminalTurn = Effect.fnUntraced(function* (input: SettleTerminalTurnInput) {
-    const readModel = yield* orchestrationEngine.getReadModel();
-    const row = readModel.threads.find((thread) => thread.id === input.threadId)?.latestTurn;
+    const row = yield* turns.getByTurnId(input);
     if (
-      !row ||
-      row.turnId !== input.turnId ||
-      row.state === "running" ||
-      (row.processingQuiescedAt !== null && row.processingQuiescedAt !== undefined)
+      Option.isNone(row) ||
+      row.value.state === "running" ||
+      row.value.state === "pending" ||
+      row.value.processingQuiescedAt !== null
     ) {
       return;
     }
@@ -780,7 +820,7 @@ const make = Effect.gen(function* () {
     yield* markTurnProcessingQuiesced({
       threadId: input.threadId,
       turnId: input.turnId,
-      createdAt: input.createdAt,
+      createdAt: new Date().toISOString(),
       ...(checkpointTurnCount !== undefined ? { checkpointTurnCount } : {}),
     });
   });
@@ -799,6 +839,18 @@ const make = Effect.gen(function* () {
       preferSessionRuntime: false,
     });
     if (!cwd) return;
+    const key = yield* captureWorkspaceKey(cwd);
+    yield* withWorkspaceCapture(key, capturePreTurnBaseline(threadId, cwd, createdAt));
+  });
+
+  const capturePreTurnBaseline = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    cwd: string,
+    createdAt: string,
+  ) {
+    const readModel = yield* orchestrationEngine.getReadModel();
+    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    if (!thread) return;
     const turnCount = thread.checkpoints.reduce(
       (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
       0,
@@ -1123,11 +1175,11 @@ const make = Effect.gen(function* () {
         event.payload.session.status === "error" ||
         event.payload.session.status === "stopped")
     ) {
-      const readModel = yield* orchestrationEngine.getReadModel();
-      const latest = readModel.threads.find(
-        (thread) => thread.id === event.payload.threadId,
-      )?.latestTurn;
-      if (!latest || latest.state === "running") return;
+      const terminal = yield* turns.getLatestTerminalByThreadId({
+        threadId: event.payload.threadId,
+      });
+      if (Option.isNone(terminal)) return;
+      const latest = terminal.value;
       yield* settleTerminalTurnProcessing({
         threadId: event.payload.threadId,
         turnId: latest.turnId,

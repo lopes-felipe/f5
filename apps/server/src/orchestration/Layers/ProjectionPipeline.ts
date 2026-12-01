@@ -1310,7 +1310,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           }
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
-            latestTurnId: event.payload.turnId,
+            latestTurnId: event.payload.checkpointOverlappedAt
+              ? existingRow.value.latestTurnId
+              : event.payload.turnId,
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
           });
@@ -2372,6 +2374,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               checkpointTurnCount: event.payload.checkpointTurnCount,
               checkpointRef: event.payload.checkpointRef,
               checkpointStatus: event.payload.status,
+              checkpointOverlappedAt:
+                event.payload.checkpointOverlappedAt ?? existingTurn.value.checkpointOverlappedAt,
               checkpointFiles: event.payload.files,
               startedAt: existingTurn.value.startedAt ?? event.payload.completedAt,
               requestedAt: existingTurn.value.requestedAt ?? event.payload.completedAt,
@@ -2395,6 +2399,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             checkpointTurnCount: event.payload.checkpointTurnCount,
             checkpointRef: event.payload.checkpointRef,
             checkpointStatus: event.payload.status,
+            checkpointOverlappedAt: event.payload.checkpointOverlappedAt,
             checkpointFiles: event.payload.files,
           });
           return;

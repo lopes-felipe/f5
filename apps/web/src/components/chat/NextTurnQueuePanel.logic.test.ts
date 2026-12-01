@@ -1,5 +1,6 @@
 import {
   CommandId,
+  QueueReasonCode,
   ThreadId,
   type NextTurnQueueItem,
   type NextTurnQueueSnapshot,
@@ -61,6 +62,14 @@ describe("mergeVisibleOrder", () => {
 });
 
 describe("describeQueueBlockedState", () => {
+  it.each(QueueReasonCode.literals)("has specific copy for %s without a detail", (reasonCode) => {
+    const copy = describeQueueBlockedState({
+      reasonCode,
+      reasonDetail: null,
+    } as NextTurnQueueSnapshot);
+    expect(copy).toBeTruthy();
+    expect(copy).not.toContain("needs attention");
+  });
   it.each([
     ["usage_limit_reset", "Waiting for the usage limit to reset."],
     ["usage_limit_context_changed", "Provider changed since the limit; review before continuing."],

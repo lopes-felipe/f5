@@ -230,6 +230,11 @@ export const UserMessageRevertPopover = memo(function UserMessageRevertPopover({
                   : "Loading native file preview…")}
             </p>
           )}
+          {!nativeFileRevert && effectiveRestoreFiles && impact?.checkpointOverlapped && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              This checkpoint may include the first edits from the turn you’re reverting.
+            </p>
+          )}
           <p className="flex items-start gap-1.5 rounded-md bg-muted/50 px-2 py-1.5 text-muted-foreground text-xs">
             <InfoIcon aria-hidden="true" className="mt-px size-3.5 shrink-0" />
             Your prompt is saved so you can edit and resend it.

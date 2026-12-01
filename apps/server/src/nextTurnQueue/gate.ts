@@ -8,7 +8,7 @@ import type {
 } from "../persistence/Services/ProjectionTurns.ts";
 import type { ProjectionThread } from "../persistence/Services/ProjectionThreads.ts";
 import type { NextTurnQueueState } from "./Services/NextTurnQueueStore.ts";
-import { QUIESCENCE_WAIT_TIMEOUT_MS, STALE_PENDING_TURN_MS } from "./constants.ts";
+import { STALE_PENDING_TURN_MS } from "./constants.ts";
 import type { WorktreeSetupGateState } from "../project/Services/WorktreeSetupGate.ts";
 
 export const WORKTREE_SETUP_INTERRUPTED_DETAIL =
@@ -163,15 +163,6 @@ export function resolveNextTurnQueueGate(input: {
   }
   if (hasActiveThreadTurn(input.runningTurn, input.session)) {
     return { kind: "wait", reasonCode: "active_turn" };
-  }
-  const terminalTurn = input.terminalTurn ?? null;
-  if (terminalTurn !== null && terminalTurn.processingQuiescedAt === null) {
-    const terminalAt =
-      terminalTurn.completedAt ?? terminalTurn.startedAt ?? terminalTurn.requestedAt;
-    if ((input.nowMs ?? Date.now()) - Date.parse(terminalAt) >= QUIESCENCE_WAIT_TIMEOUT_MS) {
-      return { kind: "autoPause", reasonCode: "post_processing_stalled" };
-    }
-    return { kind: "wait", reasonCode: "turn_post_processing" };
   }
   return { kind: "ready" };
 }

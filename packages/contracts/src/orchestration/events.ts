@@ -558,6 +558,7 @@ export const ThreadTurnDiffCompletedPayload = Schema.Struct({
   files: Schema.Array(OrchestrationCheckpointFile),
   assistantMessageId: Schema.NullOr(MessageId),
   completedAt: IsoDateTime,
+  checkpointOverlappedAt: Schema.optional(IsoDateTime),
 });
 
 export const ThreadTurnProcessingQuiescedPayload = Schema.Struct({

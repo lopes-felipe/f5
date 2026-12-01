@@ -117,6 +117,7 @@ export const ProjectionCheckpointRow = Schema.Struct({
   files: Schema.Array(OrchestrationCheckpointFile),
   assistantMessageId: Schema.NullOr(MessageId),
   completedAt: IsoDateTime,
+  checkpointOverlappedAt: Schema.optional(IsoDateTime),
 });
 export type ProjectionCheckpointRow = typeof ProjectionCheckpointRow.Type;
 

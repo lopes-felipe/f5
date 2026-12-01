@@ -181,10 +181,13 @@ export function describeQueueBlockedState(
         ? (fallback ?? "Queue paused: the worktree could not be restored.")
         : "Restoring the worktree.";
     case "dispatch_rejected":
+      return fallback ?? "The queued turn could not start.";
     case "delivery_rejected":
+      return fallback ?? "The provider rejected the queued turn. Retry or discard it.";
     case "delivery_ambiguous":
+      return fallback ?? "The provider may have received the queued turn. Recheck delivery.";
     case "post_processing_stalled":
-      return fallback ?? "The queue needs attention.";
+      return fallback ?? "Checkpoint capture stalled. Resume to continue sending queued turns.";
     case "turn_post_processing":
       return "Waiting for turn post-processing to finish.";
     case "thread_deleted":

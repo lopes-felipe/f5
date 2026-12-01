@@ -458,6 +458,7 @@ function upsertTurnDiffSummary(
     existing.status === payload.status &&
     existing.assistantMessageId === (payload.assistantMessageId ?? undefined) &&
     existing.checkpointTurnCount === payload.checkpointTurnCount &&
+    existing.checkpointOverlappedAt === payload.checkpointOverlappedAt &&
     existing.checkpointRef === payload.checkpointRef &&
     sameFiles
       ? existing
@@ -467,6 +468,7 @@ function upsertTurnDiffSummary(
           status: payload.status,
           assistantMessageId: payload.assistantMessageId ?? undefined,
           checkpointTurnCount: payload.checkpointTurnCount,
+          checkpointOverlappedAt: payload.checkpointOverlappedAt,
           checkpointRef: payload.checkpointRef,
           files: sameFiles ? (existing?.files ?? []) : payload.files.map((file) => ({ ...file })),
         };
@@ -1670,6 +1672,15 @@ function reduceDomainEvent(
           return thread;
         }
         const previousTurn = thread.latestTurn;
+        if (
+          event.payload.checkpointOverlappedAt &&
+          previousTurn &&
+          previousTurn.turnId !== event.payload.turnId
+        ) {
+          return turnDiffSummaries === thread.turnDiffSummaries
+            ? thread
+            : { ...thread, turnDiffSummaries };
+        }
         const preserveTurn =
           previousTurn?.turnId === event.payload.turnId &&
           (previousTurn.state === "running" || previousTurn.state === "interrupted");

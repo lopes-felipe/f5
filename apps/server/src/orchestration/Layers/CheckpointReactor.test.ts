@@ -24,7 +24,7 @@ import {
   TurnId,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Exit, Layer, ManagedRuntime, PubSub, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Layer, ManagedRuntime, PubSub, Scope, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -48,6 +48,7 @@ import {
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { makeProjectionTurnRepository } from "../../persistence/Layers/ProjectionTurns.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import {
   OrchestrationEngineService,
@@ -506,11 +507,14 @@ describe("CheckpointReactor", () => {
         Layer.succeed(CheckpointStore, options?.checkpointStore ?? fakeCheckpointStore),
       ),
       Layer.provideMerge(
-        Layer.succeed(ProjectionTurnRepository, {
-          listTerminalUnquiesced: options?.stallStartupQuiescence
-            ? Effect.never
-            : Effect.succeed([]),
-        } as never),
+        Layer.effect(
+          ProjectionTurnRepository,
+          Effect.map(makeProjectionTurnRepository, (repository) =>
+            options?.stallStartupQuiescence
+              ? { ...repository, listTerminalUnquiesced: Effect.never }
+              : repository,
+          ),
+        ).pipe(Layer.provide(SqlitePersistenceMemory)),
       ),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
       Layer.provideMerge(NodeServices.layer),
@@ -786,6 +790,84 @@ describe("CheckpointReactor", () => {
         "README.md",
       ),
     ).toBe("v2\n");
+  });
+
+  it("settles an overlapped checkpoint without replacing the next turn", async () => {
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const first = TurnId.makeUnsafe("first");
+    const second = TurnId.makeUnsafe("second");
+    const firstRef = checkpointRefForThreadTurn(threadId, 1);
+    const entered = Effect.runSync(Deferred.make<void>());
+    const release = Effect.runSync(Deferred.make<void>());
+    const capture = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) =>
+      Effect.gen(function* () {
+        if (input.checkpointRef === firstRef) {
+          yield* Deferred.succeed(entered, undefined);
+          yield* Deferred.await(release);
+        }
+        return yield* fakeCheckpointStore.captureCheckpoint(input);
+      }),
+    );
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: { ...fakeCheckpointStore, captureCheckpoint: capture },
+    });
+    const session = (activeTurnId: TurnId | null, seconds: number) => {
+      const createdAt = new Date(Date.UTC(2026, 3, 23, 10, 0, seconds)).toISOString();
+      return Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`session-${seconds}`),
+          threadId,
+          session: {
+            threadId,
+            status: activeTurnId ? "running" : "ready",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+    };
+    await session(first, 1);
+    await session(null, 2);
+    await Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout("3 seconds")));
+    try {
+      await session(second, 3);
+      expect(capture.mock.calls.map(([input]) => input.checkpointRef)).toEqual([firstRef]);
+    } finally {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+    }
+
+    await waitForEvent(
+      harness.engine,
+      (event) => event.type === "thread.turn-processing-quiesced" && event.payload.turnId === first,
+    );
+    const running = await waitForThread(
+      harness.engine,
+      (thread) => thread.latestTurn?.turnId === second && thread.checkpoints.length === 1,
+    );
+    expect(running.checkpoints[0]).toMatchObject({
+      turnId: first,
+      checkpointOverlappedAt: expect.any(String),
+    });
+    expect(running.activities.some((activity) => activity.kind === "checkpoint.overlapped")).toBe(
+      true,
+    );
+
+    await session(null, 4);
+    await waitForEvent(
+      harness.engine,
+      (event) =>
+        event.type === "thread.turn-processing-quiesced" && event.payload.turnId === second,
+    );
+    expect(capture.mock.calls.map(([input]) => input.checkpointRef)).toEqual([
+      firstRef,
+      checkpointRefForThreadTurn(threadId, 2),
+    ]);
   });
 
   it("reuses unchanged repositories' checkpoints and diffs only the changed ones", async () => {
@@ -1551,7 +1633,7 @@ describe("CheckpointReactor", () => {
           type: "turn.processing.quiesced",
           threadId,
           turnId,
-          createdAt: "2026-04-23T10:00:01.000Z",
+          createdAt: expect.any(String),
         },
       ]);
       expect(thread?.checkpoints.map((checkpoint) => checkpoint.status)).toEqual(["missing"]);
