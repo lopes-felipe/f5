@@ -47,6 +47,21 @@ export const MobileBootstrap = Schema.Struct({
   newConversations: Schema.optionalKey(Schema.Boolean),
   workflows: Schema.optionalKey(Schema.Boolean),
   devicePreferences: Schema.optionalKey(Schema.Boolean),
+  /** Tail activity carries turn ids and states, and `turns` lists diff stats per turn. */
+  timeline: Schema.optionalKey(Schema.Boolean),
+  /** `getThreadControls` and `setThreadControls` change model, mode and access from the phone. */
+  threadControls: Schema.optionalKey(Schema.Boolean),
+  /** `listThreads` pages archived conversations and `unarchive` restores one. */
+  archive: Schema.optionalKey(Schema.Boolean),
+  /** `getAppearance` resolves the host's active theme; the revision changes with it. */
+  appearance: Schema.optionalKey(Schema.Boolean),
+  appearanceRevision: Schema.optionalKey(Id),
+  /** `reportClientError` writes phone crash reports to the host log. */
+  clientReports: Schema.optionalKey(Schema.Boolean),
+  /** Live Activity tokens register and the host pushes Live Activity updates. */
+  liveActivities: Schema.optionalKey(Schema.Boolean),
+  /** Shared items can start conversations with photos (`startConversation.attachments`). */
+  startAttachments: Schema.optionalKey(Schema.Boolean),
   health: Schema.Literals(["ok", "degraded"]),
   attachmentLimits: Schema.Struct({
     maxCount: Schema.Int,
@@ -140,6 +155,15 @@ export const MobilePendingInput = Schema.Struct({
   responseMode: Schema.Literals(["native", "message"]),
   questions: Schema.Array(MobileQuestion),
 });
+export const MobileTurnSummary = Schema.Struct({
+  turnId: Id,
+  state: Schema.String,
+  startedAt: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.String),
+  diffStats: Schema.optionalKey(
+    Schema.Struct({ files: Sequence, additions: Sequence, deletions: Sequence }),
+  ),
+});
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
   reviewCheckpoint: Schema.optionalKey(
@@ -163,12 +187,18 @@ export const MobileThreadTail = Schema.Struct({
       kind: Schema.String,
       summary: Schema.String,
       executionId: Schema.optionalKey(Id),
+      /** With the `timeline` flag: the turn the activity belongs to, its state and tool name. */
+      turnId: Schema.optionalKey(Id),
+      status: Schema.optionalKey(Schema.Literals(["running", "completed", "failed"])),
+      toolName: Schema.optionalKey(Schema.String),
       /** On `htmlRender` entries: the page an agent showed, at its newest version. */
       htmlRender: Schema.optionalKey(
         Schema.Struct({ attachmentId: Id, title: Schema.String, height: Schema.Int }),
       ),
     }),
   ),
+  /** With the `timeline` flag: recent turns, oldest first, with their checkpoint diff stats. */
+  turns: Schema.optionalKey(Schema.Array(MobileTurnSummary)),
 });
 export const MobileMessagePatch = Schema.Struct({
   ...MobileMessage.fields,
@@ -244,7 +274,15 @@ export const MobileStartConversation = Schema.Struct({
   overrides: Schema.optionalKey(
     Schema.Struct({ interactionMode: Schema.Literals(["default", "plan"]) }),
   ),
+  /** With the `startAttachments` flag: photos uploaded for the new thread id. */
+  attachments: Schema.optionalKey(
+    Schema.Array(UploadedAttachmentRef).check(Schema.isMaxLength(20)),
+  ),
 });
+const PushToken = Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{32,256}$/));
+const PushEnvironment = Schema.Literals(["sandbox", "production"]);
+export const MOBILE_CLIENT_REPORT_MAX_CHARS = 16 * 1024;
+const ThreadListCursor = Schema.Struct({ latestActivityAt: Id, threadId: Id });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
 const QueueItem = { itemId: Id, updatedAt: Id };
 const MobileQueue = Schema.Struct({
@@ -328,10 +366,38 @@ export const mobileMethods = {
     ]),
   }),
   registerPush: Schema.Struct({
-    pushToken: Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{32,256}$/)),
-    environment: Schema.Literals(["sandbox", "production"]),
+    pushToken: PushToken,
+    environment: PushEnvironment,
     bundleId: Id,
   }),
+  getThreadControls: Schema.Struct(Thread),
+  setThreadControls: Schema.Struct({
+    ...Thread,
+    revision: Id,
+    model: Schema.optionalKey(Id),
+    interactionMode: Schema.optionalKey(Schema.Literals(["default", "plan"])),
+    runtimeMode: Schema.optionalKey(Id),
+  }),
+  listThreads: Schema.Struct({
+    filter: Schema.Literal("archived"),
+    cursor: Schema.optionalKey(ThreadListCursor),
+    limit: PageSize,
+  }),
+  unarchive: Schema.Struct(Thread),
+  reportClientError: Schema.Struct({
+    report: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MOBILE_CLIENT_REPORT_MAX_CHARS),
+    ),
+  }),
+  getAppearance: Schema.Struct({}),
+  registerLiveActivity: Schema.Struct({
+    pushToStartToken: Schema.NullOr(PushToken),
+    environment: PushEnvironment,
+    bundleId: Id,
+  }),
+  registerLiveActivityToken: Schema.Struct({ ...Thread, activityId: Id, token: PushToken }),
+  endLiveActivity: Schema.Struct({ ...Thread, activityId: Id }),
   setPresence: Schema.Struct({ foreground: Schema.Boolean, viewingThreadId: OptionalId }),
   setNotificationPrefs: MobileNotificationPrefs,
   getDevicePreferences: Schema.Struct({}),
@@ -360,6 +426,27 @@ export const MobileCommandExecution = Schema.NullOr(
 );
 
 const SequenceReceipt = Schema.Struct({ sequence: Sequence });
+const ControlOption = Schema.Struct({ id: Id, label: Schema.String });
+export const MobileThreadControls = Schema.Struct({
+  revision: Id,
+  current: Schema.Struct({
+    model: Schema.String,
+    interactionMode: Schema.Literals(["default", "plan"]),
+    runtimeMode: Schema.String,
+  }),
+  models: Schema.Array(ControlOption),
+  /** Least to most access; choosing a later entry raises the thread's access. */
+  runtimeModes: Schema.Array(ControlOption),
+  /** False while a turn runs or for providers whose model is fixed for the session. */
+  canChangeModel: Schema.Boolean,
+});
+const HexColor = Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}([0-9a-f]{2})?$/));
+export const MobileAppearance = Schema.Struct({
+  revision: Id,
+  themeId: Id,
+  light: Schema.Record(Schema.String, HexColor),
+  dark: Schema.Record(Schema.String, HexColor),
+});
 const MobileWorkflowList = Schema.Struct({
   workflows: Schema.Array(
     Schema.Struct({
@@ -407,6 +494,18 @@ export const mobileResults = {
   getQueue: MobileQueue,
   updateQueue: MobileQueue,
   registerPush: Schema.Struct({ registered: Schema.Literal(true) }),
+  getThreadControls: MobileThreadControls,
+  setThreadControls: Schema.Struct({ revision: Id }),
+  listThreads: Schema.Struct({
+    threads: Schema.Array(MobileThreadShell),
+    cursor: Schema.NullOr(ThreadListCursor),
+  }),
+  unarchive: SequenceReceipt,
+  reportClientError: Schema.Struct({ recorded: Schema.Literal(true) }),
+  getAppearance: MobileAppearance,
+  registerLiveActivity: Schema.Struct({ registered: Schema.Literal(true) }),
+  registerLiveActivityToken: Schema.Struct({ registered: Schema.Literal(true) }),
+  endLiveActivity: Schema.Struct({ updated: Schema.Literal(true) }),
   setPresence: Schema.Struct({ updated: Schema.Literal(true) }),
   setNotificationPrefs: Schema.Struct({ updated: Schema.Literal(true) }),
   getDevicePreferences: Schema.Struct({ name: Id, notifications: MobileNotificationPrefs }),

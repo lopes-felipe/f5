@@ -24,6 +24,7 @@ import { makeMobileLiveBatches } from "./liveBatches.ts";
 import type { makeMobileApi } from "./mobileApi.ts";
 import { makeMobileAuth } from "./mobileAuth.ts";
 import { detectTailscale, formatMobileHost, type TailscaleInterface } from "./tailscale.ts";
+import { makeLiveActivities } from "./liveActivities.ts";
 import {
   acceptsPushBundle,
   deviceNotificationPrefs,
@@ -52,6 +53,8 @@ export const makeMobileAccessService = (options: {
   attachments: NonNullable<Parameters<typeof makeMobileListener>[0]["attachments"]>;
   update: (patch: Update) => Promise<ServerSettings>;
   onStatus: (status: MobileAccessStatus) => void;
+  /** The host theme's current revision; phones refetch the theme when it changes. */
+  appearanceRevision?: () => string;
 }) =>
   Effect.gen(function* () {
     const store = yield* makeMobileDeviceStore;
@@ -71,6 +74,16 @@ export const makeMobileAccessService = (options: {
     let reconcile = Promise.resolve();
     let apns: { client: ReturnType<typeof makeApnsClient>; baseBundleId: string } | null = null;
     let loadedApnsConfig = "";
+    const activeDevice = (deviceId: string) =>
+      [...store.devices()].find((device) => device.device_id === deviceId && store.active(device));
+    const liveActivities = makeLiveActivities({
+      client: () => apns,
+      active: (deviceId) => activeDevice(deviceId) !== undefined,
+      previews: (deviceId) => {
+        const device = activeDevice(deviceId);
+        return device ? deviceNotificationPrefs(device).previews : false;
+      },
+    });
     const pushes = makeMobilePushReactor({
       serverId: () => serverId,
       readShell: options.api.shell,
@@ -79,6 +92,7 @@ export const makeMobileAccessService = (options: {
       client: () => apns,
       isQueueHoldCurrent: (placement) =>
         Effect.runPromise(isCurrentQueueHoldPlacement(sql, placement)),
+      onThread: liveActivities.threadChanged,
     });
 
     const minOverride = process.env.F5_MOBILE_API_MIN_SUPPORTED_OVERRIDE;
@@ -98,6 +112,15 @@ export const makeMobileAccessService = (options: {
         newConversations: true,
         workflows: true,
         devicePreferences: true,
+        timeline: true,
+        threadControls: true,
+        archive: true,
+        clientReports: true,
+        ...(options.appearanceRevision && {
+          appearance: true,
+          appearanceRevision: options.appearanceRevision(),
+        }),
+        liveActivities: apns !== null,
         health: options.healthy() ? "ok" : "degraded",
         attachmentLimits: {
           maxCount: ATTACHMENT_MAX_COUNT,
@@ -113,6 +136,7 @@ export const makeMobileAccessService = (options: {
     }
     async function closeListener() {
       pushes.enabled(false);
+      liveActivities.clear();
       apns?.client.close();
       apns = null;
       loadedApnsConfig = "";
@@ -226,6 +250,37 @@ export const makeMobileAccessService = (options: {
           if (call.method === "unregisterPush") {
             const token = peer.device.push_token;
             if (token) await Effect.runPromise(store.clearPush(peer.device, token));
+            liveActivities.clearDevice(peer.device.device_id);
+            return { updated: true };
+          }
+          if (call.method === "reportClientError") {
+            await Effect.runPromise(
+              Effect.logWarning("phone app error report", {
+                deviceId: peer.device.device_id,
+                report: call.body.report,
+              }),
+            );
+            return { recorded: true };
+          }
+          if (call.method === "registerLiveActivity") {
+            const { pushToStartToken, environment, bundleId } = call.body;
+            if (bundleId !== peer.device.bundle_id || peer.device.platform !== "ios")
+              throw new MobileRouteError("invalid-request");
+            liveActivities.register(peer.device.device_id, {
+              pushToStartToken,
+              environment,
+              bundleId,
+            });
+            return { registered: true };
+          }
+          if (call.method === "registerLiveActivityToken") {
+            const { threadId, activityId, token } = call.body;
+            if (!liveActivities.follow(peer.device.device_id, threadId, activityId, token))
+              throw new MobileRouteError("invalid-request");
+            return { registered: true };
+          }
+          if (call.method === "endLiveActivity") {
+            liveActivities.end(peer.device.device_id, call.body.activityId);
             return { updated: true };
           }
           if (call.method === "getDevicePreferences")

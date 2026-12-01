@@ -14,6 +14,7 @@ import {
   type OrchestrationMessage,
   type OrchestrationReadModel,
   type OrchestrationThread,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import type {
   MobileApproval,
@@ -21,8 +22,10 @@ import type {
   MobileMessage,
   MobilePendingInput,
   MobileShell,
+  MobileAppearance,
   MobileThreadShell,
   MobileThreadTail,
+  MobileTurnSummary,
 } from "@t3tools/contracts/mobile/v1";
 import {
   compareActivities,
@@ -68,6 +71,12 @@ import { listMobileWorkflows, type retryMobileWorkflow } from "./mobileWorkflows
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
 import type { makeMobileQueue } from "./mobileQueue.ts";
+import {
+  mobileThreadControls,
+  raisesThreadAccess,
+  threadControlCommands,
+  threadControlsRevision,
+} from "./threadControls.ts";
 import {
   mobileImplementation,
   mobileReplyAvailable,
@@ -300,6 +309,54 @@ function mobileTailActivities(activities: readonly ThreadActivity[]): MobileTail
     .reverse();
 }
 
+export const MOBILE_TURN_SUMMARIES = 12;
+
+/**
+ * Recent turns with their checkpoint diff stats, oldest first: one per ready checkpoint, plus the
+ * latest turn while it has none yet (running, failed or interrupted).
+ */
+export function mobileTurnSummaries(
+  thread: Pick<OrchestrationThread, "checkpoints" | "latestTurn">,
+): (typeof MobileTurnSummary.Type)[] {
+  const turns: (typeof MobileTurnSummary.Type)[] = thread.checkpoints
+    .filter((checkpoint) => checkpoint.status === "ready")
+    .toSorted((left, right) => left.checkpointTurnCount - right.checkpointTurnCount)
+    .map((checkpoint) => ({
+      turnId: checkpoint.turnId,
+      state: "completed",
+      startedAt: null,
+      completedAt: checkpoint.completedAt,
+      ...(checkpoint.files.length > 0 && {
+        diffStats: {
+          files: checkpoint.files.length,
+          additions: checkpoint.files.reduce((sum, file) => sum + file.additions, 0),
+          deletions: checkpoint.files.reduce((sum, file) => sum + file.deletions, 0),
+        },
+      }),
+    }));
+  const latest = thread.latestTurn;
+  const index = latest ? turns.findIndex((turn) => turn.turnId === latest.turnId) : -1;
+  if (latest && index === -1)
+    turns.push({
+      turnId: latest.turnId,
+      state: latest.state,
+      startedAt: latest.startedAt,
+      completedAt: latest.completedAt,
+    });
+  else if (latest && index !== -1)
+    turns[index] = { ...turns[index]!, state: latest.state, startedAt: latest.startedAt };
+  return turns.slice(-MOBILE_TURN_SUMMARIES);
+}
+
+function activityStatus(
+  kind: MobileTailActivity["kind"],
+  toolStatus: string | undefined,
+): "running" | "completed" | "failed" {
+  if (kind === "runtime.error" || toolStatus === "failed" || toolStatus === "declined")
+    return "failed";
+  return kind === "tool.completed" ? "completed" : "running";
+}
+
 function boundedText(value: string, maxBytes: number): string {
   if (encodedBytes(value) <= maxBytes) return value;
   // A UTF-16 unit requires at most six bytes in JSON, including escaped controls.
@@ -364,9 +421,47 @@ type ApiCall = Exclude<
       | "setNotificationPrefs"
       | "getDevicePreferences"
       | "renameDevice"
-      | "unregisterPush";
+      | "unregisterPush"
+      | "reportClientError"
+      | "registerLiveActivity"
+      | "registerLiveActivityToken"
+      | "endLiveActivity";
   }
 >;
+
+export const MOBILE_THREAD_LIST_MAX = 50;
+
+/** Archived threads, most recently active first, after `cursor` in that order. */
+export function archivedThreadPage(
+  threads: readonly OrchestrationThread[],
+  cursor: { latestActivityAt: string; threadId: string } | undefined,
+  limit: number,
+) {
+  const ordered = threads
+    .filter((thread) => thread.deletedAt === null && thread.archivedAt !== null)
+    .toSorted(
+      (left, right) =>
+        right.lastInteractionAt.localeCompare(left.lastInteractionAt) ||
+        right.id.localeCompare(left.id),
+    );
+  const start = cursor
+    ? ordered.findIndex(
+        (thread) =>
+          thread.lastInteractionAt < cursor.latestActivityAt ||
+          (thread.lastInteractionAt === cursor.latestActivityAt && thread.id < cursor.threadId),
+      )
+    : 0;
+  if (start === -1) return { threads: [], cursor: null };
+  const page = ordered.slice(start, start + Math.min(limit, MOBILE_THREAD_LIST_MAX));
+  const last = page.at(-1);
+  return {
+    threads: page,
+    cursor:
+      last && start + page.length < ordered.length
+        ? { latestActivityAt: last.lastInteractionAt, threadId: last.id }
+        : null,
+  };
+}
 
 export function makeMobileApi(options: {
   retryWorkflow: (
@@ -391,6 +486,10 @@ export function makeMobileApi(options: {
     command: OrchestrationCommand,
     guard: OrchestrationCommandGuard,
   ) => Promise<unknown>;
+  /** Provider snapshots, for the models and access modes a thread may switch to. */
+  providers?: () => Promise<readonly ServerProvider[]>;
+  /** The host's environment theme for the phone. */
+  appearance?: () => Promise<typeof MobileAppearance.Type>;
 }) {
   let activeCheckpointReviews = 0;
   async function readModel(): Promise<OrchestrationReadModel> {
@@ -481,6 +580,23 @@ export function makeMobileApi(options: {
         return listMobileWorkflows(model);
       }
       if (call.method === "retryWorkflow") return options.retryWorkflow(call.body, authorized);
+      if (call.method === "getAppearance") {
+        if (!options.appearance) throw new MobileRouteError("host-only");
+        return options.appearance();
+      }
+      if (call.method === "listThreads") {
+        const model = await readModel();
+        const page = archivedThreadPage(model.threads, call.body.cursor, call.body.limit);
+        const pending = await Effect.runPromise(
+          options.pendingApprovals(page.threads.map((thread) => thread.id)),
+        );
+        return {
+          threads: page.threads.map((thread) =>
+            mobileThreadShell(thread, pending.get(thread.id) ?? []),
+          ),
+          cursor: page.cursor,
+        };
+      }
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "releaseReplyImage") {
@@ -642,7 +758,7 @@ export function makeMobileApi(options: {
           activity: [
             ...mobileTailActivities(thread.activities)
               .slice(-24)
-              .map(({ id, createdAt, kind, summary, payload }) => {
+              .map(({ id, createdAt, kind, summary, payload, turnId }) => {
                 const data = payload as Record<string, unknown> | undefined;
                 const itemType = Schema.is(ToolLifecycleItemType)(data?.itemType)
                   ? data?.itemType
@@ -677,12 +793,16 @@ export function makeMobileApi(options: {
                           fallbackSummary: summary,
                         }).summary
                       : summary;
+                const toolStatus = readToolActivityPayload(payload)?.status;
                 return {
                   id,
                   createdAt,
                   kind: kind === "tool.updated" ? "tool.started" : kind,
                   summary: boundedText(display, 300),
                   ...(executionId && executionId.length <= 128 && { executionId }),
+                  ...(turnId && { turnId }),
+                  status: activityStatus(kind, toolStatus),
+                  ...(itemType && { toolName: itemType }),
                 };
               }),
             // Read from storage: the retained activity window drops pages in busy threads.
@@ -700,6 +820,7 @@ export function makeMobileApi(options: {
               ),
             ),
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
+          turns: mobileTurnSummaries(thread),
         } satisfies typeof MobileThreadTail.Type;
       }
       if (call.method === "updateQueue" && !mobileReplyAvailable(thread, current))
@@ -710,6 +831,38 @@ export function makeMobileApi(options: {
           authorized,
           call.method === "updateQueue" ? call.body : undefined,
         );
+      if (call.method === "getThreadControls")
+        return mobileThreadControls(thread, (await options.providers?.()) ?? []);
+      if (call.method === "setThreadControls") {
+        const commands = threadControlCommands(
+          thread,
+          (await options.providers?.()) ?? [],
+          call.body,
+        );
+        if (raisesThreadAccess(thread, call.body.runtimeMode))
+          await Effect.runPromise(
+            Effect.logInfo("phone raised a thread's access", {
+              threadId,
+              deviceId,
+              from: thread.runtimeMode,
+              to: call.body.runtimeMode,
+            }),
+          );
+        for (const [index, command] of commands.entries())
+          await options.dispatch(engine, command, (snapshot) => {
+            if (!authorized()) return false;
+            const currentThread = snapshot.threads.find(
+              (item) => item.id === threadId && item.deletedAt === null,
+            );
+            // The first change proves the phone saw the current settings; the rest follow it.
+            return Boolean(
+              currentThread &&
+              (index > 0 || threadControlsRevision(currentThread) === call.body.revision),
+            );
+          });
+        const updated = (await readModel()).threads.find((item) => item.id === threadId);
+        return { revision: updated ? threadControlsRevision(updated) : call.body.revision };
+      }
       const base = {
         threadId,
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),
@@ -797,6 +950,12 @@ export function makeMobileApi(options: {
           });
         case "archive":
           return dispatch({ ...base, type: "thread.archive" });
+        case "unarchive":
+          if (thread.archivedAt === null) throw new MobileRouteError("stale-action");
+          return dispatch(
+            { ...base, type: "thread.unarchive" },
+            (currentThread) => currentThread.archivedAt !== null,
+          );
       }
     },
   };

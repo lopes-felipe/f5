@@ -84,6 +84,69 @@ function notifications(thread: Shell): Push[] {
   ];
 }
 
+/** A decision the thread waits on, as the phone's Inbox counts it. */
+function needsDecision(thread: Shell) {
+  const { pendingApprovalRequestIds, pendingInputRequestIds, planReady, latestFailedTurnId } =
+    thread.attention;
+  return (
+    pendingApprovalRequestIds.length > 0 ||
+    pendingInputRequestIds.length > 0 ||
+    (!thread.workflowRole && (planReady || latestFailedTurnId !== null))
+  );
+}
+
+/** The phone's Inbox counts, for the app badge and widgets updated from a push. */
+export function pushCounts(threads: Iterable<Shell>) {
+  let needsYou = 0;
+  let running = 0;
+  for (const thread of threads) {
+    if (!visible(thread)) continue;
+    if (needsDecision(thread)) needsYou++;
+    else if (thread.sessionStatus === "running" || thread.sessionStatus === "connecting") running++;
+  }
+  return { needsYou, running };
+}
+
+export const MAX_PUSH_PAYLOAD_BYTES = 3500;
+
+/** The APNs body for one alert. Grouped per thread; requests break through Focus. */
+export function alertPayload(input: {
+  title: string;
+  body?: string;
+  subtitle?: string;
+  category?: string;
+  serverId: string;
+  threadId: string;
+  kind: Kind;
+  requestId?: string;
+  counts: { needsYou: number; running: number };
+}) {
+  const urgent = input.kind === "approval" || input.kind === "input";
+  return JSON.stringify({
+    aps: {
+      alert: {
+        title: input.title,
+        ...(input.body !== undefined && { body: input.body }),
+        ...(input.subtitle !== undefined && { subtitle: input.subtitle }),
+      },
+      sound: "default",
+      badge: input.counts.needsYou,
+      "thread-id": input.threadId,
+      ...(urgent && { "interruption-level": "time-sensitive" }),
+      // Lets the Notification Service Extension refresh widgets before the alert shows.
+      "mutable-content": 1,
+      ...(input.category && { category: input.category }),
+    },
+    f5: {
+      serverId: input.serverId,
+      threadId: input.threadId,
+      kind: input.kind,
+      ...(input.requestId !== undefined && { requestId: input.requestId }),
+      counts: input.counts,
+    },
+  });
+}
+
 export function acceptsPushBundle(base: string, bundle: string) {
   return base.length > 0 && (bundle === base || bundle === base + ".dev");
 }
@@ -99,6 +162,8 @@ export function makeMobilePushReactor(options: {
   store: Pick<Store, "active" | "devices" | "clearPush">;
   client: () => { client: Client; baseBundleId: string } | null;
   isQueueHoldCurrent: (placement: NextTurnQueueHoldPlacement) => Promise<boolean>;
+  /** Every changed thread after the first full read, for Live Activity updates. */
+  onThread?: (thread: Shell) => void;
 }) {
   const dirty = new Set<string>();
   const previous = new Map<string, Shell>();
@@ -220,27 +285,21 @@ export function makeMobilePushReactor(options: {
       .update(JSON.stringify({ threadId: push.threadId, kind: push.kind, identity: push.identity }))
       .digest("base64url")
       .slice(0, 32);
-    const payload = JSON.stringify({
-      aps: {
-        alert: {
-          title: "F5: " + titleByKind[push.kind],
-          ...(action
-            ? { body: action.preview, ...(preference.previews ? { subtitle: preview } : {}) }
-            : preference.previews
-              ? { body: preview }
-              : {}),
-        },
-        sound: "default",
-        ...(action && { category: action.category }),
-      },
-      f5: {
-        serverId: options.serverId(),
-        threadId: push.threadId,
-        kind: push.kind,
-        ...(push.kind === "approval" || push.kind === "input" ? { requestId: push.identity } : {}),
-      },
+    const payload = alertPayload({
+      title: "F5: " + titleByKind[push.kind],
+      ...(action
+        ? { body: action.preview, ...(preference.previews ? { subtitle: preview } : {}) }
+        : preference.previews
+          ? { body: preview }
+          : {}),
+      ...(action && { category: action.category }),
+      serverId: options.serverId(),
+      threadId: push.threadId,
+      kind: push.kind,
+      ...(push.kind === "approval" || push.kind === "input" ? { requestId: push.identity } : {}),
+      counts: pushCounts(previous.values()),
     });
-    if (Buffer.byteLength(payload) > 3500) return;
+    if (Buffer.byteLength(payload) > MAX_PUSH_PAYLOAD_BYTES) return;
     const response = await config.client
       .send({
         environment,
@@ -295,6 +354,7 @@ export function makeMobilePushReactor(options: {
         returned.add(thread.id);
         const was = previous.get(thread.id);
         previous.set(thread.id, thread);
+        if (seeded) options.onThread?.(thread);
         if (!seeded || !visible(thread) || was?.archivedAt) continue;
         const known = new Set(was ? notifications(was).map((push) => JSON.stringify(push)) : []);
         for (const push of notifications(thread)) {
