@@ -22,6 +22,13 @@ const target = notificationTarget({
   requestId: "request",
   kind: "approval",
 })!;
+const approval = {
+  requestId: "request",
+  title: "Command",
+  detail: "Read a file",
+  decisions: ["accept", "decline"],
+};
+const preview = "Command · Read a file";
 
 beforeEach(() => {
   mocks.connect.mockReset().mockResolvedValue({ rpc: mocks.rpc });
@@ -30,10 +37,10 @@ beforeEach(() => {
 
 it("authorizes a single approval and closes the temporary connection", async () => {
   mocks.rpc
-    .mockResolvedValueOnce({ approvals: [{ requestId: "request", decisions: ["accept"] }] })
+    .mockResolvedValueOnce({ approvals: [approval] })
     .mockResolvedValueOnce({ sequence: 10 });
   await expect(
-    answerNotification(server, target, "F5_APPROVE", undefined, () => true),
+    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
   ).resolves.toBe("sent");
   expect(mocks.rpc).toHaveBeenLastCalledWith("respondToApproval", {
     threadId: "thread",
@@ -44,18 +51,26 @@ it("authorizes a single approval and closes the temporary connection", async () 
 });
 
 it("takes no action when the paired device changed or an approval defaults to no", async () => {
-  const approvals = [{ requestId: "request", decisions: ["accept"], defaultToNo: true }];
+  const approvals = [{ ...approval, defaultToNo: true }];
   mocks.rpc.mockResolvedValue({ approvals });
   await expect(
-    answerNotification(server, target, "F5_APPROVE", undefined, () => true),
+    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
   ).resolves.toBe("open");
   await expect(
-    answerNotification(server, target, "F5_APPROVE", undefined, () => false),
+    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => false),
   ).resolves.toBe("open");
   expect(mocks.rpc.mock.calls.map(([method]) => method)).toEqual([
     "getThreadTail",
     "getThreadTail",
   ]);
+});
+
+it("does not act when the current request differs from the notification preview", async () => {
+  mocks.rpc.mockResolvedValue({ approvals: [{ ...approval, detail: "Write a file" }] });
+  await expect(
+    answerNotification(server, target, "F5_APPROVE", preview, undefined, () => true),
+  ).resolves.toBe("open");
+  expect(mocks.rpc).toHaveBeenCalledTimes(1);
 });
 
 it("submits a native free-text answer with the current question id", async () => {
@@ -66,13 +81,20 @@ it("submits a native free-text answer with the current question id", async () =>
           requestId: "request",
           hostOnly: false,
           responseMode: "native",
-          questions: [{ id: "question", options: [] }],
+          questions: [{ id: "question", question: "Proceed?", options: [] }],
         },
       ],
     })
     .mockResolvedValueOnce({ sequence: 12 });
   await expect(
-    answerNotification(server, { ...target, kind: "input" }, "F5_ANSWER", " yes ", () => true),
+    answerNotification(
+      server,
+      { ...target, kind: "input" },
+      "F5_ANSWER",
+      "Proceed?",
+      " yes ",
+      () => true,
+    ),
   ).resolves.toBe("sent");
   expect(mocks.rpc).toHaveBeenLastCalledWith("respondToQuestion", {
     threadId: "thread",

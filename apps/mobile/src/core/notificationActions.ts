@@ -1,4 +1,8 @@
 import { mobileResults } from "@t3tools/contracts/mobile/v1";
+import {
+  approvalNotificationPreview,
+  notificationTextQuestion,
+} from "@t3tools/shared/mobileNotificationActions";
 import { Schema } from "effect";
 import { decodeMobileTail } from "./decode";
 import type { PairedServer } from "./pairing";
@@ -17,6 +21,7 @@ export async function answerNotification(
   server: PairedServer,
   target: NonNullable<ReturnType<typeof notificationTarget>>,
   action: string,
+  preview: string | null,
   text: string | undefined,
   isCurrent: () => boolean,
 ) {
@@ -26,6 +31,7 @@ export async function answerNotification(
   if (
     server.serverId !== serverId ||
     !requestId ||
+    !preview ||
     !(decision ? kind === "approval" : kind === "input" && action === "F5_ANSWER") ||
     (!decision && (!answer || answer.length > 8000))
   )
@@ -43,25 +49,15 @@ export async function answerNotification(
     if (decision) {
       const approval = tail.approvals.find((item) => item.requestId === requestId);
       if (!approval) return "stale";
-      if (approval.defaultToNo || !approval.decisions.includes(decision)) return "open";
+      if (approvalNotificationPreview(approval) !== preview) return "open";
       Schema.decodeUnknownSync(mobileResults.respondToApproval)(
         await socket.rpc("respondToApproval", { threadId, requestId, decision }),
       );
     } else {
       const input = tail.pendingInputs.find((item) => item.requestId === requestId);
       if (!input) return "stale";
-      const question = input.questions[0];
-      if (
-        input.hostOnly ||
-        input.responseMode !== "native" ||
-        input.questions.length !== 1 ||
-        !question ||
-        question.multiSelect ||
-        question.options.length ||
-        question.allowCustomAnswer === false ||
-        !answer
-      )
-        return "open";
+      const question = notificationTextQuestion(input);
+      if (!question || question.question !== preview || !answer) return "open";
       Schema.decodeUnknownSync(mobileResults.respondToQuestion)(
         await socket.rpc("respondToQuestion", {
           threadId,

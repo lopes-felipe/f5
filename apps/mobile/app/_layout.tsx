@@ -69,6 +69,7 @@ export default function RootLayout() {
         server,
         data,
         response.actionIdentifier,
+        request.content.body,
         response.userText,
         isCurrent,
       ).then((result) => {

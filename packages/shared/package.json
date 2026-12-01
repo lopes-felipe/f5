@@ -621,6 +621,7 @@
     "./pendingApprovals": "./src/pendingApprovals.ts",
     "./approvalOptions": "./src/approvalOptions.ts",
     "./pendingQuestionAnswers": "./src/pendingQuestionAnswers.ts",
+    "./mobileNotificationActions": "./src/mobileNotificationActions.ts",
     "./threadAttention": "./src/threadAttention.ts",
     "./threadOrdering": "./src/threadOrdering.ts"
   },

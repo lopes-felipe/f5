@@ -30,6 +30,10 @@ import {
 } from "@t3tools/shared/pendingActivityWindow";
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
+import {
+  approvalNotificationPreview,
+  notificationTextQuestion,
+} from "@t3tools/shared/mobileNotificationActions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
@@ -428,35 +432,12 @@ export function makeMobileApi(options: {
       if (!thread) return;
       if (kind === "approval") {
         const approval = readApprovals(thread).find((item) => item.requestId === requestId);
-        const preview = approval?.detail
-          ? [approval.title, approval.detail, approval.description, approval.decisionReason]
-              .filter(Boolean)
-              .join(" · ")
-          : "";
-        if (
-          approval &&
-          preview.length > 0 &&
-          preview.length <= 240 &&
-          !approval.defaultToNo &&
-          approval.decisions.includes("accept") &&
-          approval.decisions.includes("decline")
-        )
-          return { category: "F5_APPROVAL", preview };
-        return;
+        const preview = approvalNotificationPreview(approval);
+        return preview ? { category: "F5_APPROVAL", preview } : undefined;
       }
       const input = readInputs(thread).find((item) => item.requestId === requestId);
-      const question = input?.questions[0];
-      if (
-        input?.responseMode === "native" &&
-        !input.hostOnly &&
-        input.questions.length === 1 &&
-        question &&
-        question.question.length <= 240 &&
-        !question.multiSelect &&
-        !question.options.length &&
-        question.allowCustomAnswer !== false
-      )
-        return { category: "F5_INPUT", preview: question.question };
+      const question = notificationTextQuestion(input);
+      if (question) return { category: "F5_INPUT", preview: question.question };
     },
     async replay(afterSequence: number, throughSequence: number) {
       if (throughSequence - afterSequence > 128) return null;
