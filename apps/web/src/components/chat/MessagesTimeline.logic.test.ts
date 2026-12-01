@@ -830,6 +830,20 @@ describe("summarizeWorkGroup", () => {
     ).toBe("Edited 2 files · Read 1 file");
   });
 
+  it("counts the paths of reads detected from shell commands", () => {
+    // Shaped like commandTimelineEntry's file-read rows, which keep paths in `changedFiles`.
+    const shellRead = (changedFiles: string[]) =>
+      workEntry({ requestKind: "file-read", label: "Read file", changedFiles });
+    expect(
+      summarizeWorkGroup([
+        shellRead(["src/a.ts"]),
+        shellRead(["src/a.ts"]),
+        workEntry({ requestKind: "file-read", readPaths: ["src/a.ts"] }),
+      ]),
+    ).toBe("Read 1 file");
+    expect(summarizeWorkGroup([shellRead(["a.ts", "b.ts"])])).toBe("Read 2 files");
+  });
+
   it("counts each pathless edit once alongside distinct paths", () => {
     expect(
       summarizeWorkGroup([
@@ -882,7 +896,7 @@ describe("summarizeWorkGroup", () => {
 });
 
 describe("summarizeWorkGroupIssues", () => {
-  it("counts errors and failed or declined calls apart from other issues", () => {
+  it("counts errors and failed calls apart from declined calls and other issues", () => {
     expect(
       summarizeWorkGroupIssues([
         { tone: "error" },
@@ -891,7 +905,24 @@ describe("summarizeWorkGroupIssues", () => {
         { tone: "info", isIssue: true },
         { tone: "tool", status: "completed" },
       ]),
-    ).toEqual({ errorCount: 3, warningCount: 1 });
+    ).toEqual({ errorCount: 2, warningCount: 2 });
+  });
+
+  it("counts hooks nested under a call and each occurrence of a merged warning", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        {
+          tone: "tool",
+          status: "completed",
+          nestedDiagnostics: [
+            { tone: "info", isIssue: true },
+            { tone: "error", isIssue: true },
+            { tone: "info", isIssue: false },
+          ],
+        },
+        { tone: "info", isIssue: true, warningCount: 3 },
+      ]),
+    ).toEqual({ errorCount: 1, warningCount: 4 });
   });
 
   it("returns one shared empty result for a group without issues", () => {

@@ -554,7 +554,13 @@ function classifyWorkEntryForSummary(entry: WorkEntryClassificationSource): {
   if (entry.tone === "error") return null;
   if (isFileChangeWorkEntry(entry)) return { bucket: "edit", paths: entry.changedFiles };
   if (isSearchWorkEntry(entry)) return { bucket: "search" };
-  if (isFileReadWorkEntry(entry)) return { bucket: "read", paths: entry.readPaths };
+  if (isFileReadWorkEntry(entry)) {
+    // Reads detected from shell commands carry their paths in `changedFiles`.
+    return {
+      bucket: "read",
+      paths: entry.readPaths?.length ? entry.readPaths : entry.changedFiles,
+    };
+  }
   if (entry.subagentType) return { bucket: "agent" };
   if (entry.command || entry.itemType === "command_execution" || entry.requestKind === "command") {
     return { bucket: "command" };
@@ -611,21 +617,34 @@ export interface WorkGroupIssues {
 
 const NO_WORK_GROUP_ISSUES: WorkGroupIssues = { errorCount: 0, warningCount: 0 };
 
-/** Whether a work entry failed outright, as opposed to a softer issue such as a warning. */
+/**
+ * Whether a work entry failed outright, as opposed to a softer issue such as a warning.
+ * A declined call is the user's choice, so it counts as a warning like a denied review.
+ */
 export function isWorkEntryError(entry: Pick<WorkLogEntry, "tone" | "status">): boolean {
-  return entry.tone === "error" || entry.status === "failed" || entry.status === "declined";
+  return entry.tone === "error" || entry.status === "failed";
 }
 
-/** Errors and other issues (warnings, failed hooks) of a work group, shown as pills. */
+type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "warningCount"> & {
+  /** Hook and review results shown under the row they belong to. */
+  readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
+};
+
+/**
+ * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
+ * nested under a call count too, and a merged warning counts each time it occurred.
+ */
 export function summarizeWorkGroupIssues(
-  entries: ReadonlyArray<Pick<WorkLogEntry, "tone" | "status" | "isIssue">>,
+  entries: ReadonlyArray<WorkGroupIssueSource>,
 ): WorkGroupIssues {
   let errorCount = 0;
   let warningCount = 0;
-  for (const entry of entries) {
+  const count = (entry: WorkGroupIssueSource) => {
     if (isWorkEntryError(entry)) errorCount += 1;
-    else if (entry.isIssue) warningCount += 1;
-  }
+    else if (entry.isIssue) warningCount += entry.warningCount ?? 1;
+    for (const diagnostic of entry.nestedDiagnostics ?? []) count(diagnostic);
+  };
+  for (const entry of entries) count(entry);
   return errorCount === 0 && warningCount === 0
     ? NO_WORK_GROUP_ISSUES
     : { errorCount, warningCount };
