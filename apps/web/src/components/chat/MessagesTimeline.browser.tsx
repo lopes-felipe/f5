@@ -5655,6 +5655,109 @@ describe("MessagesTimeline tail-follow motion", () => {
     }
   });
 
+  /** A working thread whose newest reply streams under the working row and a real dock. */
+  async function mountStreamingTurn() {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    const api = mounted.api();
+    api.setDockHeight(120);
+    const head = [...base, makeUserEntry("stream-user", "Go", 100)];
+    let text = "First line of the reply.";
+    const stream = () => api.setEntries([...head, streamingEntry("stream-reply", text, 101, true)]);
+    api.setTimelineState({
+      entries: [...head, streamingEntry("stream-reply", text, 101, true)],
+      isWorking: true,
+    });
+    await vi.waitFor(() =>
+      expect(node.querySelector('[data-message-id="stream-reply"]')).not.toBeNull(),
+    );
+    await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+    // Past LegendList's post-mount end snap and every row's fresh window.
+    await sleep(2_100);
+    return {
+      mounted,
+      node,
+      appendLine: (line: string) => {
+        text += `\n\n${line}`;
+        stream();
+      },
+    };
+  }
+
+  it("glides small streamed deltas under the working row instead of snapping", async () => {
+    const { mounted, node, appendLine } = await mountStreamingTurn();
+    try {
+      const gliding: number[] = [];
+      for (let chunk = 0; chunk < 6; chunk += 1) {
+        await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+        await frames(2);
+        const recorder = recordScroll(node);
+        appendLine(`Streamed line ${chunk}.`);
+        await frames(20);
+        recorder.stop();
+        if (recorder.motionFrames() >= 2) gliding.push(chunk);
+      }
+      await reachEndWithin(node, 30);
+      // A snap moves on one frame; allow one chunk to merge with a layout pass.
+      expect(gliding.length, `chunks that glided: ${gliding.join(", ")}`).toBeGreaterThanOrEqual(5);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("glides a measurement batch that grows a settled row and a live row together", async () => {
+    const { mounted, node } = await mountStreamingTurn();
+    try {
+      const recorder = recordScroll(node);
+      growRow(node, "overflow-assistant-15", 40);
+      growRow(node, "stream-reply", 120);
+      await reachEndWithin(node, 60, "the batch is followed");
+      await frames(4);
+      recorder.stop();
+      expect(recorder.motionFrames(), "the live row's growth glides").toBeGreaterThan(2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("switches onto a streaming thread without stepping up while it is placed", async () => {
+    const { mounted, node: before, appendLine } = await mountStreamingTurn();
+    const { host } = mounted;
+    try {
+      const container = () =>
+        host.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]');
+      const tops: number[] = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        const node = container();
+        if (node && node !== before && distanceFromEnd(node) <= 1) tops.push(node.scrollTop);
+        else if (tops.length > 0 && node) tops.push(node.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      try {
+        mounted.api().setThreadId(ThreadId.makeUnsafe("streaming-thread-b"));
+        // The new thread keeps streaming while it is placed.
+        for (let chunk = 0; chunk < 10; chunk += 1) {
+          await frames(6);
+          appendLine(`Line streamed during placement ${chunk}.`);
+        }
+      } finally {
+        running = false;
+      }
+      expect(tops.length, "the remounted list lands at the end").toBeGreaterThan(0);
+      for (let index = 1; index < tops.length; index += 1) {
+        expect(tops[index]!, `frame ${index} after landing stepped up`).toBeGreaterThanOrEqual(
+          tops[index - 1]! - 1,
+        );
+      }
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
   it("lands a thread switch at the end without oscillating", async () => {
     const base = makeOverflowEntries(30);
     const mounted = await mountTimeline({ entries: base, height: 400 });
