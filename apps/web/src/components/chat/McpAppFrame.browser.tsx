@@ -239,7 +239,7 @@ it("uses an opaque sandbox and requires approval even for a tool annotated read-
     approvalToken: "token-after-review",
     operationId: expect.any(String),
   });
-  expect(page.getByRole("dialog").query()).toBeNull();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 });
 it("gives the app the reader's palette, fonts and radius as host styles", async () => {
   await mount();
