@@ -121,7 +121,8 @@ import {
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
-import { findMcpAppToolPolicy, readMcpAppToolResult } from "@t3tools/shared/mcpApp";
+import { readMcpAppToolResult } from "@t3tools/shared/mcpApp";
+import { hashMcpAppJson, inspectMcpAppTool } from "../../mcpApps/toolDigest.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   buildClaudeMcpAppCatalog,
@@ -8912,25 +8913,25 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           appToolsFor(await readMcpAppCatalog(context), server),
         ),
       // Mirrors Codex's checks; McpAppService bounds arguments (64 KiB) and responses (256 KiB).
-      callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, approved }) =>
+      callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, toolDigest }) =>
         mcpAppRequest(threadId, "mcp_call", async (context, signal) => {
           if (!server.trim() || server.length > 256 || !tool.trim() || tool.length > 256)
             throw new Error("Invalid MCP app tool request.");
           if (mcpAppSessionIdentity(context) !== sessionIdentity)
             throw new Error("The MCP app session changed before approval was used.");
           const query = context.query;
-          const policy = findMcpAppToolPolicy(
+          const currentTool = inspectMcpAppTool(
             appToolsFor(await readMcpAppCatalog(context), server),
             tool,
           );
-          if (!policy || (!approved && !policy.readOnlyHint))
-            throw new Error("The MCP app tool needs approval or is unavailable.");
           if (
             context.stopped ||
             context.query !== query ||
             mcpAppSessionIdentity(context) !== sessionIdentity
           )
             throw new Error("The MCP app session changed before dispatch.");
+          if (!currentTool || hashMcpAppJson(currentTool.definition) !== toolDigest)
+            throw new Error("The MCP app tool needs fresh approval or is unavailable.");
           // A CLI that never answers must not leave the call pending after the app gives up.
           const deadline = AbortSignal.timeout(CLAUDE_MCP_APP_CALL_TIMEOUT_MS);
           const result = await callClaudeMcpAppTool({

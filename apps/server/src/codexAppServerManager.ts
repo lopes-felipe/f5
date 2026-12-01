@@ -2,7 +2,7 @@ import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { compareCodexCliVersions } from "@t3tools/shared/codexCliVersion";
 import { CODEX_ONE_OFF_PROMPT_TIMEOUT_MS } from "./provider/oneOffPromptTimeouts.ts";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
-import { findMcpAppToolPolicy } from "@t3tools/shared/mcpApp";
+import { hashMcpAppJson, inspectMcpAppTool } from "./mcpApps/toolDigest.ts";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 import {
   codexMessagePresentation,
@@ -2615,7 +2615,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     tool: string,
     args: Record<string, unknown>,
     expectedIdentity: string,
-    approved: boolean,
+    approvedToolDigest: string,
   ): Promise<unknown> {
     const context = this.requireSession(threadId);
     if (!this.isLiveContext(context) || !["ready", "running"].includes(context.session.status))
@@ -2632,18 +2632,22 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     if (this.getMcpAppSessionIdentity(threadId) !== expectedIdentity)
       throw new Error("The MCP app session changed before approval was used.");
     const listing = await this.getMcpServerStatuses(threadId, { deadline: Date.now() + 10000 });
-    const policy = findMcpAppToolPolicy(
+    const currentTool = inspectMcpAppTool(
       Object.values(listing.entries.find((entry) => entry.name === server)?.tools ?? {}),
       tool,
     );
-    if (!listing.complete || !policy || (!approved && !policy.readOnlyHint))
-      throw new Error("The MCP app tool needs approval or is unavailable.");
     if (
       !this.isLiveContext(context) ||
       generation !== this.getMcpObservationContext(threadId) ||
       this.getMcpAppSessionIdentity(threadId) !== expectedIdentity
     )
       throw new Error("The MCP app session changed before dispatch.");
+    if (
+      !listing.complete ||
+      !currentTool ||
+      hashMcpAppJson(currentTool.definition) !== approvedToolDigest
+    )
+      throw new Error("The MCP app tool needs fresh approval or is unavailable.");
     const result = await this.sendRequest(
       context,
       "mcpServer/tool/call",

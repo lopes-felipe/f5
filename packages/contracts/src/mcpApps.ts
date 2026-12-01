@@ -53,6 +53,7 @@ export const McpAppApproveToolCallInput = Schema.Struct({
   ...AppFields,
   name: Name,
   sessionIdentity: Name,
+  toolDigest: Schema.optionalKey(Name),
   arguments: ToolArguments,
   forSession: Schema.optionalKey(Schema.Boolean),
 });
@@ -70,6 +71,7 @@ export const McpAppToolInfo = Schema.Struct({
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
   readOnlyHint: Schema.Boolean,
   sessionIdentity: Name,
+  toolDigest: Schema.optionalKey(Name),
   /**
    * Only when the user allowed this tool for the session and it was asked about with its
    * arguments: the call needs no review.

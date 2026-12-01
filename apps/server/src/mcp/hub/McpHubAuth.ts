@@ -36,6 +36,9 @@ import { mcpRemoteHeaders } from "@t3tools/shared/mcpTranslation";
 import { Data, Effect, Layer, Option, ServiceMap } from "effect";
 
 import { CodexMcpEventBus } from "../../codex/CodexMcpEventBus.ts";
+import { tokensEqual } from "../../agentBridge/AgentBridgeListeners.ts";
+import { isLoopbackHost } from "../../networkHost.ts";
+import { isAllowedHostHeader } from "../jsonRpcHttp.ts";
 import { ProjectMcpConfigService } from "../ProjectMcpConfigService.ts";
 import { McpHub, type McpHubShape } from "./McpHub.ts";
 import {
@@ -232,14 +235,14 @@ export class McpHubAuthManager {
     this.starting.set(id, { key, end });
     const endedEarly = () =>
       fail("This sign-in attempt ended before the browser step. Start sign-in again.");
-    const base = this.options.fetchFn ?? fetch;
-    const deadlineFetch: FetchLike = (url, init) =>
-      base(url, {
-        ...init,
-        signal: init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal,
-      });
     // Shares token refreshes with the hub's connections, which may hold the same grant.
-    const fetchFn = mcpOAuthFetch(serverUrl, [], deadlineFetch);
+    const fetchFn = mcpOAuthFetch(
+      serverUrl,
+      [],
+      this.options.fetchFn,
+      deadline.signal,
+      definition.type === "stdio" ? undefined : definition.allowPrivateNetwork,
+    );
 
     let authorizationUrl: URL | undefined;
     let outcome: Awaited<ReturnType<typeof auth>>;
@@ -286,6 +289,13 @@ export class McpHubAuthManager {
           state,
           epoch,
           onAuthorizationUrl: (url) => {
+            if (
+              url.username ||
+              url.password ||
+              (url.protocol !== "https:" &&
+                !(url.protocol === "http:" && isLoopbackHost(url.hostname)))
+            )
+              throw fail("The authorization endpoint must use HTTPS or a loopback HTTP address.");
             authorizationUrl = url;
           },
         },
@@ -403,7 +413,7 @@ export class McpHubAuthManager {
       throw fail("Paste the full address the browser was sent to after you authorized F5.");
     }
     const params = url.searchParams;
-    if (params.get("state") !== attempt.state)
+    if (!tokensEqual(attempt.state, params.get("state") ?? ""))
       throw fail("This address belongs to a different sign-in attempt.");
     const refused = params.get("error");
     if (refused) {
@@ -479,6 +489,17 @@ export class McpHubAuthManager {
   private listen(attemptId: string, port: number | undefined, callbackPath: string, host: string) {
     return new Promise<{ port: number; close: () => void }>((resolve, reject) => {
       const server = Http.createServer((request, response) => {
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        );
+        if (!isAllowedHostHeader(request.headers.host, request.socket.localPort ?? null)) {
+          response.writeHead(403).end();
+          return;
+        }
         let target: URL;
         try {
           target = new URL(request.url ?? "/", "http://127.0.0.1");

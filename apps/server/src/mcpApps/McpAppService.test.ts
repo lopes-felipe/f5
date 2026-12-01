@@ -256,7 +256,7 @@ it.effect("requires a captured attachment, projected activity, and matching thre
   ),
 );
 it.effect(
-  "executes once after approval, skips approval only for a fresh read-only hint, and rejects model-only tools",
+  "requires fresh approval when a tool definition changes and rejects model-only tools",
   () =>
     run((f) =>
       Effect.gen(function* () {
@@ -269,8 +269,14 @@ it.effect(
         assert.equal(f.state.calls, 0);
         yield* f.service.callTool(yield* f.approve(input));
         assert.equal(f.state.calls, 1);
+        const stale = yield* f.approve(input);
         f.state.readonly = true;
-        assert.deepStrictEqual(yield* f.service.callTool({ ...input, operationId: f.op() }), {
+        assert.equal((yield* f.service.callTool(stale).pipe(Effect.result))._tag, "Failure");
+        assert.equal(
+          (yield* f.service.callTool({ ...input, operationId: f.op() }).pipe(Effect.result))._tag,
+          "Failure",
+        );
+        assert.deepStrictEqual(yield* f.service.callTool(yield* f.approve(input)), {
           content: [{ type: "text", text: "Sunny" }],
         });
         assert.equal(f.state.calls, 2);
@@ -476,13 +482,14 @@ it.effect("reaches servers the hub serves to the conversation directly", () =>
       f.state.viaHub = true;
       const info = yield* f.service.toolInfo({ ...app, name: "forecast" });
       assert.equal(info.readOnlyHint, true);
-      const result = yield* f.service.callTool({
-        ...app,
-        name: "forecast",
-        arguments: {},
-        sessionIdentity: info.sessionIdentity,
-        operationId: f.op(),
-      });
+      const result = yield* f.service.callTool(
+        yield* f.approve({
+          ...app,
+          name: "forecast",
+          arguments: {},
+          sessionIdentity: info.sessionIdentity,
+        }),
+      );
       assert.deepStrictEqual(result, { content: [{ type: "text", text: "Hub sunny" }] });
       const resource = yield* f.service.readResource({ ...app, uri: "ui://weather/dashboard" });
       assert.deepStrictEqual(resource, {
@@ -682,13 +689,13 @@ it.effect("a retried operation never calls the tool twice, and keeps no result",
       yield* f.service.callTool({ ...reused, operationId: call.operationId });
       assert.equal(f.state.calls, 2);
       yield* f.sql`DELETE FROM mcp_app_tool_call_receipts`;
-      // Read-only calls keep no receipt. Receipts go with their thread.
+      // Receipts include calls to tools with a read-only hint and go with their thread.
       f.state.readonly = true;
-      yield* f.service.callTool({ ...call, operationId: f.op() });
-      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
+      yield* f.service.callTool(yield* f.approve(call));
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 1);
       f.state.readonly = false;
       yield* f.service.callTool(yield* f.approve({ ...call, arguments: { city: "Oslo" } }));
-      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 1);
+      assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 2);
       yield* f.sql`DELETE FROM projection_threads WHERE thread_id=${threadId}`;
       assert.lengthOf(yield* f.sql`SELECT 1 FROM mcp_app_tool_call_receipts`, 0);
     }),

@@ -52,6 +52,7 @@ import {
 } from "./McpHubGovernance.ts";
 import type { McpHubUpstream } from "./McpHubUpstream.ts";
 import { McpHttpConnections, writeMcpHttpError } from "../McpHttpConnections.ts";
+import { hashMcpAppJson, inspectMcpAppTool } from "../../mcpApps/toolDigest.ts";
 
 /** A provider rarely holds more than one connection per endpoint; reconnects replace it. */
 const MAX_CONNECTIONS_PER_SLOT = 4;
@@ -317,14 +318,16 @@ export class McpHubSlot {
 
   /**
    * MCP Apps: one tool call on this session's connection, with the server's own timeout.
-   * The user drives these from the app's own view, so F5 does not ask again.
+   * The app service supplies the digest from the user's consumed approval.
    */
   async appCallTool(
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    approvedToolDigest: string,
   ): Promise<CallToolResult> {
     const upstream = this.requireUpstream();
+    const binding = this.binding;
     if (!this.toolAllowed(upstream, name))
       throw new McpError(
         ErrorCode.InvalidRequest,
@@ -342,15 +345,29 @@ export class McpHubSlot {
     // forwarded to another conversation (an app has no way to answer it, so it is declined).
     const release = upstream.trackCall({ threadId: this.threadId, startedAt });
     try {
-      const result = await upstreamCall(
-        upstream,
-        async () =>
-          (await client.callTool({ name, arguments: args }, undefined, {
-            signal,
-            timeout: upstream.toolTimeoutMs(),
-            resetTimeoutOnProgress: true,
-          })) as CallToolResult,
-      );
+      const result = await upstreamCall(upstream, async () => {
+        const currentTool = inspectMcpAppTool(await this.listAllowedTools(upstream), name);
+        const pin = this.governance?.pinState(this.serverName, this.identity, name);
+        if (
+          this.binding !== binding ||
+          this.requireUpstream() !== upstream ||
+          pin === "changed" ||
+          pin === "new" ||
+          !currentTool ||
+          !this.toolAllowed(upstream, name) ||
+          hashMcpAppJson(currentTool.definition) !== approvedToolDigest
+        )
+          throw new McpError(
+            ErrorCode.InvalidRequest,
+            "The MCP app tool needs fresh approval or is unavailable.",
+          );
+        signal.throwIfAborted();
+        return (await client.callTool({ name, arguments: args }, undefined, {
+          signal,
+          timeout: upstream.toolTimeoutMs(),
+          resetTimeoutOnProgress: true,
+        })) as CallToolResult;
+      });
       this.record(name, result.isError ? "error" : "ok", "policy", startedAt);
       return result;
     } catch (error) {

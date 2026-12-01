@@ -23,6 +23,7 @@ import { mcpRemoteHeaders } from "@t3tools/shared/mcpTranslation";
 import { Effect } from "effect";
 
 import type { ServerSecretStoreShape } from "../../auth/Services/ServerSecretStore.ts";
+import { fetchMcpAddress, isMcpLocalAddress } from "./McpHttpAddresses.ts";
 
 /** Redirect used for refreshes when no sign-in has recorded one; never visited. */
 const PLACEHOLDER_REDIRECT = "http://127.0.0.1/callback";
@@ -111,7 +112,14 @@ function readRefreshToken(body: unknown): string | undefined {
     : undefined;
 }
 
-const MAX_REDIRECTS = 10;
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const REDIRECT_CREDENTIAL_HEADERS = ["authorization", "proxy-authorization", "cookie"];
+
+function assertHttpUrl(url: URL): void {
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
+    throw new Error("MCP requests require an HTTP(S) URL without user information.");
+}
 
 function withoutHeaders(init: RequestInit | undefined, names: ReadonlyArray<string>) {
   if (!init?.headers) return init;
@@ -125,27 +133,38 @@ function withoutHeaders(init: RequestInit | undefined, names: ReadonlyArray<stri
  * headers; fetch drops only standard credentials such as `Authorization` there.
  */
 async function fetchKeepingHeadersOnOrigin(
-  base: FetchLike,
+  base: FetchLike | undefined,
   url: URL,
   init: RequestInit | undefined,
   origin: string,
   names: ReadonlyArray<string>,
+  privateNetwork: boolean,
 ): Promise<Response> {
   let current = url;
-  let request = init;
+  assertHttpUrl(url);
+  let request = url.origin === origin ? init : withoutHeaders(init, names);
+  let allowPrivate = privateNetwork && url.origin === origin;
   for (let hop = 0; ; hop += 1) {
-    const response = await base(current, { ...request, redirect: "manual" });
+    const requestInit: RequestInit = { ...request, redirect: "manual" };
+    const response = await (base
+      ? base(current, requestInit)
+      : fetchMcpAddress(current, requestInit, allowPrivate));
     const location = response.headers.get("location");
-    if (response.status < 300 || response.status > 399 || response.status === 304 || !location)
-      return response;
-    if (hop === MAX_REDIRECTS) throw new Error(`Too many redirects from ${url.origin}.`);
+    if (!REDIRECT_STATUSES.has(response.status) || !location) return response;
     await response.body?.cancel().catch(() => undefined);
+    if (hop === MAX_REDIRECTS) throw new Error("Too many redirects from the MCP server.");
     const next = new URL(location, current);
+    assertHttpUrl(next);
+    if (current.protocol === "https:" && next.protocol !== "https:")
+      throw new Error("MCP redirects cannot downgrade HTTPS.");
+    const changedOrigin = next.origin !== current.origin;
     const method = (request?.method ?? "GET").toUpperCase();
     // As fetch does: 303 (and 301/302 after a POST) continue as a GET without a body.
     const toGet =
       (response.status === 303 && method !== "HEAD") ||
       ((response.status === 301 || response.status === 302) && method === "POST");
+    if (changedOrigin && !toGet && request?.body != null)
+      throw new Error("MCP redirects cannot send a request body to another origin.");
     if (toGet) {
       const headers = new Headers(request?.headers);
       headers.delete("content-type");
@@ -153,7 +172,9 @@ async function fetchKeepingHeadersOnOrigin(
       const { body: _body, ...rest } = request ?? {};
       request = { ...rest, method: "GET", headers };
     }
-    if (next.origin !== origin) request = withoutHeaders(request, names);
+    if (changedOrigin)
+      request = withoutHeaders(request, [...REDIRECT_CREDENTIAL_HEADERS, ...names]);
+    if (changedOrigin) allowPrivate = false;
     current = next;
   }
 }
@@ -171,22 +192,29 @@ async function fetchKeepingHeadersOnOrigin(
 export function mcpOAuthFetch(
   serverUrl: string,
   resourceHeaderNames: ReadonlyArray<string>,
-  base: FetchLike = fetch,
+  base?: FetchLike,
+  deadline?: AbortSignal,
+  allowPrivateNetwork?: boolean,
 ): FetchLike {
-  const origin = new URL(serverUrl).origin;
+  const server = new URL(serverUrl);
+  const origin = server.origin;
+  // Preserve deliberately configured loopback and literal private endpoints.
+  // Hostnames that merely resolve to a private address require an explicit grant.
+  const privateNetwork = allowPrivateNetwork ?? isMcpLocalAddress(server);
   const names = resourceHeaderNames.map((name) => name.toLowerCase());
   const send: FetchLike = (url, init) => {
     const target = new URL(url.toString());
-    if (names.length === 0) return base(url, init);
-    if (target.origin !== origin) return base(url, withoutHeaders(init, names));
-    return fetchKeepingHeadersOnOrigin(base, target, init, origin, names);
+    const request = deadline
+      ? { ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline }
+      : init;
+    return fetchKeepingHeadersOnOrigin(base, target, request, origin, names, privateNetwork);
   };
   return async (url, init) => {
     const target = new URL(url.toString());
     const request = init;
     const refreshToken = readRefreshToken(request?.body);
     if (refreshToken === undefined) return send(url, request);
-    const shareKey = `${target.href}\u0000${refreshToken}`;
+    const shareKey = JSON.stringify([origin, privateNetwork, target.href, refreshToken]);
     let shared = sharedRefreshes.get(shareKey);
     if (!shared) {
       const pending = (async (): Promise<SharedResponse> => {

@@ -162,6 +162,14 @@ export function McpServerEditor({
               placeholder="https://example.com/mcp"
             />
           </label>
+          <label className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={draft.allowPrivateNetwork === true}
+              onChange={(event) => onDraftChange({ allowPrivateNetwork: event.target.checked })}
+            />
+            Allow this server hostname to connect to private network addresses
+          </label>
           <McpSecretReference />
           <McpKeyValueFields
             key={`${editingServerName}:${draft.original?.name}:headers`}
