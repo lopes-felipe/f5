@@ -167,9 +167,8 @@ function queueSnapshot(threadId: string, overrides: object = {}) {
     items: [],
     revision: 7,
     paused: true,
-    blockedKind: null,
-    reasonCode: null,
-    reasonDetail: null,
+    holds: [],
+    wait: null,
     maxItems: 20,
     quarantinedCount: 0,
     ...overrides,
@@ -1638,6 +1637,7 @@ describe("HomeMissionControl", () => {
               queuedCount: 2,
               dispatchingCount: 0,
               failedCount: 0,
+              holdReasons: [],
               scheduledResumeAt: null,
               paused: true,
             },
@@ -2257,6 +2257,7 @@ describe("HomeMissionControl", () => {
               queuedCount: 1,
               dispatchingCount: 0,
               failedCount: 0,
+              holdReasons: [],
               scheduledResumeAt: null,
               paused: true,
             },
@@ -2483,6 +2484,7 @@ describe("HomeMissionControl", () => {
             queuedCount: 1,
             dispatchingCount: 0,
             failedCount: 0,
+            holdReasons: [],
             scheduledResumeAt: null,
             paused: true,
           },
@@ -2493,14 +2495,22 @@ describe("HomeMissionControl", () => {
       queueSummary.mockImplementation(async () => pausedSummary);
       listQueue.mockImplementation(async (input) =>
         queueSnapshot(input.threadId, {
-          reasonCode: "turn_failed",
-          reasonDetail: "The provider crashed.",
+          holds: [
+            {
+              kind: "turn",
+              reasonCode: "turn_failed",
+              detail: "The provider crashed.",
+              actor: "dispatcher",
+              since: "2026-01-01T00:00:00.000Z",
+              actions: ["resume"],
+            },
+          ],
         }),
       );
       setQueuePaused.mockImplementation(async (input) =>
         queueSnapshot(input.threadId, {
           revision: input.expectedRevision + 1,
-          reasonCode: "usage_limit_reset",
+          wait: { reasonCode: "usage_limit_reset", detail: null, retryAt: null },
         }),
       );
       const view = await renderHome([IDLE_THREAD]);

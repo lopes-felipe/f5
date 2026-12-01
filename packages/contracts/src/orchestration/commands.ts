@@ -873,6 +873,7 @@ export const ThreadTurnDiffCompleteCommand = Schema.Struct({
   threadId: ThreadId,
   turnId: TurnId,
   completedAt: IsoDateTime,
+  checkpointOverlappedAt: Schema.optional(IsoDateTime),
   checkpointRef: CheckpointRef,
   status: OrchestrationCheckpointStatus,
   files: Schema.Array(OrchestrationCheckpointFile),

@@ -77,6 +77,7 @@ export function StatusChip(props: {
   readonly label: ReactNode;
   /** Full text of the chip; the label may be shortened. */
   readonly ariaLabel: string;
+  readonly title?: string | undefined;
   readonly tone?: StatusChipTone | undefined;
   /** Accessible name of the popover. */
   readonly popupLabel: string;
@@ -119,6 +120,7 @@ export function StatusChip(props: {
         closeDelay={STATUS_CHIP_HOVER_DELAY_MS}
         data-status-chip={props.chipId ?? ""}
         aria-label={props.ariaLabel}
+        title={props.title}
         className={cn(
           "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent",
           CHIP_TONE_CLASS_NAMES[props.tone ?? "neutral"],

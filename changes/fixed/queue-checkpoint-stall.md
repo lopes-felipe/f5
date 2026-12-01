@@ -1,0 +1,2 @@
+- Queued turns send as soon as the previous turn ends and the agent is idle, even while F5 saves a checkpoint.
+- Rewind warns when restoring a checkpoint may restore edits from the following turn.

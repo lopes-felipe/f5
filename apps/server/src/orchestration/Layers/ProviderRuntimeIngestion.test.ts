@@ -2208,11 +2208,11 @@ describe("ProviderRuntimeIngestion", () => {
         }),
       );
       const git = makeFakeGitCore({});
-      const setPaused = vi.fn(() => Effect.void);
+      const releaseHold = vi.fn(() => Effect.succeed(false));
       await Effect.runPromise(
         cleanupStaleWorktrees(harness.engine).pipe(
           Effect.provideService(NextTurnQueueStore, {
-            setPaused,
+            releaseHold,
             listByThread: () =>
               Effect.succeed({
                 state: { paused: pause !== null, revision: 7, pauseReasonCode: pause },
@@ -2230,7 +2230,7 @@ describe("ProviderRuntimeIngestion", () => {
       // already waiting behind a pause stays there: releasing it would recreate
       // the folder and send it without anyone asking.
       expect(git.calls.branchExists).toHaveLength(0);
-      expect(setPaused).not.toHaveBeenCalled();
+      expect(releaseHold).not.toHaveBeenCalled();
     },
   );
 
@@ -2269,20 +2269,29 @@ describe("ProviderRuntimeIngestion", () => {
           } as never),
         resolveCommonDir: () => Effect.succeed(worktree),
       });
-      const setPaused = vi.fn(() => Effect.void);
+      let held = true;
+      const releaseHold = vi.fn(({ onlyIfReason }: { onlyIfReason: string }) =>
+        Effect.sync(() => {
+          if (onlyIfReason !== reason) return false;
+          held = false;
+          return true;
+        }),
+      );
       await Effect.runPromise(
         cleanupStaleWorktrees(harness.engine).pipe(
           Effect.provideService(NextTurnQueueStore, {
-            setPaused,
-            listByThread: () =>
-              Effect.succeed({ state: { paused: true, revision: 7, pauseReasonCode: reason } }),
+            releaseHold,
           } as never),
           Effect.provide(Layer.mergeAll(Layer.succeed(GitCore, git.service), NodeServices.layer)),
         ),
       );
-      expect(setPaused.mock.calls).toEqual(
-        released ? [[{ threadId, paused: false, expectedRevision: 7 }]] : [],
-      );
+      expect(releaseHold).toHaveBeenCalledWith({
+        threadId,
+        kind: "workspace",
+        onlyIfReason: "worktree_missing",
+        actor: "worktree-startup",
+      });
+      expect(held).toBe(!released);
     },
   );
 

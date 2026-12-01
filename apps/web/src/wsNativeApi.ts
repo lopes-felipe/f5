@@ -46,6 +46,7 @@ import {
   type NextTurnQueueSnapshot,
   type WorktreeSetupUpdatedPayload,
   NextTurnQueueSummary,
+  NextTurnQueueHoldPlacement,
   ORCHESTRATION_WS_CHANNELS,
   ORCHESTRATION_WS_METHODS,
   OrchestrationRetryWorkflowResult,
@@ -142,6 +143,7 @@ const databaseDamagedListeners = new Set<(payload: DatabaseDamage) => void>();
 const storageDiskSpaceUpdatedListeners = new Set<(payload: DiskSpaceStatus) => void>();
 const nextTurnQueueUpdatedListeners = new Set<(payload: NextTurnQueueSnapshot) => void>();
 const nextTurnQueueSummaryUpdatedListeners = new Set<(payload: NextTurnQueueSummary) => void>();
+const queueHoldPlacementListeners = new Set<(payload: NextTurnQueueHoldPlacement) => void>();
 const worktreeSetupUpdatedListeners = new Set<(payload: WorktreeSetupUpdatedPayload) => void>();
 const prHubChangedListeners = new Set<(payload: PrHubChanged) => void>();
 const prHubAdvisoriesUpdatedListeners = new Set<(payload: PrHubAdvisoriesChanged) => void>();
@@ -687,6 +689,15 @@ export function createWsNativeApi(): NativeApi {
         listener(payload);
       } catch {
         // Swallow listener errors
+      }
+    }
+  });
+  transport.subscribe(WS_CHANNELS.nextTurnQueueHoldPlaced, (message) => {
+    for (const listener of queueHoldPlacementListeners) {
+      try {
+        listener(message.data);
+      } catch {
+        /* isolate listeners */
       }
     }
   });
@@ -1264,6 +1275,8 @@ export function createWsNativeApi(): NativeApi {
         transport.request(WS_METHODS.nextTurnQueueRefreshUsageLimitResume, input),
       duplicate: requestMethod(WS_METHODS.nextTurnQueueDuplicate),
       refreshGate: requestMethod(WS_METHODS.nextTurnQueueRefreshGate),
+      diagnostics: requestMethod(WS_METHODS.nextTurnQueueDiagnostics),
+      setSendCondition: requestMethod(WS_METHODS.nextTurnQueueSetSendCondition),
       clear: requestMethod(WS_METHODS.nextTurnQueueClear),
       restore: requestMethod(WS_METHODS.nextTurnQueueRestore),
       recheckDelivery: requestMethod(WS_METHODS.nextTurnQueueRecheckDelivery),
@@ -1279,6 +1292,12 @@ export function createWsNativeApi(): NativeApi {
         nextTurnQueueSummaryUpdatedListeners.add(callback);
         return () => {
           nextTurnQueueSummaryUpdatedListeners.delete(callback);
+        };
+      },
+      onHoldPlaced: (callback) => {
+        queueHoldPlacementListeners.add(callback);
+        return () => {
+          queueHoldPlacementListeners.delete(callback);
         };
       },
     },
@@ -1485,6 +1504,7 @@ export function createWsNativeApi(): NativeApi {
       dispatchCommand: (command) =>
         transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, { command }),
       getTurnDiff: (input) => transport.request(ORCHESTRATION_WS_METHODS.getTurnDiff, input),
+      retryCheckpointCapture: requestMethod(ORCHESTRATION_WS_METHODS.retryCheckpointCapture),
       getFullThreadDiff: (input) =>
         transport.request(ORCHESTRATION_WS_METHODS.getFullThreadDiff, input),
       getThreadCommandExecutions: (input) =>

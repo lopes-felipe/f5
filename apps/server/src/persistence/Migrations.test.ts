@@ -226,6 +226,11 @@ const assertUpgrade = (version: PrecedingVersion) =>
       { migration_id: 182, name: "McpAppToolCallReceipts" },
       { migration_id: 183, name: "AppContextDeliveries" },
       { migration_id: 184, name: "HtmlRenderModelContext" },
+      { migration_id: 185, name: "QueueCheckpointOverlap" },
+      { migration_id: 186, name: "NextTurnQueueHolds" },
+      { migration_id: 187, name: "CheckpointCaptureAttempts" },
+      { migration_id: 188, name: "QueueSendConditions" },
+      { migration_id: 189, name: "QueueSessionFailureAcknowledgement" },
     ]);
     // The queue reads linked threads by pull request; the lookup uses its own index.
     const linkLookup = yield* sql<{

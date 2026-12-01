@@ -5463,6 +5463,7 @@ describe("Thread sidebar", () => {
             queuedCount: 1,
             dispatchingCount: 0,
             failedCount: 0,
+            holdReasons: [],
             scheduledResumeAt: null,
             paused: false,
           },
