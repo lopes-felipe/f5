@@ -8,6 +8,9 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import { basename, dirname, relative, resolve } from "node:path";
 
 import { Effect, Schema, Semaphore } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { makeRuntimeSqliteLayer } from "./persistence/Layers/Sqlite.ts";
+import { fenceScheduledRun } from "./scheduledTasks/cancellation.ts";
 import { backupMaintenanceEffect } from "./backupMaintenance.ts";
 import { withAttachmentRetentionLease } from "./storage/attachmentRetention.ts";
 
@@ -118,15 +121,23 @@ async function sealRestoredCredentials(input: {
   stagingDir: string;
   configuredKey: Uint8Array | undefined;
   retained: string[];
-}): Promise<void> {
+  applying?: boolean;
+}): Promise<boolean> {
   const keyFile = SECRET_STORE_KEY_FILE + ".bin";
   const carriedKey = await readOptionalRestoreKey(resolve(input.activeSecretsDir, keyFile));
   const names = input.retained.flatMap((file) => {
     const leaf = basename(file);
-    const name = leaf.endsWith(".bin") ? leaf.slice(0, -4) : "";
-    return name && dirname(file) === input.directory && isEncryptedSecretName(name)
-      ? [{ file, name }]
-      : [];
+    const lower = leaf.toLowerCase();
+    const name = lower.endsWith(".bin") ? lower.slice(0, -4) : "";
+    if (!name || dirname(file) !== input.directory || !isEncryptedSecretName(name)) return [];
+    const storedName = leaf.slice(0, -4);
+    return [
+      {
+        file,
+        name: storedName,
+        canonical: leaf.endsWith(".bin") && isEncryptedSecretName(storedName),
+      },
+    ];
   });
   let key = input.configuredKey ?? carriedKey;
   if (!key && names.length > 0) {
@@ -139,21 +150,28 @@ async function sealRestoredCredentials(input: {
     }
   }
   if (key) {
-    for (const { file, name } of names) {
+    for (const { file, name, canonical } of names) {
       const bytes = await readFile(file);
-      if (isEncryptedSecretValue(bytes)) {
-        if (decryptSecretValue(key, name, bytes)) continue;
-        const plain = carriedKey && decryptSecretValue(carriedKey, name, bytes);
-        if (!plain)
-          throw new Error("A restored credential cannot be read with the destination store key.");
-        await atomicWriteRestoreFile(file, encryptSecretValue(key, name, plain));
-      } else {
-        await atomicWriteRestoreFile(file, encryptSecretValue(key, name, bytes));
+      const encrypted = isEncryptedSecretValue(bytes);
+      if (canonical && encrypted && decryptSecretValue(key, name, bytes)) continue;
+      const plain = canonical
+        ? encrypted
+          ? carriedKey && decryptSecretValue(carriedKey, name, bytes)
+          : bytes
+        : undefined;
+      if (!plain) {
+        const message =
+          "A restored credential has an invalid name or cannot be read with the destination store key.";
+        if (!input.applying) throw new Error(message);
+        console.warn(message + " Keeping the destination credential store.");
+        return false;
       }
+      await atomicWriteRestoreFile(file, encryptSecretValue(key, name, plain));
     }
   }
   const fileKey = carriedKey ?? (input.configuredKey ? undefined : key);
   if (fileKey) await atomicWriteRestoreFile(resolve(input.directory, keyFile), fileKey);
+  return true;
 }
 
 export interface BackupService {
@@ -280,6 +298,18 @@ export const makeBackupService: Effect.Effect<BackupService, never, ServerConfig
                 parsed.manifest.files.some(
                   (file) => file.path.startsWith("secrets/") && !isExcludedBackupSecret(file.path),
                 );
+              if (replaceSecrets && config.secretsDir) {
+                const directory = resolve(parsed.payloadDir, "secrets");
+                await sealRestoredCredentials({
+                  directory,
+                  activeSecretsDir: config.secretsDir,
+                  stagingDir,
+                  configuredKey: config.secretStoreKey,
+                  retained: (await listRegularFiles(directory)).filter(
+                    (file) => !isExcludedBackupSecret(file),
+                  ),
+                });
+              }
               const pending: PendingRestore = {
                 version: 1,
                 restoreId,
@@ -385,18 +415,19 @@ export async function applyPendingRestore(
     if (isExcludedBackupSecret(file)) await rm(file);
     else retainedSecrets.push(file);
   }
-  const replaceSecrets =
+  let replaceSecrets =
     retainedSecrets.length > 0 &&
     pending.replaceSecrets &&
     (!pending.source || pending.source.profileId === config.profile?.id);
   const mobileSecrets = [MOBILE_APNS_KEY_SECRET, MOBILE_ID_SECRET].map((name) => name + ".bin");
   if (replaceSecrets && config.secretsDir) {
-    await sealRestoredCredentials({
+    replaceSecrets = await sealRestoredCredentials({
       directory: stagedSecrets,
       activeSecretsDir: config.secretsDir,
       stagingDir: pending.stagingDir,
       configuredKey: config.secretStoreKey,
       retained: retainedSecrets,
+      applying: true,
     });
   }
   await rebindRestoredAttachmentPaths(payloadDir, config.attachmentsDir);
@@ -410,10 +441,11 @@ export async function applyPendingRestore(
     pending.source !== undefined && pending.source.profileId !== config.profile?.id,
   );
   const stagedSettingsPath = resolve(payloadDir, "settings.json");
-  if (config.settingsPath && (await exists(stagedSettingsPath))) {
-    const activeSettings = (await exists(config.settingsPath))
-      ? JSON.parse(await readFile(config.settingsPath, "utf8"))
-      : {};
+  const hasStagedSettings = await exists(stagedSettingsPath);
+  if (config.settingsPath && hasStagedSettings) {
+    const activeSettings = await readFile(config.settingsPath, "utf8")
+      .then((content) => JSON.parse(content))
+      .catch(() => undefined);
     const stagedSettings = JSON.parse(await readFile(stagedSettingsPath, "utf8"));
     stagedSettings.scheduledBackupsEnabled = activeSettings?.scheduledBackupsEnabled === true;
     await atomicWriteJson(stagedSettingsPath, stagedSettings);
@@ -432,7 +464,7 @@ export async function applyPendingRestore(
       active: config.dbPath,
       staged: resolve(payloadDir, "database.sqlite"),
     },
-    ...(config.settingsPath
+    ...(config.settingsPath && hasStagedSettings
       ? [
           {
             name: "settings.json",
@@ -569,13 +601,28 @@ export async function rebindRestoredAttachmentPaths(
   payloadDir: string,
   attachmentsDir: string,
 ): Promise<void> {
+  const databasePath = resolve(payloadDir, "database.sqlite");
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const at = new Date().toISOString();
+          const runs = yield* sql<{
+            id: string;
+          }>`SELECT id FROM scheduled_task_runs WHERE owns_execution=1 AND canceled=0`;
+          for (const { id } of runs) yield* fenceScheduledRun(id, at);
+        }),
+      );
+    }).pipe(Effect.provide(makeRuntimeSqliteLayer({ filename: databasePath }))),
+  );
   const payloadAttachments = resolve(payloadDir, "attachments");
   const relativePaths = new Set(
     (await listRegularFiles(payloadAttachments)).map((file) =>
       relative(payloadAttachments, file).split("\\").join("/"),
     ),
   );
-  const database = await openRuntimeSqliteDatabase(resolve(payloadDir, "database.sqlite"), {
+  const database = await openRuntimeSqliteDatabase(databasePath, {
     readOnly: false,
   });
   try {
@@ -592,7 +639,20 @@ export async function rebindRestoredAttachmentPaths(
         .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='scheduled_tasks'")
         .get()
     )
-      database.exec("UPDATE scheduled_tasks SET enabled=0, next_run_at=NULL");
+      database.exec(`
+        UPDATE scheduled_tasks SET enabled=0, next_run_at=NULL, version=version+1,
+          definition_json=CASE WHEN json_valid(definition_json) THEN
+            json_set(definition_json,'$.enabled',json('false'),'$.nextRunAt',NULL,'$.version',version+1)
+            ELSE definition_json END
+          WHERE enabled<>0 OR next_run_at IS NOT NULL OR CASE WHEN json_valid(definition_json)
+            THEN json_extract(definition_json,'$.enabled')<>0 ELSE 0 END;
+        UPDATE scheduled_task_runs SET status='failed', reason='canceled', owns_execution=0, capacity=0, canceled=1,
+          finished_at=COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          state_json=CASE WHEN json_valid(state_json) THEN json_set(state_json,'$.status','failed',
+            '$.reason','canceled','$.finishedAt',COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            '$.error','Scheduled execution was canceled by backup restore.') ELSE state_json END
+          WHERE owns_execution=1;
+      `);
     if (
       !database
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachments'")

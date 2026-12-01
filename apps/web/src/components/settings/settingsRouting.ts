@@ -360,6 +360,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "conversation.work-log-category": {
     category: "conversation",
   },
+  "conversation.work-log-earlier-turns": {
+    category: "conversation",
+  },
   "conversation.workflow-expand": {
     category: "conversation",
   },

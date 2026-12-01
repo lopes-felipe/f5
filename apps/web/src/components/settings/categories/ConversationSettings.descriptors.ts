@@ -97,9 +97,16 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
     [
       "work-log-category",
       "Work log category",
-      "Show all work or filter the work log to one category.",
+      "The category every chat's work log starts on; each chat can switch its own.",
       "Work log category",
       ["activity", "filter", "tools"],
+    ],
+    [
+      "work-log-earlier-turns",
+      "Keep earlier turns' work",
+      "Show reads, searches and tool calls from finished turns, not only their edits.",
+      "Keep earlier turns' work",
+      ["activity", "history", "tools", "previous", "turns"],
     ],
     [
       "workflow-expand",

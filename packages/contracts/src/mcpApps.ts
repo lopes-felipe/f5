@@ -23,11 +23,10 @@ export const McpAppCallToolInput = Schema.Struct({
   ...AppFields,
   name: Name,
   arguments: ToolArguments,
-  /** Single use, valid for 60 seconds; required for tools that are not read-only. */
+  /** Single use and valid for 60 seconds. */
   approvalToken: Schema.optionalKey(Name),
   /**
-   * The client's id for this call. A request that repeats the id for the same call never calls
-   * a tool that is not read-only again; one that repeats it for a different call is refused.
+   * The client's id for this call. Repeating an id cannot dispatch the tool again.
    */
   operationId: Name,
   sessionIdentity: Name,

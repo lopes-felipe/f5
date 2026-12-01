@@ -47,12 +47,18 @@ worker.addEventListener("message", (event) => {
         () => port.postMessage({ error: true }),
       ),
     );
-  } else if (action === "put" && /^f5-session\.[A-Za-z0-9_-]{43}$/u.test(session)) {
+  } else if (
+    action === "clear" ||
+    (action === "put" && /^f5-session\.[A-Za-z0-9_-]{43}$/u.test(session))
+  ) {
     event.waitUntil(
-      useSessions("readwrite", (store) => store.put(session, backend)).then(
+      useSessions("readwrite", (store) =>
+        action === "clear" ? store.delete(backend) : store.put(session, backend),
+      ).then(
         () => {
-          sessions.set(backend, session);
-          port.postMessage({ session });
+          const value = action === "clear" ? undefined : session;
+          sessions.set(backend, value);
+          port.postMessage({ session: value });
         },
         () => port.postMessage({ error: true }),
       ),

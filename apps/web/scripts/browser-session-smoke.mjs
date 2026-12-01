@@ -5,15 +5,19 @@ import { chromium } from "playwright";
 const signIn = new URL(process.argv[2]);
 const siblingRequests = [];
 const sibling = createServer((request, response) => {
-  siblingRequests.push(request.headers);
+  siblingRequests.push({ url: request.url, headers: request.headers });
+  response.setHeader("Access-Control-Allow-Origin", signIn.origin);
+  response.setHeader("Access-Control-Allow-Headers", "Authorization");
   response.end("another service");
 });
 await new Promise((resolve) => sibling.listen(0, "127.0.0.1", resolve));
+const siblingOrigin = "http://127.0.0.1:" + sibling.address().port;
 const browser = await chromium.launch();
 try {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(signIn.href);
+  assert.equal(await page.title(), "F5 browser session smoke test");
   const admission = await page.evaluate(async () => {
     const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
     history.replaceState(null, "", "/");
@@ -60,9 +64,17 @@ try {
   await page.reload();
   assert.equal(await page.evaluate(async () => (await fetch("/api/bootstrap")).status), 200);
   assert.equal((await context.cookies(signIn.origin)).length, 0);
-  await page.goto("http://127.0.0.1:" + sibling.address().port);
-  assert.ok(siblingRequests.length > 0);
-  for (const headers of siblingRequests) {
+  assert.equal(
+    await page.evaluate(
+      (origin) => fetch(origin + "/api/bootstrap").then((response) => response.text()),
+      siblingOrigin,
+    ),
+    "another service",
+  );
+  assert.ok(siblingRequests.some(({ url }) => url === "/api/bootstrap"));
+  await page.goto(siblingOrigin);
+  assert.ok(siblingRequests.some(({ url }) => url === "/"));
+  for (const { headers } of siblingRequests) {
     assert.equal(headers.cookie, undefined);
     assert.equal(headers.authorization, undefined);
   }
