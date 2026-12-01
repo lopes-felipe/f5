@@ -408,9 +408,6 @@ export function NextTurnQueuePanel({
             variant="ghost"
             size="icon-xs"
             aria-label={snapshot.paused ? "Resume queue" : "Pause queue"}
-            disabled={
-              snapshot.paused && !snapshot.holds.some((hold) => hold.actions.includes("resume"))
-            }
             onClick={() => void setPaused(!snapshot.paused)}
           >
             {snapshot.paused ? <PlayIcon /> : <PauseIcon />}
