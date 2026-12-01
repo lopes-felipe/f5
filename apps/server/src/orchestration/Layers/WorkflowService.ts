@@ -6211,7 +6211,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       }),
     );
 
-  const retryWorkflow: WorkflowServiceShape["retryWorkflow"] = (input) =>
+  const retryWorkflow: WorkflowServiceShape["retryWorkflow"] = (input, guard) =>
     Effect.gen(function* () {
       const workflow = yield* readWorkflow(orchestrationEngine, input.workflowId).pipe(
         Effect.mapError(
@@ -6221,6 +6221,8 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (!workflow) {
         return yield* Effect.fail(new Error(`Workflow '${input.workflowId}' does not exist.`));
       }
+      const refused = guard?.(workflow);
+      if (refused) return yield* Effect.fail(refused);
       if (isArchivedWorkflow(workflow))
         return yield* Effect.fail(new Error("Restore the workflow before retrying it."));
 

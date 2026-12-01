@@ -1,6 +1,9 @@
 import { isDocumentWorkflow, documentReaderPassPhase } from "@t3tools/shared/documentWorkflow";
 import type { PlanningWorkflowSummary as PlanningWorkflow } from "@t3tools/contracts";
-import { planningWorkflowBranchFailureStage } from "@t3tools/shared/planningWorkflow";
+import {
+  canRetryFailedPlanningWorkflow,
+  planningWorkflowBranchFailureStage,
+} from "@t3tools/shared/planningWorkflow";
 import {
   planningBranches,
   planReviewReviewerBranchId,
@@ -93,9 +96,7 @@ export function collectPlanningWorkflowErrors(
   return errors;
 }
 
-export function canRetryFailedPlanningWorkflow(workflow: PlanningWorkflow): boolean {
-  return collectPlanningWorkflowErrors(workflow).length > 0;
-}
+export { canRetryFailedPlanningWorkflow };
 
 export function planningWorkflowStatusLabel(workflow: PlanningWorkflow): string {
   if (canRetryFailedPlanningWorkflow(workflow)) {

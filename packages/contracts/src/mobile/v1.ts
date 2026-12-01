@@ -12,6 +12,7 @@ export const MOBILE_HTML_RENDER_MAX_BYTES = 8 * 1024 * 1024;
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const OptionalId = Schema.NullOr(Id);
+const MobileWorkflowKind = Schema.Literals(["planning", "review", "investigation"]);
 export const MobileUploadId = UploadId;
 export const MobileImageUpload = Schema.Struct({
   uploadId: MobileUploadId,
@@ -44,6 +45,7 @@ export const MobileBootstrap = Schema.Struct({
   backendIncarnation: Id,
   ready: Schema.Boolean,
   newConversations: Schema.optionalKey(Schema.Boolean),
+  workflows: Schema.optionalKey(Schema.Boolean),
   devicePreferences: Schema.optionalKey(Schema.Boolean),
   health: Schema.Literals(["ok", "degraded"]),
   attachmentLimits: Schema.Struct({
@@ -140,6 +142,9 @@ export const MobilePendingInput = Schema.Struct({
 });
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
+  reviewCheckpoint: Schema.optionalKey(
+    Schema.Struct({ turnCount: Sequence, canReviewTurn: Schema.Boolean }),
+  ),
   replyRevision: Schema.optionalKey(Id),
   replyModel: Schema.optionalKey(Schema.String),
   replyImageLimits: Schema.optionalKey(
@@ -189,6 +194,7 @@ export const MobileNotificationPrefs = Schema.Struct({
   completed: Schema.Boolean,
   queue: Schema.optionalKey(Schema.Boolean),
   previews: Schema.Boolean,
+  requestDetails: Schema.optionalKey(Schema.Boolean),
 });
 export type MobileNotificationPrefs = typeof MobileNotificationPrefs.Type;
 export const MobileErrorCode = Schema.Literals([
@@ -240,6 +246,24 @@ export const MobileStartConversation = Schema.Struct({
   ),
 });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
+const QueueItem = { itemId: Id, updatedAt: Id };
+const MobileQueue = Schema.Struct({
+  revision: Sequence,
+  paused: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  canResume: Schema.Boolean,
+  canPromote: Schema.Boolean,
+  items: Schema.Array(
+    Schema.Struct({
+      ...QueueItem,
+      text: Schema.String,
+      status: Schema.String,
+      editable: Schema.Boolean,
+      locked: Schema.Boolean,
+      scheduledAt: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
 export const mobileMethods = {
   subscribe: Schema.Struct({
     selectedThreadId: OptionalId,
@@ -248,6 +272,11 @@ export const mobileMethods = {
   probe: Schema.Struct({}),
   getThreadShells: Schema.Struct({ threadIds: Schema.Array(Id).check(Schema.isMaxLength(256)) }),
   getThreadTail: Schema.Struct({ ...Thread, messageLimit: PageSize }),
+  getCheckpointReview: Schema.Struct({
+    ...Thread,
+    turnCount: Sequence,
+    scope: Schema.Literals(["conversation", "turn"]),
+  }),
   getThreadHistory: Schema.Struct({
     ...Thread,
     cursor: Schema.Struct({ createdAt: Id, messageId: Id }),
@@ -257,6 +286,8 @@ export const mobileMethods = {
   submitReply: MobileSubmitReply,
   releaseReplyImage: Schema.Struct({ ...Thread, uploadId: MobileUploadId }),
   getNewConversationDefaults: Schema.Struct({ projectId: Id }),
+  getWorkflows: Schema.Struct({}),
+  retryWorkflow: Schema.Struct({ workflowId: Id, kind: MobileWorkflowKind, updatedAt: Id }),
   startConversation: MobileStartConversation,
   submissionStatus: Schema.Struct(SubmissionKey),
   respondToApproval: Schema.Struct({
@@ -277,6 +308,25 @@ export const mobileMethods = {
   snooze: Schema.Struct({ ...Thread, until: Id }),
   unsnooze: Schema.Struct(Thread),
   archive: Schema.Struct(Thread),
+  getQueue: Schema.Struct(Thread),
+  updateQueue: Schema.Struct({
+    ...Thread,
+    revision: Sequence,
+    change: Schema.Union([
+      Schema.Struct({ action: Schema.Literal("pause"), paused: Schema.Boolean }),
+      Schema.Struct({
+        action: Schema.Literal("edit"),
+        ...QueueItem,
+        text: Schema.String.check(Schema.isMaxLength(8000)),
+      }),
+      Schema.Struct({ action: Schema.Literal("cancel"), ...QueueItem }),
+      Schema.Struct({ action: Schema.Literal("promote"), ...QueueItem }),
+      Schema.Struct({
+        action: Schema.Literal("reorder"),
+        itemIds: Schema.Array(Id).check(Schema.isMaxLength(21)),
+      }),
+    ]),
+  }),
   registerPush: Schema.Struct({
     pushToken: Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{32,256}$/)),
     environment: Schema.Literals(["sandbox", "production"]),
@@ -310,16 +360,39 @@ export const MobileCommandExecution = Schema.NullOr(
 );
 
 const SequenceReceipt = Schema.Struct({ sequence: Sequence });
+const MobileWorkflowList = Schema.Struct({
+  workflows: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      title: Schema.String,
+      projectId: Id,
+      kind: MobileWorkflowKind,
+      updatedAt: Id,
+      canRetry: Schema.Boolean,
+      stages: Schema.Array(
+        Schema.Struct({
+          label: Schema.String,
+          status: Schema.String,
+          threadId: Schema.NullOr(Id),
+          needsAnswer: Schema.Boolean,
+        }),
+      ),
+    }),
+  ),
+});
 export const mobileResults = {
   subscribe: MobileSubscribeResult,
   probe: MobileBootstrap,
   getThreadShells: MobileShell,
   getThreadTail: MobileThreadTail,
+  getCheckpointReview: Schema.Struct({ patch: Schema.String, truncated: Schema.Boolean }),
   getThreadHistory: MobileHistory,
   getCommandExecution: MobileCommandExecution,
   submitReply: MobileReplyReceipt,
   releaseReplyImage: Schema.Struct({ released: Schema.Literal(true) }),
   getNewConversationDefaults: MobileNewConversationDefaults,
+  getWorkflows: MobileWorkflowList,
+  retryWorkflow: Schema.Struct({ status: Schema.Literals(["started", "host-confirmation"]) }),
   startConversation: MobileReplyReceipt,
   submissionStatus: MobileReplyReceipt,
   respondToApproval: SequenceReceipt,
@@ -331,6 +404,8 @@ export const mobileResults = {
   snooze: SequenceReceipt,
   unsnooze: SequenceReceipt,
   archive: SequenceReceipt,
+  getQueue: MobileQueue,
+  updateQueue: MobileQueue,
   registerPush: Schema.Struct({ registered: Schema.Literal(true) }),
   setPresence: Schema.Struct({ updated: Schema.Literal(true) }),
   setNotificationPrefs: Schema.Struct({ updated: Schema.Literal(true) }),

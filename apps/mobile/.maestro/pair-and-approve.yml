@@ -50,7 +50,18 @@ appId: io.github.lopesfelipe.f5.mobile
     timeout: 20000
 - waitForAnimationToEnd:
     timeout: 5000
+- scrollUntilVisible:
+    element:
+      text: "^Dismiss$"
+      enabled: true
+    direction: DOWN
+    centerElement: true
+- waitForAnimationToEnd:
+    timeout: 5000
 - tapOn:
     text: "^Dismiss$"
     enabled: true
     retryTapIfNoChange: true
+- extendedWaitUntil:
+    notVisible: "Which target[?]"
+    timeout: 20000

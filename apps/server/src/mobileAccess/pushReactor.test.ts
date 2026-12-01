@@ -29,12 +29,17 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
     notify_json: null,
   });
   const first = device("first");
+  first.notify_json = JSON.stringify({ ...defaultNotificationPrefs, previews: true });
   const second = device("second");
+  second.notify_json = JSON.stringify({ ...defaultNotificationPrefs, requestDetails: true });
   const sent = vi.fn(async (value: { token: string; payload: string }) => ({
     status: value.token === "first" ? 429 : 200,
   }));
+  const action = { category: "F5_APPROVAL", preview: "Private action" };
+  const actionLookup = vi.fn(async () => action);
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
+    notificationAction: actionLookup,
     isQueueHoldCurrent: async () => true,
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
@@ -87,13 +92,29 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
     reactor.event(activity);
     await vi.advanceTimersByTimeAsync(250);
     expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["first", "second"]);
-    for (const [input] of sent.mock.calls) {
+    for (const [input] of sent.mock.calls)
       expect(JSON.parse(input.payload).f5.requestId).toBe("new-approval");
-      expect(input.payload).not.toContain(original.title);
-    }
+    expect(JSON.parse(sent.mock.calls[0]![0].payload).aps).not.toHaveProperty("category");
+    expect(JSON.parse(sent.mock.calls[0]![0].payload).aps.alert.body).toContain(original.title);
+    expect(sent.mock.calls[0]![0].payload).not.toContain("Private action");
+    expect(JSON.parse(sent.mock.calls[1]![0].payload).aps).toMatchObject({
+      category: "F5_APPROVAL",
+      alert: { body: "Private action" },
+    });
     approvalIds = [];
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toHaveBeenCalledTimes(2);
+    const pending = Promise.withResolvers<typeof action>();
+    actionLookup.mockClear().mockImplementation(() => pending.promise);
+    approvalIds = ["another-approval"];
+    reactor.event(activity);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(actionLookup).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date(original.createdAt));
+    reactor.presence(peer, true, original.id);
+    pending.resolve(action);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["first", "second", "first"]);
   } finally {
     reactor.enabled(false);
   }
@@ -124,6 +145,7 @@ it("honors queue preferences and cancels retries when a hold is released", async
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
     isQueueHoldCurrent: async () => current,
+    notificationAction: async () => undefined,
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
       threads: [{ ...original, attention: { ...original.attention, latestFailedTurnId } }],

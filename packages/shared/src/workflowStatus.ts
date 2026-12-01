@@ -22,6 +22,20 @@ export type DerivedCodeReviewWorkflowStatus =
   | "completed"
   | "error";
 
+type ReviewRetryWorkflow = CodeReviewRoster<Pick<CodeReviewReviewer, "status">> &
+  Pick<CodeReviewWorkflow, "consolidation">;
+
+export function canRetryFailedReviewers(workflow: ReviewRetryWorkflow): boolean {
+  return codeReviewReviewers(workflow).some(({ reviewer }) => reviewer.status === "error");
+}
+
+export function canRetryConsolidation(workflow: ReviewRetryWorkflow): boolean {
+  return (
+    workflow.consolidation.status === "error" &&
+    codeReviewReviewers(workflow).every(({ reviewer }) => reviewer.status === "completed")
+  );
+}
+
 export function deriveCodeReviewWorkflowStatus(
   workflow: CodeReviewRoster<Pick<CodeReviewReviewer, "status">> &
     Pick<CodeReviewWorkflow, "consolidation">,

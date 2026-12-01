@@ -30,6 +30,10 @@ import {
 } from "@t3tools/shared/pendingActivityWindow";
 import { requestKindFromRequestType } from "@t3tools/shared/pendingApprovals";
 import { resolveApprovalOptions } from "@t3tools/shared/approvalOptions";
+import {
+  approvalNotificationPreview,
+  notificationTextQuestion,
+} from "@t3tools/shared/mobileNotificationActions";
 import { boundMobileMessageText } from "@t3tools/shared/messageMerge";
 import { activeSteerTurnId } from "@t3tools/shared/providerRuntimeCapabilities";
 import {
@@ -52,14 +56,18 @@ import type {
 } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ThreadCommandExecutionQueryShape } from "../orchestration/Services/ThreadCommandExecutionQuery.ts";
+import type { CheckpointDiffQueryShape } from "../checkpointing/Services/CheckpointDiffQuery.ts";
+import { readMobileCheckpointReview } from "./mobileCheckpointReview.ts";
 import { commandExecutionIdForRuntimeItem } from "../orchestration/commandExecutionIds.ts";
 import { deriveToolActivityPresentation } from "@t3tools/shared/toolActivity";
 import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { resolveCommandExecutionSummaryText } from "@t3tools/shared/commandSummary";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import type { makeMobileNewConversations } from "./newConversations.ts";
+import { listMobileWorkflows, type retryMobileWorkflow } from "./mobileWorkflows.ts";
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
+import type { makeMobileQueue } from "./mobileQueue.ts";
 import {
   mobileImplementation,
   mobileReplyAvailable,
@@ -361,12 +369,18 @@ type ApiCall = Exclude<
 >;
 
 export function makeMobileApi(options: {
+  retryWorkflow: (
+    body: Parameters<typeof retryMobileWorkflow>[0],
+    authorized: () => boolean,
+  ) => Promise<unknown>;
   incarnation: string;
   engine: () => Promise<OrchestrationEngineShape>;
   history: ProjectionSnapshotQueryShape["getThreadHistoryPage"];
   commandExecution: ThreadCommandExecutionQueryShape["getThreadCommandExecution"];
+  checkpointDiff: Pick<CheckpointDiffQueryShape, "getTurnDiff">;
   replies: ReturnType<typeof makeMobileReplies>;
   conversations: ReturnType<typeof makeMobileNewConversations>;
+  queue: ReturnType<typeof makeMobileQueue>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -378,6 +392,7 @@ export function makeMobileApi(options: {
     guard: OrchestrationCommandGuard,
   ) => Promise<unknown>;
 }) {
+  let activeCheckpointReviews = 0;
   async function readModel(): Promise<OrchestrationReadModel> {
     const engine = await options.engine();
     return Effect.runPromise(engine.getReadModel());
@@ -421,6 +436,28 @@ export function makeMobileApi(options: {
   return {
     shell,
     readModel,
+    async notificationAction(threadId: string, kind: "approval" | "input", requestId: string) {
+      if (kind === "approval") {
+        const engine = await options.engine();
+        await Effect.runPromise(
+          engine.ensureThreadActivities?.([ThreadId.makeUnsafe(threadId)]) ?? Effect.void,
+        );
+      }
+      const thread = (await readModel()).threads.find(
+        (item) => item.id === threadId && item.deletedAt === null,
+      );
+      if (!thread) return "missing" as const;
+      if (kind === "approval") {
+        const approval = readApprovals(thread).find((item) => item.requestId === requestId);
+        if (!approval) return "missing" as const;
+        const preview = approvalNotificationPreview(approval);
+        return preview ? { category: "F5_APPROVAL", preview } : undefined;
+      }
+      const input = readInputs(thread).find((item) => item.requestId === requestId);
+      if (!input) return "missing" as const;
+      const question = notificationTextQuestion(input);
+      if (question) return { category: "F5_INPUT", preview: question.question };
+    },
     async replay(afterSequence: number, throughSequence: number) {
       if (throughSequence - afterSequence > 128) return null;
       if (throughSequence === afterSequence) return [];
@@ -438,6 +475,12 @@ export function makeMobileApi(options: {
       return events;
     },
     async call(call: ApiCall, authorized: () => boolean, deviceId: string): Promise<unknown> {
+      if (call.method === "getWorkflows") {
+        const model = await readModel();
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        return listMobileWorkflows(model);
+      }
+      if (call.method === "retryWorkflow") return options.retryWorkflow(call.body, authorized);
       if (call.method === "getThreadShells") return shell(call.body.threadIds);
       if (call.method === "submissionStatus") return options.replies.status(call.body);
       if (call.method === "releaseReplyImage") {
@@ -476,6 +519,36 @@ export function makeMobileApi(options: {
         (entry) => entry.id === threadId && entry.deletedAt === null,
       );
       if (!thread) throw new MobileRouteError("stale-action");
+      if (call.method === "getCheckpointReview") {
+        const { scope, turnCount } = call.body;
+        const ready = (count: number) =>
+          thread.checkpoints.some(
+            (checkpoint) =>
+              checkpoint.status === "ready" && checkpoint.checkpointTurnCount === count,
+          );
+        if (
+          turnCount < 1 ||
+          !ready(turnCount) ||
+          (scope === "turn" && turnCount > 1 && !ready(turnCount - 1))
+        )
+          throw new MobileRouteError("stale-action");
+        if (!authorized()) throw new MobileRouteError("forbidden");
+        if (activeCheckpointReviews >= 2) throw new MobileRouteError("busy", 1000);
+        activeCheckpointReviews++;
+        try {
+          return await readMobileCheckpointReview(
+            options.checkpointDiff.getTurnDiff,
+            {
+              threadId,
+              fromTurnCount: scope === "turn" ? turnCount - 1 : 0,
+              toTurnCount: turnCount,
+            },
+            authorized,
+          );
+        } finally {
+          activeCheckpointReviews--;
+        }
+      }
       if (call.method === "getCommandExecution") {
         const { commandExecution: execution } = await Effect.runPromise(
           options.commandExecution({
@@ -520,6 +593,13 @@ export function makeMobileApi(options: {
         };
       }
       if (call.method === "getThreadTail") {
+        const readyCheckpoints = thread.checkpoints.filter(
+          (checkpoint) => checkpoint.status === "ready",
+        );
+        const turnCount = readyCheckpoints.reduce(
+          (highest, checkpoint) => Math.max(highest, checkpoint.checkpointTurnCount),
+          0,
+        );
         const approvals = boundedRows(readApprovals(thread), 96 * 1024);
         const messages = boundedRows(
           thread.messages.slice(-call.body.messageLimit).map(message).reverse(),
@@ -531,6 +611,16 @@ export function makeMobileApi(options: {
         const implementation = canReply ? mobileImplementation(thread, current) : null;
         return {
           snapshotSequence: current.snapshotSequence,
+          ...(turnCount > 0 && {
+            reviewCheckpoint: {
+              turnCount,
+              canReviewTurn:
+                turnCount === 1 ||
+                readyCheckpoints.some(
+                  (checkpoint) => checkpoint.checkpointTurnCount === turnCount - 1,
+                ),
+            },
+          }),
           ...(canReply && {
             replyRevision: mobileReplyRevision(thread),
             replyModel: boundedText(thread.model, 256),
@@ -612,6 +702,14 @@ export function makeMobileApi(options: {
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
+      if (call.method === "updateQueue" && !mobileReplyAvailable(thread, current))
+        throw new MobileRouteError("host-only");
+      if (call.method === "getQueue" || call.method === "updateQueue")
+        return options.queue(
+          thread,
+          authorized,
+          call.method === "updateQueue" ? call.body : undefined,
+        );
       const base = {
         threadId,
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),
