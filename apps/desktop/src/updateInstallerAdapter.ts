@@ -11,14 +11,7 @@ function retrySignatureCheckAfterTimeout(updater: AppUpdater): void {
   const verify = nsis.verifyUpdateCodeSignature;
   if (verify === undefined) return;
 
-  const verifyWithRetry: VerifyUpdateCodeSignature = async (publisherNames, path) => {
-    try {
-      return await verify(publisherNames, path);
-    } catch (error) {
-      // execFile marks the error killed when the verifier exceeds its timeout.
-      if (!(error instanceof Error && "killed" in error && error.killed === true)) throw error;
-    }
-
+  const check: VerifyUpdateCodeSignature = async (publisherNames, path) => {
     const logger = nsis.logger;
     let skipped = false;
     nsis.logger = {
@@ -34,12 +27,25 @@ function retrySignatureCheckAfterTimeout(updater: AppUpdater): void {
     };
     try {
       const result = await verify(publisherNames, path);
-      return skipped ? "Signature validation was skipped after a timed-out check." : result;
+      return skipped ? "Signature validation was skipped." : result;
     } finally {
       nsis.logger = logger;
     }
   };
-  nsis.verifyUpdateCodeSignature = verifyWithRetry;
+  let pending: Promise<unknown> = Promise.resolve();
+  nsis.verifyUpdateCodeSignature = (publisherNames, path) => {
+    const result = pending.then(async () => {
+      try {
+        return await check(publisherNames, path);
+      } catch (error) {
+        // execFile marks the error killed when the verifier exceeds its timeout.
+        if (!(error instanceof Error && "killed" in error && error.killed === true)) throw error;
+        return check(publisherNames, path);
+      }
+    });
+    pending = result.catch(() => undefined);
+    return result;
+  };
 }
 
 /** Isolates the private integration points verified against pinned electron-updater 6.8.3. */

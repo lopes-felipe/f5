@@ -147,11 +147,20 @@ describe("Windows update signature check", () => {
     const updater = nsisUpdater(verify);
     native = updater.native;
 
-    await expect(updater.check()).resolves.toBe(
-      "Signature validation was skipped after a timed-out check.",
-    );
+    await expect(updater.check()).resolves.toBe("Signature validation was skipped.");
     expect(verify).toHaveBeenCalledTimes(2);
     expect(native.logger).toBe(logger);
+  });
+  it("rejects a skipped signature check on the first attempt", async () => {
+    const verify = vi.fn<VerifyUpdateCodeSignature>(async () => {
+      updater.native.logger?.warn(
+        "Ignoring signature validation due to unsupported powershell version.",
+      );
+      return null;
+    });
+    const updater = nsisUpdater(verify);
+    await expect(updater.check()).resolves.toBe("Signature validation was skipped.");
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 });
 it.each([false, true])(

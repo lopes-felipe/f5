@@ -22,7 +22,6 @@ jobs:
       VERSION: ${{ inputs.version }}
       CHANNEL: ${{ inputs.channel }}
       T3CODE_DESKTOP_UPDATE_CHANNEL: ${{ inputs.channel }}
-      WINDOWS_SIGNING_REQUIRED: ${{ vars.F5_WINDOWS_SIGNING_REQUIRED }}
       PLATFORM: ${{ inputs.platform }}
       ARCH: ${{ inputs.arch }}
       TARGET: ${{ inputs.target }}
