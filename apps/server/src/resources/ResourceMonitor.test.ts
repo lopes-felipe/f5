@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   attributeResourceTable,
   COARSE_RESOURCE_INTERVAL_MS,
+  describeProcessTableFailure,
+  makeProcessTableFailureLogGate,
   makeResourcePressure,
 } from "./ResourceMonitor.ts";
 import { makeProcessOwners } from "./processOwners.ts";
@@ -110,6 +112,45 @@ it("shares a live probe, uses cache-only terminal reads, and backs off after fai
   pending.resolve(table([row(1, 0)], now));
   expect((await retry).complete).toBe(true);
   sampler.close();
+});
+
+it("records why a probe rejected and why a closed sampler returns nothing", async () => {
+  const sampler = makeProcessTableSampler(
+    () => Promise.reject(new Error("spawn ps EPERM\nsecond line")),
+    () => 1,
+  );
+  // Same classification as the reader.
+  expect((await sampler.read({ maxAgeMs: 0 })).failure).toEqual({
+    kind: "permission",
+    detail: "spawn ps EPERM second line",
+  });
+  sampler.close();
+  expect((await sampler.read({ maxAgeMs: 0 })).failure?.kind).toBe("aborted");
+});
+
+it("describes enumeration failures and logs each distinct reason once until recovery", () => {
+  const permission = { kind: "exit" as const, detail: "exit code 1: ps: operation not permitted" };
+  expect(describeProcessTableFailure(permission)).toBe(
+    "Process enumeration failed: exit: exit code 1: ps: operation not permitted",
+  );
+  expect(describeProcessTableFailure(null)).toBe("Process enumeration failed.");
+  const gate = makeProcessTableFailureLogGate();
+  expect(gate.shouldLog(permission)).toBe(true);
+  expect(gate.shouldLog({ ...permission })).toBe(false);
+  expect(gate.shouldLog({ kind: "timeout", detail: "no result within 2000 ms" })).toBe(true);
+  expect(gate.shouldLog({ kind: "timeout", detail: "no result within 2000 ms" })).toBe(false);
+  // Changing counts don't make a reason distinct, and alternating reasons log once each.
+  const parse = (unparsed: number, total: number) => ({
+    kind: "parse" as const,
+    detail: `${unparsed} of ${total} rows could not be parsed`,
+  });
+  expect(gate.shouldLog(parse(3, 400))).toBe(true);
+  expect(gate.shouldLog(parse(5, 412))).toBe(false);
+  expect(gate.shouldLog(permission)).toBe(false);
+  expect(gate.shouldLog(parse(4, 401))).toBe(false);
+  gate.recovered();
+  expect(gate.shouldLog({ kind: "timeout", detail: "no result within 2000 ms" })).toBe(true);
+  expect(gate.shouldLog(parse(1, 2))).toBe(true);
 });
 
 it("requires sustained pressure, clears with hysteresis and resets admission at gaps", () => {

@@ -11,6 +11,7 @@ import {
   type ResourceSample,
   type ResourceThreadUsage,
   type ResourceTotals,
+  type ResourceUnavailableKind,
   type ResourceUsage,
   type ResourceUsageInput,
 } from "@t3tools/contracts";
@@ -20,6 +21,7 @@ import {
   descendantsOf,
   identityKey,
   type ProcessTable,
+  type ProcessTableFailure,
 } from "@t3tools/shared/processResources";
 import {
   Array as Arr,
@@ -195,6 +197,7 @@ interface Sample {
   self: ProcessUsage;
   available: boolean;
   complete: boolean;
+  failure: ProcessTableFailure | null;
   intervalMs: number | null;
   observer: ResourceUsage["observer"];
   descendants: ProcessUsage[];
@@ -236,6 +239,36 @@ export class ResourceMonitor extends ServiceMap.Service<
   }
 >()("t3/resources/ResourceMonitor") {}
 
+/** The Performance page's coverage reason for an incomplete process table. */
+export function describeProcessTableFailure(failure: ProcessTableFailure | null): string {
+  return failure
+    ? `Process enumeration failed: ${failure.kind}: ${failure.detail}`
+    : "Process enumeration failed.";
+}
+
+const MAX_LOGGED_FAILURE_KEYS = 32;
+
+/**
+ * Logs each distinct enumeration failure once, again only after a recovery.
+ * Counts in a detail (rows, exit codes, bytes) don't make a failure distinct,
+ * and failures that alternate are each logged once.
+ */
+export function makeProcessTableFailureLogGate() {
+  const logged = new Set<string>();
+  return {
+    shouldLog(failure: ProcessTableFailure | null): boolean {
+      const key = failure ? failure.kind + "\u0000" + failure.detail.replace(/\d+/g, "#") : "";
+      if (logged.has(key)) return false;
+      if (logged.size >= MAX_LOGGED_FAILURE_KEYS) return false;
+      logged.add(key);
+      return true;
+    },
+    recovered() {
+      logged.clear();
+    },
+  };
+}
+
 const processCpu = Metric.gauge("f5_process_cpu_percent");
 const processRss = Metric.gauge("f5_process_rss_bytes");
 const processCount = Metric.gauge("f5_process_count");
@@ -268,6 +301,7 @@ const makeResourceMonitor = Effect.gen(function* () {
   let completedWindowActivity: ResourceUsage["activity"];
   let loggingFailed = false;
   let priorAvailability: boolean | undefined;
+  const failureLog = makeProcessTableFailureLogGate();
 
   const sample = (state: Cadence, isCoarse: boolean, logging = false) =>
     Effect.gen(function* () {
@@ -409,6 +443,7 @@ const makeResourceMonitor = Effect.gen(function* () {
         intervalMs: elapsed,
         available: complete || !supportsResourceProcessTable,
         complete,
+        failure: complete ? null : (table?.failure ?? null),
         observer: {
           probeElapsedMs: table?.probeElapsedMs ?? null,
           probeCpuPercent: probePercent,
@@ -439,12 +474,17 @@ const makeResourceMonitor = Effect.gen(function* () {
       while (state.ring[0] && Date.parse(state.ring[0].at) < cutoff) state.ring.shift();
       if (!isCoarse) return;
 
-      if (priorAvailability !== next.available) {
-        if (!next.available) yield* Effect.logWarning("Resource process table unavailable");
-        else if (priorAvailability === false)
-          yield* Effect.logInfo("Resource process table recovered");
-        priorAvailability = next.available;
+      if (!next.available) {
+        if (failureLog.shouldLog(next.failure))
+          yield* Effect.logWarning("Resource process table unavailable", {
+            reason: next.failure?.kind ?? "unknown",
+            detail: next.failure?.detail ?? "no reason was reported",
+          });
+      } else if (priorAvailability === false) {
+        failureLog.recovered();
+        yield* Effect.logInfo("Resource process table recovered");
       }
+      priorAvailability = next.available;
       pressure = assessPressure(at, {
         memory: complete ? totals.residentBytes : null,
         cpu: complete ? totals.cpuPercent : null,
@@ -602,6 +642,15 @@ const makeResourceMonitor = Effect.gen(function* () {
           now - good.at <= (source === fine ? 15_000 : COARSE_RESOURCE_INTERVAL_MS * 2),
         );
         const shown = stale ? good : latest;
+        const unavailableKind: ResourceUnavailableKind | undefined = !supportsResourceProcessTable
+          ? "disabled"
+          : sampleExpired
+            ? "stale"
+            : !latest
+              ? "warming"
+              : latest.complete
+                ? undefined
+                : (latest.failure?.kind ?? "unknown");
         const self = latest?.self;
         const descendants = shown?.descendants ?? [];
         const groupTotals =
@@ -624,7 +673,8 @@ const makeResourceMonitor = Effect.gen(function* () {
                 ? "Waiting for the first sample."
                 : latest.complete
                   ? null
-                  : "Process enumeration failed.",
+                  : describeProcessTableFailure(latest.failure),
+          ...(unavailableKind ? { unavailableKind } : {}),
           coverage: !supportsResourceProcessTable
             ? "self-only"
             : shown?.complete

@@ -190,3 +190,28 @@ it("exports only explicit measurement fields and replaces thread identities", ()
   expect(report).not.toContain("private-");
   expect(report).not.toContain("12345");
 });
+
+it("labels desktop processes by type and carries only the failure kind, without process IDs or paths", () => {
+  const live = {
+    ...resource("live"),
+    unavailableReason:
+      "Process enumeration failed: exit: exit code 1: ps: /Users/someone/private: pid 987654 not permitted",
+    unavailableKind: "exit" as const,
+  };
+  const report = makePerformanceReport(live, undefined, {
+    at: "2026-12-01T12:00:00.000Z",
+    processes: [
+      { pid: 424_242, label: "Window", cpuPercent: 101.7, residentBytes: 1_071_726_592 },
+      { pid: 424_243, label: "Utility · Network Service", cpuPercent: 0.1, residentBytes: 1 },
+    ],
+  });
+  expect(report.unavailableKind).toBe("exit");
+  expect(report.desktop).toEqual([
+    { label: "Window", cpuPercent: 101.7, residentBytes: 1_071_726_592 },
+    { label: "Utility · Network Service", cpuPercent: 0.1, residentBytes: 1 },
+  ]);
+  const text = JSON.stringify(report);
+  expect(text).not.toContain("424242");
+  expect(text).not.toContain("987654");
+  expect(text).not.toContain("/Users/someone");
+});
