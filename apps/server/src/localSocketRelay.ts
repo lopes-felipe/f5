@@ -24,6 +24,39 @@ export async function startLocalSocketRelay(
   )
     throw new Error("--local-socket requires an absolute Unix socket path of at most 103 bytes.");
   await assertPrivateDirectory(dirname(socketPath));
+  const existing = await lstat(socketPath, { bigint: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    },
+  );
+  if (existing?.isSocket()) {
+    const stale = await new Promise<boolean>((resolve, reject) => {
+      const probe = createConnection(socketPath);
+      probe.setTimeout(1000, () => {
+        probe.destroy();
+        resolve(false);
+      });
+      probe.once("connect", () => {
+        probe.destroy();
+        resolve(false);
+      });
+      probe.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNREFUSED" || error.code === "ENOENT") resolve(true);
+        else reject(error);
+      });
+    });
+    if (stale) {
+      const current = await lstat(socketPath, { bigint: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        },
+      );
+      if (current?.isSocket() && existing.dev === current.dev && existing.ino === current.ino)
+        await unlink(socketPath);
+    }
+  }
   const sockets = new Set<Socket>();
   const relay = createServer({ allowHalfOpen: true }, (incoming) => {
     if (httpServer.address() === null) {
@@ -43,9 +76,9 @@ export async function startLocalSocketRelay(
       sockets.delete(incoming);
       upstream.destroy();
     });
-    upstream.once("close", () => {
+    upstream.once("close", (hadError) => {
       sockets.delete(upstream);
-      incoming.destroy();
+      if (hadError || !upstream.readableEnded) incoming.destroy();
     });
     incoming.pipe(upstream);
     upstream.pipe(incoming);
@@ -54,6 +87,7 @@ export async function startLocalSocketRelay(
     relay.once("error", reject);
     relay.listen(socketPath, () => {
       relay.off("error", reject);
+      relay.on("error", (error) => console.error("Local socket relay:", error.message));
       resolve();
     });
   });

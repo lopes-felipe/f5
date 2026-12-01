@@ -13,9 +13,9 @@ export async function assertPrivateDirectory(directory: string): Promise<void> {
 }
 
 export function assertSshSocketPath(socket: string, kind: "control" | "forward" | "remote"): void {
-  if (!path.isAbsolute(socket) || /[:%\p{Cc}]/u.test(socket))
+  if (!path.isAbsolute(socket) || /[:%\\\p{Cc}]/u.test(socket) || socket.includes("${"))
     throw new Error(
-      "SSH socket paths must be absolute and contain no colons, percent signs or control characters.",
+      "SSH socket paths must be absolute and contain no colons, percent signs, backslashes, environment expansions, or control characters.",
     );
   const bytes = Buffer.byteLength(socket + (kind === "control" ? SSH_CONTROL_SOCKET_SUFFIX : ""));
   if (bytes > (kind === "remote" ? 100 : MAX_UNIX_SOCKET_PATH_BYTES))

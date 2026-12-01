@@ -1,6 +1,6 @@
 import { F5_PROTOCOL_VERSION } from "@t3tools/contracts";
 import { assertPrivateDirectory, assertSshSocketPath } from "@t3tools/shared/ssh/socketPaths";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { request } from "node:http";
@@ -36,6 +36,31 @@ function parseOwner(value: unknown): Owner {
 }
 
 const ownsProcess = ({ pid, birth }: Owner) => linuxProcessRunning(pid, birth);
+
+async function terminateFailedLaunch(child: ChildProcess, cli: string): Promise<void> {
+  const pid = child.pid;
+  if (!pid) return;
+  const lease = await readLauncherLease(cli).catch(() => undefined);
+  const backend =
+    lease?.pid === pid && lease.child && lease.childBirth
+      ? { pid: lease.child, birth: lease.childBirth }
+      : undefined;
+  const running = async () =>
+    (child.exitCode === null && child.signalCode === null) ||
+    (backend !== undefined && (await ownsProcess(backend)));
+  const signalGroup = (signal: NodeJS.Signals) => {
+    try {
+      process.kill(-pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  if (await running()) signalGroup("SIGTERM");
+  for (let attempt = 0; attempt < 30 && (await running()); attempt++) await delay(100);
+  if (await running()) signalGroup("SIGKILL");
+  for (let attempt = 0; attempt < 30 && (await running()); attempt++) await delay(100);
+  if (await running()) throw new Error("The failed remote launcher did not exit.");
+}
 
 function socketHasListener(socket: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
@@ -141,10 +166,11 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
   if (
     !(
       (action === "ensure" && output === "--json" && args.length === 2) ||
-      ((action === "stop" || action === "hold" || action === "uninstall") && args.length === 1)
+      ((action === "stop" || action === "uninstall") && args.length === 1) ||
+      (action === "hold" && (args.length === 1 || (args.length === 2 && output === "--persistent")))
     )
   )
-    throw new Error("Usage: f5 remote-host ensure --json | stop | hold");
+    throw new Error("Usage: f5 remote-host ensure --json | stop | hold [--persistent] | uninstall");
   const report = process.report?.getReport() as
     | { header: { glibcVersionRuntime?: string } }
     | undefined;
@@ -164,7 +190,8 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
   const tokenPath = path.join(root, "token");
   const record = path.join(run, "server.json");
   const holds = path.join(run, "holds");
-  const lockPath = path.join(run, "ensure.lock");
+  const lockPath = path.join(base, "remote.ensure.lock");
+  const lastAcquire = path.join(run, "last-acquire.json");
   assertSshSocketPath(socket, "remote");
   process.umask(0o077);
   try {
@@ -226,7 +253,11 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
     const owner = await readOwner(record);
     if (owner && (await ownsProcess(owner))) {
       await requireManagedLease(owner);
-      process.kill(owner.pid, "SIGTERM");
+      try {
+        process.kill(owner.pid, "SIGTERM");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
       const deadline = Date.now() + 15_000;
       while (await ownsProcess(owner)) {
         if (Date.now() >= deadline) throw new Error("The managed remote launcher did not stop.");
@@ -261,19 +292,35 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
         throw new Error("No managed remote server is running.");
       await atomicJson(hold, { pid: process.pid, birth: await processBirth(process.pid) });
     });
+    const absorbSignal = () => {};
+    for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) process.on(signal, absorbSignal);
     try {
       await waitForRemoteHoldEnd(process.stdin, 60_000);
     } finally {
-      await locked(async () => {
-        await fs.rm(hold, { force: true });
-        for (const file of await fs.readdir(holds)) {
-          const marker = path.join(holds, file);
-          const owner = await readOwner(marker);
-          if (owner && (await ownsProcess(owner))) return;
-          await fs.rm(marker, { force: true });
-        }
-        await stop();
-      });
+      try {
+        if (output !== "--persistent") await delay(15_000);
+        await locked(async () => {
+          await fs.rm(hold, { force: true });
+          if (output === "--persistent") return;
+          for (const file of await fs.readdir(holds).catch((error: unknown) => {
+            if (ABSENT(error)) return [];
+            throw error;
+          })) {
+            if (!file.endsWith(".json")) continue;
+            const marker = path.join(holds, file);
+            const owner = await readOwner(marker).catch(() => undefined);
+            if (owner && (await ownsProcess(owner))) return;
+            await fs.rm(marker, { force: true });
+          }
+          const acquiring = await fs.stat(lastAcquire).catch(() => undefined);
+          if (acquiring && Date.now() - acquiring.mtimeMs < 30_000) return;
+          // An unreadable database cannot establish that stopping is safe.
+          if ((await activeTurns(state).catch(() => -1)) === 0) await stop();
+        });
+      } finally {
+        for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const)
+          process.off(signal, absorbSignal);
+      }
     }
     return;
   }
@@ -305,8 +352,12 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
     const owner = await readOwner(record);
     if (owner && (await ownsProcess(owner))) {
       await requireManagedLease(owner);
-      if (!(await answers(socket, token)))
-        throw new Error("The managed remote server is running but did not answer.");
+      const deadline = Date.now() + 20_000;
+      while (!(await answers(socket, token))) {
+        if (Date.now() >= deadline || !(await ownsProcess(owner)))
+          throw new Error("The managed remote server is running but did not answer.");
+        await delay(200);
+      }
     } else {
       await noOtherLauncher();
       const existing = await fs.lstat(socket).catch((error: unknown) => {
@@ -319,8 +370,9 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
         await fs.unlink(socket);
       }
       const log = await fs.open(path.join(run, "server.log"), "a", 0o600);
+      let child: ChildProcess | undefined;
       try {
-        const child = spawn(
+        const launcher = (child = spawn(
           runtimePaths(cli, installed.version).executable,
           [
             "serve",
@@ -346,24 +398,36 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
               ),
             ),
           },
-        );
+        ));
         await new Promise<void>((resolve, reject) => {
-          child.once("spawn", resolve);
-          child.once("error", reject);
+          launcher.once("spawn", resolve);
+          launcher.once("error", reject);
         });
-        child.unref();
-        if (!child.pid) throw new Error("The remote launcher did not start.");
-        await atomicJson(record, { pid: child.pid, birth: await processBirth(child.pid) });
+        if (!launcher.pid) throw new Error("The remote launcher did not start.");
+        const identity = { pid: launcher.pid, birth: await processBirth(launcher.pid) };
+        await atomicJson(record, identity);
+        const deadline = Date.now() + 20_000;
+        while (!(await answers(socket, token))) {
+          if (Date.now() >= deadline || !(await ownsProcess(identity)))
+            throw new Error("The remote server failed its readiness check.");
+          await delay(200);
+        }
+        launcher.unref();
+      } catch (error) {
+        if (child) {
+          try {
+            await terminateFailedLaunch(child, cli);
+            await fs.rm(record, { force: true });
+          } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Remote startup and rollback failed.");
+          }
+        }
+        throw error;
       } finally {
         await log.close();
       }
-      const deadline = Date.now() + 20_000;
-      while (!(await answers(socket, token))) {
-        if (Date.now() >= deadline)
-          throw new Error("The remote server failed its readiness check.");
-        await delay(200);
-      }
     }
+    await atomicJson(lastAcquire, {});
     return {
       environmentId: await readOrCreateEnvironmentId(state),
       version: installed.version,

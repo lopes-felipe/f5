@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { profileStateDir } from "../profilePaths";
@@ -51,6 +51,7 @@ describe.skipIf(process.platform === "win32")("remote SSH commands", () => {
         await mkdir(state, { mode: 0o700 });
         const xdg = join(scratch, "runtime");
         await mkdir(xdg, { mode: 0o755 });
+        await chmod(xdg, 0o755);
         await expect(prepareSshSocketDirectory(state, "p", "r", xdg)).rejects.toThrow("0700");
         const paths = await prepareSshSocketDirectory(state, "p", "r", "");
         await rm(paths.directory, { recursive: true });
@@ -99,10 +100,18 @@ describe.skipIf(process.platform === "win32")("remote SSH commands", () => {
   });
 
   it("uses only the given control socket and quotes remote arguments", () => {
+    expect(() => assertSshSocketPath("/tmp/a\\b", "forward")).toThrow("backslashes");
+    expect(() => assertSshSocketPath("/tmp/${HOME}/ctl", "control")).toThrow(
+      "environment expansions",
+    );
+    expect(
+      resolveSshHostPolicy("stricthostkeychecking yes\nproxyjump bastion").hasProxyCommand,
+    ).toBe(true);
     const control = "/run/f5/ctl";
     const master = sshMasterArgs("me@host", control, "yes");
     for (const option of [
       "ClearAllForwardings=yes",
+      "StreamLocalBindUnlink=yes",
       "ForwardAgent=no",
       "ForwardX11=no",
       "PermitLocalCommand=no",
@@ -135,8 +144,6 @@ describe.skipIf(process.platform === "win32")("remote SSH commands", () => {
       control,
       "-O",
       "forward",
-      "-o",
-      "StreamLocalBindUnlink=yes",
       "-L",
       "/run/f5/fwd:/home/me/server.sock",
       "--",
