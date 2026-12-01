@@ -41,21 +41,31 @@ changes. The next successful publisher run closes it. Cancelled and out-of-order
 results are ignored. Dispatch the workflow with a `run_id` to report a specific run.
 
 Waiting builds, runner-starved CI and held betas all leave the publisher green, so
-its last step also fails, in beta/all mode, once the oldest beta-eligible main
-commit that no published release contains is older than 180 minutes:
-`Release publication stalled: main commit … has no published release after 180
-minutes`. The error names only that commit, the newest source and its CI run, so
-the issue gets a new comment when one of them changes, not on every
-reconciliation; the run log adds the unfinished job count, the oldest queued job
-and any pending stable request. Set the `F5_RELEASE_STALL_MINUTES` repository
-variable to change the threshold.
+its last step also fails, in beta/all mode, once the oldest main commit that should
+reach a release, but that no published release contains, is older than 180
+minutes: `Release publication stalled: main commit … has no published release
+after 180 minutes`. Acceptance-only commits never count, and in beta mode neither
+do stable-request commits, which wait for all mode. Commits merged after a pending
+stable request do count, so a deliberate stable hold in beta mode opens the issue
+too; its error names the request (`stable request <uuid> (<version>) holds later
+betas until all mode`). The error names only the stalled commit and any pending
+stable request, so the issue gets a new comment when publication moves on, not on
+every merge; the run log adds the newest source, its CI run, the unfinished job
+count and the oldest queued job. Git or API failures while checking only log a
+warning, since the publisher's own reconciliation fails visibly on those. Set the
+`F5_RELEASE_STALL_MINUTES` repository variable to change the threshold.
 
 CI queue cleanup supersedes older queued runs before their replacement passes.
-A first-attempt run qualifies once every job it has not finished is still waiting
-for a runner, even if its Linux and Windows jobs already ran: such a run cannot be
-green yet. Reruns (attempt 2 or later, manual or from `ci-runner-retry.yml`) are
-never superseded. Besides each new main CI run, the sweep runs every ten minutes,
-since a run only becomes eligible when its last running job finishes. If that
+A run qualifies once every test job it has not finished is still waiting for a
+runner, even if its Linux and Windows jobs already ran: such a run cannot be green
+on this attempt. A run waiting only on `CI result` has finished every test and is
+kept. Reruns a person started are never superseded; automatic retries from
+`ci-runner-retry.yml` are treated like first attempts. Superseding can discard
+macOS jobs an older run already finished; that is accepted, because the run's
+remaining macOS jobs would otherwise keep competing with the newest source for the
+same runners. A replacement that has not finished but already failed a job does
+not supersede anything. Besides each new main CI run, the sweep runs every ten
+minutes, since a run only becomes eligible when its last running job finishes. If that
 replacement later fails, intermediate sources whose CI was cancelled
 cannot qualify until manually rerun; publication may wait for a newer eligible
 main source to pass. Cleanup skips replacements already known to have failed.

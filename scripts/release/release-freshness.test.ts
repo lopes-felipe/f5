@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   findStalledPublication,
   parseStallMinutes,
-  publicReleaseCommits,
   type FreshnessInput,
 } from "./release-freshness.ts";
 
@@ -15,7 +14,7 @@ function input(changes: Partial<FreshnessInput> = {}): FreshnessInput {
   return {
     history,
     publicCommits: ["b"],
-    acceptanceOnly: () => false,
+    ineligible: () => false,
     commitTime: (sha) => at("2026-12-01T10:00:00Z") + history.indexOf(sha) * 10 * minute,
     now: at("2026-12-01T16:00:00Z"),
     thresholdMinutes: 180,
@@ -42,11 +41,11 @@ describe("findStalledPublication", () => {
     expect(findStalledPublication(input({ publicCommits: ["a", "d"] }))?.oldestSha).toBe("e");
   });
 
-  it("skips acceptance-only commits", () => {
-    const acceptanceOnly = (sha: string) => sha === "c";
-    expect(findStalledPublication(input({ acceptanceOnly }))?.oldestSha).toBe("d");
+  it("skips commits that never publish on their own", () => {
+    const ineligible = (sha: string) => sha === "c";
+    expect(findStalledPublication(input({ ineligible }))?.oldestSha).toBe("d");
     expect(
-      findStalledPublication(input({ acceptanceOnly: (sha) => ["c", "d", "e"].includes(sha) })),
+      findStalledPublication(input({ ineligible: (sha) => ["c", "d", "e"].includes(sha) })),
     ).toBeNull();
   });
 
@@ -66,7 +65,7 @@ describe("findStalledPublication", () => {
       findStalledPublication({
         history: Object.keys(times),
         publicCommits: ["3990d85"],
-        acceptanceOnly: () => false,
+        ineligible: () => false,
         commitTime: (sha) => at(times[sha]!),
         now: at(now),
         thresholdMinutes: 180,
@@ -76,33 +75,6 @@ describe("findStalledPublication", () => {
       oldestSha: "f3e9f911",
       since: at("2026-12-01T11:33:48Z"),
     });
-  });
-});
-
-describe("publicReleaseCommits", () => {
-  it("counts published betas and stables, never drafts or other tags", () => {
-    const commits = publicReleaseCommits(
-      [
-        { tag_name: "v0.1.15-beta.53", draft: false },
-        { tag_name: "v0.1.14", draft: false },
-        { tag_name: "v0.1.15-beta.54", draft: true },
-        { tag_name: "v0.1.15-rc.1", draft: false },
-        { tag_name: "mobile-1.0.0", draft: false },
-      ],
-      (tag) => "sha-of-" + tag,
-    );
-    expect(commits).toEqual(["sha-of-v0.1.15-beta.53", "sha-of-v0.1.14"]);
-  });
-
-  it("lets a draft-only newest release leave publication stalled", () => {
-    const publicCommits = publicReleaseCommits(
-      [
-        { tag_name: "v0.1.15-beta.1", draft: false },
-        { tag_name: "v0.1.15-beta.4", draft: true },
-      ],
-      (tag) => (tag.endsWith(".1") ? "b" : "e"),
-    );
-    expect(findStalledPublication(input({ publicCommits }))?.oldestSha).toBe("c");
   });
 });
 

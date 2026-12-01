@@ -79,4 +79,5 @@ jobs:
         run: node scripts/check-release-freshness.ts
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_AUTOMATION_MODE: ${{ vars.F5_RELEASE_AUTOMATION_MODE || 'shadow' }}
           RELEASE_STALL_MINUTES: ${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}

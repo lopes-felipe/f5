@@ -1,23 +1,5 @@
-/** Tags of published betas and stables; drafts and other tags never count. */
-const PUBLIC_TAG = /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/;
-
-export interface ReleaseTag {
-  readonly tag_name: string;
-  readonly draft: boolean;
-}
-
-/** Source commits of every published beta or stable release. */
-export function publicReleaseCommits(
-  releases: readonly ReleaseTag[],
-  tagCommit: (tag: string) => string,
-): string[] {
-  return releases
-    .filter((release) => !release.draft && PUBLIC_TAG.test(release.tag_name))
-    .map((release) => tagCommit(release.tag_name));
-}
-
 export interface StalledPublication {
-  /** Oldest beta-eligible main commit that no published release contains. */
+  /** Oldest main commit that should reach a release but no published release contains. */
   readonly oldestSha: string;
   /** When that commit landed on main, in milliseconds since the epoch. */
   readonly since: number;
@@ -27,7 +9,8 @@ export interface FreshnessInput {
   /** First-parent main history, oldest first. */
   readonly history: readonly string[];
   readonly publicCommits: readonly string[];
-  readonly acceptanceOnly: (sha: string) => boolean;
+  /** Commits that never publish on their own, such as acceptance-only reports. */
+  readonly ineligible: (sha: string) => boolean;
   /** When a commit landed on main, in milliseconds since the epoch. */
   readonly commitTime: (sha: string) => number;
   readonly now: number;
@@ -35,7 +18,7 @@ export interface FreshnessInput {
 }
 
 /**
- * Publication has stalled when the oldest main commit that should reach a beta has
+ * Publication has stalled when the oldest main commit that should reach a release has
  * waited longer than the threshold. Waiting builds, starved runners and held betas
  * all look the same from here, which is the point: the publisher stays green in
  * each of those states, so only elapsed time reveals that nothing is shipping.
@@ -46,7 +29,7 @@ export function findStalledPublication(input: FreshnessInput): StalledPublicatio
   input.history.forEach((sha, index) => {
     if (published.has(sha)) boundary = index;
   });
-  const oldestSha = input.history.slice(boundary + 1).find((sha) => !input.acceptanceOnly(sha));
+  const oldestSha = input.history.slice(boundary + 1).find((sha) => !input.ineligible(sha));
   if (!oldestSha) return null;
   const since = input.commitTime(oldestSha);
   if (input.now - since <= input.thresholdMinutes * 60_000) return null;

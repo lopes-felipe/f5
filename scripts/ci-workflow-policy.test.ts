@@ -253,13 +253,15 @@ describe("CI workflow policy", () => {
     );
     expect(freshness.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
+      RELEASE_AUTOMATION_MODE: "${{ vars.F5_RELEASE_AUTOMATION_MODE || 'shadow' }}",
       RELEASE_STALL_MINUTES: "${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}",
     });
   });
-  it("cancels superseded iOS companion runs of the same ref", () => {
+  it("cancels superseded iOS companion runs of the same ref, but never from a rerun", () => {
     expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
       group: "ios-companion-${{ github.ref }}",
-      "cancel-in-progress": true,
+      // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
+      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
     });
   });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
