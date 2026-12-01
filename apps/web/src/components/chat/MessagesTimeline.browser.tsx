@@ -2386,9 +2386,13 @@ describe("MessagesTimeline (LegendList)", () => {
 
     const host = document.createElement("div");
     document.body.append(host);
+    // Only the header overflows the viewport. With many rows, LegendList keeps the visible
+    // rows in place as the header shrinks, so the reader stays short of the end and the test
+    // passed only on a transient `true`, depending on what earlier tests left behind. With
+    // one row the content fits once the header goes, so the reflow really reaches the end.
     const screen = await render(
       <TimelineHarness
-        initialEntries={makeOverflowEntries(16)}
+        initialEntries={makeOverflowEntries(1)}
         initialHeight={260}
         headerContent={<div data-testid="tall-header" style={{ height: 260 }} />}
         onIsAtEndChangeSpy={(value) => isAtEndCalls.push(value)}
