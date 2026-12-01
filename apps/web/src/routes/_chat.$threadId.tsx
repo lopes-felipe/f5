@@ -1,4 +1,6 @@
 import { ThreadId, type OrchestrationThreadActivity, type TaskItem } from "@t3tools/contracts";
+import type { FileBrowserPanelProps } from "../components/FileBrowserPanel";
+import { workspaceDownloadIdentity } from "../lib/downloadAsset";
 import {
   createFileRoute,
   retainSearchParams,
@@ -757,7 +759,11 @@ function ChatThreadRouteView() {
                 cwd={workspaceBrowserRoot}
                 projectId={effectiveProjectId}
                 threadId={threadId}
-                downloadFromProject={!thread}
+                downloadIdentity={workspaceDownloadIdentity(
+                  workspaceBrowserRoot,
+                  thread?.id,
+                  activeProject,
+                )}
                 workspaceIdentity={workspaceBrowserIdentity}
                 projectName={workspaceBrowserName}
                 entryLimit={settings.workspaceFileTreeEntryLimit}
@@ -831,6 +837,8 @@ function ChatThreadRouteView() {
       threadId,
       workspaceBrowserName,
       workspaceBrowserRoot,
+      thread?.id,
+      activeProject,
       workspaceBrowserIdentity,
       effectiveProjectId,
       workspaceRoot,
@@ -1017,4 +1025,3 @@ export const Route = createFileRoute("/_chat/$threadId")({
   component: ChatThreadRouteView,
   errorComponent: RouteErrorView,
 });
-import type { FileBrowserPanelProps } from "../components/FileBrowserPanel";

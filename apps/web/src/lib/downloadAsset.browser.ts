@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ThreadId, type NativeApi } from "@t3tools/contracts";
-import { downloadAsset, downloadWorkspaceFile } from "./downloadAsset";
+import { ProjectId, ThreadId, type NativeApi } from "@t3tools/contracts";
+import { downloadAsset, downloadWorkspaceFile, workspaceDownloadIdentity } from "./downloadAsset";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -14,20 +14,27 @@ it("downloads the bytes from a file capability for the active thread", async () 
   const api = { projects: { issueAssetUrl } } as unknown as NativeApi;
   const fetchFile = vi.fn().mockResolvedValue(new Response("name,value\nitem,1"));
   vi.stubGlobal("fetch", fetchFile);
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-    function (this: HTMLAnchorElement) {
-      expect(this.download).toBe("data.csv");
-      expect(this.href).toMatch(/^blob:/);
-    },
-  );
+  const append = vi.spyOn(document.body, "append").mockImplementation(() => {});
 
   await downloadWorkspaceFile(api, identity, "exports/data.csv");
 
   expect(issueAssetUrl).toHaveBeenCalledWith({
     identity,
-    files: [{ relativePath: "exports/data.csv", grant: "file" }],
+    files: [{ relativePath: "exports/data.csv", grant: "download" }],
   });
-  expect(fetchFile).toHaveBeenCalledWith(`${location.origin}/api/workspace-assets/grant/data.csv`);
+  expect(fetchFile).not.toHaveBeenCalled();
+  const frame = append.mock.calls[0]?.[0] as HTMLIFrameElement;
+  expect(frame.src).toBe(`${location.origin}/api/workspace-assets/grant/data.csv`);
+  expect([...frame.sandbox]).toEqual(["allow-downloads"]);
+});
+
+it("does not authorize a draft worktree's path against the project checkout", () => {
+  const project = { id: ProjectId.make("project"), cwd: "/checkout" };
+  expect(workspaceDownloadIdentity("/draft-worktree", undefined, project)).toBeNull();
+  expect(workspaceDownloadIdentity("/checkout", undefined, project)).toEqual({
+    kind: "project",
+    projectId: project.id,
+  });
 });
 it("downloads a cross-origin inline asset through a blob instead of navigating to its HTTP URL", async () => {
   const clicks: { href: string; name: string }[] = [];

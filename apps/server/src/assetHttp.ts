@@ -106,8 +106,12 @@ export const ACTIVE_PREVIEW_CSP = [
   "base-uri 'self'",
 ].join("; ");
 
-export function assetHeaders(name: string, htmlPrefix?: string): Record<string, string> {
-  const mime = assetMimeType(name);
+export function assetHeaders(
+  name: string,
+  htmlPrefix?: string,
+  download = false,
+): Record<string, string> {
+  const mime = download ? "application/octet-stream" : assetMimeType(name);
   const inline =
     mime.startsWith("image/") ||
     mime.startsWith("video/") ||
@@ -163,6 +167,7 @@ export function parseAssetRange(
 export const IMMUTABLE_PRIVATE_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
 export interface ServeAssetOptions {
+  readonly download?: boolean;
   /** Handle prefix whose passive siblings an HTML document may load. */
   readonly htmlPrefix?: string | undefined;
   /** Explicit active preview: scripts run under ACTIVE_PREVIEW_CSP. */
@@ -182,7 +187,7 @@ export async function serveAsset(
   let headers: Record<string, string>;
   try {
     headers = {
-      ...assetHeaders(name, options.htmlPrefix),
+      ...assetHeaders(name, options.htmlPrefix, options.download),
       "Accept-Ranges": "bytes",
       ...(options.cacheControl ? { "Cache-Control": options.cacheControl } : {}),
     };

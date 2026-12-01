@@ -13,7 +13,7 @@ import {
 } from "@t3tools/shared/filePreview";
 import { readNativeApi } from "../nativeApi";
 import { getServerHttpOrigin } from "../lib/serverHttpOrigin";
-import { downloadAsset } from "../lib/downloadAsset";
+import { downloadAsset, downloadWorkspaceFile } from "../lib/downloadAsset";
 import { providerQueryKeys } from "../lib/providerQueryKeys";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
 const OfficeViewer = lazy(() => import("./files/OfficeViewer"));
@@ -127,7 +127,13 @@ export function WorkspaceMediaView({
         onClick={() => {
           setDownloading(true);
           setActionError(null);
-          void downloadAsset(url, name)
+          const api = readNativeApi();
+          const save = isHomeRelativePath(relativePath)
+            ? downloadAsset(url, name)
+            : api
+              ? downloadWorkspaceFile(api, assetIdentity, relativePath)
+              : Promise.reject(new Error("Disconnected from server"));
+          void save
             .catch((error: unknown) =>
               setActionError(error instanceof Error ? error.message : "Download failed."),
             )

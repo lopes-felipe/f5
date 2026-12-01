@@ -5791,12 +5791,12 @@ describe("Thread sidebar", () => {
         await vi.waitFor(() => expect(peekCard()).toBeNull());
 
         const modifier = navigator.platform.includes("Mac") ? { metaKey: true } : { ctrlKey: true };
-        for (const row of [otherRow, ownRow]) {
-          row.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true, ...modifier }),
-          );
-        }
-        expect(useThreadSelectionStore.getState().selectedThreadIds.size).toBe(2);
+        otherRow.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, ...modifier }),
+        );
+        expect(useThreadSelectionStore.getState().selectedThreadIds).toEqual(
+          new Set([THREAD_ID, otherId]),
+        );
         await userEvent.hover(otherRow);
         await sleep(900);
         expect(peekCard()).toBeNull();

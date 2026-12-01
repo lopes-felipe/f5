@@ -77,6 +77,7 @@ async function renderPanel(
         cwd={cwd}
         projectId={PROJECT_ID}
         threadId={THREAD_ID}
+        downloadIdentity={{ kind: "thread", threadId: THREAD_ID }}
         workspaceIdentity={cwd ? workspaceIdentityForRoot(PROJECT_ID, cwd) : null}
         projectName="Project"
         entryLimit={options.entryLimit ?? 5_000}

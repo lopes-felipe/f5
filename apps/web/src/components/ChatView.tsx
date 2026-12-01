@@ -193,7 +193,7 @@ import {
 } from "../diffRouteSearch";
 import { requestDiffFileReveal } from "../diffFileReveal";
 import { FileDownloadContext, FileNavigationProvider } from "../fileNavigationContext";
-import { downloadWorkspaceFile } from "../lib/downloadAsset";
+import { prepareWorkspaceDownload, workspaceDownloadIdentity } from "../lib/downloadAsset";
 import { TerminalCommandProvider } from "../terminalCommandContext";
 import {
   clampCollapsedComposerCursor,
@@ -8373,21 +8373,16 @@ export default memo(function ChatView({
     onComposerFileMentionDropCapture,
   };
 
-  const fileDownloadThreadId = activeThread?.id;
-  const fileDownloadProjectId = activeProject?.id;
+  const fileDownloadThreadId = serverThread?.id;
   const fileDownload = useMemo(() => {
-    const identity = fileDownloadThreadId
-      ? { kind: "thread" as const, threadId: fileDownloadThreadId }
-      : fileDownloadProjectId
-        ? { kind: "project" as const, projectId: fileDownloadProjectId }
-        : null;
+    const identity = workspaceDownloadIdentity(workspaceRoot, fileDownloadThreadId, activeProject);
     if (!workspaceRoot || !identity) return null;
     return {
       cwd: workspaceRoot,
-      download: async (relativePath: string) =>
-        downloadWorkspaceFile(ensureNativeApi(), identity, relativePath),
+      prepare: async (relativePath: string) =>
+        prepareWorkspaceDownload(ensureNativeApi(), identity, relativePath),
     };
-  }, [fileDownloadProjectId, fileDownloadThreadId, workspaceRoot]);
+  }, [activeProject, fileDownloadThreadId, workspaceRoot]);
   const workspace = (
     <FileNavigationProvider value={handleFileNavigation}>
       <TerminalCommandProvider

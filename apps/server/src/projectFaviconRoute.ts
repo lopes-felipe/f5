@@ -327,6 +327,7 @@ export async function tryHandleProjectFaviconRequest(
           // synthetic localhost base. An unusable Host leaves passive loads at 'none'.
           const origin = requestOrigin(req);
           await serveAsset(req, res, opened.file, opened.name, {
+            download: opened.grant === "download",
             htmlPrefix:
               opened.grant === "html-document" && origin
                 ? `${origin}${WORKSPACE_ASSET_ROUTE_PREFIX}${handle}/`

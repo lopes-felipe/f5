@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { WorkspaceAssetGrant } from "@t3tools/contracts";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -67,7 +68,7 @@ export interface WorkspaceAssetHandle {
 
 interface HandleRecord {
   readonly identity: AssetReaderIdentity;
-  readonly grant?: "file" | "html-document";
+  readonly grant?: WorkspaceAssetGrant;
   readonly relativePath: string;
   readonly maxBytes: number;
   readonly rejectSymlink: boolean;
@@ -78,7 +79,7 @@ export interface WorkspaceAssetReader {
   readonly rootRealPath: string;
   readonly issueFileHandle: (input: {
     relativePath: string;
-    grant: "file" | "html-document";
+    grant: WorkspaceAssetGrant;
   }) => WorkspaceAssetHandle;
   readonly openFile: (relativePath: string) => ReturnType<typeof openContainedFile>;
   readonly identity: AssetReaderIdentity;
@@ -108,7 +109,7 @@ export interface WorkspaceAssetAuthorizer {
   ) => Promise<{
     file: Awaited<ReturnType<typeof openContainedFile>>;
     name: string;
-    grant: "file" | "html-document";
+    grant: WorkspaceAssetGrant;
   }>;
   readonly forProject: (projectId: string) => Promise<WorkspaceAssetReader>;
   readonly forAttachments: () => Promise<WorkspaceAssetReader>;

@@ -62,9 +62,7 @@ import {
   type StreamingMarkdownState,
 } from "../lib/streamingMarkdown";
 import { FileDownloadContext, useFileNavigation } from "../fileNavigationContext";
-import { looksLikeAbsoluteFilePath } from "../lib/normalizeFilePathForDiff";
-import { relativePathForDisplay } from "../lib/attachedFiles";
-import { isHomeRelativePath } from "@t3tools/shared/path";
+import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { nativeFileDrag } from "../lib/nativeFileDrag";
 import { readNativeApi } from "../nativeApi";
 import { findWorkspaceBasenameFile } from "../lib/workspaceBasename";
@@ -256,22 +254,20 @@ function MarkdownFileChip({
     event.stopPropagation();
     void openMarkdownFileLink(meta, cwd, handleFileNavigation);
   };
+  const resolveFile = () => {
+    const api = readNativeApi();
+    const { line: _line, column: _column, ...file } = meta;
+    return resolveMarkdownFileEditorTarget({ ...file, targetPath: file.filePath }, cwd, (name) =>
+      api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
+    );
+  };
 
   return (
     <SharedTooltipTrigger
       render={
         <a
           {...anchorProps}
-          {...nativeFileDrag(meta.filePath, async () => {
-            const api = readNativeApi();
-            const { line: _line, column: _column, ...file } = meta;
-            return resolveMarkdownFileEditorTarget(
-              { ...file, targetPath: file.filePath },
-              cwd,
-              (name) =>
-                api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
-            );
-          })}
+          {...nativeFileDrag(meta.filePath, resolveFile)}
           // Keep the original href (typically a `file://` URI) so
           // cmd/ctrl-click or middle-click falls back to the
           // browser's default file-URL handling rather than
@@ -294,18 +290,23 @@ function MarkdownFileChip({
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            const relativePath = relativePathForDisplay(meta.filePath, cwd);
-            const canDownload =
-              downloadContext &&
-              downloadContext.cwd === cwd &&
-              !looksLikeAbsoluteFilePath(relativePath) &&
-              !isHomeRelativePath(relativePath) &&
-              !/[\\/]$/.test(meta.filePath);
-            void showLocalPathContextMenu(
-              meta.filePath,
-              { x: event.clientX, y: event.clientY },
-              canDownload ? () => downloadContext.download(relativePath) : undefined,
-            );
+            const position = { x: event.clientX, y: event.clientY };
+            if (downloadContext?.cwd !== cwd || !downloadContext || /[\\/]$/.test(meta.filePath)) {
+              void showLocalPathContextMenu(meta.filePath, position);
+              return;
+            }
+            void resolveFile()
+              .then((file) => {
+                const relativePath = workspaceRelativeFilePath(file, cwd)?.replace(
+                  /^(?:\.\/)+/u,
+                  "",
+                );
+                return relativePath ? downloadContext.prepare(relativePath) : null;
+              })
+              .catch(() => null)
+              .then((download) =>
+                showLocalPathContextMenu(meta.filePath, position, download ?? undefined),
+              );
           }}
         />
       }

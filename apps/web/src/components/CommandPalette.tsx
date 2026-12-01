@@ -1,4 +1,5 @@
 "use client";
+import { useStableCallback } from "../hooks/useStableCallback";
 import { projectChoices } from "../lib/projectChoices";
 import { updateProjectVisibility } from "./ProjectPinButton";
 
@@ -1829,4 +1830,3 @@ function OpenCommandPaletteDialog(props: {
     </CommandDialogPopup>
   );
 }
-import { useStableCallback } from "../hooks/useStableCallback";

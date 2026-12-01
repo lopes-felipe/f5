@@ -2097,11 +2097,12 @@ describe("WebSocket Server", () => {
         { relativePath: "page.html", grant: "html-document" },
         { relativePath: "missing.png", grant: "file" },
         { relativePath: "notes.md", grant: "file" },
+        { relativePath: "page.html", grant: "download" },
       ],
     });
     expect(response.error).toBeUndefined();
     // An unreadable entry is reported alone instead of failing the whole batch.
-    const [html, missing, notes] = response.result as Array<{ url: string } | null>;
+    const [html, missing, notes, download] = response.result as Array<{ url: string } | null>;
     expect(missing).toBeNull();
 
     const document = await fetch(`${base}${html!.url}`);
@@ -2114,6 +2115,12 @@ describe("WebSocket Server", () => {
     const stylesheet = await fetch(`${handlePrefix}page.css`);
     expect(stylesheet.status).toBe(200);
     expect(await stylesheet.text()).toBe("body { color: red }");
+
+    const attachment = await fetch(`${base}${download!.url}`);
+    expect(attachment.status).toBe(200);
+    expect(attachment.headers.get("content-disposition")).toMatch(/^attachment/);
+    expect(attachment.headers.get("content-type")).toBe("application/octet-stream");
+    expect(await attachment.text()).toContain("page.css");
 
     // The renderer reads text previews with fetch(), which needs CORS but no credentials.
     const text = await fetch(`${base}${notes!.url}`, { headers: { Origin: "t3://app" } });

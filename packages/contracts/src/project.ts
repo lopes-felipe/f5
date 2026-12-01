@@ -327,6 +327,9 @@ export const ProjectCloneJob = Schema.Struct({
 });
 export type ProjectCloneJob = typeof ProjectCloneJob.Type;
 
+export const WorkspaceAssetGrant = Schema.Literals(["file", "html-document", "download"]);
+export type WorkspaceAssetGrant = typeof WorkspaceAssetGrant.Type;
+
 export const ProjectIssueAssetUrlInput = Schema.Struct({
   identity: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("project"), projectId: ProjectId }),
@@ -336,7 +339,7 @@ export const ProjectIssueAssetUrlInput = Schema.Struct({
   files: Schema.Array(
     Schema.Struct({
       relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
-      grant: Schema.Literals(["file", "html-document"]),
+      grant: WorkspaceAssetGrant,
     }),
   ).check(Schema.isMaxLength(100)),
 });

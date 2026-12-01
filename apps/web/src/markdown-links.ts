@@ -173,7 +173,7 @@ export async function resolveMarkdownFileEditorTarget(
   cwd: string | undefined,
   findWorkspaceFile: (name: string) => Promise<string | null>,
 ): Promise<string> {
-  const name = cwd ? workspaceRelativeFilePath(meta.filePath, cwd) : null;
+  const name = workspaceRelativeFilePath(meta.filePath, cwd)?.replace(/^(?:\.\/)+/u, "");
   if (!cwd || !name || /[\\/]/u.test(name)) return meta.targetPath;
   const match = await findWorkspaceFile(name).catch(() => null);
   if (!match || match === name) return meta.targetPath;

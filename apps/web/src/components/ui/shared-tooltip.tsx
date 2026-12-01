@@ -361,10 +361,11 @@ export function SharedTooltipTrigger({
     !inactive,
   );
   if (tooltip) {
+    const element = render as ReactElement<{ "data-slot"?: string }>;
     return withSharedTooltip(
-      cloneElement(render as ReactElement<{ "data-slot"?: string }>, {
-        "data-slot": "tooltip-trigger",
-      }),
+      element.props["data-slot"] === undefined
+        ? cloneElement(element, { "data-slot": "tooltip-trigger" })
+        : element,
       tooltip,
       children,
     );

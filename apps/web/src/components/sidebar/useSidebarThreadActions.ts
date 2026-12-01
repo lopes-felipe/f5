@@ -413,7 +413,7 @@ export function useSidebarThreadActions(input: {
     },
   );
 
-  const handleThreadClick = useCallback(
+  const handleThreadClick = useStableCallback(
     (
       event: MouseEvent,
       threadId: ThreadId,
@@ -453,7 +453,6 @@ export function useSidebarThreadActions(input: {
         params: { threadId },
       });
     },
-    [clearSelection, navigate, rangeSelectTo, routeThreadId, toggleThreadSelection],
   );
 
   /** Plain navigation with no selection semantics ("Needs you" rows). */

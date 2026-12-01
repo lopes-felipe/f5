@@ -46,7 +46,7 @@ import { fileContentQueryOptions, providerQueryKeys } from "../lib/providerReact
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { ensureNativeApi, readNativeApi } from "../nativeApi";
-import { downloadWorkspaceFile } from "../lib/downloadAsset";
+import { downloadWorkspaceFile, workspaceDownloadIdentity } from "../lib/downloadAsset";
 import { toastManager } from "./ui/toast";
 import { type RightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { useStore } from "../store";
@@ -146,6 +146,10 @@ export default function FileViewPanel({
     activeProjectId ? store.projects.find((project) => project.id === activeProjectId) : undefined,
   );
   const workspaceRoot = threadWorkspaceCwd(activeThread ?? draftThread, activeProject);
+  const downloadIdentity = useMemo(
+    () => workspaceDownloadIdentity(workspaceRoot, activeThread?.id, activeProject),
+    [workspaceRoot, activeThread?.id, activeProject],
+  );
   const filePath = surface?.relativePath ?? fileSearch.fileViewPath;
   const fileLine = surface?.line ?? fileSearch.fileLine;
   const fileEndLine = surface?.endLine ?? fileSearch.fileEndLine;
@@ -589,13 +593,13 @@ export default function FileViewPanel({
         cwd: workspaceRoot,
         projectId: activeProjectId,
         threadId: activeThreadId,
-        downloadFromProject: !activeThread,
+        downloadIdentity,
         entry: { path: filePath, kind: "file" },
         position: { x: event.clientX, y: event.clientY },
         onAddToChat: (relativePath) => insertFileMentionIntoComposer(activeThreadId, relativePath),
       });
     },
-    [activeProjectId, activeThread, activeThreadId, filePath, workspaceRoot, readOnly],
+    [activeProjectId, activeThreadId, downloadIdentity, filePath, workspaceRoot, readOnly],
   );
 
   const closeFileView = useCallback(() => {
@@ -698,7 +702,7 @@ export default function FileViewPanel({
         ) : null}
         {watchedFilePath &&
         !readOnly &&
-        activeProjectId &&
+        downloadIdentity &&
         (showSource || !fileQuery.data?.truncated) ? (
           <Button
             size="icon-xs"
@@ -708,13 +712,7 @@ export default function FileViewPanel({
             onClick={() => {
               void Promise.resolve()
                 .then(() =>
-                  downloadWorkspaceFile(
-                    ensureNativeApi(),
-                    activeThread
-                      ? { kind: "thread", threadId: activeThread.id }
-                      : { kind: "project", projectId: activeProjectId },
-                    watchedFilePath,
-                  ),
+                  downloadWorkspaceFile(ensureNativeApi(), downloadIdentity, watchedFilePath),
                 )
                 .catch((error: unknown) =>
                   toastManager.add({
@@ -797,11 +795,11 @@ export default function FileViewPanel({
           (fileQuery.isError &&
             /Binary file cannot be displayed/iu.test(String(fileQuery.error)))) &&
         !showSource &&
-        activeProjectId &&
+        downloadIdentity &&
         filePath ? (
         <WorkspaceMediaView
           name={filePath}
-          projectId={activeProjectId}
+          identity={downloadIdentity}
           relativePath={homeRelative ? filePath : (previewTarget?.relativePath ?? filePath)}
           cwd={previewTarget?.cwd}
           {...(activeThread ? { threadId: activeThread.id } : {})}

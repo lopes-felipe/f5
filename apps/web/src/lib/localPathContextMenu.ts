@@ -8,7 +8,7 @@ import { isMacPlatform } from "./utils";
 export async function showLocalPathContextMenu(
   targetPath: string,
   position: { x: number; y: number },
-  download?: () => Promise<void>,
+  download?: () => void,
 ): Promise<void> {
   let action: string | null = null;
   try {

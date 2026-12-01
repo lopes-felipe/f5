@@ -2,6 +2,7 @@ import { useRightPanelStore } from "../rightPanelStore";
 import type {
   ProjectEntry,
   ProjectId,
+  ProjectIssueAssetUrlInput,
   ProjectListEntriesResult,
   ThreadId,
 } from "@t3tools/contracts";
@@ -43,7 +44,7 @@ export interface FileBrowserPanelProps {
   cwd: string | null;
   projectId: ProjectId | null;
   threadId: ThreadId;
-  downloadFromProject?: boolean;
+  downloadIdentity?: ProjectIssueAssetUrlInput["identity"] | null;
   workspaceIdentity: string | null;
   projectName: string;
   entryLimit: number;
@@ -218,7 +219,7 @@ export default function FileBrowserPanel({
   cwd,
   projectId,
   threadId,
-  downloadFromProject = false,
+  downloadIdentity = null,
   workspaceIdentity,
   projectName,
   entryLimit,
@@ -484,13 +485,13 @@ export default function FileBrowserPanel({
         cwd,
         projectId,
         threadId,
-        downloadFromProject,
+        downloadIdentity,
         entry,
         position: { x: event.clientX, y: event.clientY },
         onAddToChat: (relativePath) => insertFileMentionIntoComposer(threadId, relativePath),
       });
     },
-    [cwd, downloadFromProject, projectId, threadId],
+    [cwd, downloadIdentity, projectId, threadId],
   );
 
   // Rows read these through `renderItem`'s closure; LegendList re-renders

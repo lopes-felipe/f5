@@ -25,16 +25,19 @@ vi.mock("../hooks/useOpenLink", async (importOriginal) => ({
   useOpenLink: () => openLink,
 }));
 const showContextMenu = vi.hoisted(() => vi.fn(async (): Promise<string | null> => null));
+const searchEntries = vi.hoisted(() => vi.fn());
 const peekPullRequest = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("../nativeApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../nativeApi")>()),
-  readNativeApi: () => ({ contextMenu: { show: showContextMenu } }) as never,
+  readNativeApi: () =>
+    ({ contextMenu: { show: showContextMenu }, projects: { searchEntries } }) as never,
   ensureNativeApi: () => ({ prHub: { peek: peekPullRequest } }),
 }));
 
 afterEach(() => {
   openLink.mockClear();
   showContextMenu.mockReset().mockResolvedValue(null);
+  searchEntries.mockReset();
   peekPullRequest.mockReset().mockResolvedValue(null);
   setPrHubAccount(undefined);
   vi.unstubAllGlobals();
@@ -222,17 +225,37 @@ it("offers the integrated browser for a link in a thread", async () => {
 });
 
 it("downloads a workspace file link without its line and column", async () => {
-  const download = vi.fn(async (_path: string) => {});
+  searchEntries.mockResolvedValue({ entries: [{ path: "src/app.ts", kind: "file" }] });
+  const save = vi.fn();
+  const prepare = vi.fn(async (_path: string) => save);
   showContextMenu.mockResolvedValueOnce("download");
   const view = await render(
-    <FileDownloadContext value={{ cwd: "/workspace", download }}>
-      <ChatMarkdown text="[app.ts](src/app.ts:12:4)" cwd="/workspace" />
+    <FileDownloadContext value={{ cwd: "/workspace", prepare }}>
+      <ChatMarkdown text="[app.ts](./app.ts:12:4)" cwd="/workspace" />
     </FileDownloadContext>,
   );
   contextMenu(view.getByRole("link", { name: /app\.ts/ }).element() as HTMLElement);
-  await vi.waitFor(() => expect(download).toHaveBeenCalledWith("src/app.ts"));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(prepare).toHaveBeenCalledWith("src/app.ts");
   expect(showContextMenu).toHaveBeenCalledWith(
     expect.arrayContaining([{ id: "download", label: "Download" }]),
+    expect.anything(),
+    expect.anything(),
+  );
+});
+
+it("omits Download for a workspace directory without a trailing slash", async () => {
+  const prepare = vi.fn(async () => null);
+  const view = await render(
+    <FileDownloadContext value={{ cwd: "/workspace", prepare }}>
+      <ChatMarkdown text="[subdir](./src/subdir)" cwd="/workspace" />
+    </FileDownloadContext>,
+  );
+  contextMenu(view.getByRole("link", { name: /subdir/ }).element() as HTMLElement);
+  await vi.waitFor(() => expect(showContextMenu).toHaveBeenCalledOnce());
+  expect(prepare).toHaveBeenCalledWith("src/subdir");
+  expect(showContextMenu).not.toHaveBeenCalledWith(
+    expect.arrayContaining([expect.objectContaining({ id: "download" })]),
     expect.anything(),
     expect.anything(),
   );

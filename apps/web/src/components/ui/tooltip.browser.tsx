@@ -13,7 +13,11 @@ it("restores the enclosing tooltip when leaving a nested trigger", async () => {
       <SharedTooltipTrigger render={<div />} label="Thread details">
         <span>Thread title</span>
         <SharedTooltipTrigger
-          render={<button type="button">Snooze</button>}
+          render={
+            <button type="button" data-slot="snooze-action">
+              Snooze
+            </button>
+          }
           label="Snooze thread"
         />
       </SharedTooltipTrigger>
@@ -22,7 +26,9 @@ it("restores the enclosing tooltip when leaving a nested trigger", async () => {
   const title = page.getByText("Thread title");
   await userEvent.hover(title);
   await expect.element(page.getByText("Thread details")).toBeVisible();
-  await userEvent.hover(page.getByRole("button", { name: "Snooze" }));
+  const snooze = page.getByRole("button", { name: "Snooze" });
+  await expect.element(snooze).toHaveAttribute("data-slot", "snooze-action");
+  await userEvent.hover(snooze);
   await expect.element(page.getByText("Snooze thread")).toBeVisible();
   await userEvent.hover(title);
   await expect.element(page.getByText("Thread details")).toBeVisible();

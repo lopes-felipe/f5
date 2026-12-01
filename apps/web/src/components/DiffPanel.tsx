@@ -1,5 +1,6 @@
 import { ChangedFileTree } from "./ChangedFileTree";
 import { showFileEntryContextMenu } from "./fileEntryActions";
+import { workspaceDownloadIdentity } from "../lib/downloadAsset";
 import { insertFileMentionIntoComposer } from "./composerFileMentionInsertion";
 import { type CodeViewHandle } from "@pierre/diffs/react";
 import { SearchableDiffView } from "./SearchableDiffView";
@@ -405,6 +406,7 @@ export default function DiffPanel({ mode = "inline" }: DiffPanelProps) {
       cwd: activeCwd,
       projectId: activeProjectId,
       threadId: activeThreadId,
+      downloadIdentity: workspaceDownloadIdentity(activeCwd, activeThread?.id, activeProject),
       entry: { kind: "file", path: entryPath },
       position: { x: event.clientX, y: event.clientY },
       onAddToChat: (relativePath) => insertFileMentionIntoComposer(activeThreadId, relativePath),

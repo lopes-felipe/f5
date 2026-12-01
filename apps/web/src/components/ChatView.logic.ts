@@ -817,6 +817,7 @@ export function resolveThreadModelOptionsSeed(input: {
   readonly draftModelOptions: ProviderModelOptions | null;
   readonly selectedModel: string;
   readonly threadSelection: ModelSelection | null | undefined;
+  readonly pickerOptions?: ReadonlyArray<{ slug: string; name: string }>;
   readonly selectedInstanceId: string;
   readonly selectedProvider: ProviderKind;
   readonly previous: ThreadModelOptionsSeedRecord | undefined;
@@ -827,7 +828,13 @@ export function resolveThreadModelOptionsSeed(input: {
   const selection = input.threadSelection;
   if (!selection?.options?.length) return null;
   if (selection.instanceId !== input.selectedInstanceId) return null;
-  if (selection.model !== input.selectedModel) return null;
+  if (
+    selection.model !== input.selectedModel &&
+    (input.selectedProvider !== "codex" ||
+      resolveSelectableModel("codex", selection.model, input.pickerOptions ?? []) !==
+        input.selectedModel)
+  )
+    return null;
   const key = JSON.stringify([selection.instanceId, selection.model, selection.options]);
   if (input.previous?.key === key) return null;
   const options = providerSelectionsToModelOptions(input.selectedProvider, selection.options);

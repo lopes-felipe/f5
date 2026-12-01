@@ -485,6 +485,16 @@ describe("resolveThreadModelOptionsSeed", () => {
   };
   const seeded = resolveThreadModelOptionsSeed(base)!;
 
+  it("seeds an empty draft from a stored Codex name that resolves to the selected slug", () => {
+    const next = resolveThreadModelOptionsSeed({
+      ...base,
+      selectedModel: "gpt-5.3-codex",
+      threadSelection: { ...threadSelection, model: "gpt-5.3" },
+      pickerOptions: [{ slug: "gpt-5.3-codex", name: "GPT-5.3 Codex" }],
+    });
+    expect(next?.seed).toEqual(high);
+  });
+
   it("seeds an empty draft from the thread's selection", () => {
     expect(seeded.seed).toEqual(high);
     expect(seeded.record.options).toEqual(high);

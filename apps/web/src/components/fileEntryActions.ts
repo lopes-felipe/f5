@@ -3,6 +3,7 @@ import type {
   NativeApi,
   ProjectEntry,
   ProjectId,
+  ProjectIssueAssetUrlInput,
   ThreadId,
 } from "@t3tools/contracts";
 
@@ -29,26 +30,23 @@ export const FILE_ENTRY_CONTEXT_MENU_ITEMS: readonly ContextMenuItem<FileEntryAc
   { id: "reveal-in-file-manager", label: "Reveal in file manager" },
 ];
 
-function itemsForEntry(kind: ProjectEntry["kind"]): readonly ContextMenuItem<FileEntryAction>[] {
-  return kind === "file"
-    ? FILE_ENTRY_CONTEXT_MENU_ITEMS
-    : FILE_ENTRY_CONTEXT_MENU_ITEMS.filter(
-        (item) => item.id !== "add-to-chat" && item.id !== "download",
-      );
-}
-
 export async function showFileEntryContextMenu(input: {
   api: NativeApi;
   cwd: string;
   projectId: ProjectId;
   threadId: ThreadId;
-  downloadFromProject?: boolean;
+  downloadIdentity?: ProjectIssueAssetUrlInput["identity"] | null;
   entry: Pick<ProjectEntry, "kind" | "path">;
   position: { x: number; y: number };
   onAddToChat: (relativePath: string) => boolean;
 }): Promise<void> {
   const absolutePath = resolvePathLinkTarget(input.entry.path, input.cwd);
-  const action = await input.api.contextMenu.show(itemsForEntry(input.entry.kind), input.position, {
+  const items = FILE_ENTRY_CONTEXT_MENU_ITEMS.filter((item) => {
+    if (item.id === "download") return input.entry.kind === "file" && input.downloadIdentity;
+    if (item.id === "add-to-chat") return input.entry.kind === "file";
+    return true;
+  });
+  const action = await input.api.contextMenu.show(items, input.position, {
     editorTarget: absolutePath,
   });
   if (action === null) return;
@@ -72,13 +70,9 @@ export async function showFileEntryContextMenu(input: {
         await openInPreferredEditor(input.api, absolutePath);
         return;
       case "download":
-        await downloadWorkspaceFile(
-          input.api,
-          input.downloadFromProject
-            ? { kind: "project", projectId: input.projectId }
-            : { kind: "thread", threadId: input.threadId },
-          input.entry.path,
-        );
+        if (input.downloadIdentity && input.entry.kind === "file") {
+          await downloadWorkspaceFile(input.api, input.downloadIdentity, input.entry.path);
+        }
         return;
       case "reveal-in-file-manager":
         await input.api.shell.revealInFileManager({

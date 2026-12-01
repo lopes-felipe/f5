@@ -34,9 +34,13 @@ const editorKeybindings: ResolvedKeybindingsConfig = [
 ];
 
 const route = vi.hoisted(() => ({ fileViewPath: "app.ts" }));
-const project = vi.hoisted(() => ({ id: "project-1" as string | null }));
+const project = vi.hoisted(() => ({
+  id: "project-1" as string | null,
+  draftWorktree: null as string | null,
+}));
 const api = vi.hoisted(() => ({
   readFile: vi.fn(),
+  issueAssetUrl: vi.fn(),
   writeFile: vi.fn(),
   setWatchedPaths: vi.fn(),
   onWatchedPathsChanged: vi.fn(),
@@ -57,13 +61,19 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("../store", () => ({
   useStore: (select: (v: unknown) => unknown) =>
     select({
-      threads: [{ id: "thread-1", projectId: project.id, worktreePath: "/repo" }],
+      threads: project.draftWorktree
+        ? []
+        : [{ id: "thread-1", projectId: project.id, worktreePath: "/repo" }],
       projects: [{ id: "project-1", cwd: "/repo" }],
     }),
 }));
 vi.mock("../composerDraftStore", () => ({
   useComposerDraftStore: (select: (v: unknown) => unknown) =>
-    select({ draftThreadsByThreadId: {} }),
+    select({
+      draftThreadsByThreadId: project.draftWorktree
+        ? { "thread-1": { projectId: project.id, worktreePath: project.draftWorktree } }
+        : {},
+    }),
 }));
 vi.mock("../hooks/useTheme", () => ({ useTheme: () => ({ resolvedTheme: "light" }) }));
 vi.mock("./DiffPanel", () => ({ DIFF_PANEL_UNSAFE_CSS: "" }));
@@ -160,9 +170,59 @@ afterEach(() => {
   vi.clearAllMocks();
   route.fileViewPath = "app.ts";
   project.id = "project-1";
+  project.draftWorktree = null;
   localStorage.removeItem("t3code:last-editor");
   vi.restoreAllMocks();
 });
+
+it.each([null, "/draft-worktree"])(
+  "downloads only when a grant covers the displayed file (%s)",
+  async (draftWorktree) => {
+    project.draftWorktree = draftWorktree;
+    api.getConfig.mockResolvedValue({ availableEditors: [], keybindings: [] });
+    api.readFile.mockResolvedValue({
+      relativePath: "app.ts",
+      contents: draftWorktree ? "draft copy" : "checkout copy",
+      byteLength: 13,
+      truncated: false,
+    });
+    api.issueAssetUrl.mockResolvedValue([{ url: "/api/workspace-assets/example/app.ts" }]);
+    const append = vi.spyOn(document.body, "append").mockImplementation(() => {});
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = await render(
+      <QueryClientProvider client={client}>
+        <FileViewPanel mode="sheet" />
+      </QueryClientProvider>,
+    );
+    try {
+      const download = view.getByRole("button", { name: "Download file" });
+      await expect
+        .poll(() => api.readFile.mock.calls[0]?.[0])
+        .toMatchObject({
+          cwd: draftWorktree ?? "/repo",
+          relativePath: "app.ts",
+        });
+      if (draftWorktree) {
+        await expect.element(download).not.toBeInTheDocument();
+        expect(api.issueAssetUrl).not.toHaveBeenCalled();
+      } else {
+        await download.click();
+        await expect
+          .poll(() => api.issueAssetUrl.mock.calls[0]?.[0])
+          .toEqual({
+            identity: { kind: "thread", threadId: "thread-1" },
+            files: [{ relativePath: "app.ts", grant: "download" }],
+          });
+        await expect
+          .poll(() => append.mock.calls.some(([node]) => node instanceof HTMLIFrameElement))
+          .toBe(true);
+      }
+    } finally {
+      await view.unmount();
+      client.clear();
+    }
+  },
+);
 
 it.each(["MacIntel", "Linux"])(
   "opens one target on %s as file previews mount and unmount",

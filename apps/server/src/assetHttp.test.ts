@@ -147,6 +147,16 @@ it("serves HTML and XML types under their respective sandbox policies", () => {
     "Content-Type": "application/xhtml+xml",
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   });
+  expect(assetHeaders("data.xml")).toMatchObject({
+    "Content-Type": "application/xml",
+    "Content-Disposition": expect.stringMatching(/^attachment/),
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  expect(assetHeaders("image.png", undefined, true)).toMatchObject({
+    "Content-Type": "application/octet-stream",
+    "Content-Disposition": expect.stringMatching(/^attachment/),
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
 });
 
 it("handles single, open and suffix ranges and refuses unsatisfiable or multiple ranges", () => {
