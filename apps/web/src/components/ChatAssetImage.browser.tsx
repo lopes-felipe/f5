@@ -14,11 +14,17 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("../nativeApi", () => ({
   readNativeApi: () => ({ projects: { issueAssetUrl: state.issue } }),
+  ensureNativeApi: () => ({ projects: { issueAssetUrl: state.issue } }),
 }));
 vi.mock("../lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "" }));
-vi.mock("../store", () => ({
-  useStore: (select: (value: unknown) => unknown) => select({ projects: state.projects }),
-}));
+vi.mock("../store", () => {
+  const getState = () => ({ projects: state.projects, threads: [] });
+  return {
+    useStore: Object.assign((select: (value: unknown) => unknown) => select(getState()), {
+      getState,
+    }),
+  };
+});
 vi.mock("../threadSelectors", () => ({ useThreadSummaries: () => [] }));
 vi.mock("../appSettings", () => ({ useAppSettingsSelector: () => false }));
 

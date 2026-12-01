@@ -26,23 +26,24 @@ export function nativeFileDrag(path: string | undefined, resolve?: () => Promise
       };
       window.addEventListener("pointerup", didRelease, true);
       window.addEventListener("mouseup", didRelease, true);
-      void Promise.resolve()
-        .then(() =>
-          localPathBridge({ environmentId: visibleEnvironmentId(), path }, (candidate) =>
+      void (async () => {
+        const started = await localPathBridge(
+          { environmentId: visibleEnvironmentId(), path },
+          (candidate) =>
             start(
               resolve
-                ? async () =>
-                    localPathBridge(
-                      { environmentId: visibleEnvironmentId(), path: await resolve() },
-                      (actual) => actual,
-                    )
+                ? async () => {
+                    const actual = await resolve();
+                    return localPathBridge(
+                      { environmentId: visibleEnvironmentId(), path: actual },
+                      (value) => value,
+                    );
+                  }
                 : candidate,
             ),
-          ),
-        )
-        .then((started) => {
-          if (!started) throw new Error("The file is unavailable for drag on this Mac.");
-        })
+        );
+        if (!started) throw new Error("The file is unavailable for drag on this Mac.");
+      })()
         .catch((error: unknown) => {
           if (!released)
             toastManager.add({

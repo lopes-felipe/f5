@@ -27,7 +27,7 @@ export function visibleEnvironmentId(): string {
 
 export function environmentForThreadId(id: string | null | undefined) {
   const state = useStore.getState();
-  const draft = id ? useComposerDraftStore.getState().getDraftThread(id as ThreadId) : undefined;
+  const draft = id ? useComposerDraftStore.getState().draftThreadsByThreadId[id] : undefined;
   return (
     state.threads.find((thread) => thread.id === id)?.environmentId ??
     state.projects.find((project) => project.id === draft?.projectId)?.environmentId ??
@@ -37,7 +37,7 @@ export function environmentForThreadId(id: string | null | undefined) {
 
 export function useThreadEnvironmentId(id: ThreadId | null | undefined) {
   const draftProjectId = useComposerDraftStore((store) =>
-    id ? store.getDraftThread(id)?.projectId : undefined,
+    id ? store.draftThreadsByThreadId[id]?.projectId : undefined,
   );
   return useStore(
     (state) =>

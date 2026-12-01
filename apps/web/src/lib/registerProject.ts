@@ -9,7 +9,6 @@ import { ensureNativeApi } from "../nativeApi";
 import { useStore } from "../store";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
 import { newCommandId, newProjectId } from "./utils";
-import { phoneAccessTransport } from "../wsNativeApi";
 
 const pathKey = (cwd: string) => {
   const normalized = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -71,12 +70,14 @@ export function registerProjectFromPath(
     pendingProjectIds.add(projectId);
     try {
       const api = ensureNativeApi();
-      const config = await (
+      const transport =
         environmentId === "local"
-          ? api.server.getConfig()
-          : phoneAccessTransport().request<ServerConfig>(WS_METHODS.serverGetConfig, {
-              environmentId,
-            })
+          ? undefined
+          : (await import("../wsNativeApi")).phoneAccessTransport();
+      const config = await (
+        transport
+          ? transport.request<ServerConfig>(WS_METHODS.serverGetConfig, { environmentId })
+          : api.server.getConfig()
       ).catch(() => undefined);
       const defaultModelSelection = resolveDefaultProviderModelSelection(
         config?.providers ?? [],
@@ -91,12 +92,14 @@ export function registerProjectFromPath(
         ...(defaultModelSelection ? { defaultModelSelection } : {}),
         createdAt: new Date().toISOString(),
       };
-      if (environmentId === "local") await api.orchestration.dispatchCommand(command);
-      else
-        await phoneAccessTransport().request(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      if (transport) {
+        await transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, {
           environmentId,
           command,
         });
+      } else {
+        await api.orchestration.dispatchCommand(command);
+      }
       return await waitForRegisteredProject(projectId, true);
     } finally {
       pendingProjectIds.delete(projectId);

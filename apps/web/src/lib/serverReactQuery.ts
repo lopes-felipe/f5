@@ -9,7 +9,6 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ensureNativeApi } from "~/nativeApi";
 import { useWsConnectionState } from "../wsConnectionState";
-import { phoneAccessTransport } from "../wsNativeApi";
 
 export const serverQueryKeys = {
   all: ["server"] as const,
@@ -163,10 +162,12 @@ export function serverConfigQueryOptions(environmentId?: string) {
   return queryOptions({
     queryKey: remote ? ([...serverQueryKeys.config(), remote] as const) : serverQueryKeys.config(),
     queryFn: async () => {
-      if (remote)
+      if (remote) {
+        const { phoneAccessTransport } = await import("../wsNativeApi");
         return phoneAccessTransport().request<ServerConfig>(WS_METHODS.serverGetConfig, {
           environmentId: remote,
         });
+      }
       const api = ensureNativeApi();
       return api.server.getConfig();
     },
