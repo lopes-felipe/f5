@@ -159,6 +159,7 @@ describe("RPC method policy", () => {
         "environments.connect",
         "environments.remove",
         "environments.stopServer",
+        "environments.test",
         "environments.uninstall",
         "environments.update",
         "environments.updateRuntime",
