@@ -159,7 +159,7 @@ export async function createProjectBackedDraftThread({
   if (!pendingDraftSettings.has(threadId) && existingId === null) {
     const read = settings.readSettings();
     if (read) {
-      const settled = read
+      const settled: Promise<boolean> = read
         .then((result) => {
           if (!result) return settings.cached !== undefined;
           if (result === settings.cached) return true;
@@ -175,12 +175,17 @@ export async function createProjectBackedDraftThread({
           )
             return false;
           const envMode = settings.resolveMode(result);
-          const applyWorkspace =
+          const wantsWorkspaceDefault =
             readPendingWorkspaceDefault(threadId) === settled &&
             draft.envMode === requestedEnvMode &&
             draft.worktreePath === requestedWorktreePath &&
-            envMode !== draft.envMode &&
-            !latest.projectDraftThreadIdByProjectId[keyForDraftThread({ ...draft, envMode })];
+            envMode !== draft.envMode;
+          const workspaceOccupied =
+            wantsWorkspaceDefault &&
+            Boolean(
+              latest.projectDraftThreadIdByProjectId[keyForDraftThread({ ...draft, envMode })],
+            );
+          const applyWorkspace = wantsWorkspaceDefault && !workspaceOccupied;
           const composer = latest.draftsByThreadId[threadId];
           const applyRuntime =
             draft.runtimeMode === runtimeMode &&
@@ -190,7 +195,7 @@ export async function createProjectBackedDraftThread({
             composer?.provider === initialComposer?.provider &&
             composer?.providerInstanceId === initialComposer?.providerInstanceId &&
             composer?.modelOptions === initialComposer?.modelOptions;
-          if (!applyWorkspace && !applyRuntime && !applyModel) return true;
+          if (!applyWorkspace && !applyRuntime && !applyModel) return !workspaceOccupied;
           // Commit the new workspace before an early send resumes with the latest composer.
           flushSync(() => {
             latest.setDraftThreadContext(threadId, {
@@ -200,7 +205,7 @@ export async function createProjectBackedDraftThread({
             if (applyModel)
               seedDraftThreadFromModelPreferences(threadId, projectId, result.settings);
           });
-          return true;
+          return !workspaceOccupied;
         })
         .finally(() => {
           if (pendingDraftSettings.get(threadId)?.settled === settled)

@@ -352,7 +352,7 @@ describe("createProjectBackedDraftThread", () => {
           global: { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
         }),
       );
-      await settled;
+      expect(await settled).toBe(workspace !== "removed" && workspace !== "occupied");
       expect(drafts.getDraftThread(threadId)?.envMode).toBe(
         workspace === "default" ? "worktree" : "local",
       );

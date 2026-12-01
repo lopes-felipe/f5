@@ -6276,7 +6276,7 @@ export default memo(function ChatView({
       if (!ready) {
         setThreadError(
           threadId,
-          "Project workspace settings are unavailable. Review the workspace and send again.",
+          "The project workspace default could not be applied. Review the workspace and send again.",
         );
         return;
       }
