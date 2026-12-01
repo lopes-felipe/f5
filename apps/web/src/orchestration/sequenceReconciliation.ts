@@ -1,14 +1,35 @@
 import type { OrchestrationGetLatestSequenceResult } from "@t3tools/contracts";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 
-/** How recent an authoritative snapshot must be for a reconnect to resume by replay. */
-export const FULL_RECONCILIATION_INTERVAL_MS = 10 * 60_000;
 /**
  * Safety-net full snapshot while nothing indicates divergence. A full snapshot
  * costs the backend seconds of synchronous SQL and ships the whole read model,
- * so it runs hourly and only while the window is visible.
+ * so it runs hourly and only while the window is visible. The same age bounds
+ * how long a same-incarnation reconnect may resume by replay: both only bound
+ * silent reducer divergence, and the server already caps replay size.
  */
 export const PERIODIC_FULL_SYNC_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Whether a welcome may resume the same incarnation by replaying events instead
+ * of fetching a full snapshot.
+ */
+export function canResumeWelcomeByReplay(input: {
+  readonly connected: boolean;
+  readonly previousIncarnation: string | undefined;
+  readonly synchronizedIncarnation: string | undefined;
+  readonly welcomeIncarnation: string | undefined;
+  readonly now: number;
+  readonly lastAuthoritativeSnapshotAt: number;
+}): boolean {
+  return (
+    input.connected &&
+    input.previousIncarnation !== undefined &&
+    input.previousIncarnation === input.synchronizedIncarnation &&
+    input.previousIncarnation === input.welcomeIncarnation &&
+    input.now - input.lastAuthoritativeSnapshotAt < PERIODIC_FULL_SYNC_INTERVAL_MS
+  );
+}
 
 interface ReconciliationDeps {
   readonly probe: () => Promise<OrchestrationGetLatestSequenceResult>;
@@ -26,6 +47,12 @@ interface ReconciliationDeps {
   readonly now: () => number;
   /** A due periodic snapshot waits until the window is visible again. */
   readonly visible: () => boolean;
+  /**
+   * When the last authoritative snapshot was applied from any source (welcome,
+   * gap or poison recovery). Such a snapshot also restarts the hourly timer, so
+   * a reconnect snapshot is never followed by a periodic one.
+   */
+  readonly lastAuthoritativeSnapshotAt?: () => number;
 }
 
 /**
@@ -55,7 +82,11 @@ export function startSequenceReconciliation(deps: ReconciliationDeps) {
         lastFullSync = deps.now();
         return;
       }
-      if (deps.now() - lastFullSync >= PERIODIC_FULL_SYNC_INTERVAL_MS && deps.visible()) {
+      const lastSnapshot = Math.max(
+        lastFullSync,
+        deps.lastAuthoritativeSnapshotAt?.() ?? -Infinity,
+      );
+      if (deps.now() - lastSnapshot >= PERIODIC_FULL_SYNC_INTERVAL_MS && deps.visible()) {
         await deps.syncSnapshot();
         lastFullSync = deps.now();
         return;

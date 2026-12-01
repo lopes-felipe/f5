@@ -4,10 +4,7 @@ import {
   cleanupDeletedThread,
   cleanupDeletedThreadsFromSnapshot,
 } from "../lib/deletedThreadCleanup";
-import {
-  FULL_RECONCILIATION_INTERVAL_MS,
-  startSequenceReconciliation,
-} from "./sequenceReconciliation";
+import { canResumeWelcomeByReplay, startSequenceReconciliation } from "./sequenceReconciliation";
 import { getWsConnectionState, subscribeWsConnectionState } from "../wsConnectionState";
 import { createOrchestrationEventRouter, type RouterSnapshot } from "../orchestration/eventRouter";
 import { invalidateWorkflowQueries } from "../lib/workflowQueries";
@@ -968,13 +965,16 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     router.invalidateSnapshot();
     noteWsResynchronizing();
     const previous = useStore.getState().backendIncarnation;
-    resumeIncarnation =
-      getWsConnectionState().phase === "connected" &&
-      previous === synchronizedIncarnation &&
-      previous === payload.backendIncarnation &&
-      environment.now() - authoritativeSnapshotAtMs < FULL_RECONCILIATION_INTERVAL_MS
-        ? synchronizedIncarnation
-        : undefined;
+    resumeIncarnation = canResumeWelcomeByReplay({
+      connected: getWsConnectionState().phase === "connected",
+      previousIncarnation: previous,
+      synchronizedIncarnation,
+      welcomeIncarnation: payload.backendIncarnation,
+      now: environment.now(),
+      lastAuthoritativeSnapshotAt: authoritativeSnapshotAtMs,
+    })
+      ? synchronizedIncarnation
+      : undefined;
     if (payload.backendIncarnation && previous !== payload.backendIncarnation) {
       if (previous !== undefined) {
         authoritativeSnapshotAtMs = -Infinity;
@@ -1016,6 +1016,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     scheduler: environment,
     now: environment.now,
     visible: () => !environment.isHidden(),
+    lastAuthoritativeSnapshotAt: () => authoritativeSnapshotAtMs,
   });
   // rAF does not run while the tab is hidden, so token deltas arriving in
   // the background accumulate in `pendingEvents`. On foregrounding we
