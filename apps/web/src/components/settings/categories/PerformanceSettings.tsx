@@ -545,6 +545,7 @@ export function makePerformanceReport(
     sampledAt: live.sampledAt,
     coverage: live.coverage,
     available: live.available,
+    unavailableReason: live.unavailableReason,
     stale: live.stale,
     totals: live.totals,
     groups: live.groups,
@@ -559,7 +560,10 @@ export function makePerformanceReport(
       residentBytes,
       processCount,
     })),
-    desktop: desktop?.processes.map(({ cpuPercent, residentBytes }) => ({
+    // Labels are Electron process types and service names (Main, Window, GPU,
+    // Utility · Network Service), never window titles or URLs.
+    desktop: desktop?.processes.map(({ label, cpuPercent, residentBytes }) => ({
+      label,
       cpuPercent,
       residentBytes,
     })),

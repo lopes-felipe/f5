@@ -24,10 +24,75 @@ describe("process resource tables", () => {
       },
       { name: "git", cpuTimeMs: 93_784_000 },
     ]);
-    expect(parseMacPs(mac + "x".repeat(4 * 1024 * 1024), 42).complete).toBe(false);
-    expect(parseMacPs((mac + "\n").repeat(8193), 42).complete).toBe(false);
-    expect(parseMacPs(mac + "\nbroken row", 42).complete).toBe(false);
-    expect(parseMacPs(mac, 2).complete).toBe(false);
+    expect(parseMacPs(mac + "x".repeat(4 * 1024 * 1024), 42)).toMatchObject({
+      complete: false,
+      failure: { kind: "tooLarge" },
+    });
+    expect(parseMacPs((mac + "\n").repeat(8193), 42).failure?.kind).toBe("tooLarge");
+    expect(parseMacPs(mac, 2)).toMatchObject({ complete: false, failure: { kind: "parse" } });
+  });
+  it("tolerates up to 1% unparsed rows (at least one) and reports how many it skipped", () => {
+    const row = (pid: number) => ` ${pid} 1 16 0:00.01 Mon Nov 2 12:00:00 2026 worker`;
+    const rows = (count: number, broken: number) =>
+      [mac, ...Array.from({ length: count - 1 - broken }, (_, i) => row(100 + i))]
+        .concat(Array.from({ length: broken }, () => "broken row"))
+        .join("\n");
+    const oneIn200 = parseMacPs(rows(200, 1), 42);
+    expect(oneIn200).toMatchObject({ complete: true, skippedRows: 1 });
+    expect(oneIn200.failure).toBeUndefined();
+    expect(oneIn200.rows).toHaveLength(199);
+    expect(parseMacPs(mac + "\nbroken row", 42)).toMatchObject({ complete: true, skippedRows: 1 });
+    const fivePercent = parseMacPs(rows(200, 10), 42);
+    expect(fivePercent).toMatchObject({
+      complete: false,
+      skippedRows: 10,
+      failure: { kind: "parse", detail: "10 of 200 rows could not be parsed" },
+    });
+    expect(fivePercent.failure?.detail).not.toContain("broken");
+  });
+  it("reports why a probe failed: exit code with stderr, timeout, spawn error and cancellation", async () => {
+    const self = mac.replace("42", String(process.pid));
+    const read = (runner: Parameters<typeof createProcessTableReader>[0]) =>
+      createProcessTableReader(runner, "darwin")();
+    expect(
+      await read(async () => ({
+        stdout: "",
+        code: 1,
+        stderr: "ps: operation not permitted\n",
+      })),
+    ).toMatchObject({
+      complete: false,
+      failure: { kind: "exit", detail: "exit code 1: ps: operation not permitted" },
+    });
+    expect(await read(async () => ({ stdout: "", code: 1, stderr: "x".repeat(500) }))).toSatisfy(
+      (table: { failure?: { detail: string } }) => table.failure!.detail.length <= 200,
+    );
+    expect(await read(async () => ({ stdout: self, code: null, timedOut: true }))).toMatchObject({
+      complete: false,
+      failure: { kind: "timeout", detail: "no result within 2000 ms" },
+    });
+    expect(
+      await read(async () => {
+        throw new Error("Command not found: ps");
+      }),
+    ).toMatchObject({ failure: { kind: "spawn", detail: "Command not found: ps" } });
+    expect(
+      await read(async () => {
+        throw new Error("Process probe expired");
+      }),
+    ).toMatchObject({ failure: { kind: "timeout" } });
+    const controller = new AbortController();
+    controller.abort();
+    expect(
+      await createProcessTableReader(
+        async () => ({ stdout: self, code: 0 }),
+        "darwin",
+      )(controller.signal),
+    ).toMatchObject({ complete: false, failure: { kind: "aborted" } });
+    expect(await read(async () => ({ stdout: self, code: 0 }))).toMatchObject({
+      complete: true,
+      skippedRows: 0,
+    });
   });
   it("requires a clean probe and passes fixed locale and bounds", async () => {
     const runner = vi.fn(async () => ({ stdout: mac.replace("42", String(process.pid)), code: 1 }));
@@ -63,7 +128,10 @@ describe("process resource tables", () => {
       complete: true,
       rows: [{ name: "test.exe", cpuTimeMs: Number(12345678901634567n) / 10000 }],
     });
-    expect(parseWindowsCim(row, 42).complete).toBe(false);
+    expect(parseWindowsCim(row, 42)).toMatchObject({
+      complete: false,
+      failure: { kind: "parse", detail: "the process query output ended early" },
+    });
     expect(parseWindowsCim(row + "\nEND", 43).complete).toBe(false);
   });
   it("ignores reused PIDs and takes ownership from the nearest registered ancestor", () => {

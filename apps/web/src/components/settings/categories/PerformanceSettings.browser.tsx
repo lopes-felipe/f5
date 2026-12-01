@@ -190,3 +190,23 @@ it("exports only explicit measurement fields and replaces thread identities", ()
   expect(report).not.toContain("private-");
   expect(report).not.toContain("12345");
 });
+
+it("labels desktop processes by type and carries the coverage reason, without process IDs", () => {
+  const live = {
+    ...resource("live"),
+    unavailableReason: "Process enumeration failed: exit: exit code 1: operation not permitted",
+  };
+  const report = makePerformanceReport(live, undefined, {
+    at: "2026-12-01T12:00:00.000Z",
+    processes: [
+      { pid: 424_242, label: "Window", cpuPercent: 101.7, residentBytes: 1_071_726_592 },
+      { pid: 424_243, label: "Utility · Network Service", cpuPercent: 0.1, residentBytes: 1 },
+    ],
+  });
+  expect(report.unavailableReason).toBe(live.unavailableReason);
+  expect(report.desktop).toEqual([
+    { label: "Window", cpuPercent: 101.7, residentBytes: 1_071_726_592 },
+    { label: "Utility · Network Service", cpuPercent: 0.1, residentBytes: 1 },
+  ]);
+  expect(JSON.stringify(report)).not.toContain("424242");
+});

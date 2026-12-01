@@ -1,18 +1,40 @@
-import { createProcessTableReader, type ProcessTable } from "@t3tools/shared/processResources";
+import {
+  createProcessTableReader,
+  processFailureDetail,
+  type ProcessProbeRunner,
+  type ProcessTable,
+} from "@t3tools/shared/processResources";
 import { Effect, Layer, ServiceMap } from "effect";
 import { runProcess } from "../processRunner.ts";
 
 // CIM is disabled in the server pending the Windows background-overhead gate.
 export const supportsResourceProcessTable = process.platform !== "win32";
 
+/** Resolves non-zero exits and timeouts so the reader can report the exit code and stderr. */
+const probeRunner: ProcessProbeRunner = (command, args, options) =>
+  runProcess(command, args, { ...options, allowNonZeroExit: true });
+
 export function makeProcessTableSampler(
-  probe = createProcessTableReader(runProcess),
+  probe = createProcessTableReader(probeRunner),
   now = Date.now,
 ) {
   const controller = new AbortController();
   let cached: ProcessTable | undefined;
   let inFlight: Promise<ProcessTable> | undefined;
-  const failed = (): ProcessTable => ({ rows: [], at: now(), complete: false, probeElapsedMs: 0 });
+  const failed = (error?: unknown): ProcessTable => ({
+    rows: [],
+    at: now(),
+    complete: false,
+    probeElapsedMs: 0,
+    failure: controller.signal.aborted
+      ? { kind: "aborted", detail: "the sampler was closed" }
+      : {
+          kind: "spawn",
+          detail:
+            processFailureDetail(error instanceof Error ? error.message : String(error ?? "")) ||
+            "the probe failed",
+        },
+  });
   const peek = (maxAgeMs: number) => {
     const age = cached ? now() - cached.at : Infinity;
     return !controller.signal.aborted && age >= 0 && age < maxAgeMs ? cached : undefined;

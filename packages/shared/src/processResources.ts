@@ -12,12 +12,30 @@ export interface ProcessRow {
   readonly cpuTimeMs: number;
 }
 
+export type ProcessTableFailureKind =
+  | "spawn"
+  | "exit"
+  | "timeout"
+  | "parse"
+  | "tooLarge"
+  | "aborted"
+  | "permission";
+
+/** Why a table is incomplete. `detail` never contains process rows. */
+export interface ProcessTableFailure {
+  readonly kind: ProcessTableFailureKind;
+  readonly detail: string;
+}
+
 export interface ProcessTable {
   readonly rows: readonly ProcessRow[];
   readonly complete: boolean;
   readonly at: number;
   readonly probeElapsedMs: number;
   readonly probePid?: number;
+  readonly failure?: ProcessTableFailure;
+  /** Rows the probe printed that could not be parsed (tolerated up to a bound). */
+  readonly skippedRows?: number;
 }
 
 export interface ProcessProbeOptions {
@@ -31,7 +49,14 @@ export type ProcessProbeRunner = (
   command: string,
   args: string[],
   options: ProcessProbeOptions,
-) => Promise<{ stdout: string; code: number | null; pid?: number }>;
+) => Promise<{
+  stdout: string;
+  code: number | null;
+  pid?: number;
+  /** Optional diagnostics; a runner that resolves non-zero exits should pass them. */
+  stderr?: string;
+  timedOut?: boolean;
+}>;
 
 const MAX_ROWS = 8_192;
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -75,23 +100,62 @@ function parsePsCpu(value: string): number {
   );
 }
 
+/** One-line, bounded, control-character-free text for logs and the UI. */
+export function processFailureDetail(value: string, maxLength = 200): string {
+  return value
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+/** Unparsed rows a table may skip and still count as complete: 1% of rows, at least one. */
+export const toleratedSkippedRows = (rowCount: number) => Math.max(1, Math.floor(rowCount / 100));
+
+interface ParsedRows {
+  rows: ProcessRow[];
+  complete: boolean;
+  skippedRows: number;
+  failure?: ProcessTableFailure;
+}
+
 function parseRows(
   output: string,
   parse: (line: string) => ProcessRow | null,
   selfPid: number,
-): { rows: ProcessRow[]; complete: boolean } {
+): ParsedRows {
   const rows: ProcessRow[] = [];
-  if (Buffer.byteLength(output) > MAX_BYTES) return { rows, complete: false };
+  if (Buffer.byteLength(output) > MAX_BYTES)
+    return {
+      rows,
+      complete: false,
+      skippedRows: 0,
+      failure: { kind: "tooLarge", detail: `output exceeds ${MAX_BYTES} bytes` },
+    };
   const entries = lines(output);
-  if (entries.length > MAX_ROWS) return { rows, complete: false };
+  if (entries.length > MAX_ROWS)
+    return {
+      rows,
+      complete: false,
+      skippedRows: 0,
+      failure: { kind: "tooLarge", detail: `${entries.length} rows exceed ${MAX_ROWS}` },
+    };
   for (const entry of entries) {
     const row = parse(entry);
     if (row) rows.push(row);
   }
-  return {
-    rows,
-    complete: rows.length === entries.length && rows.some((row) => row.pid === selfPid),
-  };
+  const skippedRows = entries.length - rows.length;
+  // A process name or start time `ps` prints in an unexpected shape loses
+  // only that process; the table stays usable for everything else.
+  const failure: ProcessTableFailure | undefined = !rows.some((row) => row.pid === selfPid)
+    ? {
+        kind: "parse",
+        detail: `the backend's own process was not among ${rows.length} parsed rows (${skippedRows} unparsed)`,
+      }
+    : skippedRows > toleratedSkippedRows(entries.length)
+      ? { kind: "parse", detail: `${skippedRows} of ${entries.length} rows could not be parsed` }
+      : undefined;
+  return { rows, complete: failure === undefined, skippedRows, ...(failure ? { failure } : {}) };
 }
 
 export function parseMacPs(output: string, selfPid = process.pid) {
@@ -153,10 +217,22 @@ export function parseLinuxStat(text: string, pageSize: number, ticks: number, bo
   );
 }
 
-export function parseWindowsCim(output: string, selfPid = process.pid) {
+export function parseWindowsCim(output: string, selfPid = process.pid): ParsedRows {
   const entries = lines(output);
-  if (entries.pop() !== "END" || Buffer.byteLength(output) > MAX_BYTES) {
-    return { rows: [], complete: false };
+  if (Buffer.byteLength(output) > MAX_BYTES)
+    return {
+      rows: [],
+      complete: false,
+      skippedRows: 0,
+      failure: { kind: "tooLarge", detail: `output exceeds ${MAX_BYTES} bytes` },
+    };
+  if (entries.pop() !== "END") {
+    return {
+      rows: [],
+      complete: false,
+      skippedRows: 0,
+      failure: { kind: "parse", detail: "the process query output ended early" },
+    };
   }
   return parseRows(
     entries.join("\n"),
@@ -183,13 +259,26 @@ export const windowsProcessQuery = String.raw`Get-CimInstance Win32_Process -Pro
 }
 'END'`;
 
+function classifyProbeError(error: unknown, signal?: AbortSignal): ProcessTableFailure {
+  const message = processFailureDetail(
+    error instanceof Error ? error.message : String(error ?? "unknown error"),
+  );
+  if (signal?.aborted) return { kind: "aborted", detail: "the read was cancelled" };
+  if (/timed out|expired/i.test(message)) return { kind: "timeout", detail: message };
+  if (/output limit|too large|maxBuffer|exceed/i.test(message))
+    return { kind: "tooLarge", detail: message };
+  if (/EACCES|EPERM|not permitted|permission denied/i.test(message))
+    return { kind: "permission", detail: message };
+  return { kind: "spawn", detail: message || "the probe could not start" };
+}
+
 /** One collector per consumer. Linux system constants are resolved once. */
 export function createProcessTableReader(runner: ProcessProbeRunner, platform = process.platform) {
   let verifiedPageSize: number | undefined;
   let verifiedTicks: number | undefined;
   return async (signal?: AbortSignal): Promise<ProcessTable> => {
     const started = performance.now();
-    let result: Pick<ProcessTable, "rows" | "complete" | "probePid"> = {
+    let result: Pick<ProcessTable, "rows" | "complete" | "probePid" | "failure" | "skippedRows"> = {
       rows: [],
       complete: false,
     };
@@ -245,11 +334,14 @@ export function createProcessTableReader(runner: ProcessProbeRunner, platform = 
             }
           }),
         );
-        result = {
-          rows,
-          complete:
-            !inaccessible && !signal?.aborted && rows.some((row) => row.pid === process.pid),
-        };
+        const failure: ProcessTableFailure | undefined = signal?.aborted
+          ? { kind: "aborted", detail: "the read was cancelled" }
+          : inaccessible
+            ? { kind: "permission", detail: "some /proc/<pid>/stat entries were not readable" }
+            : !rows.some((row) => row.pid === process.pid)
+              ? { kind: "parse", detail: "the backend's own process was not in /proc" }
+              : undefined;
+        result = { rows, complete: failure === undefined, ...(failure ? { failure } : {}) };
       } else {
         const windows = platform === "win32";
         const probe = await runner(
@@ -265,14 +357,30 @@ export function createProcessTableReader(runner: ProcessProbeRunner, platform = 
           options,
         );
         const parsed = windows ? parseWindowsCim(probe.stdout) : parseMacPs(probe.stdout);
+        const stderr = processFailureDetail(probe.stderr ?? "");
+        const failure: ProcessTableFailure | undefined = signal?.aborted
+          ? { kind: "aborted", detail: "the read was cancelled" }
+          : probe.timedOut
+            ? { kind: "timeout", detail: `no result within ${options.timeoutMs} ms` }
+            : probe.code !== 0
+              ? {
+                  kind: "exit",
+                  detail: processFailureDetail(
+                    `exit code ${probe.code ?? "null"}${stderr ? `: ${stderr}` : ""}`,
+                  ),
+                }
+              : parsed.failure;
         result = {
-          ...parsed,
-          complete: parsed.complete && probe.code === 0 && !signal?.aborted,
+          rows: parsed.rows,
+          complete: failure === undefined,
+          skippedRows: parsed.skippedRows,
+          ...(failure ? { failure } : {}),
           ...(probe.pid === undefined ? {} : { probePid: probe.pid }),
         };
       }
-    } catch {
+    } catch (error) {
       // The caller treats failure as a break in observation coverage.
+      result = { rows: [], complete: false, failure: classifyProbeError(error, signal) };
     }
     return { ...result, at: Date.now(), probeElapsedMs: performance.now() - started };
   };
