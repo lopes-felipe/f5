@@ -5542,4 +5542,163 @@ describe("MessagesTimeline tail-follow motion", () => {
       await mounted.unmount();
     }
   });
+
+  /**
+   * Grows a rendered row by `px` without changing its data, the way a re-render
+   * from an unrelated store update re-measures a row, and returns an undo.
+   */
+  function growRow(node: HTMLElement, rowId: string, px: number) {
+    const row = node.querySelector<HTMLElement>(`[data-timeline-row-id="${rowId}"]`);
+    if (!row) throw new Error(`row ${rowId} is not rendered`);
+    const filler = document.createElement("div");
+    filler.style.height = `${px}px`;
+    row.append(filler);
+    return () => filler.remove();
+  }
+
+  /** Records distance from the end per frame, with frame marks for later slicing. */
+  function recordEndDistance(node: HTMLElement) {
+    const distances: number[] = [];
+    const recorder = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+    return {
+      ...recorder,
+      distances,
+      mark: () => distances.length,
+    };
+  }
+
+  /** From `settleFrames` after each mark until the next one, the end must hold. */
+  function expectEndHeldAfter(distances: number[], marks: number[], settleFrames = 2) {
+    for (const [index, mark] of marks.entries()) {
+      const next = marks[index + 1] ?? distances.length;
+      for (let frame = mark + settleFrames; frame < next; frame += 1) {
+        expect(
+          distances[frame]!,
+          `change ${index}: ${Math.round(distances[frame]!)}px short of the end at frame ${frame - mark}`,
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+  }
+
+  it("pins a settled row re-measuring on an idle thread instead of gliding", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    try {
+      await reachEndWithin(node, 30);
+      // LegendList keeps its initial end target for 2s after mount and snaps to
+      // it on layout changes; the reader has been on the thread longer than that.
+      await sleep(2_100);
+      await frames(4);
+      const recorder = recordEndDistance(node);
+      const marks: number[] = [];
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        marks.push(recorder.mark());
+        const undo = growRow(node, "overflow-assistant-15", 40);
+        await frames(10);
+        marks.push(recorder.mark());
+        undo();
+        await frames(10);
+      }
+      recorder.stop();
+      expectEndHeldAfter(recorder.distances, marks);
+      // A snap per change (a second when LegendList's size sync lands a frame
+      // later); a glide moves on many frames.
+      expect(recorder.motionFrames()).toBeLessThanOrEqual(marks.length * 2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("pins a settled row above the live turn while working, and glides the live turn", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    const api = mounted.api();
+    try {
+      const entries = [
+        ...base,
+        makeUserEntry("live-user", "Do it", 100),
+        makeAssistantEntry("live-reply", "Working on it.", 101),
+      ];
+      api.setTimelineState({ entries, isWorking: true });
+      await vi.waitFor(() =>
+        expect(node.querySelector('[data-message-id="live-reply"]')).not.toBeNull(),
+      );
+      // Let the new rows' glide finish and their fresh window lapse; a glide
+      // still running would rightly absorb the change below.
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+      await sleep(1_100);
+      await frames(4);
+
+      const settled = recordEndDistance(node);
+      const marks = [settled.mark()];
+      const undo = growRow(node, "overflow-assistant-15", 40);
+      await frames(10);
+      marks.push(settled.mark());
+      undo();
+      await frames(10);
+      settled.stop();
+      expectEndHeldAfter(settled.distances, marks);
+      expect(settled.motionFrames()).toBeLessThanOrEqual(marks.length * 2);
+
+      await reachEndWithin(node, 30);
+      const live = recordScroll(node);
+      growRow(node, "live-reply", 160);
+      await reachEndWithin(node, 60, "the live turn's growth is followed");
+      await frames(4);
+      live.stop();
+      expect(live.motionFrames(), "live growth glides over several frames").toBeGreaterThan(2);
+      expect(live.largestStep()).toBeLessThan(160);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("lands a thread switch at the end without oscillating", async () => {
+    const base = makeOverflowEntries(30);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { host } = mounted;
+    try {
+      const container = () =>
+        host.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]');
+      const before = container();
+      const samples: Array<{ node: HTMLElement | null; top: number; distance: number }> = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        const node = container();
+        samples.push({
+          node,
+          top: node?.scrollTop ?? 0,
+          distance: node ? distanceFromEnd(node) : Number.POSITIVE_INFINITY,
+        });
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      try {
+        mounted.api().setThreadId(ThreadId.makeUnsafe("switch-thread-b"));
+        await vi.waitFor(() => {
+          const node = container();
+          expect(node).not.toBeNull();
+          expect(node).not.toBe(before);
+        });
+        await frames(60);
+      } finally {
+        running = false;
+      }
+      const after = samples.filter((entry) => entry.node && entry.node !== before);
+      const landed = after.findIndex((entry) => entry.distance <= 1);
+      expect(landed, "the remounted list reaches the end").toBeGreaterThanOrEqual(0);
+      for (let index = landed + 1; index < after.length; index += 1) {
+        expect(
+          after[index]!.top,
+          `frame ${index - landed} after landing moved up from the end`,
+        ).toBeGreaterThanOrEqual(after[index - 1]!.top - 1);
+        expect(after[index]!.distance).toBeLessThanOrEqual(1);
+      }
+    } finally {
+      await mounted.unmount();
+    }
+  });
 });

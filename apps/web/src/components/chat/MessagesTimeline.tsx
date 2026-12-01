@@ -327,6 +327,8 @@ const RowEnteringContext = createContext<ReadonlyMap<string, number>>(new Map())
 
 const EMPTY_WORK_GROUP_COLLAPSE_OVERRIDES: Readonly<Record<string, boolean>> = {};
 const EMPTY_CACHE_MISSES: ReadonlyMap<MessageId, TurnCacheSummary> = new Map();
+/** How long an appended row's size changes count as new content that glides. */
+const FRESH_ROW_LIVE_MS = 1000;
 
 interface MessagesTimelineProps {
   approvalActions?: TimelineApprovalActions | undefined;
@@ -736,7 +738,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           manualScrollGenerationRef.current !== scrollGeneration ||
           listRef.current !== list,
       ).then(() => {
-        if (!cancelled) setInitialScrollAtEndEnabled(false);
+        if (cancelled) return;
+        placingRef.current = false;
+        setInitialScrollAtEndEnabled(false);
       });
     });
     return () => {
@@ -899,15 +903,75 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const [userRailHasPersistentGutter, setUserRailHasPersistentGutter] = useState(false);
   const [userRailHitStripWidth, setUserRailHitStripWidth] = useState(0);
 
-  // One rAF loop owns tail-following. It eases toward the live end and reads the
-  // target again every frame, so streamed growth and new rows join one motion
-  // instead of jumping. Reduced motion and the "instant" setting write the end at once.
+  // Rows of the turn in progress: everything after its user message while working.
+  let liveTurnStartIndex = Number.POSITIVE_INFINITY;
+  if (isWorking) {
+    liveTurnStartIndex = 0;
+    for (let index = rowCount - 1; index >= 0; index -= 1) {
+      const row = rows[index];
+      if (row?.kind === "message" && row.message.role === "user") {
+        liveTurnStartIndex = index;
+        break;
+      }
+    }
+  }
+
+  // One rAF loop owns tail-following of live content. It eases toward the live
+  // end and reads the target again every frame, so streamed growth and new rows
+  // join one motion instead of jumping. Only live content glides: rows of the
+  // turn in progress, streaming messages, new rows and explicit follow requests.
+  // Everything else (settled rows re-measuring, header/footer/viewport changes,
+  // initial placement) pins synchronously before paint, like the "instant"
+  // setting; a glide there would dip the end for a frame and ease back, which
+  // jitters whenever any thread's update re-renders the timeline.
   const reducedMotionRef = useRef(reducedMotion);
   const followMotionRef = useRef(settings.timelineFollowMotion);
+  // Initial placement (mount, thread switch) belongs to the settle effect and
+  // LegendList's initial scroll, which re-assert the end every frame.
+  const placingRef = useRef(initialScrollAtEndEnabled);
+  const isWorkingRef = useRef(isWorking);
+  const liveTurnStartIndexRef = useRef(liveTurnStartIndex);
   useLayoutEffect(() => {
     reducedMotionRef.current = reducedMotion;
     followMotionRef.current = settings.timelineFollowMotion;
+    placingRef.current = initialScrollAtEndEnabled;
+    isWorkingRef.current = isWorking;
+    liveTurnStartIndexRef.current = liveTurnStartIndex;
   });
+  // Rows appended after mount stay live while they lay out (late measurement
+  // included). The first rows and prepended history are not new content.
+  const knownRowIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const freshRowExpiryRef = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const ids = rows.map((row) => row.id);
+    const known = knownRowIdsRef.current;
+    knownRowIdsRef.current = new Set(ids);
+    const fresh = freshRowExpiryRef.current;
+    const now = performance.now();
+    for (const [id, expiresAt] of fresh) if (expiresAt <= now) fresh.delete(id);
+    if (!known || known.size === 0) return;
+    const firstKnownIndex = ids.findIndex((id) => known.has(id));
+    if (firstKnownIndex === -1) return;
+    for (const id of ids.slice(firstKnownIndex + 1)) {
+      if (!known.has(id)) fresh.set(id, now + FRESH_ROW_LIVE_MS);
+    }
+  }, [rows]);
+  const isLiveRow = useCallback((row: TimelineRow, index: number) => {
+    if (row.kind === "message" && row.message.streaming) return true;
+    if (isWorkingRef.current && index >= liveTurnStartIndexRef.current) return true;
+    if ((freshRowExpiryRef.current.get(row.id) ?? 0) > performance.now()) return true;
+    // LegendList measures a new row in its own layout effect, before the one
+    // above has recorded it: a row missing from the last commit is new too.
+    const known = knownRowIdsRef.current;
+    return known !== null && known.size > 0 && !known.has(row.id);
+  }, []);
+  // A new row's first layout reaches the end only as total-size growth, so
+  // while one is fresh that growth is content too.
+  const hasFreshRow = useCallback(() => {
+    const now = performance.now();
+    for (const expiresAt of freshRowExpiryRef.current.values()) if (expiresAt > now) return true;
+    return false;
+  }, []);
   const followFrameRef = useRef(0);
   const cancelGlide = useCallback(() => {
     if (followFrameRef.current === 0) return;
@@ -917,7 +981,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const glideToEnd = useCallback(() => {
     const node = listRef.current?.getScrollableNode?.();
     if (!(node instanceof HTMLElement)) return;
-    if (reducedMotionRef.current || followMotionRef.current === "instant") {
+    if (reducedMotionRef.current || followMotionRef.current === "instant" || placingRef.current) {
       cancelGlide();
       node.scrollTop = node.scrollHeight;
       return;
@@ -1163,16 +1227,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
   }, [cancelGlide, onLeaveEnd]);
 
-  // Keep the tail in view as rows change height. Content growth glides while
-  // following. Layout that only moves the end (the composer growing, the
-  // viewport shrinking) shifts the position by exactly that much at once, so
-  // the newest content never slides under the composer, while content growth
-  // landing in the same frame still glides. A disclosure the reader opened at
-  // the end pins it at once. Off the end (an expanded work group moved the
-  // viewport), only a streaming resize catches up, so late layout inside that
-  // group never pulls the reader away.
+  // Keep the tail in view as rows change height. Growth of live content (`live`:
+  // a row of the turn in progress, a streaming message or a newly appended row)
+  // glides while following, and a running glide keeps owning the motion. Any other change
+  // (a settled row re-measuring, header or footer layout, a sync after the
+  // fact) pins the end synchronously, before paint. Layout that only moves the
+  // end (the composer growing, the viewport shrinking) shifts the position by
+  // exactly that much at once, so the newest content never slides under the
+  // composer, while content growth landing in the same frame still glides. A
+  // disclosure the reader opened at the end pins it at once. Off the end (an
+  // expanded work group moved the viewport), only a streaming resize catches
+  // up, so late layout inside that group never pulls the reader away.
   const pinTimelineToEnd = useCallback(
-    (options: { streamingResize?: boolean; layoutGrowth?: number } = {}) => {
+    (options: { streamingResize?: boolean; layoutGrowth?: number; live?: boolean } = {}) => {
       if (expandingWorkGroupRef.current !== null) return;
       const node = listRef.current?.getScrollableNode?.();
       if (disclosurePinsEndRef.current) {
@@ -1190,7 +1257,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           node.scrollHeight - node.clientHeight,
         );
       }
-      glideToEnd();
+      if (options.live || followFrameRef.current !== 0) {
+        glideToEnd();
+      } else if (
+        node instanceof HTMLElement &&
+        node.scrollHeight - node.clientHeight - node.scrollTop > 0.5
+      ) {
+        node.scrollTop = node.scrollHeight;
+      }
     },
     [glideToEnd, listRef],
   );
@@ -1233,7 +1307,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       syncFrame = window.requestAnimationFrame(() => {
         syncFrame = 0;
-        pinTimelineToEnd({ layoutGrowth: measureLayoutGrowth() });
+        pinTimelineToEnd({ layoutGrowth: measureLayoutGrowth(), live: hasFreshRow() });
         syncIsAtEndFromListState();
         measureTurnRailGutter();
       });
@@ -1327,6 +1401,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
     };
   }, [
+    hasFreshRow,
     hasMessages,
     isWorking,
     leaveEnd,
@@ -1404,7 +1479,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     scheduleEndSettle();
   }, [scheduleEndSettle]);
   const handleItemSizeChanged = useCallback(
-    ({ itemData }: { itemData: TimelineRow }) => {
+    ({ itemData, index }: { itemData: TimelineRow; index: number }) => {
       refreshFindRef.current?.();
       if (expandingWorkGroupRef.current !== null) {
         scheduleEndSettle();
@@ -1414,10 +1489,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       // A streamed message may grow in place after a disclosure moved the
       // viewport away from the physical tail while following stayed enabled.
       const streamingResize = itemData.kind === "message" && itemData.message.streaming;
-      queueMicrotask(() => pinTimelineToEnd({ streamingResize }));
+      // Only live rows glide; a settled row re-measuring (any store update can
+      // re-render the timeline) is pinned before paint.
+      const live = isLiveRow(itemData, index);
+      queueMicrotask(() => pinTimelineToEnd({ streamingResize, live }));
       scheduleEndSettle();
     },
-    [pinTimelineToEnd, scheduleEndSettle],
+    [isLiveRow, pinTimelineToEnd, scheduleEndSettle],
   );
   useEffect(
     () => () => {
