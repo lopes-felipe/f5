@@ -45,9 +45,12 @@ export function makeQueueHoldReconciler(input: {
       const hold = queue.state.holds.find((hold) => hold.kind === "delivery");
       if (!hold) return changed;
       if (
-        hold.reasonCode === "dispatch_rejected" &&
         queue.items.some(
-          (item) => item.status === "failed" && (hold.token === null || item.itemId === hold.token),
+          (item) =>
+            item.status === "failed" &&
+            (hold.reasonCode === "dispatch_rejected"
+              ? hold.token === null || item.itemId === hold.token
+              : item.command.commandId === hold.token),
         )
       )
         return changed;

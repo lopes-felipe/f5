@@ -714,7 +714,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           actor: "dispatcher",
           reasonCode: deliveryReason,
           detail: deliveryFailure.lastErrorDetail,
-          token: deliveryFailure.itemId,
+          token: deliveryFailure.command.commandId,
         });
         yield* publishSnapshotIfChanged(threadId);
         return;
@@ -1939,6 +1939,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
                     reasonCode:
                       outcome.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
                     detail: outcome.detail ?? "The provider did not confirm the queued turn.",
+                    token: outcome.commandId,
                   }),
                 ),
                 Effect.andThen(publishChanged(outcome.threadId)),

@@ -28,6 +28,7 @@ import {
 import { NextTurnQueueStoreLive } from "./NextTurnQueueStore.ts";
 import { holdKindForReason } from "../holdReasons.ts";
 import { makeQueueHoldReconciler } from "../holds/HoldReconciler.ts";
+import { isCurrentQueueHoldPlacement, makeHoldPlacementReader } from "../holds/holdPlacements.ts";
 
 const testLayer = NextTurnQueueStoreLive.pipe(
   Layer.provideMerge(SqlitePersistenceMemory),
@@ -385,6 +386,73 @@ layer("NextTurnQueueStore", (it) => {
         queue.items.map((item) => item.itemId),
         ["item-8969"],
       );
+    }),
+  );
+
+  it.effect("rechecks a conditional hold after a later turn succeeds", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("condition-after-success");
+      yield* seedThread(threadId);
+      yield* insert(store, 8970, threadId);
+      const itemId = CommandId.makeUnsafe("item-8970");
+      const item = (yield* store.getItem(itemId))!;
+      yield* store.setSendCondition({
+        threadId,
+        itemId,
+        expectedUpdatedAt: item.updatedAt,
+        condition: { kind: "if_previous_succeeded" },
+      });
+      yield* store.placeHold({
+        threadId,
+        kind: "item",
+        reasonCode: "condition_unmet",
+        actor: "dispatcher",
+        token: itemId,
+      });
+      let completed = false;
+      const reconciler = makeQueueHoldReconciler({
+        store,
+        deliveryState: () => Effect.succeed(undefined),
+        hasBlockingDelivery: () => Effect.succeed(false),
+        hasPendingStart: () => Effect.succeed(false),
+        previousTurnSucceeded: () => Effect.succeed(completed),
+        workspaceReady: () => Effect.succeed(false),
+      });
+      assert.isTrue((yield* reconciler.reconcile(threadId)).state.paused);
+      completed = true;
+      const queue = yield* reconciler.reconcile(threadId);
+      assert.isFalse(queue.state.paused);
+      assert.deepEqual(queue.items[0]?.sendCondition, { kind: "if_previous_succeeded" });
+    }),
+  );
+
+  it.effect("reads new hold placements once and suppresses released notifications", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.makeUnsafe("hold-placement-reader");
+      yield* seedThread(threadId);
+      yield* insert(store, 8971, threadId);
+      const input = {
+        threadId,
+        kind: "workspace",
+        reasonCode: "worktree_missing",
+        actor: "test",
+      } as const;
+      yield* store.placeHold(input);
+      const readPlacements = yield* makeHoldPlacementReader(sql);
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.placeHold({ ...input, detail: "Updated" });
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.releaseHold({ threadId, kind: "workspace", actor: "test" });
+      yield* store.placeHold(input);
+      const [placement] = yield* readPlacements;
+      assert.exists(placement);
+      assert.isTrue(yield* isCurrentQueueHoldPlacement(sql, placement!));
+      assert.deepEqual(yield* readPlacements, []);
+      yield* store.releaseHold({ threadId, kind: "workspace", actor: "test" });
+      assert.isFalse(yield* isCurrentQueueHoldPlacement(sql, placement!));
     }),
   );
 

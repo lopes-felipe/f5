@@ -64,7 +64,10 @@ import {
   type ProviderServiceShape,
 } from "../../provider/Services/ProviderService.ts";
 import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
-import { scopedCheckpointRef } from "../../checkpointing/checkpointRepositories.ts";
+import {
+  restoreCheckpointRepositories,
+  scopedCheckpointRef,
+} from "../../checkpointing/checkpointRepositories.ts";
 import { ServerConfig } from "../../config.ts";
 
 const asProjectId = (value: string): ProjectId => ProjectId.makeUnsafe(value);
@@ -1039,6 +1042,18 @@ describe("CheckpointReactor", () => {
         }),
       ),
     ).toBe(false);
+    const restoreCheckpoint = vi.fn<CheckpointStoreShape["restoreCheckpoint"]>(() =>
+      Effect.succeed(true),
+    );
+    const rewind = await Effect.runPromise(
+      restoreCheckpointRepositories(
+        { ...fakeCheckpointStore, restoreCheckpoint },
+        [{ path: harness.cwd, relativePath: "." }, repo],
+        checkpointRefForThreadTurn(threadId, 1),
+      ),
+    );
+    expect(rewind).toEqual({ restored: true, skipped: [repo] });
+    expect(restoreCheckpoint.mock.calls.map(([input]) => input.cwd)).toEqual([harness.cwd]);
   });
 
   it("reuses unchanged repositories' checkpoints and diffs only the changed ones", async () => {
