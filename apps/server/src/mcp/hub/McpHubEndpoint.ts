@@ -220,8 +220,8 @@ export class McpHubSlot {
   }
 
   /** Lists through the upstream's filters and pins what the server reported. */
-  private async listAllowedTools(upstream: McpHubUpstream): Promise<Tool[]> {
-    const tools = await this.observeCurrentTools(upstream);
+  private async listAllowedTools(upstream: McpHubUpstream, refresh = false): Promise<Tool[]> {
+    const tools = await this.observeCurrentTools(upstream, refresh);
     return tools
       .filter((tool) => this.toolAllowed(upstream, tool.name))
       .map((tool) => {
@@ -240,8 +240,11 @@ export class McpHubSlot {
    * provider never listed again. The upstream caches its list until the server says it
    * changed, so this re-lists only then.
    */
-  private async observeCurrentTools(upstream: McpHubUpstream): Promise<ReadonlyArray<Tool>> {
-    const tools = await upstreamCall(upstream, () => upstream.listTools());
+  private async observeCurrentTools(
+    upstream: McpHubUpstream,
+    refresh = false,
+  ): Promise<ReadonlyArray<Tool>> {
+    const tools = await upstreamCall(upstream, () => upstream.listTools(refresh));
     if (this.observedTools !== tools) {
       this.governance?.observeTools(this.serverName, this.identity, tools);
       this.observedTools = tools;
@@ -346,13 +349,16 @@ export class McpHubSlot {
     const release = upstream.trackCall({ threadId: this.threadId, startedAt });
     try {
       const result = await upstreamCall(upstream, async () => {
-        const currentTool = inspectMcpAppTool(await this.listAllowedTools(upstream), name);
+        const currentTool = inspectMcpAppTool(await this.listAllowedTools(upstream, true), name);
         const pin = this.governance?.pinState(this.serverName, this.identity, name);
+        if (pin === "changed" || pin === "new")
+          throw new McpError(
+            ErrorCode.InvalidRequest,
+            "Review this tool in F5's MCP settings before calling it from the app.",
+          );
         if (
           this.binding !== binding ||
           this.requireUpstream() !== upstream ||
-          pin === "changed" ||
-          pin === "new" ||
           !currentTool ||
           !this.toolAllowed(upstream, name) ||
           hashMcpAppJson(currentTool.definition) !== approvedToolDigest

@@ -6420,7 +6420,7 @@ export const createServer = Effect.fn(function* (
     if (!access.isActive()) return;
     socket.once("close", access.release);
     if (url.pathname.startsWith("/env/")) {
-      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url);
+      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url, access.isActive);
       return;
     }
 

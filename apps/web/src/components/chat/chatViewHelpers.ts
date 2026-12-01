@@ -238,8 +238,8 @@ export function selectChatViewSettings(settings: AppSettings) {
     tasksPanelAutoOpen: settings.tasksPanelAutoOpen,
     timelineFollowMotion: settings.timelineFollowMotion,
     timestampFormat: settings.timestampFormat,
-    workLogFilter: settings.workLogFilter,
     workLogMode: settings.workLogMode,
+    keepEarlierTurnWork: settings.keepEarlierTurnWork,
   };
 }
 

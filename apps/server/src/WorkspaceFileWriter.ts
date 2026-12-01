@@ -31,9 +31,12 @@ function rejectGitPath(path: string): void {
 }
 
 async function readGitPointer(file: string): Promise<string | null> {
-  const stat = await statOrMissing(file);
+  const stat = await FS.stat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  });
   if (!stat?.isFile() || stat.size > 4096) return null;
-  return (await FS.readFile(file, "utf8")).trim();
+  return (await FS.readFile(file, "utf8")).replace(/[\r\n]+$/u, "");
 }
 
 async function resolveGitMetadataPath(directory: string, value: string): Promise<string> {
@@ -90,6 +93,11 @@ export async function writeWorkspaceFile(
     parent,
     Path.resolve(realAncestor, Path.relative(parent, requested)),
   );
+  if (parent !== realAncestor)
+    await rejectLinkedGitMetadata(
+      realAncestor,
+      Path.resolve(realAncestor, Path.relative(parent, requested)),
+    );
   await FS.mkdir(Path.dirname(requested), { recursive: true });
   const canonicalParent = await FS.realpath(Path.dirname(requested));
   if (canonicalParent !== root) inside(root, canonicalParent);

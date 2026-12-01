@@ -19,7 +19,10 @@ const schemaQuery = `
   ORDER BY type, name
 `;
 const migrationQuery = `
-  SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
+  SELECT migration_id, CASE
+    WHEN migration_id = 178 AND name = 'PendingApprovalActivityLookup' THEN 'MobileDevices'
+    ELSE name END AS name
+  FROM effect_sql_migrations ORDER BY migration_id
 `;
 
 function referenceDatabase(version: number) {
@@ -56,7 +59,7 @@ export function clearBackedUpMobileDevices(database: RuntimeSqliteDatabase): voi
   }
 }
 
-export async function validateBackupDatabase(path: string): Promise<void> {
+export async function validateBackupDatabase(path: string, verifySchema = true): Promise<void> {
   const database = await openRuntimeSqliteDatabase(path, { readOnly: true });
   try {
     database.exec("PRAGMA trusted_schema=OFF");
@@ -78,12 +81,15 @@ export async function validateBackupDatabase(path: string): Promise<void> {
         `Backup schema version ${latest?.version} is newer than supported version ${LATEST_MIGRATION_ID}.`,
       );
     }
-    const reference = await referenceDatabase(version);
-    if (
-      canonicalRows(database.prepare(schemaQuery).all()) !== canonicalRows(reference.schema) ||
-      canonicalRows(database.prepare(migrationQuery).all()) !== canonicalRows(reference.migrations)
-    )
-      throw new Error("Backup database schema does not match the recorded F5 migrations.");
+    if (verifySchema) {
+      const reference = await referenceDatabase(version);
+      if (
+        canonicalRows(database.prepare(schemaQuery).all()) !== canonicalRows(reference.schema) ||
+        canonicalRows(database.prepare(migrationQuery).all()) !==
+          canonicalRows(reference.migrations)
+      )
+        throw new Error("Backup database schema does not match the recorded F5 migrations.");
+    }
     const integrity = database.prepare("PRAGMA integrity_check").all() as Array<
       Record<string, unknown>
     >;

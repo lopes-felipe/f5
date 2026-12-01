@@ -11,7 +11,6 @@ import type { Readable } from "node:stream";
 
 const MAGIC = Buffer.from("F5BACKUP3\n");
 const KDF_PROFILE = "scrypt-hkdf-v3";
-const LEGACY_KDF_PROFILE = "scrypt-v3";
 const CHUNK_BYTES = 64 * 1024;
 const TAG_BYTES = 16;
 const MAX_HEADER_BYTES = 1024;
@@ -45,8 +44,7 @@ function keyCheck(key: Buffer): Buffer {
   return createHmac("sha256", key).update(KEY_CHECK_LABEL).digest();
 }
 
-function envelopeKeys(root: Buffer, profile: string): { encryption: Buffer; check: Buffer } {
-  if (profile === LEGACY_KDF_PROFILE) return { encryption: root, check: root };
+function envelopeKeys(root: Buffer): { encryption: Buffer; check: Buffer } {
   try {
     const subkey = (label: string) => Buffer.from(hkdfSync("sha256", root, "", label, 32));
     return {
@@ -61,7 +59,7 @@ function envelopeKeys(root: Buffer, profile: string): { encryption: Buffer; chec
 export async function makeBackupEnvelope(password: string): Promise<Envelope> {
   const salt = randomBytes(16);
   const prefix = randomBytes(8);
-  const { encryption: key, check } = envelopeKeys(await deriveKey(password, salt), KDF_PROFILE);
+  const { encryption: key, check } = envelopeKeys(await deriveKey(password, salt));
   const checkValue = keyCheck(check);
   check.fill(0);
   const body = Buffer.from(
@@ -237,24 +235,23 @@ export async function openBackupBody(source: Readable, password?: string) {
     if (length === 0 || length > MAX_HEADER_BYTES)
       throw new Error("Invalid encrypted backup header.");
     const bytes = await reader.read(length);
-    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      throw new Error("Invalid encrypted backup header.");
+    }
     if (typeof parsed !== "object" || parsed === null)
       throw new Error("Invalid encrypted backup header.");
     const metadata = parsed as Record<string, unknown>;
-    if (
-      metadata.version !== 3 ||
-      (metadata.kdfProfile !== KDF_PROFILE && metadata.kdfProfile !== LEGACY_KDF_PROFILE)
-    )
+    if (metadata.version !== 3 || metadata.kdfProfile !== KDF_PROFILE)
       throw new Error("Unsupported backup encryption profile.");
     const salt = decodeBase64(metadata.salt, 16);
     const prefix = decodeBase64(metadata.noncePrefix, 8);
     const expected = decodeBase64(metadata.keyCheck, 32);
-    const { encryption: key, check } = envelopeKeys(
-      await deriveKey(password, salt),
-      metadata.kdfProfile,
-    );
+    const { encryption: key, check } = envelopeKeys(await deriveKey(password, salt));
     const checkValue = keyCheck(check);
-    if (check !== key) check.fill(0);
+    check.fill(0);
     if (!timingSafeEqual(expected, checkValue)) {
       key.fill(0);
       throw new Error("Incorrect backup password or invalid backup header.");

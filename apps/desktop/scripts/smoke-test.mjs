@@ -351,13 +351,24 @@ try {
   await application.evaluate(
     ({ session }, { origin, partition }) => {
       const guestSession = session.fromPartition(partition);
+      const target = `${origin}/api/bootstrap?smoke=guest`;
+      const filter = { urls: [`${origin}/*`] };
       globalThis.__smokeGuestResponse = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Guest request timed out")), 10000);
-        guestSession.webRequest.onCompleted({ urls: [`${origin}/*`] }, (details) => {
-          if (details.url === `${origin}/api/bootstrap?smoke=guest`) {
-            clearTimeout(timer);
-            resolve(details.statusCode);
-          }
+        let sentRequest;
+        guestSession.webRequest.onSendHeaders(filter, (details) => {
+          if (details.url !== target) return;
+          sentRequest = {
+            id: details.id,
+            hasCredentials: Object.keys(details.requestHeaders).some((key) =>
+              /^(authorization|cookie)$/i.test(key),
+            ),
+          };
+        });
+        guestSession.webRequest.onCompleted(filter, (details) => {
+          if (details.url !== target || details.id !== sentRequest?.id) return;
+          clearTimeout(timer);
+          resolve({ status: details.statusCode, hasCredentials: sentRequest.hasCredentials });
         });
       });
     },
@@ -379,8 +390,7 @@ try {
             clearTimeout(timer);
             // Guests attach blank. A backend navigation can be vetoed before
             // networking, so test request authentication with a fetch instead.
-            // The session's onCompleted receipt must still report exactly 401;
-            // a cancellation, timeout or authenticated response never passes.
+            // Require a completed, credential-free request rejected by the backend.
             const url = guest.getURL();
             void guest
               .executeJavaScript(
@@ -397,14 +407,21 @@ try {
   );
   if (attachedUrl !== "about:blank")
     throw new Error(`Guest loaded ${attachedUrl} before its tab policy was installed`);
-  const guestStatus = await application.evaluate(async ({ session }, partition) => {
+  const guestResponse = await application.evaluate(async ({ session }, partition) => {
     try {
       return await globalThis.__smokeGuestResponse;
     } finally {
-      session.fromPartition(partition).webRequest.onCompleted(null);
+      const { webRequest } = session.fromPartition(partition);
+      webRequest.onSendHeaders(null);
+      webRequest.onCompleted(null);
     }
   }, previewConfig.partition);
-  if (guestStatus !== 401) throw new Error(`Guest received backend authorization (${guestStatus})`);
+  if (guestResponse.hasCredentials) throw new Error("Guest request sent backend credentials");
+  // Origin admission can reject the request before the authentication check runs.
+  if (guestResponse.status !== 401 && guestResponse.status !== 403)
+    throw new Error(
+      `Expected the backend to reject the guest request, got ${guestResponse.status}`,
+    );
   const zoomGuestId = await page.evaluate(async () => {
     const guest = document.getElementById("smoke-untrusted-guest");
     await window.desktopBridge.preview.createTab("smoke-zoom", { zoomFactor: 1.25, muted: true });
