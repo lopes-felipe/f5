@@ -19,6 +19,8 @@ type Push =
 type Store = Effect.Success<typeof makeMobileDeviceStore>;
 type Client = ReturnType<typeof makeApnsClient>;
 const RETRY_MS = [1000, 5000, 30_000];
+const FAILURE_DEDUPE_MS = 60_000;
+const MAX_RECENT_FAILURE_PUSHES = 4_096;
 
 export const defaultNotificationPrefs: MobileNotificationPrefs = {
   approval: true,
@@ -98,6 +100,7 @@ export function makeMobilePushReactor(options: {
   const leases = new Map<MobilePeer, { threadId: string; expiresAt: number }>();
   const observedPeers = new WeakSet<MobilePeer>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const recentFailurePushes = new Map<string, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight = false;
   let generation = 0;
@@ -159,14 +162,26 @@ export function makeMobilePushReactor(options: {
       !options.store.active(device) ||
       device.push_token !== originalToken ||
       !preference[push.kind] ||
-      (push.kind === "queue" &&
-        push.placement.reasonCode === "turn_failed" &&
-        preference.failed &&
-        notifications(thread).some((entry) => entry.kind === "failed")) ||
       !acceptsPushBundle(config.baseBundleId, device.bundle_id) ||
       (environment !== "sandbox" && environment !== "production")
     )
       return;
+    // Both events can arrive first. Coalesce only when an alert is actually
+    // attempted, so an already-failed thread can still notify for a new hold.
+    const failedTurnId =
+      push.kind === "failed"
+        ? push.identity
+        : push.kind === "queue" && push.placement.reasonCode === "turn_failed" && preference.failed
+          ? notifications(thread).find((entry) => entry.kind === "failed")?.identity
+          : undefined;
+    if (attempt === 0 && failedTurnId !== undefined) {
+      const key = JSON.stringify([device.device_id, push.threadId, failedTurnId]);
+      if ((recentFailurePushes.get(key) ?? 0) > now) return;
+      recentFailurePushes.delete(key);
+      if (recentFailurePushes.size >= MAX_RECENT_FAILURE_PUSHES)
+        recentFailurePushes.delete(recentFailurePushes.keys().next().value!);
+      recentFailurePushes.set(key, now + FAILURE_DEDUPE_MS);
+    }
     const projectName = thread.projectId ? projects.get(thread.projectId) : undefined;
     const preview = [projectName, thread.title].filter(Boolean).join(" · ").slice(0, 120);
     const collapseId = createHash("sha256")
@@ -277,6 +292,7 @@ export function makeMobilePushReactor(options: {
         timer = undefined;
         for (const retry of retries.values()) clearTimeout(retry);
         retries.clear();
+        recentFailurePushes.clear();
         previous.clear();
         projects.clear();
         leases.clear();

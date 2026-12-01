@@ -119,15 +119,14 @@ it("honors queue preferences and cancels retries when a hold is released", async
   const queueOnly = device("queue-only", true, false);
   const queueDisabled = device("queue-disabled", false, false);
   let current = true;
+  let latestFailedTurnId = "old-failure";
   const sent = vi.fn(async (_input: { token: string }) => ({ status: 429 }));
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
     isQueueHoldCurrent: async () => current,
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
-      threads: [
-        { ...original, attention: { ...original.attention, latestFailedTurnId: "failed" } },
-      ],
+      threads: [{ ...original, attention: { ...original.attention, latestFailedTurnId } }],
     }),
     store: {
       active: () => true,
@@ -139,18 +138,47 @@ it("honors queue preferences and cancels retries when a hold is released", async
   try {
     reactor.enabled(true);
     await vi.advanceTimersByTimeAsync(0);
-    await reactor.queueHold({
+    const placement = {
       id: 1,
       threadId: ThreadId.makeUnsafe(original.id),
       at: original.createdAt,
-      reasonCode: "turn_failed",
+      reasonCode: "turn_failed" as const,
       detail: null,
-    });
+    };
+    await reactor.queueHold(placement);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["queue-only"]);
+    // The failure was already present when the phone connected, so the new
+    // hold is the first notification for it.
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["both", "queue-only"]);
     current = false;
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(sent).toHaveBeenCalledOnce();
+    expect(sent).toHaveBeenCalledTimes(2);
+
+    sent.mockClear();
+    current = true;
+    latestFailedTurnId = "new-failure";
+    await reactor.queueHold({ ...placement, id: 2 });
+    reactor.event(
+      Schema.decodeUnknownSync(OrchestrationEvent)({
+        type: "thread.turn-processing-quiesced",
+        sequence: 12,
+        eventId: "quiesced",
+        aggregateKind: "thread",
+        aggregateId: original.id,
+        occurredAt: original.createdAt,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId: original.id,
+          turnId: latestFailedTurnId,
+          processingQuiescedAt: original.createdAt,
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["both", "queue-only"]);
   } finally {
     reactor.enabled(false);
   }
