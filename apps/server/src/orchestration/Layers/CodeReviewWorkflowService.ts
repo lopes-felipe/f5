@@ -2072,7 +2072,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
 
   // Under the write lock: retry upserts whole records and can complete a merge,
   // which may begin an auto-post.
-  const retryWorkflow: CodeReviewWorkflowServiceShape["retryWorkflow"] = (input) =>
+  const retryWorkflow: CodeReviewWorkflowServiceShape["retryWorkflow"] = (input, guard) =>
     withWorkflowWriteLock(
       Effect.gen(function* () {
         const workflow = yield* readCodeReviewWorkflow(orchestrationEngine, input.workflowId).pipe(
@@ -2083,6 +2083,8 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         if (!workflow) {
           return yield* Effect.fail(new Error(`Workflow '${input.workflowId}' does not exist.`));
         }
+        const refused = guard?.(workflow);
+        if (refused) return yield* Effect.fail(refused);
         if (isArchivedWorkflow(workflow))
           return yield* Effect.fail(new Error("Restore the workflow before retrying it."));
 

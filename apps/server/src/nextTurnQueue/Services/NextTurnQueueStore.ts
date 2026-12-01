@@ -249,6 +249,7 @@ export interface NextTurnQueueStoreShape {
   readonly updateCommand: (input: {
     readonly itemId: CommandId;
     readonly expectedUpdatedAt: string;
+    readonly expectedRevision?: number;
     readonly update: (command: ThreadTurnStartCommand) => ThreadTurnStartCommand;
   }) => Effect.Effect<NextTurnQueueItem, NextTurnQueueError>;
   readonly retry: (input: {

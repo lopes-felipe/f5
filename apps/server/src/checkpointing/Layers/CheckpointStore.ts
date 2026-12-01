@@ -27,6 +27,7 @@ import {
 } from "../Services/CheckpointStore.ts";
 import { CheckpointRef } from "@t3tools/contracts";
 import { batchLiteralPathspecs, isGitImport, parseNumstatPaths } from "../Diffs.ts";
+import { CHECKPOINT_REFS_PREFIX } from "../Utils.ts";
 import { checkpointStagingTimeoutMs } from "../captureTimeouts.ts";
 
 // Path lists are small next to patches; a bound keeps a pathological history from hanging diffs.
@@ -824,6 +825,40 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       return resolved;
     });
 
+  const listCheckpointRefs: NonNullable<CheckpointStoreShape["listCheckpointRefs"]> = (input) =>
+    Effect.gen(function* () {
+      const result = yield* git.execute({
+        operation: "CheckpointStore.listCheckpointRefs",
+        cwd: input.cwd,
+        args: [
+          "for-each-ref",
+          "--format=%(refname)%09%(objectname)%09%(symref)",
+          `${CHECKPOINT_REFS_PREFIX}/`,
+        ],
+        maxOutputBytes: 64 * 1024 * 1024,
+      });
+      const resolved: Record<string, string> = {};
+      for (const line of result.stdout.split("\n")) {
+        if (!line) continue;
+        const [ref, oid, symref] = line.split("\t");
+        if (
+          !ref ||
+          !isSafeCheckpointRef(ref) ||
+          !oid ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid)
+        )
+          return yield* new CheckpointInvariantError({
+            operation: "CheckpointStore.listCheckpointRefs",
+            detail: "Git returned an invalid checkpoint ref listing.",
+          });
+        // F5 never writes symbolic refs here; one listed with its target's
+        // object id must never be handed to a deletion.
+        if (symref) continue;
+        resolved[ref] = oid;
+      }
+      return resolved;
+    });
+
   const restoreCheckpoint: CheckpointStoreShape["restoreCheckpoint"] = (input) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.restoreCheckpoint";
@@ -1105,7 +1140,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       yield* git.execute({
         operation,
         cwd: input.cwd,
-        args: ["update-ref", "--stdin"],
+        // --no-deref: a symbolic ref is deleted itself, never its target.
+        args: ["update-ref", "--no-deref", "--stdin"],
         stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
       });
     });
@@ -1117,6 +1153,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
     reuseCheckpoint,
     hasCheckpointRef,
     readCheckpointRefs,
+    listCheckpointRefs,
     restoreCheckpoint,
     diffCheckpoints,
     streamCheckpointDiff: (input, onText) => diffCheckpoints(input, onText).pipe(Effect.asVoid),

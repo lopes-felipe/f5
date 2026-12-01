@@ -2,10 +2,12 @@ import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
 import {
   makeMobileNewConversations,
   resolveMobileConversationDefaults,
 } from "./mobileAccess/newConversations.ts";
+import { retryMobileWorkflow } from "./mobileAccess/mobileWorkflows.ts";
 import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
 import { MobileRouteError } from "./mobileAccess/listener.ts";
 import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
@@ -2672,11 +2674,18 @@ export const createServer = Effect.fn(function* (
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
   const mobileApi = makeMobileApi({
+    retryWorkflow: async (body, authorized) => {
+      if (!authorized()) throw new MobileRouteError("forbidden");
+      const runtime = await runPromise(Deferred.await(orchestrationRuntime));
+      const model = await runPromise(runtime.orchestrationEngine.getReadModel());
+      return retryMobileWorkflow(body, model, authorized, runtime);
+    },
     incarnation: BACKEND_INCARNATION,
     engine: async () =>
       (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
     history: projectionReadModelQuery.getThreadHistoryPage,
     commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
+    checkpointDiff: checkpointDiffQuery,
     conversations: makeMobileNewConversations({
       ledger: mobileSubmissionLedger,
       projected: mobileProjectedUserMessage,
@@ -2745,6 +2754,18 @@ export const createServer = Effect.fn(function* (
           ),
         ),
     }),
+    queue: makeMobileQueue(
+      nextTurnQueueStore,
+      async () => (await runPromise(Deferred.await(orchestrationRuntime))).nextTurnQueueDispatcher,
+      async (threadId) =>
+        new Set(
+          (
+            await runPromise(sql<{ submission_id: string }>`
+        SELECT submission_id FROM scheduled_run_submissions WHERE thread_id = ${threadId}
+      `)
+          ).map((row) => row.submission_id),
+        ),
+    ),
     replies: makeMobileReplies({
       ledger: mobileSubmissionLedger,
       projectedUserMessage: mobileProjectedUserMessage,

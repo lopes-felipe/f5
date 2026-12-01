@@ -107,12 +107,22 @@ function checkVersion(status: typeof MobileStatus.Type) {
     throw new MobileConnectionError("update-required");
 }
 
-async function findOrigin(origins: readonly string[], expectedId?: string, signal?: AbortSignal) {
+async function findOrigin(
+  origins: readonly string[],
+  expectedId?: string,
+  signal?: AbortSignal,
+  timeoutMs?: number,
+) {
   let failed: unknown = new MobileConnectionError("offline");
   for (const origin of origins) {
     if (signal?.aborted) break;
     try {
-      const status = decodeStatus(await http(origin, "/status", signal ? { signal } : {}));
+      const status = decodeStatus(
+        await http(origin, "/status", {
+          ...(signal && { signal }),
+          ...(timeoutMs && { timeoutMs }),
+        }),
+      );
       if (expectedId && status.serverId !== expectedId)
         throw new MobileConnectionError("identity-changed");
       checkVersion(status);
@@ -265,9 +275,10 @@ export async function connectMobile(
     push: (channel: string, body: unknown) => void;
     disconnected: (error: MobileConnectionError, slow: boolean) => void;
   },
+  originTimeoutMs?: number,
 ) {
   const diagnose = async () => {
-    const { origin } = await findOrigin(server.origins, server.serverId, signal);
+    const { origin } = await findOrigin(server.origins, server.serverId, signal, originTimeoutMs);
     const bootstrap = decodeBootstrap(
       await http(origin, "/bootstrap", { token: server.deviceToken, signal }),
     );
