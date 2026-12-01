@@ -2,6 +2,7 @@ import { resolveEmptyAppRpc } from "../test/emptyAppRpc";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_SERVER_SETTINGS, type ProjectId as SettingsProjectId } from "@t3tools/contracts";
 import { serverBootstrapFixture } from "../test/serverBootstrap";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import "../index.css";
 
 import {
@@ -524,6 +525,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({

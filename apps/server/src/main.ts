@@ -236,6 +236,32 @@ const trimToUndefined = (value: string | undefined): string | undefined => {
 const optionStringToTrimmedUndefined = (value: Option.Option<string>): string | undefined =>
   trimToUndefined(Option.getOrUndefined(value));
 
+const resolveConfiguredAuthToken = Effect.fnUntraced(function* (
+  tokenFlag: string | undefined,
+  tokenFile: string | undefined,
+  envToken: string | undefined,
+) {
+  if (
+    tokenFile !== undefined &&
+    (tokenFlag !== undefined ||
+      envToken !== undefined ||
+      SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined))
+  )
+    return yield* new StartupError({
+      message:
+        "--auth-token-file conflicts with --auth-token and auth token environment variables.",
+    });
+  if (tokenFile !== undefined)
+    return yield* Effect.tryPromise({
+      try: () => readServerAuthTokenFile(tokenFile),
+      catch: (cause) => new StartupError({ message: (cause as Error).message }),
+    });
+  const token = trimToUndefined(tokenFlag ?? envToken);
+  if (token === undefined && (tokenFlag !== undefined || envToken !== undefined))
+    return yield* new StartupError({ message: "The configured F5 auth token is empty." });
+  return token;
+});
+
 const ServerConfigLive = (input: CliInput) => {
   let startupErrorPath: string | undefined;
   return Layer.effect(
@@ -374,16 +400,7 @@ const ServerConfigLive = (input: CliInput) => {
         quietNetwork ||
         resolveBooleanFlag(input.noBrowser, env.noBrowser ?? mode === "desktop");
       const localSocket = Option.getOrUndefined(input.localSocket ?? Option.none());
-      if (
-        tokenFile !== undefined &&
-        (tokenFlag !== undefined ||
-          env.authToken !== undefined ||
-          SERVER_AUTH_TOKEN_ENV_NAMES.some((name) => process.env[name] !== undefined))
-      )
-        return yield* new StartupError({
-          message:
-            "--auth-token-file conflicts with --auth-token and auth token environment variables.",
-        });
+      const authToken = yield* resolveConfiguredAuthToken(tokenFlag, tokenFile, env.authToken);
       const insecureNoAuth = resolveBooleanFlag(
         input.insecureNoAuth ?? Option.none(),
         env.insecureNoAuth,
@@ -405,16 +422,6 @@ const ServerConfigLive = (input: CliInput) => {
         }
         process.stderr.write("Warning: F5 web authentication is disabled on loopback.\n");
       }
-      const authToken =
-        tokenFile === undefined
-          ? trimToUndefined(tokenFlag ?? env.authToken)
-          : yield* Effect.tryPromise({
-              try: () => readServerAuthTokenFile(tokenFile),
-              catch: (cause) => new StartupError({ message: (cause as Error).message }),
-            });
-      if (authToken === undefined && (tokenFlag !== undefined || env.authToken !== undefined)) {
-        return yield* new StartupError({ message: "The configured F5 auth token is empty." });
-      }
       // ServerConfig holds the token from here on. Many spawn sites pass `process.env` straight
       // through (Git and its hooks, setup scripts, maintenance workers), so drop both primary and
       // legacy token variables from this process instead of relying on each spawn site to filter.
@@ -423,7 +430,7 @@ const ServerConfigLive = (input: CliInput) => {
       }
       // Same for the secret store key: ServerConfig keeps it, no child inherits it.
       const secretStoreKey = parseSecretStoreKey(process.env[SECRET_STORE_KEY_ENV]);
-      const secretStoreKeyConfigured = process.env[SECRET_STORE_KEY_ENV] !== undefined;
+      const secretStoreKeyConfigured = !!process.env[SECRET_STORE_KEY_ENV]?.trim();
       delete process.env[SECRET_STORE_KEY_ENV];
       if (secretStoreKeyConfigured && secretStoreKey === undefined) {
         return yield* new StartupError({
@@ -940,7 +947,8 @@ const resolveCliProfileContext = Effect.gen(function* () {
             trimToUndefined(process.env.F5_HOME) ??
             trimToUndefined(process.env.T3CODE_HOME),
         );
-  const defaultStateDir = resolvedStateDir ?? path.join(baseDir, "userdata");
+  const development = Option.isSome(parent.devUrl) || Boolean(process.env.VITE_DEV_SERVER_URL);
+  const defaultStateDir = resolvedStateDir ?? path.join(baseDir, development ? "dev" : "userdata");
   const profileRef =
     optionStringToTrimmedUndefined(parent.profile) ?? trimToUndefined(process.env.F5_PROFILE);
   const registryStore = new ProfileRegistryStore(defaultStateDir);
@@ -997,14 +1005,20 @@ const webUrlCommand = Command.make("web-url", {}).pipe(
       const port = Option.getOrUndefined(parent.port) ?? env.port ?? address?.port ?? profile.port;
       const base = `http://${formatHostForUrl(host)}:${port}`;
       const target = new URL(
-        Option.getOrUndefined(parent.devUrl)?.href ?? env.devUrl?.href ?? base,
+        Option.getOrUndefined(parent.devUrl)?.href ??
+          env.devUrl?.href ??
+          Option.getOrUndefined(parent.externalOrigin)?.origin ??
+          env.externalOrigin?.origin ??
+          base,
+      );
+      const configuredToken = yield* resolveConfiguredAuthToken(
+        Option.getOrUndefined(parent.authToken),
+        Option.getOrUndefined(parent.authTokenFile),
+        env.authToken,
       );
       const code = yield* Effect.tryPromise({
         try: async () => {
-          const tokenFile = Option.getOrUndefined(parent.authTokenFile);
-          const token = tokenFile
-            ? await readServerAuthTokenFile(tokenFile)
-            : await readWebAuthToken(stateDir);
+          const token = configuredToken ?? (await readWebAuthToken(stateDir));
           return requestWebLaunchCode(base, token);
         },
         catch: () =>

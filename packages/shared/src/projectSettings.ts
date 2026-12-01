@@ -81,7 +81,6 @@ export function resolveProjectSettings(input: {
       if (widerRuntime || widerSubmodules || USER_ONLY_CAPABILITY_KEYS.has(key)) {
         if (overrides[key] === undefined)
           Object.assign(ignoredCheckedIn, { [key]: { requested, sourceFile } });
-        source = "global";
       } else if (!USER_ONLY_PROJECT_SETTING_KEYS.has(key)) {
         value =
           key === "sourceControlWriting"

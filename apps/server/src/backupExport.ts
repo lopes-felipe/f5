@@ -48,7 +48,9 @@ export async function buildBackupArchive(input: {
   } finally {
     database.close();
   }
-  await validateBackupDatabase(databaseSnapshot);
+  // This snapshot comes from the live profile. Check integrity here and reserve
+  // the imported-schema trust check for restore.
+  await validateBackupDatabase(databaseSnapshot, false);
   const archivePath = resolve(stagingDir, "backup.f5backup");
   const snapshotBytes = (await stat(databaseSnapshot)).size;
   const availableTemporaryBytes = await backupTemporaryStorageBudget(stagingDir, restoreLimits);

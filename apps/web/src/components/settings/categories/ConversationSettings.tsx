@@ -65,7 +65,12 @@ const MESSAGE_KEYS = [
   "diffWordWrap",
   "diffFileDefaultState",
 ] as const;
-const WORK_LOG_KEYS = ["workLogMode", "workLogFilter", "screenReaderAnnouncements"] as const;
+const WORK_LOG_KEYS = [
+  "workLogMode",
+  "workLogFilter",
+  "keepEarlierTurnWork",
+  "screenReaderAnnouncements",
+] as const;
 
 function hasSettingsChanges<K extends keyof AppSettings>(
   keys: readonly K[],
@@ -380,7 +385,7 @@ export function ConversationSettings() {
             />
             <SettingsRow
               title="Work log category"
-              description="Show all work-log entries or limit every chat to one category."
+              description="The category every chat's work log starts on. Each chat can switch its own from the work log header."
               control={
                 <Select
                   value={settings.workLogFilter}
@@ -399,6 +404,19 @@ export function ConversationSettings() {
                     ))}
                   </SelectPopup>
                 </Select>
+              }
+            />
+            <SettingsRow
+              title="Keep earlier turns' work"
+              description="Show reads, searches and tool calls from finished turns, not only their edits. Finished turns still collapse when “Collapse finished work logs” is on."
+              control={
+                <Switch
+                  checked={settings.keepEarlierTurnWork}
+                  onCheckedChange={(checked) =>
+                    updateSettings({ keepEarlierTurnWork: Boolean(checked) })
+                  }
+                  aria-label="Keep earlier turns' work"
+                />
               }
             />
           </div>

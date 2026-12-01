@@ -166,7 +166,9 @@ export function McpServerEditor({
             <input
               type="checkbox"
               checked={draft.allowPrivateNetwork === true}
-              onChange={(event) => onDraftChange({ allowPrivateNetwork: event.target.checked })}
+              onChange={(event) =>
+                onDraftChange({ allowPrivateNetwork: event.target.checked ? true : undefined })
+              }
             />
             Allow this server hostname to connect to private network addresses
           </label>

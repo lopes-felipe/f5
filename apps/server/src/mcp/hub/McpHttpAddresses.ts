@@ -10,6 +10,15 @@ forbidden.addSubnet("fe80::", 10, "ipv6");
 forbidden.addAddress("100.100.100.200", "ipv4");
 forbidden.addAddress("168.63.129.16", "ipv4");
 forbidden.addAddress("fd00:ec2::254", "ipv6");
+forbidden.addSubnet("::", 96, "ipv6");
+forbidden.addSubnet("64:ff9b::", 96, "ipv6");
+forbidden.addSubnet("64:ff9b:1::", 48, "ipv6");
+forbidden.addSubnet("2002::", 16, "ipv6");
+forbidden.addSubnet("2001::", 32, "ipv6");
+forbidden.addSubnet("fec0::", 10, "ipv6");
+forbidden.addSubnet("198.18.0.0", 15, "ipv4");
+forbidden.addSubnet("192.0.0.0", 24, "ipv4");
+forbidden.addSubnet("240.0.0.0", 4, "ipv4");
 const mappedAddresses = new BlockList();
 mappedAddresses.addSubnet("::ffff:0:0", 96, "ipv6");
 
@@ -44,7 +53,7 @@ export function isMcpLocalAddress(url: URL): boolean {
 function allowsAddress(address: string, allowPrivate: boolean): boolean {
   return (
     !(isIP(address) === 6 && addressIn(mappedAddresses, address)) &&
-    !addressIn(forbidden, address) &&
+    (address === "::1" || !addressIn(forbidden, address)) &&
     (allowPrivate || !addressIn(privateAddresses, address))
   );
 }
@@ -64,6 +73,7 @@ function vettedLookup(allowPrivate: boolean): LookupFunction {
 
 let publicAgent: Dispatcher | undefined;
 let privateAgent: Dispatcher | undefined;
+let localAgent: Dispatcher | undefined;
 
 function makeMcpDispatcher(allowPrivate: boolean): Dispatcher {
   const undici = requireUndici();
@@ -106,19 +116,38 @@ function makeMcpDispatcher(allowPrivate: boolean): Dispatcher {
   });
 }
 
-export function fetchMcpAddress(
+export async function fetchMcpAddress(
   url: URL,
   init: RequestInit,
   allowPrivate: boolean,
 ): Promise<Response> {
   // Node skips DNS lookup for IP literals.
   if (!allowsAddress(hostname(url), allowPrivate))
-    return Promise.reject(new Error("MCP connection blocked by address policy."));
+    throw new Error("MCP connection blocked by address policy.");
   const undici = requireUndici();
-  const dispatcher = allowPrivate
-    ? (privateAgent ??= makeMcpDispatcher(true))
-    : (publicAgent ??= makeMcpDispatcher(false));
-  return undici.fetch(url, { ...init, dispatcher } as Parameters<
+  const name = hostname(url);
+  const local =
+    name === "localhost" ||
+    name.endsWith(".localhost") ||
+    name === "::1" ||
+    (/^127\./u.test(name) && isIP(name) === 4);
+  const dispatcher =
+    allowPrivate && local
+      ? (localAgent ??= new undici.Agent({
+          allowH2: false,
+          connect: { lookup: vettedLookup(true) },
+        }))
+      : allowPrivate
+        ? (privateAgent ??= makeMcpDispatcher(true))
+        : (publicAgent ??= makeMcpDispatcher(false));
+  const response = await undici.fetch(url, { ...init, dispatcher } as Parameters<
     typeof undici.fetch
-  >[1]) as unknown as Promise<Response>;
+  >[1]);
+  const result = new Response(response.body as ReadableStream | null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: [...response.headers],
+  });
+  Object.defineProperty(result, "url", { value: response.url });
+  return result;
 }

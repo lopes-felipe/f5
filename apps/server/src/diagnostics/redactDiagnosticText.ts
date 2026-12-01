@@ -44,14 +44,14 @@ export function redactDiagnosticText(
 
   // 5. Email addresses
   result = result.replace(
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu,
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b(?!:)/gu,
     "[REDACTED_EMAIL]",
   );
 
   // 6. User home directory prefixes (case-insensitive on macOS and Windows)
   const trimmedHome = homeDir.replace(/[\\/]+$/u, "");
   const caseInsensitive = platform === "darwin" || platform === "win32";
-  if (trimmedHome.length > 1) {
+  if (trimmedHome.length > 1 && /[/\\]/u.test(result)) {
     result = replaceHomePrefix(result, trimmedHome, caseInsensitive);
     const posixHome = trimmedHome.replace(/\\/gu, "/");
     if (posixHome !== trimmedHome) {

@@ -30,6 +30,24 @@ export class RotatingFileSink {
 
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     this.pruneOverflowBackups();
+    if (process.platform !== "win32") {
+      for (let index = 0; index <= this.maxFiles; index++) {
+        const file = index === 0 ? this.filePath : this.withSuffix(index);
+        try {
+          const fd = fs.openSync(
+            file,
+            fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+          );
+          try {
+            if (fs.fstatSync(fd).isFile()) fs.fchmodSync(fd, 0o600);
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch (error) {
+          if (this.throwOnError && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+    }
     this.currentSize = this.readCurrentSize();
   }
 

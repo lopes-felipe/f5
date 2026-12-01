@@ -1,2 +1,3 @@
 - Validate the database schema and migration history before changing a staged restore, then run migrations and validate the resulting schema in staging.
 - Preserve the destination's daily backup preference and return a structured error for a rejected upload.
+- Disable restored scheduled tasks, cancel their in-flight runs, and clear repository MCP trust so they require fresh approval after restore.

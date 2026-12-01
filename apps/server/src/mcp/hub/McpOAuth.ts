@@ -114,7 +114,13 @@ function readRefreshToken(body: unknown): string | undefined {
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const REDIRECT_CREDENTIAL_HEADERS = ["authorization", "proxy-authorization", "cookie"];
+const REDIRECT_CREDENTIAL_HEADERS = [
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "mcp-session-id",
+  "last-event-id",
+];
 
 function assertHttpUrl(url: URL): void {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
@@ -151,7 +157,9 @@ async function fetchKeepingHeadersOnOrigin(
       : fetchMcpAddress(current, requestInit, allowPrivate));
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || !location) return response;
+    if (init?.redirect === "manual") return response;
     await response.body?.cancel().catch(() => undefined);
+    if (init?.redirect === "error") throw new Error("The MCP request disallows redirects.");
     if (hop === MAX_REDIRECTS) throw new Error("Too many redirects from the MCP server.");
     const next = new URL(location, current);
     assertHttpUrl(next);

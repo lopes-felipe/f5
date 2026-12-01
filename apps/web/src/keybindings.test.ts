@@ -1188,6 +1188,20 @@ describe("favorite model shortcuts", () => {
     assert.strictEqual(resolve("ArrowDown"), "composer.effortDown");
   });
 
+  it("jumps between work log issues with alt arrows outside text fields", () => {
+    const resolve = (key: string, context: Record<string, boolean> = desktop) =>
+      resolveShortcutCommand(event({ key, altKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context,
+      });
+    assert.strictEqual(resolve("ArrowDown"), "timeline.nextIssue");
+    assert.strictEqual(resolve("ArrowUp"), "timeline.previousIssue");
+    // Option+arrow keeps moving the caret in the composer and other fields.
+    assert.isNull(resolve("ArrowDown", { ...desktop, editableFocus: true }));
+    assert.isNull(resolve("ArrowUp", { ...desktop, terminalFocus: true }));
+    assert.isNull(resolve("ArrowDown", { ...desktop, dialogFocus: true }));
+  });
+
   it("matches an Option binding on macOS by its physical key", () => {
     const keybindings = compile([
       { shortcut: modShortcut("1", { modKey: false, altKey: true }), command: "model.favorite.1" },
