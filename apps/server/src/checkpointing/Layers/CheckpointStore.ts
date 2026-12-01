@@ -483,7 +483,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                   args: ["--work-tree", tempDir, "update-index", "--test-untracked-cache"],
                   env: commitEnv,
                   allowNonZeroExit: true,
-                  timeoutMs: 5_000,
+                  // Git waits across multiple mtime ticks during this test.
+                  timeoutMs: 12_000,
                 });
                 return result.code === 0;
               }).pipe(Effect.orElseSucceed(() => false));
