@@ -7,6 +7,7 @@ import { useFreshSessionStore } from "../freshSessionStore";
 import {
   shouldOfferComposerFocus,
   isDiffSearchEditingKey,
+  isEditableFocused,
   isEventInFindScope,
 } from "../lib/keyboardFocus";
 import { ThreadTokenUsageProvider } from "./chat/MessageTokenUsage";
@@ -4330,6 +4331,8 @@ export default memo(function ChatView({
         terminalFocus: isTerminalFocused(),
         terminalOpen: Boolean(terminalState.terminalOpen),
         dialogFocus: isEventInDialogKeybindingContext(event),
+        // Rules like the work log issue keys stay out of text fields, where Alt+arrows move the caret.
+        editableFocus: isEditableFocused(event.target),
         composerFocus,
         newThreadComposer: composerFocus && !isServerThread,
         modelPickerOpen: isModelPickerOpen,
@@ -4373,7 +4376,8 @@ export default memo(function ChatView({
         return;
       }
       if (command === "timeline.nextIssue" || command === "timeline.previousIssue") {
-        if (dialogFocus || isTerminalFocused()) return;
+        // A rebinding without the default `when` still never takes a key from the composer.
+        if (composerFocused || dialogFocus || isTerminalFocused()) return;
         event.preventDefault();
         event.stopPropagation();
         const direction = command === "timeline.nextIssue" ? 1 : -1;

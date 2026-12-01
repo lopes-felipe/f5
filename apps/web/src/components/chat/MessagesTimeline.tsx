@@ -171,6 +171,8 @@ import {
   sampleTimelineMinimapRowIndices,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  hasWorkGroupMarkdownContent,
+  isWorkEntryError,
   applyWorkLogFilterToEntry,
   workEntryHasHook,
   formatWorkGroupIssueCount,
@@ -509,11 +511,33 @@ export interface IssueNavigationRequest {
   nonce: number;
 }
 
-/** A row the issue shortcuts stop at: a work group with errors or warnings, or a failed command. */
-function timelineRowHasIssue(row: TimelineRow): boolean {
-  if (row.kind === "work") return row.workIssues.errorCount + row.workIssues.warningCount > 0;
+/** A work group's rows as drawn: plain groups apply the thread's filter, cards keep every row. */
+function shownWorkGroupEntries(
+  row: Extract<TimelineRow, { kind: "work" }>,
+  filter: WorkLogFilter,
+): TimelineWorkEntry[] {
+  if (row.automationSurface || row.mcpGroup) return row.groupedEntries;
+  return row.groupedEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, filter) ?? []);
+}
+
+const isIssueWorkEntry = (entry: TimelineWorkEntry) =>
+  isWorkEntryError(entry) || entry.isIssue === true;
+
+/**
+ * A row the issue shortcuts stop at: a work group with an error or warning the filter leaves
+ * in view, or a failed command.
+ */
+function timelineRowHasIssue(row: TimelineRow, filter: WorkLogFilter): boolean {
+  if (row.kind === "work") return shownWorkGroupEntries(row, filter).some(isIssueWorkEntry);
   return row.kind === "command" && row.commandExecution.status === "failed";
 }
+
+/** Controls an issue jump focuses, best first: the group header, a row's detail, any button. */
+const ISSUE_JUMP_FOCUS_SELECTORS = [
+  '[data-slot="work-group-collapse"]',
+  '[data-slot="work-entry-detail-toggle"]',
+  "button",
+] as const;
 
 export interface RevertReopenRequest {
   messageId: MessageId;
@@ -1776,7 +1800,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     handledIssueNonceRef.current = issueNavigationRequest.nonce;
     const currentRows = rowsRef.current;
     const issueRowIndices = currentRows.flatMap((row, index) =>
-      timelineRowHasIssue(row) ? [index] : [],
+      timelineRowHasIssue(row, workLogFilter) ? [index] : [],
     );
     const lastJumpId = lastIssueJumpRowIdRef.current;
     const target = resolveIssueJumpTarget({
@@ -1788,15 +1812,35 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     });
     if (target === undefined) return;
     const row = currentRows[target]!;
-    lastIssueJumpRowIdRef.current = row.id;
-    if (row.kind === "work") latestRowInputsRef.current.onSetWorkGroupExpanded?.(row.id, true);
+    if (row.kind === "work") {
+      // Opened like a click on its summary, loading earlier work when the group starts there.
+      const needsEarlierWork =
+        olderActivityBoundaryId !== undefined &&
+        row.groupedEntries.some((entry) => entry.id === olderActivityBoundaryId);
+      latestRowInputsRef.current.onSetWorkGroupExpanded?.(row.id, true, needsEarlierWork);
+      // An issue paged out of view behind "Show N more" is revealed with the rest.
+      if (!row.automationSurface && !row.mcpGroup) {
+        const paginated = shownWorkGroupEntries(row, workLogFilter).filter(
+          (entry) => !entry.mcpApp && !isFileChangeWorkEntry(entry),
+        );
+        const lastIssueIndex = paginated.findLastIndex(isIssueWorkEntry);
+        const revealed = Math.max(
+          WORK_LOG_PAGE_SIZE,
+          expandedWorkGroups[row.id] ?? WORK_LOG_PAGE_SIZE,
+        );
+        if (lastIssueIndex >= 0 && lastIssueIndex < paginated.length - revealed) {
+          latestRowInputsRef.current.onShowAllWorkGroup?.(row.id);
+        }
+      }
+    }
     navigateToRow(target, 0.2);
     let frames = 0;
     let frame = 0;
     const focusRow = () => {
-      const element = document.querySelector<HTMLElement>(
-        `[data-timeline-row-id="${CSS.escape(row.id)}"]`,
-      );
+      // This timeline's own row: another mounted chat can show the same ids.
+      const element = listRef.current
+        ?.getScrollableNode?.()
+        ?.querySelector<HTMLElement>(`[data-timeline-row-id="${CSS.escape(row.id)}"]`);
       // The summary button unmounts once the group opens; wait for the open group's header.
       const stillCollapsed =
         row.kind === "work" &&
@@ -1804,15 +1848,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         frames < 10;
       const control = stillCollapsed
         ? null
-        : element?.querySelector<HTMLElement>(
-            '[data-slot="work-group-collapse"], [data-slot="work-entry-detail-toggle"], button',
+        : ISSUE_JUMP_FOCUS_SELECTORS.reduce<HTMLElement | null>(
+            (found, selector) => found ?? element?.querySelector<HTMLElement>(selector) ?? null,
+            null,
           );
       if (control) {
         control.focus({ preventScroll: true });
+        // Only a row the reader saw focused becomes where the next press continues from.
+        lastIssueJumpRowIdRef.current = row.id;
         return;
       }
       frames += 1;
-      if (frames < 30) frame = window.requestAnimationFrame(focusRow);
+      // A distant row can take a while to mount in the virtualized list.
+      if (frames < 60) frame = window.requestAnimationFrame(focusRow);
     };
     frame = window.requestAnimationFrame(focusRow);
     return () => window.cancelAnimationFrame(frame);
@@ -4828,6 +4876,8 @@ function WorkGroupCopyMenu(props: {
     );
   };
   const hasIssues = props.issues.errorCount > 0 || props.issues.warningCount > 0;
+  // A group of thinking rows alone would copy an empty heading.
+  if (!hasWorkGroupMarkdownContent(props.entries)) return null;
   return (
     <Menu>
       <MenuTrigger

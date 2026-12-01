@@ -283,6 +283,7 @@ import {
   workEntryHasHook,
   isWorkEntryDetailExpandable,
   formatWorkGroupMarkdown,
+  hasWorkGroupMarkdownContent,
   resolveIssueJumpTarget,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
@@ -1004,6 +1005,25 @@ describe("formatWorkGroupMarkdown", () => {
         headingOf: () => "Shell",
       }),
     ).toBe(["## Work log", "", "- Shell - `` echo `date` ``"].join("\n"));
+    // A longer run of backticks gets a longer fence.
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "printf '``'" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - ``` printf '``' ```"].join("\n"));
+  });
+
+  it("keeps multi-line headings and searches on their list line", () => {
+    expect(
+      formatWorkGroupMarkdown([
+        { label: "Searched\n# not a heading", tone: "tool" as const, searchSummary: "a\nb" },
+      ]),
+    ).toBe(["## Work log", "", "- Searched # not a heading - a b"].join("\n"));
+  });
+
+  it("has nothing to copy for thinking rows alone", () => {
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }])).toBe(false);
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }, { tone: "tool" }])).toBe(true);
   });
 
   it("says a command once when the row heading is the command", () => {
@@ -1026,9 +1046,16 @@ describe("formatWorkGroupMarkdown", () => {
 describe("resolveIssueJumpTarget", () => {
   const base = { issueRowIndices: [2, 8, 15], firstVisibleIndex: 5, lastVisibleIndex: 12 };
 
-  it("moves on from the first visible row without a previous jump", () => {
+  it("reaches an issue already in view first, either way", () => {
     expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: -1 })).toBe(8);
-    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(2);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(8);
+  });
+
+  it("works in a thread that fits on screen, including its first row", () => {
+    const short = { issueRowIndices: [0, 3], firstVisibleIndex: 0, lastVisibleIndex: 5 };
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: -1 })).toBe(3);
+    expect(resolveIssueJumpTarget({ ...short, direction: 1, lastJumpIndex: -1 })).toBe(0);
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: 3 })).toBe(0);
   });
 
   it("continues from the last jump while it is still in view", () => {
@@ -1051,7 +1078,13 @@ describe("resolveIssueJumpTarget", () => {
       }),
     ).toBeUndefined();
     expect(
-      resolveIssueJumpTarget({ ...base, direction: -1, firstVisibleIndex: 0, lastJumpIndex: -1 }),
+      resolveIssueJumpTarget({
+        issueRowIndices: [8, 15],
+        direction: -1,
+        firstVisibleIndex: 0,
+        lastVisibleIndex: 5,
+        lastJumpIndex: -1,
+      }),
     ).toBeUndefined();
     expect(
       resolveIssueJumpTarget({ ...base, issueRowIndices: [], direction: 1, lastJumpIndex: -1 }),
