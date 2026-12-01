@@ -47,6 +47,24 @@ it("keeps answers to different notification requests separate", () => {
   clearNotificationDraft("device", "thread", "second");
 });
 
+it("keeps every saved answer when lock-screen draft storage is full", () => {
+  const requests = Array.from({ length: 16 }, (_, index) => `request-${index}`);
+  try {
+    for (const request of requests) {
+      expect(saveNotificationDraft("device", "thread", request, request)).toBe(true);
+    }
+    expect(saveNotificationDraft("device", "thread", "overflow", "Overflow")).toBe(false);
+    for (const request of requests) {
+      expect(readNotificationDraft("device", "thread", request)).toBe(request);
+    }
+    expect(saveNotificationDraft("device", "thread", requests[0]!, "Updated")).toBe(true);
+    expect(readNotificationDraft("device", "thread", requests[0]!)).toBe("Updated");
+  } finally {
+    for (const request of requests) clearNotificationDraft("device", "thread", request);
+    clearNotificationDraft("device", "thread", "overflow");
+  }
+});
+
 beforeEach(() => {
   mocks.connect.mockReset().mockResolvedValue({ rpc: mocks.rpc });
   mocks.rpc.mockReset();

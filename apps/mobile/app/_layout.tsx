@@ -81,8 +81,22 @@ export default function RootLayout() {
           data.requestId &&
           answer &&
           answer.length <= 8000
-        )
-          saveNotificationDraft(server.deviceId, data.threadId, data.requestId, answer);
+        ) {
+          const saved = saveNotificationDraft(
+            server.deviceId,
+            data.threadId,
+            data.requestId,
+            answer,
+          );
+          if (!saved) {
+            Alert.alert(
+              "Answer was not saved",
+              "Your lock-screen reply drafts are full. Enter this answer in the conversation.",
+            );
+          }
+          return saved;
+        }
+        return true;
       };
       if (answering.current) {
         preserveDraft();
@@ -106,9 +120,9 @@ export default function RootLayout() {
       )
         .then((result) => {
           if (!isCurrent()) return;
-          if (result === "open") preserveDraft();
+          const saved = result !== "open" || preserveDraft();
           showThread();
-          if (result === "open")
+          if (result === "open" && saved)
             Alert.alert("Open to answer", "Check the current request before answering again.");
           if (result === "stale")
             Alert.alert("Request unavailable", "It may have been answered on another device.");

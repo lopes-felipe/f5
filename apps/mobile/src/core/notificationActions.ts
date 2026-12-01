@@ -33,10 +33,10 @@ export function saveNotificationDraft(
   text: string,
 ) {
   const key = draftKey(deviceId, threadId, requestId);
-  drafts.delete(key);
-  if (drafts.size >= 16) drafts.delete(drafts.keys().next().value!);
+  if (!drafts.has(key) && drafts.size >= 16) return false;
   drafts.set(key, text);
   for (const listener of draftListeners) listener();
+  return true;
 }
 export function readNotificationDraft(
   deviceId: string | undefined,
