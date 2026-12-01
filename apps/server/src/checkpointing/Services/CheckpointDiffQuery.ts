@@ -29,6 +29,7 @@ export interface CheckpointDiffQueryShape {
    */
   readonly getTurnDiff: (
     input: OrchestrationGetTurnDiffInput,
+    onText?: (text: string) => void,
   ) => Effect.Effect<OrchestrationGetTurnDiffResult, CheckpointServiceError>;
 
   /**

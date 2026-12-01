@@ -19,6 +19,7 @@ import {
 import { mobileSync } from "../../../src/core/sync";
 import { MobileRpcError } from "../../../src/core/wsClient";
 import { HtmlRenderCard } from "../../../src/HtmlRenderCard";
+import { CheckpointReview } from "../../../src/CheckpointReview";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
@@ -496,6 +497,14 @@ export default function ThreadScreen() {
           }
           ListFooterComponent={
             <View style={{ gap: 12 }}>
+              {detail?.reviewCheckpoint && (
+                <CheckpointReview
+                  key={threadId}
+                  threadId={threadId}
+                  checkpoint={detail.reviewCheckpoint}
+                  disabled={disabled}
+                />
+              )}
               {detail?.plan && (
                 <Card title="Proposed plan">
                   <MessageMarkdown text={detail.plan} />
