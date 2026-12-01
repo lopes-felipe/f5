@@ -2275,10 +2275,6 @@ export function deriveWorkLogEntries(
 const settledEarlierTurnEntries = new WeakMap<WorkLogEntry, WorkLogEntry>();
 
 /**
- * A finished turn's call still marked running lost its completion; it shows without a
- * spinner. A subagent a steer left running stays live, as the timeline already allows.
- */
-/**
  * A read, search, command or other tool call. Automation, MCP and collaboration calls keep
  * their own retention rules and cards.
  */
@@ -2304,6 +2300,10 @@ function isPlainToolCallActivity(activity: OrchestrationThreadActivity): boolean
   return toolPayload !== null && isPlainToolCall(toolPayload);
 }
 
+/**
+ * A finished turn's call still marked running lost its completion; it shows without a
+ * spinner. A subagent a steer left running stays live, as the timeline already allows.
+ */
 function settleEarlierTurnEntry(
   entry: WorkLogEntry,
   latestTurnId: TurnId | undefined,
