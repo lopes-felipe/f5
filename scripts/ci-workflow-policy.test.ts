@@ -69,6 +69,8 @@ describe("CI workflow policy", () => {
     const cleanup = readWorkflow("ci-supersede.yml");
     expect(cleanup.on).toEqual({
       workflow_run: { workflows: ["CI"], types: ["requested"], branches: ["main"] },
+      // Partly started runs become supersedable without raising a CI event.
+      schedule: [{ cron: "4,14,24,34,44,54 * * * *" }],
       workflow_dispatch: null,
     });
     expect(cleanup.permissions).toEqual({ contents: "read" });
@@ -239,6 +241,28 @@ describe("CI workflow policy", () => {
     expect(publisher.steps!.find((step) => step.id === "reconcile")!.if).toBe(
       "steps.lease.outputs.candidate_run != ''",
     );
+  });
+  it("fails the publisher last when publication goes stale in beta or all mode", () => {
+    const steps = readWorkflow("release-publish.yml").jobs.reconcile!.steps!;
+    const freshness = steps.at(-1)!;
+    expect(freshness.name).toBe("Check publication freshness");
+    expect(freshness.run).toBe("node scripts/check-release-freshness.ts");
+    // No status function: the step runs only after every earlier step succeeded.
+    expect(freshness.if).toBe(
+      "vars.F5_RELEASE_AUTOMATION_MODE == 'beta' || vars.F5_RELEASE_AUTOMATION_MODE == 'all'",
+    );
+    expect(freshness.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      RELEASE_AUTOMATION_MODE: "${{ vars.F5_RELEASE_AUTOMATION_MODE || 'shadow' }}",
+      RELEASE_STALL_MINUTES: "${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}",
+    });
+  });
+  it("cancels superseded iOS companion runs of the same ref, but never from a rerun", () => {
+    expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
+      group: "ios-companion-${{ github.ref }}",
+      // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
+      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+    });
   });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
