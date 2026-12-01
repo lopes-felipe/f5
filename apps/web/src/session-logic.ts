@@ -1792,14 +1792,12 @@ export function deriveWorkLogEntries(
     readonly suppressCommandToolLifecycle?: boolean;
     readonly runtimeWarningVisibility?: RuntimeWarningVisibility;
     readonly mode?: WorkLogMode;
-    readonly filter?: WorkLogFilter;
     /** The requests the composer still offers; open Q&A cards follow it when given. */
     readonly pendingUserInputRequestIds?: ReadonlySet<string>;
   },
 ): WorkLogEntry[] {
   const runtimeWarningVisibility = options?.runtimeWarningVisibility ?? "hidden";
   const mode = options?.mode ?? "essential";
-  const selectedFilter = options?.filter ?? "all";
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
   const terminalCallKeys = new Set<string>();
   for (const activity of ordered) {
@@ -2252,10 +2250,9 @@ export function deriveWorkLogEntries(
     }
     return true;
   });
-  // Runs are delimited before the category filter, so work it hides cannot join two runs.
-  const filtered = preserveAutomationRunBoundaries(modeFiltered).filter((entry) =>
-    matchesWorkLogFilter(entry, selectedFilter),
-  );
+  // Runs are delimited while every row is present. The category filter applies when
+  // rows render, so work it hides cannot join two runs.
+  const filtered = preserveAutomationRunBoundaries(modeFiltered);
   const automationDiagnosticCallKey = diagnosticCallKeyResolver(
     filtered.filter((entry) => automationToolSurface(entry) !== undefined),
   );
@@ -2705,6 +2702,8 @@ function commandTimelineEntry(
           : {}),
         changedFiles: commandClassification.fileRead.filePaths,
         requestKind: "file-read" as const,
+        // The Tools work log filter matches it like the tool row it replaces.
+        category: "tool" as const,
         toolTitle: label,
         ...(commandClassification.fileRead.lineSummary
           ? { detail: commandClassification.fileRead.lineSummary }
@@ -2731,6 +2730,7 @@ function commandTimelineEntry(
           : {}),
         itemType: "command_execution" as const,
         requestKind: "command" as const,
+        category: "tool" as const,
         toolTitle: label,
       },
     };

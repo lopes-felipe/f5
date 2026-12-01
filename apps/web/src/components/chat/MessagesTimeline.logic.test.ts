@@ -279,6 +279,8 @@ import {
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  applyWorkLogFilterToEntry,
+  workEntryHasHook,
   isWorkEntryDetailExpandable,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
@@ -947,6 +949,70 @@ describe("workGroupDurationMs", () => {
 
   it("is unknown for an empty group", () => {
     expect(workGroupDurationMs([])).toBeUndefined();
+  });
+});
+
+describe("applyWorkLogFilterToEntry", () => {
+  const hook = {
+    id: "hook",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "postToolUse hook (failed)",
+    tone: "error" as const,
+    category: "hook" as const,
+    isIssue: true,
+  };
+  const review = {
+    id: "review",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "Approval review",
+    tone: "info" as const,
+    category: "review" as const,
+  };
+  const tool = {
+    id: "tool",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "bun run lint",
+    tone: "tool" as const,
+    category: "tool" as const,
+    nestedDiagnostics: [hook, review],
+  };
+
+  it("keeps a row whose attached results match and narrows them to the matches", () => {
+    expect(applyWorkLogFilterToEntry(tool, "all")).toBe(tool);
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toMatchObject({
+      id: "tool",
+      nestedDiagnostics: [hook],
+    });
+    expect(applyWorkLogFilterToEntry(tool, "issues")?.nestedDiagnostics).toEqual([hook]);
+    const tools = applyWorkLogFilterToEntry(tool, "tools");
+    expect(tools?.id).toBe("tool");
+    expect(tools && "nestedDiagnostics" in tools).toBe(false);
+    // The same row and filter give the same copy back.
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toBe(applyWorkLogFilterToEntry(tool, "hooks"));
+  });
+
+  it("drops rows with no match and always keeps pending approvals", () => {
+    const read = { ...tool, id: "read", nestedDiagnostics: [] };
+    expect(applyWorkLogFilterToEntry(read, "hooks")).toBeNull();
+    const approval = {
+      id: "approval",
+      createdAt: "2026-03-04T12:00:00.000Z",
+      label: "Approve command",
+      tone: "info" as const,
+      pendingApproval: {
+        requestId: "request-1",
+        requestKind: "command",
+        createdAt: "2026-03-04T12:00:00.000Z",
+      },
+    } as unknown as Parameters<typeof applyWorkLogFilterToEntry>[0];
+    for (const filter of ["tools", "hooks", "issues"] as const) {
+      expect(applyWorkLogFilterToEntry(approval, filter)).toBe(approval);
+    }
+  });
+
+  it("finds hooks attached to a call", () => {
+    expect(workEntryHasHook(tool)).toBe(true);
+    expect(workEntryHasHook({ ...tool, nestedDiagnostics: [review] })).toBe(false);
   });
 });
 

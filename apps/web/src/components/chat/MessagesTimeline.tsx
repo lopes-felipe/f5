@@ -66,7 +66,6 @@ import {
   timelineEntriesStructure,
   formatDuration,
   formatElapsed,
-  matchesWorkLogFilter,
   type LiveWorkActivity,
 } from "../../session-logic";
 import { attachmentPreviewUrlForId } from "../../orchestrationState";
@@ -169,6 +168,8 @@ import {
   sampleTimelineMinimapRowIndices,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  applyWorkLogFilterToEntry,
+  workEntryHasHook,
   formatWorkGroupIssueCount,
   type WorkGroupIssues,
   isWorkEntryDetailExpandable,
@@ -645,12 +646,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       ? expandedWorkEntryDetailsState.value
       : NO_EXPANDED_WORK_ENTRY_DETAILS;
   const threadHasHookEntries = useMemo(
-    () =>
-      timelineEntries.some(
-        (entry) =>
-          entry.kind === "work" &&
-          (entry.entry.category === "hook" || entry.entry.hookApproval !== undefined),
-      ),
+    () => timelineEntries.some((entry) => entry.kind === "work" && workEntryHasHook(entry.entry)),
     [timelineEntries],
   );
   // The working label can be picked up and steered (see WorkingRibbon).
@@ -1797,8 +1793,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         latestRowInputsRef.current.pinEndThroughDisclosure();
         latestRowInputsRef.current.onShowAllWorkGroup?.(groupId);
       },
-      setWorkLogFilter: (filter) =>
-        setWorkLogFilterOverride({ threadId: latestRowInputsRef.current.threadId, value: filter }),
+      setWorkLogFilter: (filter) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        setWorkLogFilterOverride({ threadId: latestRowInputsRef.current.threadId, value: filter });
+      },
       onToggleWorkEntryDetail: (workEntryId) => {
         latestRowInputsRef.current.pinEndThroughDisclosure();
         const currentThreadId = latestRowInputsRef.current.threadId;
@@ -1903,6 +1901,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       usesCustomImageContextMenu,
       hasImageActionMenu: onImageActionMenu !== undefined,
       canSetWorkGroupExpanded: onSetWorkGroupExpanded !== undefined,
+      canShowAllWorkGroup: onShowAllWorkGroup !== undefined,
       threadHasHookEntries,
       isWorking,
       reducedMotion,
@@ -1925,6 +1924,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       nativeSessionCapabilities,
       onImageActionMenu,
       onSetWorkGroupExpanded,
+      onShowAllWorkGroup,
       threadHasHookEntries,
       reducedMotion,
       resolvedTheme,
@@ -4585,6 +4585,8 @@ interface TimelineRowContextValue {
   usesCustomImageContextMenu: boolean;
   hasImageActionMenu: boolean;
   canSetWorkGroupExpanded: boolean;
+  /** The parent reveals a whole group at once; without it, groups page through "Show N more". */
+  canShowAllWorkGroup: boolean;
   /** Offers the "Hooks" work log filter only where it can match something. */
   threadHasHookEntries: boolean;
   isWorking: boolean;
@@ -4781,6 +4783,7 @@ function WorkGroupRowContent(props: {
   const {
     actions,
     canSetWorkGroupExpanded,
+    canShowAllWorkGroup,
     collapseCompletedWorkLogs,
     expandMcpToolCallCardsByDefault,
     expandMcpToolCalls,
@@ -4798,7 +4801,7 @@ function WorkGroupRowContent(props: {
   const filterActive = workLogFilter !== "all";
   // Only plain groups filter; automation, MCP and standalone cards keep every row.
   const filteredLogEntries = filterActive
-    ? logEntries.filter((entry) => matchesWorkLogFilter(entry, workLogFilter))
+    ? logEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, workLogFilter) ?? [])
     : logEntries;
   const hiddenByFilterCount = logEntries.length - filteredLogEntries.length;
   const groupState = resolveWorkGroupRenderState(filteredLogEntries, externals.expandedCount);
@@ -4913,7 +4916,12 @@ function WorkGroupRowContent(props: {
     </button>
   );
   const showHeader = groupState.showHeader || canCollapse || filterActive;
-  const canShowAll = groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
+  const canShowAll = canShowAllWorkGroup && groupState.hiddenCount > WORK_LOG_PAGE_SIZE;
+  const filterCount = (
+    <span className="ml-1.5 tabular-nums" data-slot="work-log-filter-count">
+      {filteredLogEntries.length} of {logEntries.length}
+    </span>
+  );
   const log = !expanded ? (
     <div className="min-w-0 px-1 py-0.5">
       <button
@@ -4933,13 +4941,17 @@ function WorkGroupRowContent(props: {
     </div>
   ) : filteredLogEntries.length === 0 ? (
     // Everything here is hidden by the filter: one muted line keeps the group findable.
-    <div
-      data-slot="work-group-filtered-out"
-      className="flex min-h-7 min-w-0 items-center gap-1 px-3 text-2xs text-muted-foreground"
-    >
-      <span className="min-w-0 truncate">{row.workSummary}</span>
-      <span className="shrink-0">· hidden by filter ·</span>
-      <span className="shrink-0">{clearFilterButton}</span>
+    <div className="min-w-0">
+      <div
+        data-slot="work-group-filtered-out"
+        className="flex min-h-7 min-w-0 items-center gap-1 px-3 text-2xs text-muted-foreground"
+      >
+        <span className="min-w-0 truncate">{row.workSummary}</span>
+        <span className="shrink-0">· hidden by filter ·</span>
+        <span className="shrink-0">{clearFilterButton}</span>
+      </div>
+      {/* Older history may hold what the filter is looking for. */}
+      {loadEarlierControl}
     </div>
   ) : (
     <div className="rounded-xl border border-border bg-card/50 px-2 py-1.5">
@@ -4958,15 +4970,14 @@ function WorkGroupRowContent(props: {
                 className="size-3.5 shrink-0 text-faint-foreground"
               />
               <span className="truncate">{row.workSummary}</span>
+              {filterActive ? filterCount : null}
               <WorkGroupIssuePills issues={row.workIssues} />
               <WorkGroupDuration durationMs={row.workDurationMs} />
             </button>
           ) : filterActive ? (
             <SectionLabel as="span" className="min-h-0">
               Work log
-              <span className="ml-1.5 tabular-nums" data-slot="work-log-filter-count">
-                {filteredLogEntries.length} of {logEntries.length}
-              </span>
+              {filterCount}
             </SectionLabel>
           ) : (
             <SectionLabel as="span" count={logEntries.length} className="min-h-0">
