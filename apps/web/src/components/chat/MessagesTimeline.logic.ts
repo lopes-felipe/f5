@@ -147,7 +147,8 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import type { WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -519,7 +520,7 @@ export function allowsTurnFileFallback(
   return !entry.turnId || (fileChangeCountByTurnId?.[entry.turnId] ?? 0) <= 1;
 }
 
-type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool" | "error";
+type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool";
 
 const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "edit",
@@ -528,7 +529,6 @@ const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "command",
   "agent",
   "tool",
-  "error",
 ];
 
 export const WORK_SUMMARY_MAX_BUCKETS = 4;
@@ -544,54 +544,325 @@ const WORK_SUMMARY_BUCKET_LABEL: Record<WorkSummaryBucket, (count: number) => st
   command: (count) => `Ran ${plural(count, "command")}`,
   agent: (count) => plural(count, "agent"),
   tool: (count) => plural(count, "tool call"),
-  error: (count) => plural(count, "error"),
 };
 
 function classifyWorkEntryForSummary(entry: WorkEntryClassificationSource): {
   bucket: WorkSummaryBucket;
-  weight: number;
+  paths?: ReadonlyArray<string> | undefined;
 } | null {
-  if (entry.tone === "error") return { bucket: "error", weight: 1 };
-  if (isFileChangeWorkEntry(entry)) {
-    return { bucket: "edit", weight: Math.max(1, entry.changedFiles?.length ?? 0) };
-  }
-  if (isSearchWorkEntry(entry)) return { bucket: "search", weight: 1 };
+  // Errors are counted apart (`summarizeWorkGroupIssues`), so they never fold into "N more".
+  if (entry.tone === "error") return null;
+  if (isFileChangeWorkEntry(entry)) return { bucket: "edit", paths: entry.changedFiles };
+  if (isSearchWorkEntry(entry)) return { bucket: "search" };
   if (isFileReadWorkEntry(entry)) {
-    return { bucket: "read", weight: Math.max(1, entry.readPaths?.length ?? 0) };
+    // Reads detected from shell commands carry their paths in `changedFiles`.
+    return {
+      bucket: "read",
+      paths: entry.readPaths?.length ? entry.readPaths : entry.changedFiles,
+    };
   }
-  if (entry.subagentType) return { bucket: "agent", weight: 1 };
+  if (entry.subagentType) return { bucket: "agent" };
   if (entry.command || entry.itemType === "command_execution" || entry.requestKind === "command") {
-    return { bucket: "command", weight: 1 };
+    return { bucket: "command" };
   }
-  if (entry.tone === "tool") return { bucket: "tool", weight: 1 };
+  if (entry.tone === "tool") return { bucket: "tool" };
   return null;
 }
 
 /**
  * One-line summary of a collapsed work group, e.g. "Edited 2 files · Read 5
  * files · Ran 3 commands · 1 more". At most four buckets are named; the rest
- * are counted as "N more". Thinking and info entries are not counted.
+ * are counted as "N more". Edits and reads count distinct paths, so a file
+ * edited three times is one file; an entry without paths counts once.
+ * Thinking, info and error entries are not counted.
  */
 export function summarizeWorkGroup(entries: ReadonlyArray<WorkEntryClassificationSource>): string {
-  const totals = new Map<WorkSummaryBucket, number>();
+  const pathsByBucket = new Map<WorkSummaryBucket, Set<string>>();
+  const pathlessCounts = new Map<WorkSummaryBucket, number>();
   const entryCounts = new Map<WorkSummaryBucket, number>();
   for (const entry of entries) {
     const classified = classifyWorkEntryForSummary(entry);
     if (!classified) continue;
-    totals.set(classified.bucket, (totals.get(classified.bucket) ?? 0) + classified.weight);
-    entryCounts.set(classified.bucket, (entryCounts.get(classified.bucket) ?? 0) + 1);
+    const { bucket, paths } = classified;
+    entryCounts.set(bucket, (entryCounts.get(bucket) ?? 0) + 1);
+    if (paths && paths.length > 0) {
+      const known = pathsByBucket.get(bucket) ?? new Set<string>();
+      for (const path of paths) known.add(path);
+      pathsByBucket.set(bucket, known);
+    } else {
+      pathlessCounts.set(bucket, (pathlessCounts.get(bucket) ?? 0) + 1);
+    }
   }
-  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => totals.has(bucket));
+  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => entryCounts.has(bucket));
   if (present.length === 0) {
     return plural(entries.length, "step");
   }
   const named = present.slice(0, WORK_SUMMARY_MAX_BUCKETS);
-  const parts = named.map((bucket) => WORK_SUMMARY_BUCKET_LABEL[bucket](totals.get(bucket) ?? 0));
+  const parts = named.map((bucket) =>
+    WORK_SUMMARY_BUCKET_LABEL[bucket](
+      (pathsByBucket.get(bucket)?.size ?? 0) + (pathlessCounts.get(bucket) ?? 0),
+    ),
+  );
   const remaining = present
     .slice(WORK_SUMMARY_MAX_BUCKETS)
     .reduce((sum, bucket) => sum + (entryCounts.get(bucket) ?? 0), 0);
   if (remaining > 0) parts.push(`${remaining} more`);
   return parts.join(" · ");
+}
+
+export interface WorkGroupIssues {
+  readonly errorCount: number;
+  readonly warningCount: number;
+}
+
+const NO_WORK_GROUP_ISSUES: WorkGroupIssues = { errorCount: 0, warningCount: 0 };
+
+/**
+ * Whether a work entry failed outright, as opposed to a softer issue such as a warning.
+ * A declined call is the user's choice, so it counts as a warning like a denied review.
+ */
+export function isWorkEntryError(entry: Pick<WorkLogEntry, "tone" | "status">): boolean {
+  return entry.tone === "error" || entry.status === "failed";
+}
+
+type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "warningCount"> & {
+  /** Hook and review results shown under the row they belong to. */
+  readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
+};
+
+/** Whether a work entry, or a hook or review nested under it, is an error or other issue. */
+export function workEntryHasIssue(entry: WorkGroupIssueSource): boolean {
+  return (
+    isWorkEntryError(entry) ||
+    entry.isIssue === true ||
+    (entry.nestedDiagnostics?.some(workEntryHasIssue) ?? false)
+  );
+}
+
+/**
+ * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
+ * nested under a call count too, and a merged warning counts each time it occurred.
+ */
+export function summarizeWorkGroupIssues(
+  entries: ReadonlyArray<WorkGroupIssueSource>,
+): WorkGroupIssues {
+  let errorCount = 0;
+  let warningCount = 0;
+  const count = (entry: WorkGroupIssueSource) => {
+    if (isWorkEntryError(entry)) errorCount += 1;
+    else if (entry.isIssue) warningCount += entry.warningCount ?? 1;
+    for (const diagnostic of entry.nestedDiagnostics ?? []) count(diagnostic);
+  };
+  for (const entry of entries) count(entry);
+  return errorCount === 0 && warningCount === 0
+    ? NO_WORK_GROUP_ISSUES
+    : { errorCount, warningCount };
+}
+
+export function formatWorkGroupIssueCount(count: number, kind: "error" | "warning"): string {
+  return plural(count, kind);
+}
+
+type WorkEntryTiming = Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt" | "status">;
+
+function isTerminalWorkStatus(status: WorkLogEntry["status"]): boolean {
+  return status === "completed" || status === "failed" || status === "declined";
+}
+
+/**
+ * How long a finished call ran. A call folded from several snapshots keeps its first
+ * snapshot's `createdAt` and records the finish in `completedAt`; a single completion
+ * snapshot carries its start in `startedAt`. Unknown while running or without a start.
+ */
+export function workEntryDurationMs(entry: WorkEntryTiming): number | undefined {
+  if (!isTerminalWorkStatus(entry.status)) return undefined;
+  const end = Date.parse(entry.completedAt ?? entry.createdAt);
+  const startIso = entry.startedAt ?? (entry.completedAt ? entry.createdAt : undefined);
+  if (!startIso) return undefined;
+  const start = Date.parse(startIso);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** A row shows its duration once it took at least this long, or whenever it failed. */
+export const WORK_ENTRY_DURATION_MIN_MS = 1_000;
+
+export function shouldShowWorkEntryDuration(
+  entry: Pick<WorkLogEntry, "status">,
+  durationMs: number | undefined,
+): durationMs is number {
+  return (
+    durationMs !== undefined &&
+    (durationMs >= WORK_ENTRY_DURATION_MIN_MS || entry.status === "failed")
+  );
+}
+
+/** From the group's first start to its last finish; unknown when that is negative. */
+export function workGroupDurationMs(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt">>,
+): number | undefined {
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const entryStart = Date.parse(entry.startedAt ?? entry.createdAt);
+    const entryEnd = Date.parse(entry.completedAt ?? entry.createdAt);
+    if (!Number.isNaN(entryStart)) start = Math.min(start, entryStart);
+    if (!Number.isNaN(entryEnd)) end = Math.max(end, entryEnd);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
+export type WorkGroupMarkdownEntry = Pick<
+  WorkLogEntry,
+  | "label"
+  | "toolTitle"
+  | "tone"
+  | "status"
+  | "isIssue"
+  | "command"
+  | "changedFiles"
+  | "readPaths"
+  | "searchSummary"
+  | "detail"
+> & {
+  /** Hook and review results shown under the row; the issues among them are listed too. */
+  readonly nestedDiagnostics?:
+    | ReadonlyArray<Pick<WorkLogEntry, "label" | "toolTitle" | "tone" | "status" | "isIssue">>
+    | undefined;
+};
+
+const MARKDOWN_PATHS_MAX = 5;
+const MARKDOWN_DETAIL_MAX_CHARS = 160;
+
+/** Text on one line, so it cannot break out of its list item. */
+function singleLine(value: string): string {
+  return value.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * Inline code that survives backticks and newlines in the value: the fence is one backtick
+ * longer than the longest run inside, padded when the value starts or ends with one.
+ */
+function markdownCode(value: string): string {
+  const text = singleLine(value);
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = longestRun > 0 ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Whether a group has anything to copy; thinking rows are left out of the export. */
+export function hasWorkGroupMarkdownContent(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "tone">>,
+): boolean {
+  return entries.some((entry) => entry.tone !== "thinking");
+}
+
+function sameText(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string): string | null {
+  if (entry.command) return markdownCode(entry.command);
+  const paths = entry.changedFiles?.length ? entry.changedFiles : entry.readPaths;
+  if (paths && paths.length > 0) {
+    const shown = paths.slice(0, MARKDOWN_PATHS_MAX).map(markdownCode).join(", ");
+    const more = paths.length - MARKDOWN_PATHS_MAX;
+    return more > 0 ? `${shown} +${more} more` : shown;
+  }
+  const search = entry.searchSummary ? singleLine(entry.searchSummary) : "";
+  if (search) return search;
+  const detail = entry.detail?.trim().split("\n")[0]?.trim();
+  if (!detail || sameText(detail, heading)) return null;
+  return detail.length > MARKDOWN_DETAIL_MAX_CHARS
+    ? `${detail.slice(0, MARKDOWN_DETAIL_MAX_CHARS - 1)}…`
+    : detail;
+}
+
+/**
+ * A work group as a Markdown list for pasting into an issue or a chat: one line per step
+ * with its command or paths in code spans, failed and declined steps marked. Thinking rows
+ * are left out; `issuesOnly` keeps only errors and other issues.
+ */
+export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
+  entries: ReadonlyArray<Entry>,
+  options: {
+    readonly issuesOnly?: boolean;
+    readonly durationMs?: number | undefined;
+    /** The row's display heading; defaults to its tool title or label. */
+    readonly headingOf?: (entry: Entry) => string;
+  } = {},
+): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (entry.tone === "thinking") continue;
+    if (options.issuesOnly && !workEntryHasIssue(entry)) continue;
+    const heading = singleLine(options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry));
+    const preview = workEntryMarkdownPreview(entry, heading);
+    const outcome =
+      entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
+    // A command row's heading is often the command itself; say it once, as code.
+    const text =
+      entry.command && sameText(entry.command, heading)
+        ? markdownCode(entry.command)
+        : `${heading}${preview ? ` - ${preview}` : ""}`;
+    lines.push(`- ${text}${outcome}`);
+    for (const diagnostic of entry.nestedDiagnostics ?? []) {
+      if (!workEntryHasIssue(diagnostic)) continue;
+      lines.push(`  - ${singleLine(normalizedWorkEntryHeading(diagnostic))}`);
+    }
+  }
+  const title =
+    options.durationMs !== undefined && options.durationMs >= WORK_ENTRY_DURATION_MIN_MS
+      ? `## Work log (${formatDuration(options.durationMs)})`
+      : "## Work log";
+  return [title, "", ...lines].join("\n");
+}
+
+/**
+ * The row an issue jump lands on. After a jump whose row is still in view, the next or
+ * previous issue row past it. Otherwise the first issue in view or below it going down, and
+ * the last one in view or above it going up, so an issue already on screen is reached first.
+ * `undefined` at either end.
+ */
+export function resolveIssueJumpTarget(input: {
+  readonly issueRowIndices: ReadonlyArray<number>;
+  readonly direction: 1 | -1;
+  readonly firstVisibleIndex: number;
+  readonly lastVisibleIndex: number;
+  readonly lastJumpIndex: number;
+}): number | undefined {
+  const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
+  if (
+    lastJumpIndex >= 0 &&
+    lastJumpIndex >= firstVisibleIndex &&
+    lastJumpIndex <= lastVisibleIndex
+  ) {
+    return direction > 0
+      ? issueRowIndices.find((index) => index > lastJumpIndex)
+      : issueRowIndices.findLast((index) => index < lastJumpIndex);
+  }
+  return direction > 0
+    ? issueRowIndices.find((index) => index >= firstVisibleIndex)
+    : issueRowIndices.findLast((index) => index <= lastVisibleIndex);
+}
+
+/** Details longer than this, or spanning lines, expand under their row instead of truncating. */
+export const WORK_ENTRY_DETAIL_INLINE_MAX_CHARS = 120;
+
+/** Whether a plain row offers its full detail (output, error text, an aside's answer). */
+export function isWorkEntryDetailExpandable(
+  entry: Pick<WorkLogEntry, "detail" | "tone" | "status" | "activityKind">,
+): boolean {
+  const detail = entry.detail?.trim();
+  if (!detail) return false;
+  return (
+    entry.activityKind === "native.aside" ||
+    isWorkEntryError(entry) ||
+    detail.includes("\n") ||
+    detail.length > WORK_ENTRY_DETAIL_INLINE_MAX_CHARS
+  );
 }
 
 /**
@@ -1130,6 +1401,51 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
+const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
+
+/**
+ * A plain work group's row under the thread's work log filter. A row shows when it or any
+ * hook or review result attached to it matches, and only the matching results stay attached.
+ * A pending approval always shows: the agent is waiting on it.
+ */
+export function applyWorkLogFilterToEntry<T extends WorkLogEntry>(
+  entry: T,
+  filter: WorkLogFilter,
+): T | null {
+  if (filter === "all" || entry.pendingApproval) return entry;
+  let byFilter = filteredWorkEntries.get(entry);
+  if (byFilter?.has(filter)) return byFilter.get(filter) as T | null;
+  const nested = entry.nestedDiagnostics ?? [];
+  const matchingNested = nested.filter((diagnostic) => matchesWorkLogFilter(diagnostic, filter));
+  let result: T | null;
+  if (!matchesWorkLogFilter(entry, filter) && matchingNested.length === 0) {
+    result = null;
+  } else if (matchingNested.length === nested.length) {
+    result = entry;
+  } else {
+    const { nestedDiagnostics: _all, ...rest } = entry;
+    result = (
+      matchingNested.length > 0 ? { ...rest, nestedDiagnostics: matchingNested } : rest
+    ) as T;
+  }
+  if (!byFilter) {
+    byFilter = new Map();
+    filteredWorkEntries.set(entry, byFilter);
+  }
+  byFilter.set(filter, result);
+  return result;
+}
+
+/** Whether the "Hooks" filter can match anything: a hook row or a hook attached to a call. */
+export function workEntryHasHook(entry: WorkLogEntry): boolean {
+  return (
+    entry.category === "hook" ||
+    entry.hookApproval !== undefined ||
+    (entry.nestedDiagnostics ?? []).some((diagnostic) => diagnostic.category === "hook")
+  );
 }
 
 export function deriveCodexCollaborationResponseRows(

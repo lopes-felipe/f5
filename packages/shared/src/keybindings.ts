@@ -91,6 +91,17 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
     command: "composer.effortUp",
     when: "!terminalFocus && !dialogFocus",
   },
+  // Outside text fields only, so Option+arrow keeps moving the caret in the composer.
+  {
+    key: "alt+arrowdown",
+    command: "timeline.nextIssue",
+    when: "!editableFocus && !terminalFocus && !dialogFocus",
+  },
+  {
+    key: "alt+arrowup",
+    command: "timeline.previousIssue",
+    when: "!editableFocus && !terminalFocus && !dialogFocus",
+  },
   {
     key: "mod+alt+arrowdown",
     command: "composer.effortDown",
