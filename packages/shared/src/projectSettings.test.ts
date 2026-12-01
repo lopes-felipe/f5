@@ -132,7 +132,7 @@ describe("project settings", () => {
     );
     expect(
       agentBrowserPolicyFromSettings(DEFAULT_SERVER_SETTINGS, id).computerUsePasswordMasking,
-    ).toBe("conservative");
+    ).toBe(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking);
     expect(
       resolveProjectSettings({
         projectId: id,
