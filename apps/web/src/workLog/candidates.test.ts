@@ -79,7 +79,7 @@ describe("isWorkLogCandidate", () => {
     expect(
       isWorkLogCandidate(
         warning({ message: "slow" }),
-        context({ runtimeWarningVisibility: "summary" }),
+        context({ runtimeWarningVisibility: "summarized" }),
       ),
     ).toBe(true);
     expect(isWorkLogCandidate(warning({ message: "bad", category: "protocol" }), context())).toBe(
