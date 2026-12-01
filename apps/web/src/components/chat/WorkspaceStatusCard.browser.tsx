@@ -18,9 +18,8 @@ const snapshot = (workspace: ThreadWorkspaceStatus | null, items: ReadonlyArray<
   threadId,
   revision: ++revision,
   paused: false,
-  blockedKind: null,
-  reasonCode: null,
-  reasonDetail: null,
+  holds: [],
+  wait: null,
   maxItems: 20,
   quarantinedCount: 0,
   // An id that starts with "failed" is a message that already failed.

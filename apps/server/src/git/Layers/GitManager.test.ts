@@ -9,6 +9,7 @@ import type { ProjectionProject } from "../../persistence/Services/ProjectionPro
 import type { TextGenerationShape } from "../Services/TextGeneration";
 import { makeGitProjectRepositories } from "../testDoubles";
 import { emptyGitProjectRepositories } from "../testDoubles";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -202,6 +203,31 @@ describe("GitManager unit", () => {
     await Effect.runPromise(Deferred.succeed(release, undefined));
     expect((await oldRun).hasWorkingTreeChanges).toBe(false);
     expect(runs).toBe(2);
+  });
+  it("tells invalidation listeners about every status invalidation until they unsubscribe", async () => {
+    const { manager } = await makeManager({});
+    const seen: Array<string | null> = [];
+    const unsubscribe = manager.onStatusInvalidated!((value) => {
+      seen.push(value);
+    });
+    const failing = manager.onStatusInvalidated!(() => {
+      throw new Error("listener failure");
+    });
+    // Registered after the failing listener, so it proves later listeners still run.
+    const after: Array<string | null> = [];
+    const unsubscribeAfter = manager.onStatusInvalidated!((value) => {
+      after.push(value);
+    });
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    await Effect.runPromise(manager.invalidateStatus());
+    unsubscribe();
+    failing();
+    unsubscribeAfter();
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    // Listeners receive the resolved path.
+    const resolved = realpathSync(cwd);
+    expect(seen).toEqual([resolved, null]);
+    expect(after).toEqual([resolved, null]);
   });
   it("fails before Git mutations when project settings cannot be resolved", async () => {
     const { manager, git } = await makeManager({

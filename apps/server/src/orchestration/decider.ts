@@ -2762,6 +2762,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           files: command.files,
           assistantMessageId: command.assistantMessageId ?? null,
           completedAt: command.completedAt,
+          ...(command.checkpointOverlappedAt
+            ? { checkpointOverlappedAt: command.checkpointOverlappedAt }
+            : {}),
         },
       };
     }

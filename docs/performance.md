@@ -93,6 +93,15 @@ reuse a recent complete table from the monitor and otherwise uses its existing
 activity read. Idle terminal cleanup retains its own conservative read.
 An incomplete observation breaks CPU deltas and can briefly show the last known
 descendant totals with a stale label. The server still measures itself.
+An incomplete table records why: `spawn`, `exit` (exit code or signal and the
+first 200 characters of stderr), `timeout`, `parse` (with the number of
+unparsed rows, never their content), `tooLarge`, `aborted` or `permission`.
+A probe that is cancelled, times out or exits non-zero contributes no rows.
+The coverage reason in Performance shows the full reason; the downloaded
+report carries only the kind (`unavailableKind`). The server logs each distinct
+reason once until the table recovers; counts in the detail don't make a reason
+distinct. Any unparsed row makes the table incomplete, because ownership
+memory, the session reaper, terminal activity and cleanup audits need every row.
 
 PID and process start identity match consecutive samples. An explicitly
 registered agent or terminal owns its descendants. F5 remembers observed

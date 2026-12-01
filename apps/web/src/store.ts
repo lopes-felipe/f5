@@ -593,6 +593,7 @@ function mapTurnDiffSummariesFromReadModel(
       existing.status === checkpoint.status &&
       existing.assistantMessageId === (checkpoint.assistantMessageId ?? undefined) &&
       existing.checkpointTurnCount === checkpoint.checkpointTurnCount &&
+      existing.checkpointOverlappedAt === checkpoint.checkpointOverlappedAt &&
       existing.checkpointRef === checkpoint.checkpointRef &&
       existing.files === files
     ) {
@@ -605,6 +606,7 @@ function mapTurnDiffSummariesFromReadModel(
       status: checkpoint.status,
       assistantMessageId: checkpoint.assistantMessageId ?? undefined,
       checkpointTurnCount: checkpoint.checkpointTurnCount,
+      checkpointOverlappedAt: checkpoint.checkpointOverlappedAt,
       checkpointRef: checkpoint.checkpointRef,
       files,
     };

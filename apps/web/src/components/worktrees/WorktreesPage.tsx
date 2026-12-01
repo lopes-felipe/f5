@@ -8,7 +8,7 @@ import { openInPreferredEditor } from "../../editorPreferences";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { keepDraftWorkspaceChoice } from "../../hooks/useCreateProjectBackedDraftThread";
 import { useHandleNewThread } from "../../hooks/useHandleNewThread";
-import { worktreesListQueryOptions } from "../../lib/gitReactQuery";
+import { refreshWorktreesList, worktreesListQueryOptions } from "../../lib/gitReactQuery";
 import { switchConversationWorkspace } from "../../lib/workspaceTransitions";
 import { ensureNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
@@ -295,7 +295,7 @@ export function WorktreesPage({
           variant="outline"
           size="sm"
           disabled={query.isFetching}
-          onClick={() => void query.refetch()}
+          onClick={() => void refreshWorktreesList(client, search.projectId ?? null)}
         >
           <RefreshCwIcon className="size-4" />
           Refresh

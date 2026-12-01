@@ -1,0 +1,3 @@
+- Pause queued turns when a provider fails before a turn starts, and keep Stop effective for later automatic submissions.
+- Rewind to the retained turn's checkpoint even when a later turn reserved its checkpoint number first.
+- Keep queued prompts and provider error details out of shareable queue diagnostics.

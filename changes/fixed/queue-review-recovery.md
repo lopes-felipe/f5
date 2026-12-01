@@ -1,0 +1,2 @@
+- Keep queued turns held for unresolved rewinds, recover queue controls after delivery or worktree failures, and preserve long send schedules and unsaved schedule edits.
+- Keep checkpoints on their own turns during overlapping captures and leave skipped repositories untouched during later captures and rewinds.

@@ -98,18 +98,15 @@ async function seedAttachment(owner = "ingress", lifecycle = "ready") {
       system.sql`INSERT INTO attachment_owners VALUES ('image',${owner},${commandId},${at})`,
     );
 }
-async function seedRewind(
-  state: string,
-  prior = { paused: 1, pause_reason_code: "manual_pause", pause_detail: "keep" },
-) {
+async function seedRewind(state: string) {
   await system.run(
     system.sql`INSERT INTO rewind_operations(operation_id,thread_id,target_message_id,provider_session_id,mode,expected_revision,state,relative_count,retained_count,boundary_json,draft_json,created_at,updated_at) VALUES ('operation',${threadId},'original','native','conversation',1,${state},1,0,'{}','{}',${at},${at})`,
   );
   await system.run(
-    system.sql`INSERT INTO rewind_requests VALUES ('operation',${threadId},'{}',${at},${JSON.stringify(prior)})`,
+    system.sql`INSERT INTO rewind_requests VALUES ('operation',${threadId},'{}',${at},NULL)`,
   );
   await system.run(
-    system.sql`INSERT INTO next_turn_queue_state(thread_id,paused,pause_reason_code,updated_at) VALUES (${threadId},1,'rewind_in_progress',${at})`,
+    system.sql`INSERT INTO next_turn_queue_holds(thread_id,kind,reason_code,actor,placed_at) VALUES (${threadId},'user','manual_pause','test',${at})`,
   );
 }
 
@@ -140,9 +137,9 @@ it.each(["thread.archived", "thread.deleted"] as const)(
     if (type === "thread.archived")
       expect(
         await system.run(
-          system.sql`SELECT paused, pause_reason_code FROM next_turn_queue_state WHERE thread_id=${threadId}`,
+          system.sql`SELECT kind, reason_code FROM next_turn_queue_holds WHERE thread_id=${threadId}`,
         ),
-      ).toEqual([{ paused: 1, pause_reason_code: "thread_archived" }]);
+      ).toEqual([]);
   },
 );
 
@@ -274,8 +271,8 @@ it.each(["cancel", "resolve"] as const)(
       expect(owners).toEqual([{ owner_kind: "message", owner_id: "original" }]);
       expect(await system.run(system.sql`SELECT * FROM rewind_operations`)).toEqual([]);
       expect(
-        (await system.run(system.sql`SELECT pause_reason_code FROM next_turn_queue_state`))[0]
-          ?.pause_reason_code,
+        (await system.run(system.sql`SELECT reason_code FROM next_turn_queue_holds`))[0]
+          ?.reason_code,
       ).toBe("manual_pause");
     } else {
       expect(owners).toEqual([]);
@@ -297,16 +294,15 @@ it("finishes a conversation revert while preserving the user's queue pause", asy
     "completed",
   );
   expect(
-    (await system.run(system.sql`SELECT pause_reason_code FROM next_turn_queue_state`))[0]
-      ?.pause_reason_code,
+    (await system.run(system.sql`SELECT reason_code FROM next_turn_queue_holds`))[0]?.reason_code,
   ).toBe("manual_pause");
   expect(await system.run(system.sql`SELECT * FROM rewind_requests`)).toEqual([]);
   expect(await system.run(system.sql`SELECT * FROM restart_turn_markers`)).toEqual([]);
 });
 
-it("records a revert request and its prior queue state in one transaction", async () => {
+it("records a revert request without replacing an existing hold", async () => {
   await system.run(
-    system.sql`INSERT INTO next_turn_queue_state(thread_id,paused,pause_reason_code,updated_at) VALUES (${threadId},1,'manual_pause',${at})`,
+    system.sql`INSERT INTO next_turn_queue_holds(thread_id,kind,reason_code,actor,placed_at) VALUES (${threadId},'user','manual_pause','test',${at})`,
   );
   const saved = event("thread.conversation-revert-requested", {
     type: "thread.conversation.revert",
@@ -320,12 +316,8 @@ it("records a revert request and its prior queue state in one transaction", asyn
   await apply(saved);
   const rows = await system.run(system.sql`SELECT queue_state_json FROM rewind_requests`);
   expect(rows).toHaveLength(1);
-  expect(JSON.parse(String(rows[0]?.queue_state_json))).toMatchObject({
-    paused: 1,
-    pause_reason_code: "manual_pause",
-  });
+  expect(rows[0]?.queue_state_json).toBeNull();
   expect(
-    (await system.run(system.sql`SELECT pause_reason_code FROM next_turn_queue_state`))[0]
-      ?.pause_reason_code,
-  ).toBe("rewind_in_progress");
+    (await system.run(system.sql`SELECT reason_code FROM next_turn_queue_holds`))[0]?.reason_code,
+  ).toBe("manual_pause");
 });

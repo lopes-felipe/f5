@@ -1,3 +1,4 @@
+import type { NextTurnQueueSnapshot } from "@t3tools/contracts";
 import { WorkspaceTransitionsLive } from "../../persistence/Layers/WorkspaceTransitions.ts";
 import {
   WorktreePreparation,
@@ -199,24 +200,29 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
     yield* Effect.gen(function* () {
       const dispatcher = yield* NextTurnQueueDispatcher;
       const store = yield* NextTurnQueueStore;
-      const sql = yield* SqlClient.SqlClient;
       const threadId = ThreadId.makeUnsafe("rewind-failed-publication");
       yield* seedThread(threadId);
-      yield* store.setPaused({
+      yield* store.placeHold({
         threadId,
-        paused: true,
-        reasonCode: "rewind_in_progress",
-        detail: "Rewinding the conversation.",
+        kind: "rewind",
+        actor: "rewind",
+        reasonCode: "reconciliation_required",
       });
       yield* dispatcher.start;
       yield* dispatcher.drain;
       const before = yield* dispatcher.getSnapshot(threadId);
-      assert.equal(before.reasonCode, "rewind_in_progress");
+      assert.equal(snapshotReason(before), "reconciliation_required");
       const publication = yield* Stream.runHead(dispatcher.changes).pipe(
         Effect.forkScoped({ startImmediately: true }),
       );
-      // Rewind restores raw SQL before it emits its failure activity.
-      yield* sql`UPDATE next_turn_queue_state SET pause_reason_code = 'manual_pause', pause_detail = 'User paused', revision = revision + 1 WHERE thread_id = ${threadId}`;
+      yield* store.placeHold({
+        threadId,
+        kind: "user",
+        reasonCode: "manual_pause",
+        actor: "test",
+        detail: "User paused",
+      });
+      yield* store.releaseHold({ threadId, kind: "rewind", actor: "rewind" });
       const at = new Date().toISOString();
       yield* Queue.offer(events, {
         sequence: 1,
@@ -245,8 +251,8 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
       assert.equal(Option.getOrThrow(yield* Fiber.join(publication)), threadId);
       const restored = yield* dispatcher.getSnapshot(threadId);
       assert.equal(restored.paused, true);
-      assert.equal(restored.reasonCode, "manual_pause");
-      assert.equal(restored.reasonDetail, "User paused");
+      assert.equal(snapshotReason(restored), "manual_pause");
+      assert.equal(restored.holds[0]?.detail, "User paused");
     }).pipe(
       Effect.provide(
         makeTestLayer(
@@ -262,6 +268,9 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
     );
   }),
 );
+
+const snapshotReason = (snapshot: NextTurnQueueSnapshot) =>
+  snapshot.holds[0]?.reasonCode ?? snapshot.wait?.reasonCode ?? null;
 
 const insert = (index: number, threadId: ThreadId) =>
   Effect.gen(function* () {
@@ -289,6 +298,31 @@ const insert = (index: number, threadId: ThreadId) =>
       },
     });
   });
+
+layer("Queue diagnostics", (it) => {
+  it.effect("reports queue metadata without prompts or provider error details", () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* NextTurnQueueDispatcher;
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("redacted-queue-diagnostics");
+      yield* seedThread(threadId);
+      yield* insert(103, threadId);
+      yield* store.placeHold({
+        threadId,
+        kind: "turn",
+        reasonCode: "turn_failed",
+        actor: "dispatcher",
+        detail: "private provider output",
+      });
+      const diagnostics = yield* dispatcher.diagnostics(threadId);
+      assert.equal(diagnostics.snapshot.items[0]?.messageLength, "Turn 103".length);
+      assert.equal(diagnostics.snapshot.items[0]?.attachmentCount, 0);
+      const json = JSON.stringify(diagnostics);
+      assert.notInclude(json, "Turn 103");
+      assert.notInclude(json, "private provider output");
+    }),
+  );
+});
 
 const seedAcceptedPending = (threadId: ThreadId, withTurn: boolean) =>
   Effect.gen(function* () {
@@ -375,31 +409,19 @@ layer("NextTurnQueueDispatcher", (it) => {
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
         assert.deepEqual(dispatched, []);
-        assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "active_turn");
+        assert.equal(snapshotReason(yield* dispatcher.getSnapshot(threadId)), "active_turn");
         assert.equal(Option.isNone(yield* turns.getPendingTurnStartByThreadId({ threadId })), true);
 
         const completedAt = new Date().toISOString();
         yield* turns.upsertByTurnId({ ...turn, state: "completed", completedAt });
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
-        assert.deepEqual(dispatched, []);
-        assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "turn_post_processing");
-
-        // Reproduce an existing false pause and stale placeholder from before the fix.
-        yield* turns.replacePendingTurnStart({
-          threadId,
-          messageId,
-          requestedAt: at,
-          sourceProposedPlanThreadId: null,
-          sourceProposedPlanId: null,
-        });
+        assert.deepEqual(dispatched, [CommandId.makeUnsafe("dispatcher-command-3")]);
         yield* turns.markProcessingQuiesced({
           threadId,
           turnId,
           processingQuiescedAt: completedAt,
         });
-        yield* store.setPaused({ threadId, paused: true, reasonCode: "turn_never_started" });
-        yield* store.setPaused({ threadId, paused: false });
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
         yield* dispatcher.notify(threadId);
@@ -429,7 +451,7 @@ layer("NextTurnQueueDispatcher", (it) => {
         WHEN OLD.thread_id = 'cleanup-failure-thread' AND OLD.turn_id IS NULL
         BEGIN SELECT RAISE(FAIL, 'simulated cleanup write failure'); END`;
         try {
-          assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "turn_starting");
+          assert.equal(snapshotReason(yield* dispatcher.getSnapshot(threadId)), "turn_starting");
           yield* dispatcher.notify(threadId);
           yield* dispatcher.drain;
           assert.deepEqual(dispatched, []);
@@ -454,7 +476,7 @@ layer("NextTurnQueueDispatcher", (it) => {
       yield* seedThread(threadId);
       yield* insert(5, threadId);
       yield* seedAcceptedPending(threadId, false);
-      assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "turn_starting");
+      assert.equal(snapshotReason(yield* dispatcher.getSnapshot(threadId)), "turn_starting");
       yield* dispatcher.notify(threadId);
       yield* dispatcher.drain;
       assert.deepEqual(dispatched, []);
@@ -500,7 +522,7 @@ layer("NextTurnQueueDispatcher", (it) => {
         yield* insert(6, threadId);
         const cleanup = vi.spyOn(turns, "reconcileAcceptedPendingTurnStarts");
         try {
-          assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, null);
+          assert.equal(snapshotReason(yield* dispatcher.getSnapshot(threadId)), null);
           yield* dispatcher.notify(threadId);
           yield* dispatcher.drain;
           assert.deepEqual(dispatched, [CommandId.makeUnsafe("dispatcher-command-6")]);
@@ -578,7 +600,11 @@ layer("NextTurnQueueDispatcher", (it) => {
         errorCode: "delivery_rejected",
         errorDetail: "Provider rejected the first turn.",
       });
-      yield* store.setPaused({ threadId, paused: false });
+      yield* store.resume({
+        threadId,
+        actor: "test",
+        expectedRevision: (yield* store.listByThread(threadId)).state.revision,
+      });
       yield* dispatcher.notify(threadId);
       yield* dispatcher.drain;
 
@@ -599,13 +625,21 @@ layer("NextTurnQueueDispatcher", (it) => {
 
       // A generic Resume must not skip the failed head. Only an explicit
       // delivery recovery action may release the following turn.
-      yield* store.setPaused({ threadId, paused: false });
+      yield* store.resume({
+        threadId,
+        actor: "test",
+        expectedRevision: (yield* store.listByThread(threadId)).state.revision,
+      });
       yield* dispatcher.notify(threadId);
       yield* dispatcher.drain;
       assert.deepEqual(dispatched, []);
 
       yield* store.discardDelivery({ commandId: first.item.command.commandId });
-      yield* store.setPaused({ threadId, paused: false });
+      yield* store.resume({
+        threadId,
+        actor: "test",
+        expectedRevision: (yield* store.listByThread(threadId)).state.revision,
+      });
       yield* dispatcher.notify(threadId);
       yield* dispatcher.drain;
       queue = yield* store.listByThread(threadId);
@@ -622,9 +656,10 @@ layer("NextTurnQueueDispatcher", (it) => {
       yield* seedThread(threadId);
       // An ambiguous direct send paused the queue; a later "continue" was then
       // accepted, so the repository no longer reports an unresolved delivery.
-      yield* store.setPaused({
+      yield* store.placeHold({
         threadId,
-        paused: true,
+        kind: "delivery",
+        actor: "test",
         reasonCode: "delivery_ambiguous",
         detail: "The provider delivery outcome is unknown.",
       });
@@ -644,7 +679,7 @@ layer("NextTurnQueueDispatcher", (it) => {
 
       const snapshot = yield* dispatcher.getSnapshot(threadId);
       assert.equal(snapshot.paused, false);
-      assert.equal(snapshot.reasonCode, null);
+      assert.equal(snapshotReason(snapshot), null);
       assert.equal(snapshot.unresolvedDelivery, null);
     }),
   );
@@ -669,7 +704,7 @@ layer("NextTurnQueueDispatcher", (it) => {
 
       const snapshot = yield* dispatcher.getSnapshot(threadId);
       assert.equal(snapshot.paused, false);
-      assert.equal(snapshot.reasonCode, null);
+      assert.equal(snapshotReason(snapshot), null);
       assert.equal(snapshot.unresolvedDelivery, null);
     }),
   );
@@ -680,7 +715,12 @@ layer("NextTurnQueueDispatcher", (it) => {
       const store = yield* NextTurnQueueStore;
       const threadId = ThreadId.makeUnsafe("queue-unresolved-delivery-thread");
       yield* seedThread(threadId);
-      yield* store.setPaused({ threadId, paused: true, reasonCode: "delivery_ambiguous" });
+      yield* store.placeHold({
+        threadId,
+        kind: "delivery",
+        actor: "test",
+        reasonCode: "delivery_ambiguous",
+      });
       unresolvedDeliveries.set(
         threadId,
         deliveryRow({ commandId: "unresolved-author", threadId, state: "ambiguous" }),
@@ -712,7 +752,12 @@ layer("NextTurnQueueDispatcher", (it) => {
         errorCode: "delivery_ambiguous",
         errorDetail: "The provider delivery outcome is unknown.",
       });
-      yield* store.setPaused({ threadId, paused: true, reasonCode: "delivery_ambiguous" });
+      yield* store.placeHold({
+        threadId,
+        kind: "delivery",
+        actor: "test",
+        reasonCode: "delivery_ambiguous",
+      });
       deliveryRows.set(commandId, deliveryRow({ commandId, threadId, state: "ambiguous" }));
 
       const blocking = yield* dispatcher.getBlockingDelivery(threadId);
@@ -869,7 +914,12 @@ for (const scenario of [
           branchGone = false;
           const { state } = yield* store.listByThread(id);
           yield* store
-            .setPaused({ threadId: id, paused: false, expectedRevision: state.revision })
+            .releaseHold({
+              threadId: id,
+              kind: "workspace",
+              actor: "test",
+              expectedRevision: state.revision,
+            })
             .pipe(Effect.orDie);
           return true;
         }),
@@ -878,7 +928,7 @@ for (const scenario of [
       yield* insert(1, threadId);
       const before = yield* dispatcher.getSnapshot(threadId);
       assert.equal(git.calls.ensureWorktree.length, 0);
-      if (scenario === "recoverable") assert.equal(before.reasonCode, null);
+      if (scenario === "recoverable") assert.equal(snapshotReason(before), null);
       if (scenario === "message-removed")
         // Another client removes the message while the send looks at the worktree.
         duringInspection = store
@@ -975,9 +1025,10 @@ for (const scenario of [
         assert.equal(paused.state.paused, true);
         assert.equal(dispatched.length, 0);
         unreadable = false;
-        yield* store.setPaused({
+        yield* store.releaseHold({
           threadId,
-          paused: false,
+          kind: "workspace",
+          actor: "test",
           expectedRevision: paused.state.revision,
         });
         yield* dispatcher.notify(threadId);
@@ -1208,7 +1259,7 @@ for (const automatic of [false, true]) {
         const snapshot = yield* dispatcher.getSnapshot(threadId);
         assert.equal(snapshot.items.length, automatic ? 1 : 0);
         if (!automatic) return;
-        assert.equal(snapshot.reasonCode, "usage_limit_reset");
+        assert.equal(snapshotReason(snapshot), "usage_limit_reset");
         assert.equal(
           snapshot.items[0]?.notBefore,
           new Date(Date.parse(resetsAt) + 60_000).toISOString(),
@@ -1305,7 +1356,7 @@ it.effect("does not undo a recovery scheduled while a stale auto-pause gate is b
       const queue = yield* store.listByThread(threadId);
       assert.equal(queue.state.paused, false);
       assert.equal(queue.items[0]?.itemId, recoveryId);
-      assert.equal((yield* dispatcher.getSnapshot(threadId)).reasonCode, "usage_limit_reset");
+      assert.equal(snapshotReason(yield* dispatcher.getSnapshot(threadId)), "usage_limit_reset");
     }).pipe(
       Effect.provide(
         makeTestLayer(makeFakeGitCore().service, null, thread, undefined, beforeSessionRead),
@@ -1450,7 +1501,10 @@ it.layer(
         yield* dispatcher.notify(threadId);
         yield* dispatcher.drain;
         assert.deepEqual(dispatched, [CommandId.makeUnsafe(`dispatcher-command-${item}`)]);
-        assert.notEqual((yield* dispatcher.getSnapshot(threadId)).reasonCode, "workspace_switch");
+        assert.notEqual(
+          snapshotReason(yield* dispatcher.getSnapshot(threadId)),
+          "workspace_switch",
+        );
         assert.equal((yield* insert(item + 1, threadId).pipe(Effect.exit))._tag, "Success");
         return;
       }
@@ -1461,12 +1515,16 @@ it.layer(
         interruptActive: false,
         expectedRevision: before.state.revision,
       });
-      yield* store.setPaused({ threadId, paused: false });
+      yield* store.resume({
+        threadId,
+        actor: "test",
+        expectedRevision: (yield* store.listByThread(threadId)).state.revision,
+      });
       yield* dispatcher.notify(threadId);
       yield* dispatcher.drain;
       const snapshot = yield* dispatcher.getSnapshot(threadId);
-      assert.equal(snapshot.reasonCode, "workspace_switch");
-      assert.equal(snapshot.blockedKind, "waiting");
+      assert.equal(snapshotReason(snapshot), "workspace_switch");
+      assert.isNotNull(snapshot.wait);
       assert.deepEqual(dispatched, []);
       assert.equal((yield* insert(item + 1, threadId).pipe(Effect.exit))._tag, "Failure");
       assert.equal(

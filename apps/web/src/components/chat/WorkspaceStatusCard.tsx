@@ -119,6 +119,7 @@ export function WorkspaceStatusCard({
       aria-label="Workspace status"
       className={COMPOSER_TRAY_PANEL_CLASS_NAME}
       data-workspace-status={status.reason}
+      tabIndex={-1}
     >
       <div className="flex min-w-0 items-start gap-2 text-xs" role="status">
         <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />

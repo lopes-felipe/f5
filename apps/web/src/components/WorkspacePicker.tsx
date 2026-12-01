@@ -648,8 +648,10 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         return;
       }
       void refreshCheckedOutGitBranch(queryClient, branchCwd, environmentId);
+      // The inventory no longer refetches on focus; revalidate it when stale.
+      void queryClient.prefetchQuery(worktreesListQueryOptions(projectId));
     },
-    [branchCwd, environmentId, queryClient],
+    [branchCwd, environmentId, projectId, queryClient],
   );
 
   useEffect(() => {

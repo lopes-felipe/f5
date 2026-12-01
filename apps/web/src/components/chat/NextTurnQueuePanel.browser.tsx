@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId, type NextTurnQueueSnapshot } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -28,15 +28,80 @@ afterEach(async () => {
 });
 
 describe("NextTurnQueuePanel", () => {
+  it("shows each hold and copies its saved diagnostic history", async () => {
+    const threadId = ThreadId.makeUnsafe("held-queue-history");
+    const since = "2026-01-01T00:00:00.000Z";
+    const snapshot: NextTurnQueueSnapshot = {
+      threadId,
+      revision: 3,
+      paused: true,
+      items: [],
+      wait: null,
+      maxItems: 20,
+      quarantinedCount: 0,
+      holds: [
+        {
+          kind: "workspace",
+          reasonCode: "worktree_missing",
+          detail: "Worktree is missing.",
+          since,
+          actor: "F5",
+          actions: ["workspace"],
+        },
+        {
+          kind: "user",
+          reasonCode: "manual_pause",
+          detail: null,
+          since,
+          actor: "user",
+          actions: ["resume"],
+        },
+      ],
+    };
+    const result = {
+      snapshot,
+      holds: snapshot.holds,
+      events: [
+        {
+          id: 1,
+          kind: "user",
+          action: "placed",
+          reasonCode: "manual_pause",
+          detail: null,
+          actor: "user",
+          at: since,
+        },
+      ],
+      gateInputs: { worktreeExists: false },
+    };
+    const diagnostics = vi.fn(async () => result);
+    nativeApiMock.current = { nextTurnQueue: { diagnostics } };
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    useNextTurnQueueStore.getState().applySnapshot(snapshot);
+    active = await render(<NextTurnQueuePanel threadId={threadId} />);
+    await expect.element(page.getByText("Worktree is missing.", { exact: true })).toBeVisible();
+    await page.getByText("Why is this paused?").click();
+    await expect.element(page.getByText(/Paused by you at/)).toBeVisible();
+    await page.getByRole("button", { name: "Copy diagnostics" }).click();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith(JSON.stringify(result, null, 2)));
+  });
   it.each([false, true])("labels an empty paused queue (compact=%s)", async (compact) => {
     const threadId = ThreadId.makeUnsafe("empty-paused");
     useNextTurnQueueStore.getState().applySnapshot({
       threadId,
       revision: 1,
       paused: true,
-      blockedKind: "paused",
-      reasonCode: "manual_pause",
-      reasonDetail: null,
+      holds: [
+        {
+          kind: "user",
+          reasonCode: "manual_pause",
+          detail: null,
+          actor: "test",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume"],
+        },
+      ],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       items: [],
@@ -59,9 +124,11 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 2,
       paused: false,
-      blockedKind: workspace.kind === "ready" ? null : "waiting",
-      reasonCode: workspace.kind === "ready" ? null : "workspace_switch",
-      reasonDetail: null,
+      holds: [],
+      wait:
+        workspace.kind === "ready"
+          ? null
+          : { reasonCode: "workspace_switch", detail: null, retryAt: null },
       maxItems: 20,
       quarantinedCount: 0,
       items: [],
@@ -80,9 +147,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       items: [
@@ -137,9 +203,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 1,
       paused: false,
-      blockedKind: "waiting",
-      reasonCode: "usage_limit_reset",
-      reasonDetail: null,
+      holds: [],
+      wait: { reasonCode: "usage_limit_reset", detail: null, retryAt: null },
       maxItems: 20,
       quarantinedCount: 0,
       items: [
@@ -223,9 +288,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 3,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       items: [
@@ -268,9 +332,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       items: Array.from({ length: 20 }, (_, index) => ({
@@ -331,9 +394,21 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 3,
       paused: true,
-      blockedKind: "error" as const,
-      reasonCode: "delivery_ambiguous" as const,
-      reasonDetail: "The provider delivery outcome is unknown.",
+      holds: [
+        {
+          kind: "delivery" as const,
+          reasonCode: "delivery_ambiguous" as const,
+          detail: "The provider delivery outcome is unknown.",
+          actor: "test",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: [
+            "recheck_delivery" as const,
+            "retry_delivery" as const,
+            "discard_delivery" as const,
+          ],
+        },
+      ],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       unresolvedDelivery: {
@@ -376,7 +451,7 @@ describe("NextTurnQueuePanel", () => {
     useNextTurnQueueStore.getState().applySnapshot(snapshot);
     active = await render(<NextTurnQueuePanel threadId={threadId} />);
 
-    await expect.element(page.getByRole("button", { name: "Resume queue" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Resume queue" })).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Recheck" })).toBeInTheDocument();
     await expect
       .element(page.getByRole("button", { name: "Retry", exact: true }))
@@ -436,9 +511,17 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 5,
       paused: true,
-      blockedKind: "error" as const,
-      reasonCode: "delivery_ambiguous" as const,
-      reasonDetail: "The provider delivery outcome is unknown.",
+      holds: [
+        {
+          kind: "delivery" as const,
+          reasonCode: "delivery_ambiguous" as const,
+          detail: "The provider delivery outcome is unknown.",
+          actor: "test",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["recheck_delivery" as const],
+        },
+      ],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       unresolvedDelivery: null,
@@ -448,9 +531,8 @@ describe("NextTurnQueuePanel", () => {
       ...snapshot,
       revision: 6,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
     }));
     nativeApiMock.current = { nextTurnQueue: { recheckDelivery } };
     useNextTurnQueueStore.getState().applySnapshot(snapshot);
@@ -500,9 +582,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision: 4,
       paused: false,
-      blockedKind: "waiting" as const,
-      reasonCode: "active_turn" as const,
-      reasonDetail: null,
+      holds: [],
+      wait: { reasonCode: "active_turn" as const, detail: null, retryAt: null },
       maxItems: 20,
       quarantinedCount: 0,
       items: [makeItem(firstItemId, 0, "First"), makeItem(secondItemId, 1, "Second")],
@@ -522,8 +603,17 @@ describe("NextTurnQueuePanel", () => {
       ...snapshot,
       revision: snapshot.revision + 1,
       paused: true,
-      blockedKind: "paused" as const,
-      reasonCode: "manual_pause" as const,
+      holds: [
+        {
+          kind: "user" as const,
+          reasonCode: "manual_pause" as const,
+          detail: null,
+          actor: "user",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume" as const],
+        },
+      ],
+      wait: null,
     };
     useNextTurnQueueStore.getState().applySnapshot(idleSnapshot);
 
@@ -581,9 +671,8 @@ describe("NextTurnQueuePanel", () => {
       threadId,
       revision,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
       items: [...items],
@@ -600,8 +689,17 @@ describe("NextTurnQueuePanel", () => {
       useNextTurnQueueStore.getState().applySnapshot({
         ...snapshot(2, [item("one", "First draft")]),
         paused: true,
-        blockedKind: "paused" as const,
-        reasonCode: "turn_interrupted" as const,
+        holds: [
+          {
+            kind: "turn" as const,
+            reasonCode: "turn_interrupted" as const,
+            detail: null,
+            actor: "user",
+            since: "2026-01-01T00:00:00.000Z",
+            actions: ["resume" as const],
+          },
+        ],
+        wait: null,
       });
       active = await render(<NextTurnQueuePanel variant="tray" threadId={threadId} />);
 
@@ -626,8 +724,16 @@ describe("NextTurnQueuePanel", () => {
           ...snapshot(2, []),
           items: [{ ...queued, status: "failed", lastErrorCode }],
           paused: true,
-          blockedKind: "error",
-          reasonCode: lastErrorCode,
+          holds: [
+            {
+              kind: "delivery",
+              reasonCode: lastErrorCode,
+              detail: null,
+              actor: "test",
+              since: "2026-01-01T00:00:00.000Z",
+              actions: ["retry_delivery", "recheck_delivery", "discard_delivery"],
+            },
+          ],
           unresolvedDelivery: {
             deliveryId: queued.command.commandId,
             state: lastErrorCode === "delivery_ambiguous" ? "ambiguous" : "rejected",

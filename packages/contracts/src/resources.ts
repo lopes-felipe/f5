@@ -84,13 +84,34 @@ export type ResourcePressure = typeof ResourcePressure.Type;
 export const ResourceStall = Schema.Struct({ at: IsoDateTime, maxMs: NonNegative });
 export type ResourceStall = typeof ResourceStall.Type;
 
+/**
+ * Why process coverage is missing, without the free-text detail (which can
+ * carry stderr). This is what downloaded reports include.
+ */
+export const ResourceUnavailableKind = Schema.Literals([
+  "disabled",
+  "stale",
+  "warming",
+  "spawn",
+  "exit",
+  "timeout",
+  "parse",
+  "tooLarge",
+  "aborted",
+  "permission",
+  "unknown",
+]);
+export type ResourceUnavailableKind = typeof ResourceUnavailableKind.Type;
+
 export const ResourceUsage = Schema.Struct({
   version: Schema.Literal(1),
   sampleId: Schema.String,
   sampledAt: Schema.NullOr(IsoDateTime),
   intervalMs: Schema.NullOr(NonNegative),
   available: Schema.Boolean,
+  /** Local display text; may include probe stderr, so it is never exported. */
   unavailableReason: Schema.NullOr(Schema.String),
+  unavailableKind: Schema.optionalKey(ResourceUnavailableKind),
   coverage: Schema.Literals(["full", "partial", "self-only"]),
   stale: Schema.Boolean,
   runtime: Schema.Literals(["node", "bun"]),

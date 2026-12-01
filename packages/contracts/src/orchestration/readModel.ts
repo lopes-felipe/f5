@@ -60,6 +60,7 @@ export const ORCHESTRATION_WS_METHODS = {
   getThreadDetails: "orchestration.getThreadDetails",
   dispatchCommand: "orchestration.dispatchCommand",
   getTurnDiff: "orchestration.getTurnDiff",
+  retryCheckpointCapture: "orchestration.retryCheckpointCapture",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   getThreadCommandExecutions: "orchestration.getThreadCommandExecutions",
   getThreadCommandExecution: "orchestration.getThreadCommandExecution",
@@ -738,6 +739,7 @@ export const OrchestrationCheckpointSummary = Schema.Struct({
   files: Schema.Array(OrchestrationCheckpointFile),
   assistantMessageId: Schema.NullOr(MessageId),
   completedAt: IsoDateTime,
+  checkpointOverlappedAt: Schema.optional(IsoDateTime),
 });
 export type OrchestrationCheckpointSummary = typeof OrchestrationCheckpointSummary.Type;
 

@@ -1,0 +1,2 @@
+- Queue pauses are tracked by cause, so retrying delivery or fixing a workspace preserves unrelated pauses.
+- Resuming after a failed turn acknowledges that turn and keeps later session updates from pausing the queue again.

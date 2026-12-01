@@ -1319,9 +1319,21 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             )
               return;
           }
+          const newestTerminal =
+            existingRow.value.latestTurnId === null
+              ? yield* projectionTurnRepository.getLatestTerminalByThreadId({
+                  threadId: event.payload.threadId,
+                })
+              : Option.none();
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
-            latestTurnId: event.payload.turnId,
+            latestTurnId:
+              existingRow.value.latestTurnId ??
+              (Option.isSome(newestTerminal) &&
+              (newestTerminal.value.completedAt ?? newestTerminal.value.requestedAt) >=
+                event.payload.completedAt
+                ? newestTerminal.value.turnId
+                : event.payload.turnId),
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
           });
@@ -2404,10 +2416,14 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               state:
                 existingTurn.value.state === "running" || existingTurn.value.state === "interrupted"
                   ? existingTurn.value.state
-                  : nextState,
+                  : event.payload.status === "missing"
+                    ? existingTurn.value.state
+                    : nextState,
               checkpointTurnCount: event.payload.checkpointTurnCount,
               checkpointRef: event.payload.checkpointRef,
               checkpointStatus: event.payload.status,
+              checkpointOverlappedAt:
+                event.payload.checkpointOverlappedAt ?? existingTurn.value.checkpointOverlappedAt,
               checkpointFiles: event.payload.files,
               startedAt: existingTurn.value.startedAt ?? event.payload.completedAt,
               requestedAt: existingTurn.value.requestedAt ?? event.payload.completedAt,
@@ -2431,6 +2447,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             checkpointTurnCount: event.payload.checkpointTurnCount,
             checkpointRef: event.payload.checkpointRef,
             checkpointStatus: event.payload.status,
+            checkpointOverlappedAt: event.payload.checkpointOverlappedAt,
             checkpointFiles: event.payload.files,
           });
           return;

@@ -19,6 +19,9 @@ appId: io.github.lopesfelipe.f5.mobile
     visible: "Needs you"
     timeout: 25000
 - tapOn: "Settings"
+- scrollUntilVisible:
+    element: "Connection checks"
+    direction: DOWN
 - tapOn: "Connection checks"
 - tapOn: "Run connection checks"
 - extendedWaitUntil:

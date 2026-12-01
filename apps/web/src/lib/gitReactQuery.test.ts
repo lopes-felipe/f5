@@ -6,12 +6,17 @@ const listBranches = vi.hoisted(() => vi.fn());
 const status = vi.hoisted(() => vi.fn());
 const onStatusProgress = vi.hoisted(() => vi.fn());
 const supportsProgress = vi.hoisted(() => ({ value: false }));
+const listWorktrees = vi.hoisted(() => vi.fn());
 vi.mock("../nativeApi", () => ({
-  ensureNativeApi: () => ({ git: { listBranches, status, onStatusProgress } }),
+  ensureNativeApi: () => ({
+    git: { listBranches, status, onStatusProgress },
+    worktrees: { list: listWorktrees },
+  }),
 }));
 vi.mock("../protocolState", () => ({ hasServerCapability: () => supportsProgress.value }));
 
 import {
+  refreshWorktreesList,
   worktreesListQueryOptions,
   gitBranchesQueryOptions,
   gitQueryKeys,
@@ -391,14 +396,27 @@ describe("gitBranchesQueryOptions", () => {
 });
 
 describe("worktreesListQueryOptions", () => {
-  it("scopes inventories by project, only refreshes stale results on focus, and never polls", () => {
+  it("scopes inventories by project, never refreshes on focus, and never polls", () => {
     const a = worktreesListQueryOptions(ProjectId.makeUnsafe("a"));
     const b = worktreesListQueryOptions(ProjectId.makeUnsafe("b"));
     expect(a.queryKey).not.toEqual(b.queryKey);
     expect(a.queryKey).not.toEqual(worktreesListQueryOptions().queryKey);
     expect(a.staleTime).toBe(30_000);
-    expect(a.refetchOnWindowFocus).toBe(true);
+    expect(a.refetchOnWindowFocus).toBe(false);
     expect(a.refetchInterval).toBe(false);
+  });
+
+  it("refreshes a fresh inventory with the server's cache bypass and stores the result", async () => {
+    const queryClient = new QueryClient();
+    const projectId = ProjectId.makeUnsafe("a");
+    listWorktrees.mockResolvedValueOnce({ projects: ["first"] });
+    await queryClient.fetchQuery(worktreesListQueryOptions(projectId));
+    listWorktrees.mockResolvedValueOnce({ projects: ["refreshed"] });
+    await refreshWorktreesList(queryClient, projectId);
+    expect(listWorktrees).toHaveBeenLastCalledWith({ projectId, refresh: true });
+    expect(queryClient.getQueryData(worktreesListQueryOptions(projectId).queryKey)).toEqual({
+      projects: ["refreshed"],
+    });
   });
 });
 

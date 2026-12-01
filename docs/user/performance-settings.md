@@ -17,7 +17,8 @@ across all windows. These are separate measurements.
 
 100% CPU is one core. Resident memory counts shared pages in each process.
 Short-lived processes can be missed between samples. Windows currently reports
-the backend itself and the desktop app.
+the backend itself and the desktop app. When F5 cannot list processes, the
+coverage line says why, for example that the system refused to run `ps`.
 
 ## Resource controls
 

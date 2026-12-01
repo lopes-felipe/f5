@@ -217,6 +217,11 @@ import Migration0097 from "./Migrations/097_RestartTurnMarkers.ts";
 import Migration0098 from "./Migrations/098_StorageAutomationAudit.ts";
 
 import Migration0099 from "./Migrations/099_RewindDraftThreadIndex.ts";
+import Migration0185 from "./Migrations/185_QueueCheckpointOverlap.ts";
+import Migration0186 from "./Migrations/186_NextTurnQueueHolds.ts";
+import Migration0187 from "./Migrations/187_CheckpointCaptureAttempts.ts";
+import Migration0188 from "./Migrations/188_QueueSendConditions.ts";
+import Migration0189 from "./Migrations/189_QueueSessionFailureAcknowledgement.ts";
 
 import Migration0100 from "./Migrations/100_ProjectionThreadTitleState.ts";
 
@@ -241,6 +246,11 @@ export const MIGRATIONS = {
   "182_McpAppToolCallReceipts": Migration0182,
   "183_AppContextDeliveries": Migration0183,
   "184_HtmlRenderModelContext": Migration0184,
+  "185_QueueCheckpointOverlap": Migration0185,
+  "186_NextTurnQueueHolds": Migration0186,
+  "187_CheckpointCaptureAttempts": Migration0187,
+  "188_QueueSendConditions": Migration0188,
+  "189_QueueSessionFailureAcknowledgement": Migration0189,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,

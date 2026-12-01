@@ -614,6 +614,8 @@ export function makeMobileApi(options: {
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
+      if (call.method === "updateQueue" && !mobileReplyAvailable(thread, current))
+        throw new MobileRouteError("host-only");
       if (call.method === "getQueue" || call.method === "updateQueue")
         return options.queue(
           thread,

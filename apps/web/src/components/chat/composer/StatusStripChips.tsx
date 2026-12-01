@@ -103,7 +103,7 @@ export function QueueStatusChip(props: {
   /** The queue panel the popover opens. */
   readonly children: ReactNode;
 }) {
-  const { count, preview, paused, warning } = props.summary;
+  const { count, preview, paused, warning, reason } = props.summary;
   const countLabel = `${count} queued`;
   return (
     <StatusChip
@@ -114,6 +114,7 @@ export function QueueStatusChip(props: {
         .filter(Boolean)
         .join(", ")}
       popupLabel="Queued turns"
+      title={reason ?? undefined}
       // Land on the panel, as "Focus queued turns" does when it is inline.
       initialFocus={() => document.getElementById("next-turn-queue-panel") ?? true}
       label={

@@ -118,9 +118,8 @@ describe("resolveTurnSubmissionStatus", () => {
     },
   );
   it.each([
-    [{ reasonCode: "worktree_setup" }, "preparing-worktree"],
-    [{ blockedKind: "paused", reasonDetail: "Paused" }, "blocked"],
-    [{ blockedKind: "error" }, "blocked"],
+    [{ wait: { reasonCode: "worktree_setup", detail: null, retryAt: null } }, "preparing-worktree"],
+    [{ paused: true }, "blocked"],
     [{}, "queued"],
   ] as const)("resolves queued state", async (patch, status) => {
     const queue = {

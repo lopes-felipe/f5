@@ -133,6 +133,7 @@ describe("OrchestrationReactor", () => {
               drain: Effect.void,
               submitAndSettle: () => Effect.die("unsupported"),
               getSnapshot: () => Effect.die("unsupported"),
+              diagnostics: () => Effect.die("unsupported"),
               getWorkspaceStatus: () => Effect.succeed(null),
               setWorkspaceRestorer: () => Effect.void,
               getSummary: Effect.die("unsupported"),

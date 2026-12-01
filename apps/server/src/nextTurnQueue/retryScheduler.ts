@@ -1,5 +1,8 @@
 import type { ThreadId } from "@t3tools/contracts";
 
+// Node treats delays beyond this limit as a 1 ms timeout.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 /** One earliest wakeup per thread; retired callbacks cannot wake a newer generation. */
 export function makeQueueRetryScheduler(wake: (threadId: ThreadId) => void) {
   const entries = new Map<ThreadId, { due: number; timer: ReturnType<typeof setTimeout> }>();
@@ -27,7 +30,7 @@ export function makeQueueRetryScheduler(wake: (threadId: ThreadId) => void) {
             entries.delete(threadId);
             wake(threadId);
           },
-          Math.max(0, due - Date.now()),
+          Math.min(MAX_TIMER_DELAY_MS, Math.max(0, due - Date.now())),
         ),
       };
       entry.timer.unref?.();

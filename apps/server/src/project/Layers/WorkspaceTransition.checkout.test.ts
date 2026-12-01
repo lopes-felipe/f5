@@ -155,7 +155,12 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
   it("creates and checks out a branch atomically, leaving a manual pause alone", async () => {
     const f = await fixture();
     await f.runtime.runPromise(
-      f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "manual_pause" }),
+      f.queue.placeHold({
+        threadId: f.threadId,
+        kind: "user",
+        actor: "test",
+        reasonCode: "manual_pause",
+      }),
     );
     const result = await f.runtime.runPromise(
       f.transition.switchWorkspace(

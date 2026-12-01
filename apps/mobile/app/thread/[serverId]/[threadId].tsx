@@ -434,7 +434,11 @@ export default function ThreadScreen() {
                   {shell.runtimeMode}
                 </Text>
               )}
-              <TurnQueue key={threadId} threadId={threadId} disabled={disabled} />
+              <TurnQueue
+                key={threadId}
+                threadId={threadId}
+                disabled={disabled || !!shell?.archivedAt}
+              />
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>
