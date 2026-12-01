@@ -1,5 +1,9 @@
 import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import {
+  BROWSER_SESSION_PROTOCOL,
+  BROWSER_SESSION_TOKEN_PREFIX,
+} from "@t3tools/shared/backendPaths";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
 import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
@@ -480,12 +484,14 @@ import { PrHubService } from "./prHub/Services/PrHubService.ts";
 /**
  * ServerShape - Service API for server lifecycle control.
  */
+export const ISSUE_WEB_LAUNCH_CODE = Symbol("issueWebLaunchCode");
+
 export interface ServerShape {
   /**
    * Start HTTP and WebSocket listeners.
    */
   readonly start: Effect.Effect<
-    http.Server,
+    http.Server & { readonly [ISSUE_WEB_LAUNCH_CODE]?: () => string },
     ServerLifecycleError,
     | Scope.Scope
     | ServerRuntimeServices
@@ -1122,7 +1128,11 @@ export const createServer = Effect.fn(function* (
     autoBootstrapProjectFromCwd,
   } = serverConfig;
   const serverAuth = makeServerAuth(authToken, {
+    originBoundBrowserSessions: serverConfig.authTokenGenerated === true,
     rotateDesktopBootstrapToken: mode === "desktop",
+    ...(host ? { bindHost: host, bindPort: port } : {}),
+    ...(serverConfig.localSocket ? { allowPortlessLoopback: true } : {}),
+    ...(serverConfig.externalOrigin ? { externalOrigin: serverConfig.externalOrigin } : {}),
     ...(serverConfig.profile ? { profileId: serverConfig.profile.id } : {}),
     allowedWebSocketOrigins: [
       ...(mode === "desktop" ? [DESKTOP_RENDERER_ORIGIN] : []),
@@ -1130,6 +1140,7 @@ export const createServer = Effect.fn(function* (
     ],
     ...(serverConfig.trustedProxies ? { trustedProxies: serverConfig.trustedProxies } : {}),
   });
+  yield* Effect.addFinalizer(() => Effect.sync(serverAuth.close));
   const availableEditors = resolveAvailableEditorsForConfig();
 
   const gitManager = yield* GitManager;
@@ -2299,6 +2310,11 @@ export const createServer = Effect.fn(function* (
     noServer: true,
     maxPayload: WEB_SOCKET_MAX_PAYLOAD_BYTES,
     perMessageDeflate: resolveServerPerMessageDeflate(),
+    handleProtocols: (protocols) =>
+      protocols.has(BROWSER_SESSION_PROTOCOL)
+        ? BROWSER_SESSION_PROTOCOL
+        : ([...protocols].find((protocol) => !protocol.startsWith(BROWSER_SESSION_TOKEN_PREFIX)) ??
+          false),
   });
 
   const socketLiveness = makeSocketLiveness();
@@ -6209,7 +6225,9 @@ export const createServer = Effect.fn(function* (
   });
 
   const rpcAdmissions = new WeakMap<WebSocket, RpcAdmission>();
+  const webSocketSessionActive = new WeakMap<WebSocket, () => boolean>();
   const handleMessage = Effect.fnUntraced(function* (ws: WebSocket, raw: unknown) {
+    if (webSocketSessionActive.get(ws)?.() === false) return;
     if (shuttingDown) {
       ws.close(1012, "Server shutting down");
       return;
@@ -6376,12 +6394,17 @@ export const createServer = Effect.fn(function* (
       return;
     }
 
+    const access = serverAuth.trackAuthenticatedSession(request, () => socket.destroy());
+    if (!access.isActive()) return;
+    socket.once("close", access.release);
     if (url.pathname.startsWith("/env/")) {
       proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url);
       return;
     }
 
     wss.handleUpgrade(request, socket, head, (ws) => {
+      if (!access.isActive()) return;
+      webSocketSessionActive.set(ws, access.isActive);
       if (
         url.searchParams.getAll(F5_PROTOCOL_QUERY).length !== 1 ||
         !protocolMatches(url.searchParams.get(F5_PROTOCOL_QUERY))
@@ -6446,7 +6469,9 @@ export const createServer = Effect.fn(function* (
         Effect.flatMap((delivered) =>
           delivered
             ? Ref.modify(clients, (clients) =>
-                ws.readyState === ws.OPEN && !disconnectRecorded
+                ws.readyState === ws.OPEN &&
+                !disconnectRecorded &&
+                webSocketSessionActive.get(ws)?.() !== false
                   ? [true, clients.add(ws)]
                   : [false, clients],
               )
@@ -6573,7 +6598,9 @@ export const createServer = Effect.fn(function* (
     ws.on("error", recordDisconnect);
   });
 
-  return httpServer;
+  return mode === "web" && serverAuth.enabled
+    ? Object.assign(httpServer, { [ISSUE_WEB_LAUNCH_CODE]: serverAuth.issueLaunchCode })
+    : httpServer;
 });
 
 export const ServerLive = Layer.succeed(Server, {

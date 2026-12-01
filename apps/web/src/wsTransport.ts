@@ -1,4 +1,6 @@
 import { registerBrowserResourceReader } from "./lib/performanceCounters";
+import { BROWSER_SESSION_PROTOCOL } from "@t3tools/shared/backendPaths";
+import { originBrowserSession } from "./lib/browserSessionAuth";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 import {
   isReadOnlyRpc,
@@ -247,52 +249,68 @@ function probeRuntime(result: unknown): ServerRuntimeReadiness | null {
   return { state, revision, ...(typeof message === "string" ? { message } : {}) };
 }
 
-function authTokenFromLocationHash(): string | null {
+function authFromLocationHash(): { launchCode: string } | { token: string } | null {
   const hash = window.location.hash.replace(/^#/u, "");
-  const token = new URLSearchParams(hash).get("token")?.trim();
-  return token && token.length > 0 ? token : null;
-}
-
-function scrubAuthTokenFromLocationHash(): void {
-  const params = new URLSearchParams(window.location.hash.replace(/^#/u, ""));
-  if (!params.has("token")) return;
+  const params = new URLSearchParams(hash);
+  if (!params.has("token") && !params.has("launch")) return null;
+  const launchCode = params.get("launch")?.trim();
+  const token = params.get("token")?.trim();
   params.delete("token");
+  params.delete("launch");
   const nextHash = params.size > 0 ? `#${params.toString()}` : "";
   window.history.replaceState(
     window.history.state,
     "",
     `${window.location.pathname}${window.location.search}${nextHash}`,
   );
+  return launchCode ? { launchCode } : token ? { token } : null;
 }
 
-async function ensureBrowserAuthSession(signal: AbortSignal): Promise<void> {
-  const token = authTokenFromLocationHash();
-  if (token) {
-    const response = await fetch(AUTH_SESSION_PATH, {
+let pendingBrowserCredential: ReturnType<typeof authFromLocationHash> = null;
+let pendingOriginSession: string | undefined;
+
+async function ensureBrowserAuthSession(
+  signal: AbortSignal,
+  backendOrigin: string,
+): Promise<string | undefined> {
+  const credential = (pendingBrowserCredential =
+    authFromLocationHash() ?? pendingBrowserCredential);
+  const credentials = backendOrigin ? "include" : "same-origin";
+  if (credential) {
+    const response = await fetch(backendOrigin + AUTH_SESSION_PATH, {
       method: "POST",
       signal,
-      credentials: "same-origin",
+      credentials,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(credential),
     });
-    signal.throwIfAborted();
+    if (pendingBrowserCredential === credential) pendingBrowserCredential = null;
     if (!response.ok) {
-      throw new Error("F5 authentication failed. Check the remote access token.");
+      throw new Error("F5 authentication failed. Open a fresh sign-in link.");
     }
-    scrubAuthTokenFromLocationHash();
-    return;
+    if (response.status === 204) return undefined;
+    const result = (await response.json()) as { session?: string };
+    pendingOriginSession = result.session;
   }
-
-  const response = await fetch(AUTH_STATUS_PATH, {
-    method: "GET",
-    signal,
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-  signal.throwIfAborted();
-  if (!response.ok) {
-    throw new Error("F5 authentication is required. Open the authenticated remote access URL.");
+  if (pendingOriginSession) {
+    const session = await originBrowserSession(backendOrigin, signal, pendingOriginSession);
+    pendingOriginSession = undefined;
+    return session;
   }
+  const status = (session?: string) =>
+    fetch(backendOrigin + AUTH_STATUS_PATH, {
+      signal,
+      credentials,
+      cache: "no-store",
+      ...(session ? { headers: { Authorization: "Bearer " + session } } : {}),
+    });
+  const response = await status();
+  const authStatus = (await response.json().catch(() => null)) as { originBound?: boolean } | null;
+  if (authStatus?.originBound) {
+    const session = await originBrowserSession(backendOrigin, signal);
+    if (session && (response.ok || (await status(session)).ok)) return session;
+  } else if (response.ok) return undefined;
+  throw new Error("F5 authentication is required. Open the authenticated remote access URL.");
 }
 
 export class WsTransport {
@@ -341,6 +359,7 @@ export class WsTransport {
   private readonly url: string;
   private readonly usesDesktopBridge: boolean;
   private readonly browserSessionAuth: boolean;
+  private readonly browserAuthOrigin: string;
   private readonly handleWindowFocus = () => this.handleForegroundSignal();
   private readonly handleWindowOnline = () => this.handleForegroundSignal();
   private readonly handleVisibilityChange = () => {
@@ -390,8 +409,9 @@ export class WsTransport {
         : envUrl && envUrl.length > 0
           ? envUrl
           : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.hostname}:${window.location.port}`);
-    this.browserSessionAuth =
-      url === undefined && !(bridgeUrl && bridgeUrl.length > 0) && !(envUrl && envUrl.length > 0);
+    this.browserSessionAuth = url === undefined && !this.usesDesktopBridge;
+    this.browserAuthOrigin =
+      this.browserSessionAuth && envUrl ? new URL(envUrl.replace(/^ws/u, "http")).origin : "";
 
     if (!this.environmentId)
       this.unregisterReconnectHandler = registerWsTransportReconnectHandler(() => this.reconnect());
@@ -868,13 +888,16 @@ export class WsTransport {
       const controller = new AbortController();
       this.authController = controller;
       const timer = setTimeout(() => controller.abort(), CONNECTION_TIMEOUT_MS);
-      void raceWithAbort(ensureBrowserAuthSession(controller.signal), controller.signal)
+      void raceWithAbort(
+        ensureBrowserAuthSession(controller.signal, this.browserAuthOrigin),
+        controller.signal,
+      )
         .then(
-          () => {
+          (session) => {
             if (generation !== this.authGeneration || this.disposed) return;
             this.authConnectInFlight = false;
             this.authController = null;
-            this.openSocket();
+            this.openSocket(session);
           },
           (error: unknown) => {
             if (
@@ -903,7 +926,7 @@ export class WsTransport {
     this.openSocket();
   }
 
-  private openSocket() {
+  private openSocket(session?: string) {
     if (this.disposed || getProtocolState().upgradeRequired) return;
 
     if (!this.environmentId) noteWsConnectionAttempt();
@@ -914,7 +937,9 @@ export class WsTransport {
     );
     if (this.environmentId) url.pathname = "/env/" + this.environmentId + "/";
     url.searchParams.set(F5_PROTOCOL_QUERY, String(F5_PROTOCOL_VERSION));
-    const ws = new WebSocket(url.toString());
+    const ws = session
+      ? new WebSocket(url.toString(), [BROWSER_SESSION_PROTOCOL, session])
+      : new WebSocket(url.toString());
     let openedAtMs: number | null = null;
     const generation = ++this.socketGeneration;
     this.ws = ws;

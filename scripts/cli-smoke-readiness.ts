@@ -7,13 +7,18 @@ export async function waitForCliBootstrap(
   stopped: () => boolean,
   diagnostics: () => string | Promise<string>,
   timeoutMs = 90_000,
+  authToken?: () => Promise<string | undefined>,
 ): Promise<Record<string, unknown>> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (stopped()) throw new Error("CLI server exited: " + (await diagnostics()));
     let response: Response | undefined;
     try {
-      response = await fetch(url + "/api/bootstrap", { signal: AbortSignal.timeout(1000) });
+      const token = await authToken?.();
+      response = await fetch(url + "/api/bootstrap", {
+        signal: AbortSignal.timeout(1000),
+        headers: token ? { Authorization: "Bearer " + token } : {},
+      });
     } catch (error) {
       const failure = error as { name?: string; cause?: { code?: string } };
       if (failure.name !== "TimeoutError" && !unavailableCodes.has(failure.cause?.code ?? ""))
@@ -25,8 +30,10 @@ export async function waitForCliBootstrap(
         throw new Error("CLI bootstrap protocol is missing");
       return body as Record<string, unknown>;
     }
-    if (response && response.status !== 503)
+    if (response && response.status !== 503) {
+      await response.body?.cancel();
       throw new Error("CLI bootstrap returned HTTP " + response.status);
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error("CLI server did not become ready: " + (await diagnostics()));

@@ -93,7 +93,7 @@ function probe(socket: string, token: string, signal: AbortSignal) {
       {
         socketPath: socket,
         path: "/auth/status",
-        headers: { authorization: "Bearer " + token },
+        headers: { host: "localhost", authorization: "Bearer " + token },
         signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       },
       (response) => {

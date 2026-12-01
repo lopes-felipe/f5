@@ -216,11 +216,11 @@ describe("WsTransport", () => {
     transport.reconnect();
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(fetcher.mock.calls[0]![1]!.signal?.aborted).toBe(true);
-    replies[0]!({ ok: true } as Response);
+    replies[0]!(Response.json({ authenticated: true }));
     await Promise.resolve();
     await Promise.resolve();
     expect(sockets).toHaveLength(0);
-    replies[1]!({ ok: true } as Response);
+    replies[1]!(Response.json({ authenticated: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
     transport.dispose();
