@@ -1488,6 +1488,10 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 "Preview navigation target is missing.",
               );
             }
+            if (!(await statusForTab(tabId)).available)
+              throw new Error(
+                "Attach the preview and enable agent access for this browser profile before navigating.",
+              );
             const snapshot = await api.preview.navigate({ threadId, tabId, url });
             setSessions((current) =>
               applyPreviewEvent(current, {

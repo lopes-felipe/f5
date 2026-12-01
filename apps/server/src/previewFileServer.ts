@@ -2,7 +2,11 @@ import http from "node:http";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { validActiveHtmlGrantProof } from "@t3tools/shared/activeHtmlGrant";
-import type { WorkspaceAssetAuthorizer, WorkspaceAssetIdentity } from "./WorkspaceAssetAuthorizer";
+import type {
+  WorkspaceAssetAuthorizer,
+  WorkspaceAssetIdentity,
+  WorkspaceAssetReader,
+} from "./WorkspaceAssetAuthorizer";
 import { serveAsset } from "./assetHttp";
 
 /** Separate loopback origin for explicit, active HTML previews. Never receives backend auth. */
@@ -15,7 +19,7 @@ export function makePreviewFileServer(
     {
       url: string;
       projectId: string | undefined;
-      identity: WorkspaceAssetIdentity;
+      reader: WorkspaceAssetReader;
       directory: string;
       entry: string;
       includeFolder: boolean;
@@ -96,14 +100,8 @@ export function makePreviewFileServer(
         res.end();
         return;
       }
-      const reader =
-        grant.identity.kind === "project"
-          ? await authorizer.forProject(grant.identity.projectId)
-          : grant.identity.kind === "thread"
-            ? await authorizer.forThread(grant.identity.threadId)
-            : await authorizer.forAttachments();
       const name = path.join(grant.directory, ...segments);
-      const file = await reader.openFile(name);
+      const file = await grant.reader.openFile(name);
       res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
       await serveAsset(req, res, file, name, { activePreview: true });
     })().catch(() => {
@@ -156,7 +154,7 @@ export function makePreviewFileServer(
       grants.set(handle, {
         url,
         projectId: identity.kind === "project" ? identity.projectId : projectId,
-        identity,
+        reader,
         directory: path.dirname(relativePath),
         entry,
         includeFolder: includeFolder && identity.kind !== "attachments",
