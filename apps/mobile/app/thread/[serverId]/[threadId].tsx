@@ -23,6 +23,7 @@ import { CheckpointReview } from "../../../src/CheckpointReview";
 import { ReplyComposer } from "../../../src/ReplyComposer";
 import { MessageMarkdown } from "../../../src/MessageMarkdown";
 import { ThreadActivity } from "../../../src/ThreadActivity";
+import { TurnQueue } from "../../../src/TurnQueue";
 import { Action, Card, Field, styles, Waiting } from "../../../src/ui";
 
 type Message = typeof MobileMessage.Type;
@@ -455,6 +456,11 @@ export default function ThreadScreen() {
                   {shell.runtimeMode}
                 </Text>
               )}
+              <TurnQueue
+                key={threadId}
+                threadId={threadId}
+                disabled={disabled || !!shell?.archivedAt}
+              />
               {disabled && (
                 <Card>
                   <Text style={styles.muted}>

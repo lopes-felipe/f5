@@ -1109,6 +1109,13 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
         .withTransaction(
           Effect.gen(function* () {
             const item = yield* requireItem(input.itemId);
+            if (
+              input.expectedRevision !== undefined &&
+              (yield* readState(item.threadId)).revision !== input.expectedRevision
+            )
+              return yield* new NextTurnQueueConflictError({
+                message: "The queue changed. Refresh and try again.",
+              });
             if (item.status === "dispatching") {
               return yield* new NextTurnQueueItemDispatchingError({
                 message: "That turn is already being sent. Stop the turn to change it.",

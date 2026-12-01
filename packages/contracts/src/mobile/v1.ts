@@ -244,6 +244,24 @@ export const MobileStartConversation = Schema.Struct({
   ),
 });
 const PageSize = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }));
+const QueueItem = { itemId: Id, updatedAt: Id };
+const MobileQueue = Schema.Struct({
+  revision: Sequence,
+  paused: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  canResume: Schema.Boolean,
+  canPromote: Schema.Boolean,
+  items: Schema.Array(
+    Schema.Struct({
+      ...QueueItem,
+      text: Schema.String,
+      status: Schema.String,
+      editable: Schema.Boolean,
+      locked: Schema.Boolean,
+      scheduledAt: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
 export const mobileMethods = {
   subscribe: Schema.Struct({
     selectedThreadId: OptionalId,
@@ -286,6 +304,25 @@ export const mobileMethods = {
   snooze: Schema.Struct({ ...Thread, until: Id }),
   unsnooze: Schema.Struct(Thread),
   archive: Schema.Struct(Thread),
+  getQueue: Schema.Struct(Thread),
+  updateQueue: Schema.Struct({
+    ...Thread,
+    revision: Sequence,
+    change: Schema.Union([
+      Schema.Struct({ action: Schema.Literal("pause"), paused: Schema.Boolean }),
+      Schema.Struct({
+        action: Schema.Literal("edit"),
+        ...QueueItem,
+        text: Schema.String.check(Schema.isMaxLength(8000)),
+      }),
+      Schema.Struct({ action: Schema.Literal("cancel"), ...QueueItem }),
+      Schema.Struct({ action: Schema.Literal("promote"), ...QueueItem }),
+      Schema.Struct({
+        action: Schema.Literal("reorder"),
+        itemIds: Schema.Array(Id).check(Schema.isMaxLength(21)),
+      }),
+    ]),
+  }),
   registerPush: Schema.Struct({
     pushToken: Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{32,256}$/)),
     environment: Schema.Literals(["sandbox", "production"]),
@@ -341,6 +378,8 @@ export const mobileResults = {
   snooze: SequenceReceipt,
   unsnooze: SequenceReceipt,
   archive: SequenceReceipt,
+  getQueue: MobileQueue,
+  updateQueue: MobileQueue,
   registerPush: Schema.Struct({ registered: Schema.Literal(true) }),
   setPresence: Schema.Struct({ updated: Schema.Literal(true) }),
   setNotificationPrefs: Schema.Struct({ updated: Schema.Literal(true) }),

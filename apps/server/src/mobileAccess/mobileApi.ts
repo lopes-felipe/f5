@@ -66,6 +66,7 @@ import { isScratchProject } from "@t3tools/shared/scratchProject";
 import type { makeMobileNewConversations } from "./newConversations.ts";
 import { MOBILE_PLAN_BYTES } from "../orchestration/mobilePlanAction.ts";
 import { MobileRouteError, type MobileCall } from "./listener.ts";
+import type { makeMobileQueue } from "./mobileQueue.ts";
 import {
   mobileImplementation,
   mobileReplyAvailable,
@@ -374,6 +375,7 @@ export function makeMobileApi(options: {
   checkpointDiff: Pick<CheckpointDiffQueryShape, "getTurnDiff">;
   replies: ReturnType<typeof makeMobileReplies>;
   conversations: ReturnType<typeof makeMobileNewConversations>;
+  queue: ReturnType<typeof makeMobileQueue>;
   pendingApprovals: (
     threadIds?: readonly string[],
   ) => Effect.Effect<ReadonlyMap<string, readonly string[]>, SqlError>;
@@ -689,6 +691,14 @@ export function makeMobileApi(options: {
           ].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
         } satisfies typeof MobileThreadTail.Type;
       }
+      if (call.method === "updateQueue" && !mobileReplyAvailable(thread, current))
+        throw new MobileRouteError("host-only");
+      if (call.method === "getQueue" || call.method === "updateQueue")
+        return options.queue(
+          thread,
+          authorized,
+          call.method === "updateQueue" ? call.body : undefined,
+        );
       const base = {
         threadId,
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),
