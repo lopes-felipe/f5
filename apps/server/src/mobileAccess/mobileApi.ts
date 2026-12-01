@@ -421,6 +421,43 @@ export function makeMobileApi(options: {
   return {
     shell,
     readModel,
+    async notificationAction(threadId: string, kind: "approval" | "input", requestId: string) {
+      const thread = (await readModel()).threads.find(
+        (item) => item.id === threadId && item.deletedAt === null,
+      );
+      if (!thread) return;
+      if (kind === "approval") {
+        const approval = readApprovals(thread).find((item) => item.requestId === requestId);
+        const preview = approval?.detail
+          ? [approval.title, approval.detail, approval.description, approval.decisionReason]
+              .filter(Boolean)
+              .join(" · ")
+          : "";
+        if (
+          approval &&
+          preview.length > 0 &&
+          preview.length <= 240 &&
+          !approval.defaultToNo &&
+          approval.decisions.includes("accept") &&
+          approval.decisions.includes("decline")
+        )
+          return { category: "F5_APPROVAL", preview };
+        return;
+      }
+      const input = readInputs(thread).find((item) => item.requestId === requestId);
+      const question = input?.questions[0];
+      if (
+        input?.responseMode === "native" &&
+        !input.hostOnly &&
+        input.questions.length === 1 &&
+        question &&
+        question.question.length <= 240 &&
+        !question.multiSelect &&
+        !question.options.length &&
+        question.allowCustomAnswer !== false
+      )
+        return { category: "F5_INPUT", preview: question.question };
+    },
     async replay(afterSequence: number, throughSequence: number) {
       if (throughSequence - afterSequence > 128) return null;
       if (throughSequence === afterSequence) return [];

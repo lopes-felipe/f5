@@ -77,6 +77,11 @@ export function acceptsPushBundle(base: string, bundle: string) {
 export function makeMobilePushReactor(options: {
   serverId: () => string;
   readShell: (ids?: readonly string[]) => Promise<typeof MobileShell.Type>;
+  notificationAction: (
+    threadId: string,
+    kind: "approval" | "input",
+    requestId: string,
+  ) => Promise<{ category: string; preview: string } | undefined>;
   store: Pick<Store, "active" | "devices" | "clearPush">;
   client: () => { client: Client; baseBundleId: string } | null;
 }) {
@@ -150,6 +155,19 @@ export function makeMobilePushReactor(options: {
       return;
     const projectName = thread.projectId ? projects.get(thread.projectId) : undefined;
     const preview = [projectName, thread.title].filter(Boolean).join(" · ").slice(0, 120);
+    const action =
+      preference.previews && (push.kind === "approval" || push.kind === "input")
+        ? await options.notificationAction(push.threadId, push.kind, push.identity)
+        : undefined;
+    if (
+      !enabled ||
+      generation !== originalGeneration ||
+      !options.store.active(device) ||
+      device.push_token !== originalToken ||
+      deviceNotificationPrefs(device)[push.kind] !== true ||
+      preference.previews !== deviceNotificationPrefs(device).previews
+    )
+      return;
     const collapseId = createHash("sha256")
       .update(JSON.stringify(push))
       .digest("base64url")
@@ -158,9 +176,10 @@ export function makeMobilePushReactor(options: {
       aps: {
         alert: {
           title: "F5: " + titleByKind[push.kind],
-          ...(preference.previews ? { body: preview } : {}),
+          ...(preference.previews ? { body: action?.preview.slice(0, 240) ?? preview } : {}),
         },
         sound: "default",
+        ...(action && { category: action.category }),
       },
       f5: {
         serverId: options.serverId(),

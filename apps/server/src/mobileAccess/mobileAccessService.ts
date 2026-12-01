@@ -70,6 +70,7 @@ export const makeMobileAccessService = (options: {
     const pushes = makeMobilePushReactor({
       serverId: () => serverId,
       readShell: options.api.shell,
+      notificationAction: options.api.notificationAction,
       store,
       client: () => apns,
     });

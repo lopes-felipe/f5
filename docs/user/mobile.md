@@ -48,6 +48,8 @@ Create an APNs signing key from the same Apple team as the app. In **Settings �
 
 F5 sends generic notification text by default. Push delivery pauses while the host sleeps. **Settings → Threads → Keep the host awake while agents work** helps while a turn is running.
 
+Enable notification previews in the iPhone app to see actions on supported approvals and single free-text questions. The actions require device authentication and open F5 to confirm the request with the host. Review other requests in the conversation.
+
 ## Physical iPhone acceptance
 
 Record the TestFlight build, host version, iOS version, network, and results before opening Milestone 1.

@@ -1,0 +1,1 @@
+- Answer supported approval requests and single free-text questions from iPhone notification actions when previews are enabled.

@@ -1,7 +1,7 @@
 import { OrchestrationEvent } from "@t3tools/contracts";
 import { Effect, Schema } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeMobilePushReactor } from "./pushReactor.ts";
+import { defaultNotificationPrefs, makeMobilePushReactor } from "./pushReactor.ts";
 import type { MobileDevice } from "./deviceStore.ts";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 
@@ -30,11 +30,13 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
   });
   const first = device("first");
   const second = device("second");
+  second.notify_json = JSON.stringify({ ...defaultNotificationPrefs, previews: true });
   const sent = vi.fn(async (value: { token: string; payload: string }) => ({
     status: value.token === "first" ? 429 : 200,
   }));
   const reactor = makeMobilePushReactor({
     serverId: () => "fixture",
+    notificationAction: async () => ({ category: "F5_APPROVAL", preview: "Private action" }),
     readShell: async () => ({
       ...fixtures.methods.getThreadShells.response,
       threads: [thread()],
@@ -86,10 +88,14 @@ it("seeds silently, isolates retries and skips a resolved approval even after a 
     reactor.event(activity);
     await vi.advanceTimersByTimeAsync(250);
     expect(sent.mock.calls.map(([input]) => input.token)).toEqual(["first", "second"]);
-    for (const [input] of sent.mock.calls) {
+    for (const [input] of sent.mock.calls)
       expect(JSON.parse(input.payload).f5.requestId).toBe("new-approval");
-      expect(input.payload).not.toContain(original.title);
-    }
+    expect(JSON.parse(sent.mock.calls[0]![0].payload).aps).not.toHaveProperty("category");
+    expect(JSON.parse(sent.mock.calls[0]![0].payload).aps.alert).not.toHaveProperty("body");
+    expect(JSON.parse(sent.mock.calls[1]![0].payload).aps).toMatchObject({
+      category: "F5_APPROVAL",
+      alert: { body: "Private action" },
+    });
     approvalIds = [];
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toHaveBeenCalledTimes(2);
