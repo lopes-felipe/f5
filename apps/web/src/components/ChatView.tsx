@@ -7,6 +7,7 @@ import { useFreshSessionStore } from "../freshSessionStore";
 import {
   shouldOfferComposerFocus,
   isDiffSearchEditingKey,
+  isEditableFocused,
   isEventInFindScope,
 } from "../lib/keyboardFocus";
 import { ThreadTokenUsageProvider } from "./chat/MessageTokenUsage";
@@ -412,6 +413,7 @@ import { registerComposerFileMentionInserter } from "./composerFileMentionInsert
 import { PullRequestThreadDialog } from "./PullRequestThreadDialog";
 import {
   type ChatDiffContext,
+  type IssueNavigationRequest,
   MessagesTimeline,
   type MessagesTimelineEmptyState,
 } from "./chat/MessagesTimeline";
@@ -818,6 +820,9 @@ export default memo(function ChatView({
   );
 
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  // Issue shortcuts ask the timeline for a jump; each press is a new nonce.
+  const [issueNavigationRequest, setIssueNavigationRequest] =
+    useState<IssueNavigationRequest | null>(null);
   const {
     canCopyImage,
     usesCustomImageContextMenu,
@@ -1900,11 +1905,13 @@ export default memo(function ChatView({
         suppressCommandToolLifecycle: showAgentCommandTranscripts && commandExecutions.length > 0,
         mode: workLogMode,
         pendingUserInputRequestIds,
+        keepEarlierTurnWork: settings.keepEarlierTurnWork,
       }),
     [
       activeLatestTurn?.turnId,
       commandExecutions.length,
       pendingUserInputRequestIds,
+      settings.keepEarlierTurnWork,
       settings.runtimeWarningVisibility,
       showAgentCommandTranscripts,
       workLogActivities,
@@ -4324,6 +4331,8 @@ export default memo(function ChatView({
         terminalFocus: isTerminalFocused(),
         terminalOpen: Boolean(terminalState.terminalOpen),
         dialogFocus: isEventInDialogKeybindingContext(event),
+        // Rules like the work log issue keys stay out of text fields, where Alt+arrows move the caret.
+        editableFocus: isEditableFocused(event.target),
         composerFocus,
         newThreadComposer: composerFocus && !isServerThread,
         modelPickerOpen: isModelPickerOpen,
@@ -4364,6 +4373,18 @@ export default memo(function ChatView({
         event.stopPropagation();
         openThreadFind();
         document.querySelector<HTMLInputElement>('input[aria-label="Find in thread"]')?.focus();
+        return;
+      }
+      if (command === "timeline.nextIssue" || command === "timeline.previousIssue") {
+        // A rebinding without the default `when` still never takes a key from the composer.
+        if (composerFocused || dialogFocus || isTerminalFocused()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = command === "timeline.nextIssue" ? 1 : -1;
+        setIssueNavigationRequest((current) => ({
+          direction,
+          nonce: (current?.nonce ?? 0) + 1,
+        }));
         return;
       }
       if (command === "chat.pageUp" || command === "chat.pageDown") {
@@ -8862,6 +8883,7 @@ export default memo(function ChatView({
                         revertPreferenceKey={activeThread.projectId}
                         pendingRevert={pendingRevertDisplay}
                         revertReopenRequest={revertReopenRequest ?? null}
+                        issueNavigationRequest={issueNavigationRequest}
                         onRevertReopenHandled={onRevertReopenHandled}
                         latestMessageId={activeThread.messages.at(-1)?.id ?? null}
                         onImageExpand={onExpandTimelineImage}

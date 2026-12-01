@@ -1349,6 +1349,140 @@ describe("MessagesTimeline (LegendList)", () => {
     });
   });
 
+  describe("work log keyboard and export", () => {
+    const at = (seconds: number) =>
+      new Date(Date.parse("2026-03-04T12:00:00.000Z") + seconds * 1000).toISOString();
+    const failedEntry = (id: string, seconds: number): TimelineEntry =>
+      ({
+        id,
+        kind: "work",
+        createdAt: at(seconds),
+        entry: {
+          id,
+          createdAt: at(seconds),
+          label: "bun run typecheck",
+          tone: "tool",
+          category: "tool",
+          itemType: "command_execution",
+          command: "bun run typecheck",
+          status: "failed",
+          isIssue: true,
+          detail: "exit 2",
+        },
+      }) as unknown as TimelineEntry;
+    // A finished turn whose collapsed group holds a failure, then a long later turn.
+    const entries = (prefix: string) => [
+      makeUserEntry(`${prefix}-user-1`, "Typecheck", 0),
+      makeReadWorkEntry(`${prefix}-read`, "src/a.ts", 1),
+      failedEntry(`${prefix}-failed`, 2),
+      makeAssistantEntry(`${prefix}-assistant-1`, "It failed.", 3),
+      makeUserEntry(`${prefix}-user-2`, "Keep going", 4),
+      ...Array.from({ length: 30 }, (_, index) =>
+        makeAssistantEntry(
+          `${prefix}-filler-${index}`,
+          `Later reply ${index} `.repeat(20),
+          5 + index,
+        ),
+      ),
+    ];
+
+    it("opens and focuses the previous issue group from the end of the thread", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("jump")}
+          initialHeight={400}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        const viewport = await waitForScrollContainer(host);
+        await waitForTimelineLayout(() => viewport);
+        expect(host.textContent).not.toContain("bun run typecheck");
+        api!.requestIssueNavigation(-1);
+        await vi.waitFor(() => {
+          const active = document.activeElement as HTMLElement | null;
+          expect(active?.dataset.slot).toBe("work-group-collapse");
+          expect(active?.getAttribute("aria-expanded")).toBe("true");
+        });
+        expect(host.textContent).toContain("bun run typecheck");
+        // Nothing comes before it, so another press stays put.
+        api!.requestIssueNavigation(-1);
+        await waitForTimelineLayout(() => viewport);
+        expect((document.activeElement as HTMLElement | null)?.dataset.slot).toBe(
+          "work-group-collapse",
+        );
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("toggles a collapsed summary with Enter and Space", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("keys").slice(0, 5)}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        const summary = () =>
+          host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+        await vi.waitFor(() => expect(summary()).not.toBeNull());
+        summary()!.focus();
+        await userEvent.keyboard("{Enter}");
+        await vi.waitFor(() => {
+          expect(summary()).toBeNull();
+          expect(host.querySelector('[data-slot="work-group-collapse"]')).not.toBeNull();
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-collapse"]')!.focus();
+        await userEvent.keyboard(" ");
+        await vi.waitFor(() => expect(summary()).not.toBeNull());
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("copies a collapsed group as Markdown from its menu", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("copy").slice(0, 5)}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-menu"]')).not.toBeNull();
+        });
+        await page.elementLocator(host.querySelector('[data-slot="work-group-menu"]')!).click();
+        await page.getByRole("menuitem", { name: "Copy issues only" }).click();
+        await vi.waitFor(() => {
+          expect(writeText).toHaveBeenCalledWith(
+            ["## Work log (1.0s)", "", "- `bun run typecheck`: failed"].join("\n"),
+          );
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+  });
+
   it("toggles an aside by keyboard while text elsewhere is selected", async () => {
     const host = document.createElement("div");
     document.body.append(host);

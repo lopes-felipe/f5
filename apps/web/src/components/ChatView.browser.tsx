@@ -4791,6 +4791,70 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it("leaves Alt+arrows to text fields and jumps between work log issues elsewhere", async () => {
+    const baseSnapshot = createSnapshotForTargetUser({
+      targetMessageId: "msg-user-issue-keys" as MessageId,
+      targetText: "issue keys",
+      fillerPairCount: 2,
+      targetPairIndex: 1,
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...baseSnapshot,
+      threads: baseSnapshot.threads.map((thread) =>
+        thread.id !== THREAD_ID
+          ? thread
+          : {
+              ...thread,
+              activities: [
+                createThreadActivity({
+                  id: "activity-issue-key-failure",
+                  createdAt: isoAt(100),
+                  kind: "runtime.error",
+                  summary: "Issue key failure",
+                  tone: "error",
+                  payload: { message: "Stream closed" },
+                }),
+              ],
+            },
+      ),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = { ...next.serverConfig, keybindings: DEFAULT_RESOLVED_KEYBINDINGS };
+      },
+    });
+    const altArrowUp = (target: Element) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    try {
+      const editor = await waitForComposerEditor();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Issue key failure");
+      });
+      editor.focus();
+      // In the composer, Option+Up keeps moving the caret.
+      expect(altArrowUp(editor)).toBe(false);
+      editor.blur();
+      const timeline = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Timeline missing",
+      );
+      expect(altArrowUp(timeline)).toBe(true);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("keeps the loading skeleton visible until the first chat message arrives", async () => {
     const hiddenPlanTitle = "Hidden startup plan";
     const hiddenWorkSummary = "Hidden startup worklog";

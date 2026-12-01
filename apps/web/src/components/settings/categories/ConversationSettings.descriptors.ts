@@ -102,6 +102,13 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["activity", "filter", "tools"],
     ],
     [
+      "work-log-earlier-turns",
+      "Keep earlier turns' work",
+      "Show reads, searches and tool calls from finished turns, not only their edits.",
+      "Keep earlier turns' work",
+      ["activity", "history", "tools", "previous", "turns"],
+    ],
+    [
       "workflow-expand",
       "Auto-expand workflows in sidebar",
       "Show workflow subthreads without opening them first.",

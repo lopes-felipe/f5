@@ -147,7 +147,7 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import { matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
 import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
@@ -630,6 +630,15 @@ type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "
   readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
 };
 
+/** Whether a work entry, or a hook or review nested under it, is an error or other issue. */
+export function workEntryHasIssue(entry: WorkGroupIssueSource): boolean {
+  return (
+    isWorkEntryError(entry) ||
+    entry.isIssue === true ||
+    (entry.nestedDiagnostics?.some(workEntryHasIssue) ?? false)
+  );
+}
+
 /**
  * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
  * nested under a call count too, and a merged warning counts each time it occurred.
@@ -702,6 +711,141 @@ export function workGroupDurationMs(
   }
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
   return end - start;
+}
+
+export type WorkGroupMarkdownEntry = Pick<
+  WorkLogEntry,
+  | "label"
+  | "toolTitle"
+  | "tone"
+  | "status"
+  | "isIssue"
+  | "command"
+  | "changedFiles"
+  | "readPaths"
+  | "searchSummary"
+  | "detail"
+> & {
+  /** Hook and review results shown under the row; the issues among them are listed too. */
+  readonly nestedDiagnostics?:
+    | ReadonlyArray<Pick<WorkLogEntry, "label" | "toolTitle" | "tone" | "status" | "isIssue">>
+    | undefined;
+};
+
+const MARKDOWN_PATHS_MAX = 5;
+const MARKDOWN_DETAIL_MAX_CHARS = 160;
+
+/** Text on one line, so it cannot break out of its list item. */
+function singleLine(value: string): string {
+  return value.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * Inline code that survives backticks and newlines in the value: the fence is one backtick
+ * longer than the longest run inside, padded when the value starts or ends with one.
+ */
+function markdownCode(value: string): string {
+  const text = singleLine(value);
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = longestRun > 0 ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Whether a group has anything to copy; thinking rows are left out of the export. */
+export function hasWorkGroupMarkdownContent(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "tone">>,
+): boolean {
+  return entries.some((entry) => entry.tone !== "thinking");
+}
+
+function sameText(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string): string | null {
+  if (entry.command) return markdownCode(entry.command);
+  const paths = entry.changedFiles?.length ? entry.changedFiles : entry.readPaths;
+  if (paths && paths.length > 0) {
+    const shown = paths.slice(0, MARKDOWN_PATHS_MAX).map(markdownCode).join(", ");
+    const more = paths.length - MARKDOWN_PATHS_MAX;
+    return more > 0 ? `${shown} +${more} more` : shown;
+  }
+  const search = entry.searchSummary ? singleLine(entry.searchSummary) : "";
+  if (search) return search;
+  const detail = entry.detail?.trim().split("\n")[0]?.trim();
+  if (!detail || sameText(detail, heading)) return null;
+  return detail.length > MARKDOWN_DETAIL_MAX_CHARS
+    ? `${detail.slice(0, MARKDOWN_DETAIL_MAX_CHARS - 1)}…`
+    : detail;
+}
+
+/**
+ * A work group as a Markdown list for pasting into an issue or a chat: one line per step
+ * with its command or paths in code spans, failed and declined steps marked. Thinking rows
+ * are left out; `issuesOnly` keeps only errors and other issues.
+ */
+export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
+  entries: ReadonlyArray<Entry>,
+  options: {
+    readonly issuesOnly?: boolean;
+    readonly durationMs?: number | undefined;
+    /** The row's display heading; defaults to its tool title or label. */
+    readonly headingOf?: (entry: Entry) => string;
+  } = {},
+): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (entry.tone === "thinking") continue;
+    if (options.issuesOnly && !workEntryHasIssue(entry)) continue;
+    const heading = singleLine(options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry));
+    const preview = workEntryMarkdownPreview(entry, heading);
+    const outcome =
+      entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
+    // A command row's heading is often the command itself; say it once, as code.
+    const text =
+      entry.command && sameText(entry.command, heading)
+        ? markdownCode(entry.command)
+        : `${heading}${preview ? ` - ${preview}` : ""}`;
+    lines.push(`- ${text}${outcome}`);
+    for (const diagnostic of entry.nestedDiagnostics ?? []) {
+      if (!workEntryHasIssue(diagnostic)) continue;
+      lines.push(`  - ${singleLine(normalizedWorkEntryHeading(diagnostic))}`);
+    }
+  }
+  const title =
+    options.durationMs !== undefined && options.durationMs >= WORK_ENTRY_DURATION_MIN_MS
+      ? `## Work log (${formatDuration(options.durationMs)})`
+      : "## Work log";
+  return [title, "", ...lines].join("\n");
+}
+
+/**
+ * The row an issue jump lands on. After a jump whose row is still in view, the next or
+ * previous issue row past it. Otherwise the first issue in view or below it going down, and
+ * the last one in view or above it going up, so an issue already on screen is reached first.
+ * `undefined` at either end.
+ */
+export function resolveIssueJumpTarget(input: {
+  readonly issueRowIndices: ReadonlyArray<number>;
+  readonly direction: 1 | -1;
+  readonly firstVisibleIndex: number;
+  readonly lastVisibleIndex: number;
+  readonly lastJumpIndex: number;
+}): number | undefined {
+  const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
+  if (
+    lastJumpIndex >= 0 &&
+    lastJumpIndex >= firstVisibleIndex &&
+    lastJumpIndex <= lastVisibleIndex
+  ) {
+    return direction > 0
+      ? issueRowIndices.find((index) => index > lastJumpIndex)
+      : issueRowIndices.findLast((index) => index < lastJumpIndex);
+  }
+  return direction > 0
+    ? issueRowIndices.find((index) => index >= firstVisibleIndex)
+    : issueRowIndices.findLast((index) => index <= lastVisibleIndex);
 }
 
 /** Details longer than this, or spanning lines, expand under their row instead of truncating. */

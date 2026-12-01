@@ -279,9 +279,13 @@ import {
   isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
+  workEntryHasIssue,
   applyWorkLogFilterToEntry,
   workEntryHasHook,
   isWorkEntryDetailExpandable,
+  formatWorkGroupMarkdown,
+  hasWorkGroupMarkdownContent,
+  resolveIssueJumpTarget,
   shouldShowWorkEntryDuration,
   workEntryDurationMs,
   workGroupDurationMs,
@@ -980,6 +984,164 @@ describe("workGroupDurationMs", () => {
 
   it("is unknown for an empty group", () => {
     expect(workGroupDurationMs([])).toBeUndefined();
+  });
+});
+
+describe("formatWorkGroupMarkdown", () => {
+  const entries = [
+    { label: "Thinking", tone: "thinking" as const },
+    { label: "Read file", tone: "tool" as const, readPaths: ["src/a.ts", "src/b.ts"] },
+    {
+      label: "Ran command",
+      tone: "tool" as const,
+      command: "bun run typecheck",
+      status: "failed" as const,
+      isIssue: true,
+    },
+    { label: "Edited file", tone: "tool" as const, changedFiles: ["src/a.ts"] },
+    { label: "Searched", tone: "tool" as const, searchSummary: "workLogFilter in src" },
+    { label: "Write file", tone: "tool" as const, status: "declined" as const, isIssue: true },
+    { label: "Hook warning", tone: "info" as const, isIssue: true, detail: "slow hook\nmore" },
+  ];
+
+  it("lists each step with its command or paths in code spans and marks failures", () => {
+    expect(formatWorkGroupMarkdown(entries, { durationMs: 221_000 })).toBe(
+      [
+        "## Work log (3m 41s)",
+        "",
+        "- Read file - `src/a.ts`, `src/b.ts`",
+        "- Ran command - `bun run typecheck`: failed",
+        "- Edited file - `src/a.ts`",
+        "- Searched - workLogFilter in src",
+        "- Write file: declined",
+        "- Hook warning - slow hook",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps only issues when asked, and drops a sub-second duration", () => {
+    expect(formatWorkGroupMarkdown(entries, { issuesOnly: true, durationMs: 400 })).toBe(
+      [
+        "## Work log",
+        "",
+        "- Ran command - `bun run typecheck`: failed",
+        "- Write file: declined",
+        "- Hook warning - slow hook",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps a call whose nested hook failed, and lists the hook under it", () => {
+    const call = {
+      label: "Ran command",
+      tone: "tool" as const,
+      status: "completed" as const,
+      command: "bun run lint",
+      nestedDiagnostics: [
+        { label: "preToolUse hook", tone: "info" as const, isIssue: false },
+        { label: "postToolUse hook (failed)", tone: "error" as const, isIssue: true },
+      ],
+    };
+    const read = { label: "Read file", tone: "tool" as const, readPaths: ["a.ts"] };
+    expect(workEntryHasIssue(call)).toBe(true);
+    expect(workEntryHasIssue(read)).toBe(false);
+    expect(formatWorkGroupMarkdown([read, call], { issuesOnly: true })).toBe(
+      ["## Work log", "", "- Ran command - `bun run lint`", "  - postToolUse hook (failed)"].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("uses the row heading it is given and guards code spans that contain backticks", () => {
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "echo `date`" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - `` echo `date` ``"].join("\n"));
+    // A longer run of backticks gets a longer fence.
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "printf '``'" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - ``` printf '``' ```"].join("\n"));
+  });
+
+  it("keeps multi-line headings and searches on their list line", () => {
+    expect(
+      formatWorkGroupMarkdown([
+        { label: "Searched\n# not a heading", tone: "tool" as const, searchSummary: "a\nb" },
+      ]),
+    ).toBe(["## Work log", "", "- Searched # not a heading - a b"].join("\n"));
+  });
+
+  it("has nothing to copy for thinking rows alone", () => {
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }])).toBe(false);
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }, { tone: "tool" }])).toBe(true);
+  });
+
+  it("says a command once when the row heading is the command", () => {
+    expect(
+      formatWorkGroupMarkdown(
+        [{ label: "x", tone: "tool" as const, command: "bun run lint", status: "failed" as const }],
+        { headingOf: () => "Bun run lint" },
+      ),
+    ).toBe(["## Work log", "", "- `bun run lint`: failed"].join("\n"));
+  });
+
+  it("caps long path lists", () => {
+    const paths = Array.from({ length: 7 }, (_, index) => `f${index}.ts`);
+    expect(
+      formatWorkGroupMarkdown([{ label: "Read file", tone: "tool" as const, readPaths: paths }]),
+    ).toContain("`f4.ts` +2 more");
+  });
+});
+
+describe("resolveIssueJumpTarget", () => {
+  const base = { issueRowIndices: [2, 8, 15], firstVisibleIndex: 5, lastVisibleIndex: 12 };
+
+  it("reaches an issue already in view first, either way", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: -1 })).toBe(8);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(8);
+  });
+
+  it("works in a thread that fits on screen, including its first row", () => {
+    const short = { issueRowIndices: [0, 3], firstVisibleIndex: 0, lastVisibleIndex: 5 };
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: -1 })).toBe(3);
+    expect(resolveIssueJumpTarget({ ...short, direction: 1, lastJumpIndex: -1 })).toBe(0);
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: 3 })).toBe(0);
+  });
+
+  it("continues from the last jump while it is still in view", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: 8 })).toBe(15);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: 8 })).toBe(2);
+  });
+
+  it("ignores a last jump the reader scrolled away from", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: 15 })).toBe(8);
+  });
+
+  it("does nothing at either end", () => {
+    expect(
+      resolveIssueJumpTarget({
+        ...base,
+        direction: 1,
+        firstVisibleIndex: 15,
+        lastJumpIndex: 15,
+        lastVisibleIndex: 20,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveIssueJumpTarget({
+        issueRowIndices: [8, 15],
+        direction: -1,
+        firstVisibleIndex: 0,
+        lastVisibleIndex: 5,
+        lastJumpIndex: -1,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveIssueJumpTarget({ ...base, issueRowIndices: [], direction: 1, lastJumpIndex: -1 }),
+    ).toBeUndefined();
   });
 });
 

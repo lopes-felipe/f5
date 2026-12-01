@@ -5164,3 +5164,119 @@ describe("deriveWorkLogEntries category filter", () => {
     expect(matchesWorkLogFilter({ category: "other" }, "all")).toBe(true);
   });
 });
+
+describe("deriveWorkLogEntries keepEarlierTurnWork", () => {
+  const activities = [
+    makeActivity({
+      id: "earlier-read",
+      sequence: 1,
+      turnId: "turn-1",
+      kind: "tool.completed",
+      summary: "Read file",
+      payload: { itemType: "dynamic_tool_call", requestKind: "file-read", status: "completed" },
+    }),
+    makeActivity({
+      id: "earlier-orphan",
+      sequence: 2,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "orphan-call",
+        command: "sleep 100",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "earlier-subagent",
+      sequence: 3,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Subagent",
+      payload: {
+        itemType: "collab_agent_tool_call",
+        providerItemId: "subagent-call",
+        subagentType: "explore",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "latest-running",
+      sequence: 4,
+      turnId: "turn-2",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "live-call",
+        command: "bun test",
+        status: "inProgress",
+      },
+    }),
+  ];
+
+  it("drops a finished turn's reads and running calls by default", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => entry.id)).toEqual(["latest-running"]);
+  });
+
+  it("keeps a finished turn's work and settles its lost completions", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    expect([...byId.keys()]).toEqual([
+      "earlier-read",
+      "earlier-orphan",
+      "earlier-subagent",
+      "latest-running",
+    ]);
+    expect(byId.get("earlier-read")?.status).toBe("completed");
+    expect(byId.get("earlier-orphan")?.status).toBeUndefined();
+    // A subagent a steer left running and the live turn's call keep their spinner.
+    expect(byId.get("earlier-subagent")?.status).toBe("inProgress");
+    expect(byId.get("latest-running")?.status).toBe("inProgress");
+    // Settled rows keep their identity across derivations.
+    const again = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    expect(again[1]).toBe(entries[1]);
+  });
+
+  it("leaves automation, MCP calls and warnings to their own rules", () => {
+    const earlier = (id: string, sequence: number, kind: string, payload: object) =>
+      makeActivity({ id, sequence, turnId: "turn-1", kind, summary: id, payload: { ...payload } });
+    const entries = deriveWorkLogEntries(
+      [
+        earlier("earlier-click", 1, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "click-call",
+          mcpServerName: "f5_computer",
+          mcpToolName: "computer_click",
+          computerTool: true,
+          status: "inProgress",
+        }),
+        earlier("earlier-mcp", 2, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "mcp-call",
+          mcpServerName: "docs",
+          mcpToolName: "search",
+          status: "inProgress",
+        }),
+        earlier("earlier-warning", 3, "runtime.warning", {
+          message: "Slow response",
+          category: "protocol",
+        }),
+        makeActivity({ id: "latest", sequence: 4, turnId: "turn-2", summary: "Latest" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { keepEarlierTurnWork: true },
+    );
+    // The interrupted click stays interrupted on its card instead of reading as done.
+    expect(entries.find((entry) => entry.id === "earlier-click")?.status).toBe("inProgress");
+    // An unfinished MCP call from a finished turn stays out, as with the setting off.
+    expect(entries.some((entry) => entry.id === "earlier-mcp")).toBe(false);
+    expect(entries.some((entry) => entry.id === "earlier-warning")).toBe(false);
+  });
+});

@@ -647,6 +647,12 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("all" as const)),
     Schema.withDecodingDefault(() => "all" as const),
   ),
+  // Keep reads, searches and other tool calls of finished turns in the work log instead of
+  // only their edits, MCP calls, automation runs and answered questions.
+  keepEarlierTurnWork: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
   showProviderRuntimeMetadata: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
   ),
