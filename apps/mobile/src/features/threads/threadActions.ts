@@ -97,7 +97,9 @@ export function threadActionEntries(
   };
   const run = (method: Method) => () => void runThreadAction(method, thread.id).then(after(method));
   if (thread.archivedAt)
-    return options.canUnarchive ? [{ key: "unarchive", label: "Unarchive", run: run("unarchive") }] : [];
+    return options.canUnarchive
+      ? [{ key: "unarchive", label: "Unarchive", run: run("unarchive") }]
+      : [];
   const snoozed = !!thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now();
   return [
     thread.settledAt
