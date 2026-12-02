@@ -145,6 +145,20 @@ function CommandPaletteResultRow(props: {
         </span>
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
+      {props.item.trailingAction ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          className="shrink-0 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-background/60 hover:text-foreground"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            props.item.trailingAction?.run();
+          }}
+        >
+          {props.item.trailingAction.label}
+        </button>
+      ) : null}
       {props.item.kind === "submenu" ? (
         <ChevronRightIcon className="ml-auto size-4 shrink-0 text-muted-foreground" />
       ) : null}

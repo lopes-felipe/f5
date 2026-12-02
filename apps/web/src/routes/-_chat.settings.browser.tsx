@@ -910,6 +910,70 @@ describe("settings route", () => {
     }
   });
 
+  it("marks changed settings, lists them under Changed and resets one to its default", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general", {
+      appSettings: { confirmThreadDelete: false, timestampFormat: "24-hour" },
+    });
+
+    try {
+      const generalButton = page.getByRole("button", { name: /^General/ });
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="general"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("2");
+      });
+      await expect.element(generalButton).toBeVisible();
+
+      await page.getByRole("button", { name: /^Changed/ }).click();
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect
+        .element(results.getByRole("option", { name: /Confirm thread deletion/ }))
+        .toBeVisible();
+      await expect.element(results.getByRole("option", { name: /Timestamp format/ })).toBeVisible();
+      await expect.element(results.getByRole("group", { name: "General" })).toBeVisible();
+      await results.getByRole("option", { name: /Confirm thread deletion/ }).click();
+
+      const reset = page.getByRole("button", { name: "Reset Confirm thread deletion to default" });
+      await reset.click();
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .confirmThreadDelete,
+        ).toBe(true),
+      );
+      await expect.element(reset).not.toBeInTheDocument();
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="general"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("1");
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("groups search results under their page", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general");
+
+    try {
+      await page.getByRole("combobox", { name: "Search settings" }).fill("diff");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect.element(results.getByRole("group", { name: "Appearance" })).toBeVisible();
+      await expect.element(results.getByRole("group", { name: "Conversation" })).toBeVisible();
+      // Each page's results stay together, so the headings never repeat.
+      const headings = [
+        ...document.querySelectorAll('#settings-search-results [role="group"]'),
+      ].map((group) => group.getAttribute("aria-label"));
+      expect(new Set(headings).size).toBe(headings.length);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("searches unmounted categories and restores item deep links with back and forward", async () => {
     const { screen, router, history } = await renderSettingsRoute("/settings?category=general");
 

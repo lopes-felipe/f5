@@ -34,6 +34,7 @@ import { SectionLabel } from "../ui/section-label";
 import { resolveSettingsSearchShortcut } from "./settingsSearchShortcut";
 import {
   SETTINGS_CATEGORY_LABELS,
+  SETTINGS_ITEM_DESCRIPTORS,
   filterSettingsItems,
   getSettingsItemDescriptor,
   settingsCategoriesForScope,
@@ -41,6 +42,15 @@ import {
   type SettingsCategory,
   type SettingsScope,
 } from "./settingsCategories";
+import {
+  settingsItemTier,
+  settingsItemVisibleInScope,
+  type SettingsItemDescriptor,
+} from "./settingsSearch";
+import { modifiedSettingIds } from "./settingBinding";
+import { ModifiedDot, ResetButton } from "./SettingBindingAdornments";
+import { type SettingsRegistry, SettingsRegistryContext } from "./settingsRegistryContext";
+import { type UnifiedWebSettings, useSettings } from "../../hooks/useSettings";
 
 interface SettingsLayoutProps {
   readonly scopeHeader?: ReactNode;
@@ -63,6 +73,50 @@ const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
   "storage",
   "performance",
 ]);
+
+/** Global items bound to a setting: the ones the Changed filter and nav badges count. */
+const BOUND_GLOBAL_DESCRIPTORS = SETTINGS_ITEM_DESCRIPTORS.filter(
+  (descriptor) => descriptor.binding && settingsItemVisibleInScope(descriptor, "global"),
+);
+
+function selectModifiedSettingIds(settings: UnifiedWebSettings): string[] {
+  return modifiedSettingIds(settings, BOUND_GLOBAL_DESCRIPTORS);
+}
+
+function getRegistryDescriptor(id: string): SettingsItemDescriptor | null {
+  return getSettingsItemDescriptor(id);
+}
+
+/**
+ * Keeps each page's results together, pages ordered by their best result, so the grouped
+ * list and arrow-key order agree.
+ */
+function orderByCategory(results: ReadonlyArray<SettingsItemDescriptor>): SettingsItemDescriptor[] {
+  const categoryRank = new Map<SettingsCategory, number>();
+  results.forEach((item) => {
+    if (!categoryRank.has(item.category)) categoryRank.set(item.category, categoryRank.size);
+  });
+  return results.toSorted(
+    (left, right) => categoryRank.get(left.category)! - categoryRank.get(right.category)!,
+  );
+}
+
+/** Search and Changed results under their page headings, with each row's flat index. */
+function groupResultsByCategory(results: ReadonlyArray<SettingsItemDescriptor>): Array<{
+  category: SettingsCategory;
+  items: Array<{ item: SettingsItemDescriptor; index: number }>;
+}> {
+  const groups = new Map<
+    SettingsCategory,
+    Array<{ item: SettingsItemDescriptor; index: number }>
+  >();
+  results.forEach((item, index) => {
+    const group = groups.get(item.category) ?? [];
+    group.push({ item, index });
+    groups.set(item.category, group);
+  });
+  return [...groups].map(([category, items]) => ({ category, items }));
+}
 
 /** Delay before a loading page shows its skeleton, so cached pages never flash one. */
 const SKELETON_DELAY_MS = 150;
@@ -246,23 +300,62 @@ export function SettingsLayout({
       }
     });
   }, [remoteEnvironments, scope]);
-  const searchResults = useMemo(
-    () =>
-      filterSettingsItems(searchQuery, {
-        scope,
-        visible: (item) => {
-          if (item.id === "conversation.composer-collapse") return composerRedesign;
-          if (item.category !== "performance" || item.id === "performance.server-health")
-            return true;
-          return resourceUsage && (item.id !== "performance.controls" || resourceControls);
-        },
-      }),
-    [searchQuery, composerRedesign, resourceUsage, resourceControls, scope],
+  const isItemVisible = useCallback(
+    (item: SettingsItemDescriptor) => {
+      if (item.id === "conversation.composer-collapse") return composerRedesign;
+      if (item.category === "environments") return remoteEnvironments;
+      if (item.category !== "performance" || item.id === "performance.server-health") return true;
+      return resourceUsage && (item.id !== "performance.controls" || resourceControls);
+    },
+    [composerRedesign, remoteEnvironments, resourceUsage, resourceControls],
   );
-  const isSearching = searchQuery.trim().length > 0;
+  // Project pages show override state their own way, so only global scope counts changes.
+  const allModifiedIds = useSettings(selectModifiedSettingIds);
+  const modifiedItems = useMemo(
+    () =>
+      scope === "global"
+        ? allModifiedIds.flatMap((id) => {
+            const descriptor = getSettingsItemDescriptor(id);
+            return descriptor && isItemVisible(descriptor) ? [descriptor] : [];
+          })
+        : [],
+    [allModifiedIds, isItemVisible, scope],
+  );
+  const modifiedCountByCategory = useMemo(() => {
+    const counts = new Map<SettingsCategory, number>();
+    for (const descriptor of modifiedItems) {
+      counts.set(descriptor.category, (counts.get(descriptor.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [modifiedItems]);
+  const [changedOnly, setChangedOnly] = useState(false);
+  const showChangedOnly = changedOnly && scope === "global";
+  const searchResults = useMemo(() => {
+    const matches = filterSettingsItems(searchQuery, { scope, visible: isItemVisible });
+    if (!showChangedOnly) return orderByCategory(matches);
+    if (!searchQuery.trim()) return orderByCategory(modifiedItems);
+    const modifiedIds = new Set(modifiedItems.map((descriptor) => descriptor.id));
+    return orderByCategory(matches.filter((descriptor) => modifiedIds.has(descriptor.id)));
+  }, [searchQuery, scope, isItemVisible, showChangedOnly, modifiedItems]);
+  const groupedSearchResults = useMemo(
+    () => groupResultsByCategory(searchResults),
+    [searchResults],
+  );
+  const isSearching = searchQuery.trim().length > 0 || showChangedOnly;
+  const registry = useMemo<SettingsRegistry>(
+    () => ({
+      getDescriptor: getRegistryDescriptor,
+      descriptors: SETTINGS_ITEM_DESCRIPTORS,
+      routedItemId: getSettingsItemDescriptor(item)?.id ?? null,
+      ModifiedDot,
+      ResetButton,
+    }),
+    [item],
+  );
 
   const clearSearch = useCallback(() => {
     setSearchQuery("");
+    setChangedOnly(false);
     setActiveSearchResultIndex(0);
   }, []);
 
@@ -501,7 +594,9 @@ export function SettingsLayout({
                       {isSearching
                         ? searchResults.length > 0
                           ? `${searchResults.length} setting${searchResults.length === 1 ? "" : "s"} found`
-                          : "No settings found"
+                          : showChangedOnly && !searchQuery.trim()
+                            ? "No changed settings"
+                            : "No settings found"
                         : ""}
                     </span>
                     {isSearching ? (
@@ -512,42 +607,76 @@ export function SettingsLayout({
                         className="absolute top-full right-0 left-0 z-20 mt-1 max-h-80 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
                       >
                         {searchResults.length > 0 ? (
-                          searchResults.map((result, index) => (
-                            <button
-                              key={result.id}
-                              id={`settings-search-result-${result.id}`}
-                              type="button"
-                              role="option"
-                              aria-selected={index === activeSearchResultIndex}
-                              tabIndex={-1}
-                              className={cn(
-                                "flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none",
-                                index === activeSearchResultIndex && "bg-accent",
-                              )}
-                              onMouseMove={() => setActiveSearchResultIndex(index)}
-                              onClick={() => selectSearchResult(result.id)}
+                          groupedSearchResults.map((group) => (
+                            <div
+                              key={group.category}
+                              role="group"
+                              aria-label={SETTINGS_CATEGORY_LABELS[group.category]}
                             >
-                              <span className="flex items-baseline justify-between gap-2">
-                                <span className="text-ui font-medium text-foreground">
-                                  {result.label}
-                                </span>
-                                <span className="shrink-0 text-2xs text-muted-foreground">
-                                  {SETTINGS_CATEGORY_LABELS[result.category]}
-                                </span>
-                              </span>
-                              <span className="line-clamp-1 text-2xs text-muted-foreground">
-                                {result.description}
-                              </span>
-                            </button>
+                              <SectionLabel as="div" className="px-2.5 pt-2 pb-1">
+                                {SETTINGS_CATEGORY_LABELS[group.category]}
+                              </SectionLabel>
+                              {group.items.map(({ item: result, index }) => (
+                                <button
+                                  key={result.id}
+                                  id={`settings-search-result-${result.id}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={index === activeSearchResultIndex}
+                                  tabIndex={-1}
+                                  className={cn(
+                                    "flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none",
+                                    index === activeSearchResultIndex && "bg-accent",
+                                  )}
+                                  onMouseMove={() => setActiveSearchResultIndex(index)}
+                                  onClick={() => selectSearchResult(result.id)}
+                                >
+                                  <span className="flex items-baseline justify-between gap-2">
+                                    <span className="text-ui font-medium text-foreground">
+                                      {result.label}
+                                    </span>
+                                    {settingsItemTier(result) === "advanced" ? (
+                                      <span className="shrink-0 rounded border border-border px-1 text-2xs text-muted-foreground">
+                                        Advanced
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  <span className="line-clamp-1 text-2xs text-muted-foreground">
+                                    {result.description}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           ))
                         ) : (
                           <p className="px-2.5 py-2 text-ui text-muted-foreground">
-                            No settings found.
+                            {showChangedOnly && !searchQuery.trim()
+                              ? "No settings changed from their defaults."
+                              : "No settings found."}
                           </p>
                         )}
                       </div>
                     ) : null}
                   </div>
+                  {scope === "global" && (modifiedItems.length > 0 || changedOnly) ? (
+                    <div className="mb-3 lg:shrink-0">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={changedOnly ? "secondary" : "outline"}
+                        aria-pressed={changedOnly}
+                        onClick={() => {
+                          setChangedOnly((value) => !value);
+                          setActiveSearchResultIndex(0);
+                        }}
+                      >
+                        Changed
+                        <span className="tabular-nums text-muted-foreground">
+                          {modifiedItems.length}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : null}
                   {/* Scrolls on its own so short desktop windows can reach every page. */}
                   <div
                     className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto"
@@ -624,7 +753,18 @@ export function SettingsLayout({
                                   selected ? "text-foreground" : "text-faint-foreground",
                                 )}
                               />
-                              {SETTINGS_CATEGORY_LABELS[candidate]}
+                              <span className="min-w-0 flex-1 truncate">
+                                {SETTINGS_CATEGORY_LABELS[candidate]}
+                              </span>
+                              {modifiedCountByCategory.get(candidate) ? (
+                                <span
+                                  className="shrink-0 text-2xs tabular-nums text-muted-foreground"
+                                  aria-label={`${modifiedCountByCategory.get(candidate)} changed`}
+                                  data-settings-category-changed-count
+                                >
+                                  {modifiedCountByCategory.get(candidate)}
+                                </span>
+                              ) : null}
                             </button>
                           );
                         })}
@@ -656,23 +796,25 @@ export function SettingsLayout({
                         ))}
                     </ProjectScopeProvider>
                   ) : (
-                    scopeCategories
-                      .filter((candidate) => visitedCategories.has(candidate))
-                      .map((candidate) => {
-                        const selected = candidate === category;
-                        return (
-                          // Visited pages stay mounted so draft/edit state survives page switches.
-                          <div
-                            key={candidate}
-                            data-settings-category-panel={candidate}
-                            className="flex flex-col gap-8"
-                            hidden={!selected}
-                            aria-hidden={!selected}
-                          >
-                            <LazyCategoryContent category={candidate} active={selected} />
-                          </div>
-                        );
-                      })
+                    <SettingsRegistryContext.Provider value={registry}>
+                      {scopeCategories
+                        .filter((candidate) => visitedCategories.has(candidate))
+                        .map((candidate) => {
+                          const selected = candidate === category;
+                          return (
+                            // Visited pages stay mounted so draft/edit state survives page switches.
+                            <div
+                              key={candidate}
+                              data-settings-category-panel={candidate}
+                              className="flex flex-col gap-8"
+                              hidden={!selected}
+                              aria-hidden={!selected}
+                            >
+                              <LazyCategoryContent category={candidate} active={selected} />
+                            </div>
+                          );
+                        })}
+                    </SettingsRegistryContext.Provider>
                   )}
                 </div>
               </div>

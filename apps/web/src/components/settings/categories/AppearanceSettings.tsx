@@ -239,6 +239,7 @@ export function AppearanceSettings() {
     <>
       <SettingsCard title="Chat math" description="Optional equation rendering.">
         <SettingsRow
+          settingId="appearance.math"
           title="Render LaTeX math in chat"
           description="Render inline and display equations. Use the TeX button beside a formula to copy its source."
           control={
@@ -422,6 +423,7 @@ export function AppearanceSettings() {
 
       <SettingsCard title="Diffs" description="Colors used for added and removed lines.">
         <SettingsRow
+          settingId="appearance.diff-colors"
           title="Diff colors"
           description="Blue and orange stays distinguishable for red-green color blindness."
           control={

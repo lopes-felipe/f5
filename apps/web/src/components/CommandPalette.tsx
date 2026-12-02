@@ -127,6 +127,7 @@ import {
   RECENT_THREAD_LIMIT,
 } from "./CommandPalette.logic";
 import { CommandPaletteResults, scrollCommandPaletteRowIntoView } from "./CommandPaletteResults";
+import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
 import { resolveSettingsNavigationSearch } from "./settings/settingsRouting";
 import { resolvePrimaryNewThreadProjectId } from "./Sidebar.logic";
 import {
@@ -783,6 +784,12 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openGlobalSearchResult = useOpenGlobalSearchResult();
+  const closePalette = useCallback(() => setOpen(false), [setOpen]);
+  const settingsItems = useCommandPaletteSettingsItems({
+    query: effectiveQuery,
+    enabled: searchMode === "all" && currentView === null && !isActionsOnly,
+    onClose: closePalette,
+  });
 
   const globalSearchItems = useMemo<CommandPaletteActionItem[]>(
     () =>
@@ -1515,6 +1522,12 @@ function OpenCommandPaletteDialog(props: {
         ...displayedGroups[0],
         label: `${searchProject?.name ?? "Project"} · ${resultCount.toLocaleString()}${contentSearchQuery.data?.truncated ? "+" : ""} matches${contentSearchQuery.data?.indexTruncated ? " · first 25,000 files" : ""}${contentSearchQuery.data?.regexFallbackError ? " · regex fallback" : ""}`,
       },
+    ];
+  }
+  if (searchMode === "all" && settingsItems.length > 0) {
+    displayedGroups = [
+      ...displayedGroups,
+      { value: "settings", label: "Settings", items: settingsItems },
     ];
   }
   if (searchMode === "all" && globalSearchInput && globalSearchItems.length > 0) {
