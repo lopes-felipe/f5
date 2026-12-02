@@ -423,7 +423,7 @@ export function AppearanceSettings() {
         />
         <SettingsRow
           title="Dock a panel automatically"
-          description="On windows at least 2400px wide, open Plan (or the latest changes) beside the conversation when no panel is open. Closing or changing a panel in a thread turns this off for that thread."
+          description="On windows at least 2400px wide, open Plan (or the latest changes) beside the conversation when no panel is open. Closing or changing a panel in a thread turns this off for that thread until F5 restarts."
           control={
             <Switch
               aria-label="Dock a panel automatically"

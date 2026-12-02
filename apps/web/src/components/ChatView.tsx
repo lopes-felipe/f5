@@ -174,7 +174,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
@@ -194,7 +194,11 @@ import {
   buildTurnDiffSearch,
   clearFileViewSearchParams,
   clearTurnDiffSearchParams,
+  parseDiffRouteSearch,
 } from "../diffRouteSearch";
+import { resolveAutoDockDiffTurnId, useAutoDockPanel } from "../hooks/useAutoDockPanel";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { requestDiffFileReveal } from "../diffFileReveal";
 import { FileNavigationProvider } from "../fileNavigationContext";
 import { TerminalCommandProvider } from "../terminalCommandContext";
@@ -7823,6 +7827,45 @@ export default memo(function ChatView({
     isRepo: branchesQuery.data?.isRepo,
     linkedPullRequest: activeThread?.pullRequests?.[0] ?? null,
     openTurnDiff: onProactiveTurnDiff,
+  });
+  // Wide windows dock Plan, or the latest turn's changes, instead of leaving
+  // the space beside the conversation empty. Only the routed thread: an
+  // embedded chat has no panel of its own.
+  const rightPanelInlineLayout = !useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const routeRequestsPanel = useSearch({
+    strict: false,
+    select: (search) => {
+      const parsed = parseDiffRouteSearch(search);
+      return parsed.diff === "1" || parsed.fileViewPath !== undefined;
+    },
+  });
+  const clearAutoDockDiffSearch = useStableCallback(() => {
+    void navigate({
+      to: "/$threadId",
+      params: { threadId },
+      replace: true,
+      search: (previous) => clearTurnDiffSearchParams(previous),
+    });
+  });
+  useAutoDockPanel({
+    threadId:
+      !embedded && isServerThread && activeThread?.detailsLoaded === true && !activeThread.offlineAt
+        ? activeThreadId
+        : null,
+    enabled: settings.autoDockPanels,
+    inlineLayout: rightPanelInlineLayout,
+    routeRequestsPanel,
+    planAvailable: activePlan !== null || activeProposedPlan !== null,
+    diffTurnId: resolveAutoDockDiffTurnId({
+      completedTurnId:
+        latestTurnSettled && activeLatestTurn?.state === "completed"
+          ? activeLatestTurn.turnId
+          : null,
+      checkpoints: turnDiffSummaries,
+      isRepo: branchesQuery.data?.isRepo,
+    }),
+    openTurnDiff: onProactiveTurnDiff,
+    clearDiffSearch: clearAutoDockDiffSearch,
   });
   useEffect(
     () => () => {

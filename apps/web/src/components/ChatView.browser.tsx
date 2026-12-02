@@ -2088,6 +2088,8 @@ async function mountChatView(options: {
   viewport: ViewportSpec;
   snapshot: OrchestrationReadModel;
   configureFixture?: (fixture: TestFixture) => void;
+  /** Starts on the thread with this query string, e.g. `?diff=1`. */
+  initialSearch?: string;
 }): Promise<MountedChatView> {
   fixture = buildFixture(options.snapshot);
   options.configureFixture?.(fixture);
@@ -2105,7 +2107,7 @@ async function mountChatView(options: {
 
   const router = getRouter(
     createMemoryHistory({
-      initialEntries: [`/${THREAD_ID}`],
+      initialEntries: [`/${THREAD_ID}${options.initialSearch ?? ""}`],
     }),
   );
 
@@ -13760,13 +13762,185 @@ describe("ChatView timeline (full app)", () => {
         );
         // Auto-docking is not a user choice...
         expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
-        // ...but closing it is, and the dock never comes back for this thread.
-        useRightPanelStore.getState().close(THREAD_ID);
-        await waitForLayout();
+        // ...but closing it with the tab's own control is, and the dock never
+        // comes back for this thread.
+        const closePlan = await waitForElement(
+          () => document.querySelector<HTMLElement>('[aria-label="Close Plan"]'),
+          "The docked Plan tab must have a close control.",
+        );
+        await page.elementLocator(closePlan).click();
+        await vi.waitFor(() => expect(panel().isOpen).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(false);
+        expect(panel().surfaces.some((surface) => surface.id === "plan")).toBe(false);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    function createLatestTurnDiffSnapshot(): OrchestrationReadModel {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: "msg-user-auto-dock-diff" as MessageId,
+        targetText: "auto dock diff",
+      });
+      const earlierTurnId = TurnId.makeUnsafe("turn-auto-dock-earlier");
+      const latestTurnId = TurnId.makeUnsafe("turn-auto-dock-latest");
+      const checkpoint = (turnId: TurnId, count: number, path: string) => ({
+        turnId,
+        checkpointTurnCount: count,
+        checkpointRef:
+          `checkpoint-auto-dock-${count}` as OrchestrationReadModel["threads"][number]["checkpoints"][number]["checkpointRef"],
+        status: "ready" as const,
+        files: [{ path, kind: "modified" as const, additions: 3, deletions: 1 }],
+        assistantMessageId: null,
+        completedAt: isoAt(900 + count),
+      });
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === THREAD_ID
+            ? Object.assign({}, thread, {
+                latestTurn: {
+                  turnId: latestTurnId,
+                  state: "completed" as const,
+                  requestedAt: isoAt(1_000),
+                  startedAt: isoAt(1_001),
+                  completedAt: isoAt(1_002),
+                  assistantMessageId: null,
+                },
+                session: thread.session
+                  ? Object.assign({}, thread.session, {
+                      status: "ready" as const,
+                      activeTurnId: null,
+                      updatedAt: isoAt(1_010),
+                    })
+                  : null,
+                checkpoints: [
+                  checkpoint(earlierTurnId, 1, "src/earlier.ts"),
+                  checkpoint(latestTurnId, 2, "src/latest.ts"),
+                ],
+              })
+            : thread,
+        ),
+      };
+    }
+
+    it("docks the latest turn's changes through the URL, so the route keeps them", async () => {
+      persistAppSettings({ proactivePanelsEnabled: false });
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createLatestTurnDiffSnapshot(),
+      });
+      try {
+        await vi.waitFor(
+          () => {
+            expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+            const search = mounted.router.state.location.search as Record<string, unknown>;
+            expect(search.diff).toBe("1");
+            // The latest turn's own changes, not the whole conversation's.
+            expect(search.diffTurnId).toBe("turn-auto-dock-latest");
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+        // Route reconciliation leaves it open, and nothing counts as the user's.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+
+        // Shrinking undocks it and drops the Diff from the URL.
+        await mounted.setViewport({ name: "laptop", width: 2_000, height: 1_000 });
+        await vi.waitFor(() => {
+          expect(panel().isOpen).toBe(false);
+          const search = mounted.router.state.location.search as Record<string, unknown>;
+          expect(search.diff).toBeUndefined();
+        });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("keeps an untouched dock through the hysteresis band and closes it below, or in the sheet", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toBe("plan"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        await mounted.setViewport({ name: "band", width: 2_300, height: 1_200 });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(true);
+        // Straight into the sheet layout: closed, never shown as a modal.
+        await mounted.setViewport({ name: "narrow", width: 1_100, height: 900 });
+        await vi.waitFor(() => expect(panel().isOpen).toBe(false));
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("leaves a dock the user has changed open when the window shrinks", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toBe("plan"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        useRightPanelStore.getState().open(THREAD_ID, "files");
+        await mounted.setViewport({ name: "laptop", width: 2_000, height: 1_000 });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("does not add Plan beside a deep-linked panel, or with the setting off", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const deepLinked = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+        initialSearch: "?fileViewPath=README.md",
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toMatch(/^file:/), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().surfaces.some((surface) => surface.id === "plan")).toBe(false);
+      } finally {
+        await deepLinked.cleanup();
+      }
+
+      useRightPanelStore.setState({
+        byThreadId: {},
+        userActionRevisionByThreadId: {},
+        autoDockByThreadId: {},
+      });
+      persistAppSettings({ autoDockPanels: false });
+      const off = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
         await new Promise((resolve) => setTimeout(resolve, 300));
         expect(panel().isOpen).toBe(false);
       } finally {
-        await mounted.cleanup();
+        await off.cleanup();
       }
     });
 

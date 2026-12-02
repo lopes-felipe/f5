@@ -59,13 +59,23 @@ interface RightPanelStoreState {
   captureProactiveTurnRevision: (threadId: ThreadId, turnId: TurnId) => number;
   /**
    * Panels docked because a wide window had room, keyed by thread, with the
-   * user-action revision at the time. A later user action outdates the entry.
+   * user-action revision at the time and whether the dock added the tab.
+   * A user action on the thread's panel drops the entry.
    */
-  autoDockByThreadId: Record<string, { surfaceId: string; revision: number }>;
-  /** Wide-window dock: opens the surface as an automatic (non-user) change. */
-  autoDock: (threadId: ThreadId, kind: "plan" | "diff") => void;
-  /** Closes an auto-docked panel the user has not touched since it opened. */
-  autoUndock: (threadId: ThreadId) => void;
+  autoDockByThreadId: Record<string, { surfaceId: string; revision: number; added: boolean }>;
+  /**
+   * Wide-window dock: opens the surface as an automatic (non-user) change and
+   * returns whether it did. A Diff dock is marked as a pending proactive diff
+   * navigation, so the caller must navigate to it (route reconciliation would
+   * otherwise close a Diff the URL does not ask for).
+   */
+  autoDock: (threadId: ThreadId, kind: "plan" | "diff") => boolean;
+  /**
+   * Undoes an untouched auto-dock: closes the panel only while the docked tab
+   * is the one showing, and removes the tab only if the dock added it.
+   * Returns the docked kind when the dock was still in effect.
+   */
+  autoUndock: (threadId: ThreadId) => "plan" | "diff" | null;
   openProactive: (
     threadId: ThreadId,
     request:
@@ -276,6 +286,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         ...state.userActionRevisionByThreadId,
       };
       const pending = { ...state.pendingProactiveDiffNavigationByThreadId };
+      const autoDocks = next.autoDockByThreadId ?? { ...state.autoDockByThreadId };
       for (const key of new Set([
         ...Object.keys(state.byThreadId),
         ...Object.keys(next.byThreadId),
@@ -283,12 +294,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         if (state.byThreadId[key] !== next.byThreadId[key]) {
           if (!next.userActionRevisionByThreadId) revisions[key] = (revisions[key] ?? 0) + 1;
           delete pending[key];
+          // The user has made the panel theirs: never undock it later.
+          delete autoDocks[key];
         }
       }
       return {
         ...next,
         userActionRevisionByThreadId: revisions,
         pendingProactiveDiffNavigationByThreadId: pending,
+        autoDockByThreadId: autoDocks,
       };
     });
   return {
@@ -304,11 +318,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
       }),
     proactiveTurnBaselineByThreadId: {},
     autoDockByThreadId: {},
-    autoDock: (threadId, kind) =>
+    autoDock: (threadId, kind) => {
+      let docked = false;
       automaticSet((state) => {
         const current = selectThreadRightPanelState(state.byThreadId, threadId);
         if (current.isOpen) return state;
         const surface = singletonSurface(kind);
+        docked = true;
         return {
           byThreadId: updateThread(state.byThreadId, threadId, (panel) =>
             upsertSurface(panel, surface),
@@ -318,29 +334,48 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
             [threadId]: {
               surfaceId: surface.id,
               revision: state.userActionRevisionByThreadId[threadId] ?? 0,
+              added: !current.surfaces.some((entry) => entry.id === surface.id),
             },
           },
+          pendingProactiveDiffNavigationByThreadId:
+            kind === "diff"
+              ? { ...state.pendingProactiveDiffNavigationByThreadId, [threadId]: true }
+              : state.pendingProactiveDiffNavigationByThreadId,
         };
-      }),
-    autoUndock: (threadId) =>
+      });
+      return docked;
+    },
+    autoUndock: (threadId) => {
+      let undocked: "plan" | "diff" | null = null;
       automaticSet((state) => {
         const dock = state.autoDockByThreadId[threadId];
         if (!dock) return state;
         const { [threadId]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
         const untouched = (state.userActionRevisionByThreadId[threadId] ?? 0) === dock.revision;
         if (!untouched) return { autoDockByThreadId };
+        undocked = dock.surfaceId === "diff" ? "diff" : "plan";
         return {
           autoDockByThreadId,
           byThreadId: updateThread(state.byThreadId, threadId, (panel) => {
-            const surfaces = panel.surfaces.filter((surface) => surface.id !== dock.surfaceId);
+            // Another automatic open (a proactive PR or Diff) may show now:
+            // leave the panel open on it.
+            const showingDock = panel.isOpen && panel.activeSurfaceId === dock.surfaceId;
+            const surfaces = dock.added
+              ? panel.surfaces.filter((surface) => surface.id !== dock.surfaceId)
+              : panel.surfaces;
+            const activeSurfaceId = surfaces.some((surface) => surface.id === panel.activeSurfaceId)
+              ? panel.activeSurfaceId
+              : (surfaces[0]?.id ?? null);
             return {
-              isOpen: false,
+              isOpen: showingDock ? false : panel.isOpen && surfaces.length > 0,
               surfaces,
-              activeSurfaceId: surfaces[0]?.id ?? null,
+              activeSurfaceId,
             };
           }),
         };
-      }),
+      });
+      return undocked;
+    },
     captureProactiveTurnRevision: (threadId, turnId) => {
       const state = get();
       const previous = state.proactiveTurnBaselineByThreadId[threadId];
