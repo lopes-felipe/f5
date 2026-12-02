@@ -233,12 +233,14 @@ jobs:
     # Pull requests run these shards too: skipping them let Windows-only breakage (#1111,
     # #1134) merge green and block every beta. They skip docs-only and web-only pull
     # requests like server-unit. windows-server-unit.yml mirrors this job for on-demand
-    # runs, so change both together.
+    # runs, so change both together. Shard 1's tests take about 14 minutes, and a pull
+    # request that changes bun.lock misses the package cache and spends about 6 more
+    # installing, so 20 minutes was too tight.
     permissions:
       contents: read
       pull-requests: read
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
