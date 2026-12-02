@@ -12,9 +12,8 @@ import {
 } from "./auth/secretStoreKey.ts";
 import { version as appVersion } from "../package.json" with { type: "json" };
 import { openRuntimeSqliteDatabase } from "./persistence/runtimeSqlite.ts";
-import { clearBackedUpMobileDevices } from "./backupDatabase.ts";
+import { clearBackedUpMobileDevices, inspectBackupDatabase } from "./backupDatabase.ts";
 import { isExcludedBackupSecret } from "./backupSecretPolicy.ts";
-import { validateBackupDatabase } from "./backupDatabase.ts";
 import { exists, isInside, listRegularFiles, archivePathForFile } from "./backupFiles.ts";
 import {
   backupTemporaryStorageBudget,
@@ -50,7 +49,7 @@ export async function buildBackupArchive(input: {
   }
   // This snapshot comes from the live profile. Check integrity here and reserve
   // the imported-schema trust check for restore.
-  await validateBackupDatabase(databaseSnapshot, false);
+  await inspectBackupDatabase(databaseSnapshot);
   const archivePath = resolve(stagingDir, "backup.f5backup");
   const snapshotBytes = (await stat(databaseSnapshot)).size;
   const availableTemporaryBytes = await backupTemporaryStorageBudget(stagingDir, restoreLimits);
