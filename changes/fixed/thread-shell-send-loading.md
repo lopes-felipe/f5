@@ -1,1 +1,0 @@
-- Keep editing a draft while a thread loads its messages. Sending becomes available when the thread’s details are ready.

@@ -1,1 +1,0 @@
-- Review changed files and read-only checkpoint diffs from an iPhone conversation.
