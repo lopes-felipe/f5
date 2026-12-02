@@ -34,8 +34,7 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { isMacPlatform } from "../../lib/utils";
 import { readNativeApi } from "../../nativeApi";
 import { normalizeLocalPath } from "../../localPathBridge";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { selectThreadById } from "../../threadSelectors";
+import { openThreadBeside } from "../../lib/splitThreads";
 import { useStore } from "../../store";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { Project, ThreadListItem } from "../../types";
@@ -81,10 +80,9 @@ export function useSidebarThreadActions(input: {
 }) {
   const { projects, threads, routeThreadId, activeThread, activeDraftThread, confirmThreadDelete } =
     input;
+  // Read by the Option-click handler, so switching threads doesn't re-render every row.
   const routeThreadIdRef = useRef(routeThreadId);
   routeThreadIdRef.current = routeThreadId;
-  const threadsRef = useRef(threads);
-  threadsRef.current = threads;
   const navigate = useNavigate();
   const createProjectBackedDraftThread = useCreateProjectBackedDraftThread();
   const startScratchThread = useStartScratchThread();
@@ -452,13 +450,8 @@ export function useSidebarThreadActions(input: {
       // Cmd/Ctrl-click stays multi-select.
       // Read through refs so switching threads doesn't re-render every row.
       if (!isDraft && event.altKey && !isModClick && !isShiftClick) {
-        const routeThreadId = routeThreadIdRef.current;
-        const title = threadsRef.current.find((entry) => entry.id === threadId)?.title;
-        const ownSideChat =
-          selectThreadById(useStore.getState(), threadId)?.sideChatOf === routeThreadId;
-        if (routeThreadId && routeThreadId !== threadId && title !== undefined && !ownSideChat) {
+        if (openThreadBeside(routeThreadIdRef.current, threadId)) {
           event.preventDefault();
-          useRightPanelStore.getState().openThreadBeside(routeThreadId, threadId, title);
           return;
         }
       }

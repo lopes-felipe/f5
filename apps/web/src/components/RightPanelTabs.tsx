@@ -18,8 +18,10 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useStableCallback } from "../hooks/useStableCallback";
 import { shortcutLabelForCommand, useServerKeybindings } from "../keybindings";
@@ -29,6 +31,8 @@ import { endPanelTabDrag, PANEL_TAB_DRAG_MIME, startPanelTabDrag } from "../lib/
 import { readNativeApi } from "../nativeApi";
 import type { PreviewPresentation } from "../previewPresentationStore";
 import { isThreadSurface, type RightPanelSurface } from "../rightPanelStore";
+import { useStore } from "../store";
+import { selectThreadById } from "../threadSelectors";
 import { Kbd } from "./ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 import { ScrollArea } from "./ui/scroll-area";
@@ -89,11 +93,12 @@ function SurfaceMenuItem(props: {
 function surfaceTitle(
   surface: RightPanelSurface,
   previewPresentation?: PreviewPresentation,
+  threadTitles?: Readonly<Record<string, string>>,
 ): string {
   switch (surface.kind) {
     case "side-chat":
     case "thread":
-      return surface.title;
+      return threadTitles?.[surface.threadId] ?? surface.title;
     case "agent-transcript":
       return surface.title;
     case "pull-request":
@@ -298,6 +303,8 @@ type RightPanelTabsProps = {
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
   onCopyFilePath: (relativePath: string) => void;
+  /** Whether a thread or side chat open beside can swap with the main thread. */
+  canMakeMain?: (surface: RightPanelSurface) => boolean;
   /** Swaps a thread or side chat open beside with the main thread. */
   onMakeMain: (surface: RightPanelSurface) => void;
   onAddPreview: () => void;
@@ -323,6 +330,8 @@ type RightPanelTabStripProps = Omit<
   onMoveSurface: (from: number, to: number) => void;
   tabMenuOpen: boolean;
   onTabMenuOpenChange: (open: boolean) => void;
+  /** Current titles of the threads shown as conversations, by thread id. */
+  threadTitles: Readonly<Record<string, string>>;
 };
 
 export function RightPanelTabs(props: RightPanelTabsProps) {
@@ -342,6 +351,26 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const onCloseAllSurfaces = useStableCallback(props.onCloseAllSurfaces);
   const onCopyFilePath = useStableCallback(props.onCopyFilePath);
   const onMakeMain = useStableCallback(props.onMakeMain);
+  const canMakeMain = useStableCallback(
+    (surface: RightPanelSurface) => props.canMakeMain?.(surface) ?? true,
+  );
+  // Thread tabs follow renames ("New thread" gets its real title later).
+  const threadTitleList = useStore(
+    useShallow((state) =>
+      props.surfaces.flatMap((surface) =>
+        isThreadSurface(surface)
+          ? [surface.threadId, selectThreadById(state, surface.threadId)?.title ?? surface.title]
+          : [],
+      ),
+    ),
+  );
+  const threadTitles = useMemo(() => {
+    const titles: Record<string, string> = {};
+    for (let index = 0; index + 1 < threadTitleList.length; index += 2) {
+      titles[threadTitleList[index]!] = threadTitleList[index + 1]!;
+    }
+    return titles;
+  }, [threadTitleList]);
   const onAddPreview = useStableCallback(props.onAddPreview);
   const onAddFiles = useStableCallback(props.onAddFiles);
   const onAddDiff = useStableCallback(props.onAddDiff);
@@ -365,6 +394,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         onCloseAllSurfaces={onCloseAllSurfaces}
         onCopyFilePath={onCopyFilePath}
         onMakeMain={onMakeMain}
+        canMakeMain={canMakeMain}
+        threadTitles={threadTitles}
         onAddPreview={onAddPreview}
         onAddFiles={onAddFiles}
         onAddDiff={onAddDiff}
@@ -430,7 +461,7 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
       }
 
       const items: ContextMenuItem<TabContextMenuAction>[] = [];
-      if (isThreadSurface(surface)) {
+      if (isThreadSurface(surface) && (props.canMakeMain?.(surface) ?? true)) {
         items.push({ id: "make-main", label: "Make main thread" });
       }
       if (surface.kind === "file") {
@@ -495,7 +526,7 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
         open={props.tabMenuOpen}
         onOpenChange={props.onTabMenuOpenChange}
         surfaces={props.surfaces}
-        title={(surface) => surfaceTitle(surface, props.previewPresentation)}
+        title={(surface) => surfaceTitle(surface, props.previewPresentation, props.threadTitles)}
         onActivate={props.onActivate}
       />
       <div
@@ -511,7 +542,7 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
             <div className="flex h-full w-max min-w-full items-center gap-1">
               {props.surfaces.map((surface) => {
                 const active = surface.id === props.activeSurfaceId;
-                const title = surfaceTitle(surface, props.previewPresentation);
+                const title = surfaceTitle(surface, props.previewPresentation, props.threadTitles);
                 return (
                   <div
                     key={surface.id}

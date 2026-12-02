@@ -57,10 +57,14 @@ interface RightPanelStoreState {
   /**
    * Swaps the main thread with a thread or side chat open beside it: the
    * surface leaves the old main's panel and the old main opens beside the new
-   * one. Returns the new main thread, or null when the surface is not a thread.
-   * The caller navigates.
+   * one (as a side chat when it is one of the new main's). Returns the new
+   * main thread, or null when the surface is not a thread. The caller navigates.
    */
-  makeMainThread: (threadId: ThreadId, surfaceId: string, mainTitle: string) => ThreadId | null;
+  makeMainThread: (
+    threadId: ThreadId,
+    surfaceId: string,
+    main: { readonly title: string; readonly sideChatOf: ThreadId | null },
+  ) => ThreadId | null;
   userActionRevisionByThreadId: Record<string, number>;
   proactiveDiffTurnIdByThreadId: Record<string, TurnId>;
   proactivePullRequestKeyByThreadId: Record<string, string>;
@@ -196,6 +200,28 @@ export function createFileRightPanelSurface(input: OpenFileSurfaceInput): RightP
 
 function threadBesideSurface(threadId: ThreadId, title: string): RightPanelSurface {
   return { id: `thread:${threadId}`, kind: "thread", threadId, title };
+}
+
+function sideChatSurface(threadId: ThreadId, title: string): RightPanelSurface {
+  return { id: `side:${threadId}`, kind: "side-chat", threadId, title };
+}
+
+/**
+ * The panel without any tab showing `threadId` as a conversation (split or
+ * side chat), with a surviving tab selected; the same object when there is none.
+ */
+function withoutThreadSurfaces(
+  panel: ThreadRightPanelState,
+  threadId: ThreadId,
+): ThreadRightPanelState {
+  const surfaces = panel.surfaces.filter(
+    (surface) => !(isThreadSurface(surface) && surface.threadId === threadId),
+  );
+  if (surfaces.length === panel.surfaces.length) return panel;
+  const activeSurfaceId = surfaces.some((surface) => surface.id === panel.activeSurfaceId)
+    ? panel.activeSurfaceId
+    : (surfaces.at(-1)?.id ?? null);
+  return { ...panel, isOpen: panel.isOpen && surfaces.length > 0, surfaces, activeSurfaceId };
 }
 
 /** Thread-like surfaces render a whole embedded conversation and split the window evenly. */
@@ -473,27 +499,31 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
     openSideChat: (threadId, childId, title) =>
       set((state) => ({
         byThreadId: updateThread(state.byThreadId, threadId, (current) =>
-          upsertSurface(current, {
-            id: `side:${childId}`,
-            kind: "side-chat",
-            threadId: childId,
-            title,
-          }),
+          upsertSurface(withoutThreadSurfaces(current, childId), sideChatSurface(childId, title)),
         ),
       })),
     openThreadBeside: (threadId, otherId, title) => {
       if (otherId === threadId) return;
       set((state) => ({
         byThreadId: updateThread(state.byThreadId, threadId, (current) =>
-          upsertSurface(current, threadBesideSurface(otherId, title)),
+          upsertSurface(
+            withoutThreadSurfaces(current, otherId),
+            threadBesideSurface(otherId, title),
+          ),
         ),
       }));
     },
-    makeMainThread: (threadId, surfaceId, mainTitle) => {
+    makeMainThread: (threadId, surfaceId, main) => {
       const panel = selectThreadRightPanelState(get().byThreadId, threadId);
       const surface = panel.surfaces.find((entry) => entry.id === surfaceId);
       if (!surface || (surface.kind !== "thread" && surface.kind !== "side-chat")) return null;
       const nextMain = surface.threadId;
+      // The old main returns as the kind it is to the new one: a side chat of
+      // its parent stays a side chat, never a second, plain thread tab.
+      const returning =
+        main.sideChatOf === nextMain
+          ? sideChatSurface(threadId, main.title)
+          : threadBesideSurface(threadId, main.title);
       set((state) => {
         const withoutSurface = updateThread(state.byThreadId, threadId, (current) => {
           const surfaces = current.surfaces.filter((entry) => entry.id !== surfaceId);
@@ -508,7 +538,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         });
         return {
           byThreadId: updateThread(withoutSurface, nextMain, (current) =>
-            upsertSurface(current, threadBesideSurface(threadId, mainTitle)),
+            upsertSurface(withoutThreadSurfaces(current, threadId), returning),
           ),
         };
       });
@@ -716,6 +746,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         const { [key]: _navigation, ...pendingProactiveDiffNavigationByThreadId } =
           state.pendingProactiveDiffNavigationByThreadId;
         const { [key]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
+        // Other threads may show this one beside them (split or side chat):
+        // drop those tabs too, so none can load or swap to a missing thread.
+        for (const [owner, panel] of Object.entries(byThreadId)) {
+          const next = withoutThreadSurfaces(panel, threadId);
+          if (next !== panel) byThreadId[owner] = next;
+        }
         return {
           byThreadId,
           autoDockByThreadId,
@@ -724,7 +760,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
           proactiveTurnBaselineByThreadId,
           proactivePullRequestKeyByThreadId,
           pendingProactiveDiffNavigationByThreadId,
-          closedHistory: state.closedHistory.filter((entry) => entry.threadId !== threadId),
+          closedHistory: state.closedHistory.filter(
+            (entry) =>
+              entry.threadId !== threadId &&
+              !(isThreadSurface(entry.surface) && entry.surface.threadId === threadId),
+          ),
           tabMenuThreadId: state.tabMenuThreadId === threadId ? null : state.tabMenuThreadId,
         };
       }),

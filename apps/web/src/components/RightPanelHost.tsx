@@ -2,8 +2,7 @@ import type { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 
-import { useStore } from "../store";
-import { selectThreadById } from "../threadSelectors";
+import { canMakeThreadMain, makeThreadMain } from "../lib/splitThreads";
 import { usePreviewPresentationStore } from "../previewPresentationStore";
 import type { RightPanelSurface, ThreadRightPanelState } from "../rightPanelStore";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -69,11 +68,9 @@ export function RightPanelHost(props: {
       onCloseSurfacesToRight={props.onCloseSurfacesToRight}
       onCloseAllSurfaces={props.onCloseAllSurfaces}
       onCopyFilePath={props.onCopyFilePath}
+      canMakeMain={(surface) => canMakeThreadMain(props.threadId, surface.id)}
       onMakeMain={(surface) => {
-        const mainTitle = selectThreadById(useStore.getState(), props.threadId)?.title ?? "Thread";
-        const nextMain = useRightPanelStore
-          .getState()
-          .makeMainThread(props.threadId, surface.id, mainTitle);
+        const nextMain = makeThreadMain(props.threadId, surface.id);
         if (nextMain) void navigate({ to: "/$threadId", params: { threadId: nextMain } });
       }}
       onAddPreview={props.onAddPreview}

@@ -351,15 +351,18 @@ import {
 } from "./RepositoryPicker";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import {
-  isThreadSurface,
   selectSurfaceHeaderState,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { setSearchParamsForSurface } from "../rightPanelNavigation";
-import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
-import { useMediaQuery } from "../hooks/useMediaQuery";
-import { ThreadSplitDropZone } from "./chat/ThreadSplitDropZone";
+import { ThreadSplitDropZone, type ThreadSplitDropTarget } from "./chat/ThreadSplitDropZone";
+import {
+  canMakeThreadMain,
+  canOpenThreadBeside,
+  makeThreadMain,
+  openThreadBeside,
+} from "../lib/splitThreads";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { canStartImplementation, workflowContainsThread } from "./workflow/workflowUtils";
 import { codeReviewWorkflowContainsThread } from "./workflow/codeReviewWorkflowUtils";
@@ -777,6 +780,20 @@ export default memo(function ChatView({
   const messagesWrapperRef = useRef<HTMLDivElement>(null);
   const rightPanelUsesSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
   const splitDropEnabled = !embedded && !rightPanelUsesSheet;
+  const splitDropTarget = useMemo<ThreadSplitDropTarget>(
+    () => ({
+      canOpenBeside: (otherId) => canOpenThreadBeside(threadId, otherId as ThreadId),
+      onOpenBeside: (otherId) => {
+        openThreadBeside(threadId, otherId as ThreadId);
+      },
+      canMakeMain: (surfaceId) => canMakeThreadMain(threadId, surfaceId),
+      onMakeMain: (surfaceId) => {
+        const nextMain = makeThreadMain(threadId, surfaceId);
+        if (nextMain) void navigate({ to: "/$threadId", params: { threadId: nextMain } });
+      },
+    }),
+    [navigate, threadId],
+  );
   const threadActionController = useThreadActionController({ activeThreadId: threadId });
   const { resolvedTheme } = useTheme();
   const { revision: themePaletteRevision } = useResolvedThemePalette(resolvedTheme);
@@ -5500,6 +5517,15 @@ export default memo(function ChatView({
     }
     const activePendingProgress = readActivePendingQuestion()?.progress;
     const sideChatCommand = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(promptRef.current.trim());
+    if (sideChatCommand && embedded) {
+      // Its tab would open in this thread's own panel, which is not shown.
+      toastManager.add({
+        type: "info",
+        title: "Start side chats from the main thread",
+        description: "Make this thread the main one to open a side chat from it.",
+      });
+      return;
+    }
     if (isLocalClearCommand()) {
       useFreshSessionStore.getState().arm(threadId);
       promptRef.current = "";
@@ -7826,7 +7852,8 @@ export default memo(function ChatView({
   );
   const fileNavigationGeneration = useRef(0);
   useProactivePanels({
-    threadId: isServerThread ? activeThreadId : null,
+    // Not embedded: an offer would navigate the route away from the main thread.
+    threadId: isServerThread && !embedded ? activeThreadId : null,
     enabled: settings.proactivePanelsEnabled,
     ready: activeThread?.detailsLoaded === true,
     runningTurnId: !latestTurnSettled ? (activeLatestTurn?.turnId ?? null) : null,
@@ -7840,7 +7867,7 @@ export default memo(function ChatView({
   // Wide windows dock Plan, or the latest turn's changes, instead of leaving
   // the space beside the conversation empty. Only the routed thread: an
   // embedded chat has no panel of its own.
-  const rightPanelInlineLayout = !useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const rightPanelInlineLayout = !rightPanelUsesSheet;
   const routeRequestsPanel = useSearch({
     strict: false,
     select: (search) => {
@@ -8894,31 +8921,7 @@ export default memo(function ChatView({
                 <ThreadSplitDropZone
                   targetRef={messagesWrapperRef}
                   enabled={splitDropEnabled}
-                  target={{
-                    canOpenBeside: (otherId) =>
-                      otherId !== threadId &&
-                      selectThreadById(useStore.getState(), otherId as ThreadId)?.sideChatOf !==
-                        threadId,
-                    onOpenBeside: (otherId, title) =>
-                      useRightPanelStore
-                        .getState()
-                        .openThreadBeside(threadId, otherId as ThreadId, title),
-                    canMakeMain: (surfaceId) =>
-                      isThreadSurface(
-                        selectThreadRightPanelState(
-                          useRightPanelStore.getState().byThreadId,
-                          threadId,
-                        ).surfaces.find((surface) => surface.id === surfaceId),
-                      ),
-                    onMakeMain: (surfaceId) => {
-                      const nextMain = useRightPanelStore
-                        .getState()
-                        .makeMainThread(threadId, surfaceId, activeThread.title);
-                      if (nextMain) {
-                        void navigate({ to: "/$threadId", params: { threadId: nextMain } });
-                      }
-                    },
-                  }}
+                  target={splitDropTarget}
                 />
                 <TurnDetailAnnouncer
                   threadId={activeThread.id}

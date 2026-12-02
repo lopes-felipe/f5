@@ -20,6 +20,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -66,7 +67,13 @@ import { AgentTranscriptPanel } from "../components/AgentTranscriptPanel";
 import { useAgentsPanelModel } from "../lib/agentsReactQuery";
 import { useThreadDetail } from "../lib/orchestrationReactQuery";
 import { useStartupReady } from "../lib/startupReady";
-import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
+import {
+  RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY,
+  RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+  resolveSplitPanelWidth,
+  SPLIT_RATIO_MAX,
+  SPLIT_RATIO_MIN,
+} from "../rightPanelLayout";
 import {
   clearSearchParamsForSurface,
   openFileRightPanelSurface,
@@ -108,11 +115,8 @@ const FileBrowserPanel = lazy(() => import("../components/FileBrowserPanel"));
 const FileViewPanel = lazy(() => import("../components/FileViewPanel"));
 const RIGHT_PANEL_INLINE_SIDEBAR_WIDTH_STORAGE_KEY = "chat_right_panel_sidebar_width";
 const RIGHT_PANEL_INLINE_DEFAULT_WIDTH = "clamp(28rem,48vw,44rem)";
-const RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH = 26 * 16;
 /** Share of the chat area a thread opened beside takes, separate from the normal panel width. */
 const RIGHT_PANEL_SPLIT_RATIO_STORAGE_KEY = "chat_right_panel_split_ratio";
-const SPLIT_RATIO_MIN = 0.25;
-const SPLIT_RATIO_MAX = 0.75;
 const COMPOSER_COMPACT_MIN_LEFT_CONTROLS_WIDTH_PX = 208;
 const RIGHT_PANEL_WORKSPACE_AREA = workspaceAreaProps("panel", 4, "Workspace panel");
 const EMPTY_ACTIVITIES: ReadonlyArray<OrchestrationThreadActivity> = [];
@@ -216,34 +220,54 @@ function getFallbackSurfaceAfterClose(
   return remaining[Math.min(index, remaining.length - 1)] ?? null;
 }
 
-/** Width of the chat plus the inline right panel: the space a split view divides. */
+/**
+ * Width of the chat plus the inline right panel: the space a split view
+ * divides. Measured before paint, so a split opens at its width instead of
+ * jumping there, and held while the rail is dragged, so a re-render cannot
+ * overwrite the live drag width.
+ */
 function useSplitAvailableWidth(wrapper: HTMLElement | null, enabled: boolean): number | null {
   const [available, setAvailable] = useState<number | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || !wrapper) {
       setAvailable(null);
       return;
     }
     const inset = wrapper.previousElementSibling;
+    let dragging = false;
     const measure = () => {
+      if (dragging) return;
       const next = Math.round(
         wrapper.getBoundingClientRect().width +
           (inset instanceof HTMLElement ? inset.getBoundingClientRect().width : 0),
       );
       setAvailable((current) => (current === next ? current : next));
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-sidebar="rail"]')) {
+        dragging = true;
+      }
+    };
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      measure();
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(wrapper);
     if (inset instanceof HTMLElement) observer.observe(inset);
-    return () => observer.disconnect();
+    wrapper.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    return () => {
+      observer.disconnect();
+      wrapper.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+    };
   }, [enabled, wrapper]);
   return available;
-}
-
-function resolveSplitPanelWidth(available: number, ratio: number): number {
-  const clamped = Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, ratio));
-  return Math.max(RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH, Math.round(available * clamped));
 }
 
 const RightPanelInlineSidebar = (props: {
@@ -367,7 +391,14 @@ const RightPanelInlineSidebar = (props: {
         {...RIGHT_PANEL_WORKSPACE_AREA}
         data-workspace-unavailable={open ? undefined : "true"}
         resizable={{
-          minWidth: RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+          // A split drags within its bounds, so the DOM width can't leave them.
+          minWidth:
+            split && splitAvailable
+              ? resolveSplitPanelWidth(splitAvailable, SPLIT_RATIO_MIN)
+              : RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+          ...(split && splitAvailable
+            ? { maxWidth: resolveSplitPanelWidth(splitAvailable, SPLIT_RATIO_MAX) }
+            : {}),
           shouldAcceptWidth: shouldAcceptInlineSidebarWidth,
           onResize: saveWidth,
         }}

@@ -11,7 +11,7 @@ function quotedAssistantText(prompt: string) {
     .join("\n");
 }
 import { F5_THREAD_REFERENCE_MIME, writeThreadReferenceDrag } from "../lib/threadReferenceDrag";
-import { endPanelTabDrag, startPanelTabDrag } from "../lib/panelTabDrag";
+import { endPanelTabDrag, readActivePanelTabDrag, startPanelTabDrag } from "../lib/panelTabDrag";
 import { promptLinkScheme } from "./promptLinks/copyPromptLink";
 import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -14033,19 +14033,35 @@ describe("ChatView timeline (full app)", () => {
             { timeout: 8_000, interval: 50 },
           );
 
+          // The tab follows a rename of the thread it shows.
+          useStore.setState((state) => ({
+            threads: state.threads.map((thread) =>
+              thread.id === OTHER_ID ? { ...thread, title: "Renamed conversation" } : thread,
+            ),
+          }));
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector('[aria-label="Close Renamed conversation"]'),
+            ).toBeTruthy(),
+          );
+
           // Drag the thread's tab back onto the main transcript: "Make main".
           const transfer = new DataTransfer();
           startPanelTabDrag(transfer, `thread:${OTHER_ID}`);
           const transcript = mainTranscript()!;
-          const over = dispatchDrag("dragover", transcript, transfer, 0.5);
-          expect(over.defaultPrevented).toBe(true);
-          await waitForElement(
+          // Near the panel (a tab reorder overshooting): offered, not droppable.
+          expect(dispatchDrag("dragover", transcript, transfer, 0.8).defaultPrevented).toBe(false);
+          const makeMain = await waitForElement(
             () =>
               document.querySelector<HTMLElement>('[data-testid="thread-split-drop-make-main"]'),
             "Dragging a thread tab over the main transcript must offer Make main.",
           );
-          dispatchDrag("drop", transcript, transfer, 0.5);
-          endPanelTabDrag();
+          expect(makeMain.dataset.dropSide).toBe("right");
+          const over = dispatchDrag("dragover", transcript, transfer, 0.2);
+          expect(over.defaultPrevented).toBe(true);
+          dispatchDrag("drop", transcript, transfer, 0.2);
+          // The drop ends the drag session itself: the tab unmounts on the swap.
+          expect(readActivePanelTabDrag()).toBeNull();
           await vi.waitFor(
             () => expect(mounted.router.state.location.pathname).toBe(`/${OTHER_ID}`),
             { timeout: 8_000, interval: 50 },
@@ -14057,7 +14073,11 @@ describe("ChatView timeline (full app)", () => {
           expect(swapped.activeSurfaceId).toBe(`thread:${THREAD_ID}`);
         } finally {
           endPanelTabDrag();
-          useRightPanelStore.setState({ byThreadId: {} });
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
           await mounted.cleanup();
         }
       });
@@ -14130,7 +14150,11 @@ describe("ChatView timeline (full app)", () => {
           expect(dispatchDrag("dragover", transcript, self, 0.8).defaultPrevented).toBe(false);
         } finally {
           window.dispatchEvent(new DragEvent("dragend"));
-          useRightPanelStore.setState({ byThreadId: {} });
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
           await mounted.cleanup();
         }
       });

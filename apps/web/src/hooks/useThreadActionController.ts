@@ -18,7 +18,7 @@ import {
 import { formatTimeOfDay } from "~/timestampFormat";
 import { newCommandId } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { canOpenThreadBeside, openThreadBeside } from "~/lib/splitThreads";
 import { useStore } from "~/store";
 import { useTerminalStateStore } from "~/terminalStateStore";
 import {
@@ -357,11 +357,7 @@ export function useThreadActionController(input: {
       snoozePresets,
       schedule,
       canScheduleInConversation: canScheduleIntoThread(serverThread),
-      // A thread's own side chats already open beside it as side chats.
-      canOpenBeside:
-        activeThreadId !== null &&
-        thread.id !== activeThreadId &&
-        serverThread?.sideChatOf !== activeThreadId,
+      canOpenBeside: canOpenThreadBeside(activeThreadId, thread.id),
     });
   }, []);
 
@@ -609,10 +605,7 @@ export function useThreadActionController(input: {
         return;
       }
       if (actionId === "open-beside") {
-        const activeThreadId = activeThreadIdRef.current;
-        if (activeThreadId && activeThreadId !== threadId) {
-          useRightPanelStore.getState().openThreadBeside(activeThreadId, threadId, thread.title);
-        }
+        openThreadBeside(activeThreadIdRef.current, threadId);
         return;
       }
       if (actionId === "copy-path") {

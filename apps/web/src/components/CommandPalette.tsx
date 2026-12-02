@@ -99,7 +99,7 @@ import {
 } from "../lib/projectReactQuery";
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
-import { useRightPanelStore } from "../rightPanelStore";
+import { canOpenThreadBeside, openThreadBeside } from "../lib/splitThreads";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
@@ -1022,9 +1022,9 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (activeThreadId) {
-    // Split view: any other thread except the current one's own side chats.
-    const besideThreads = sortedActiveThreads.filter(
-      (thread) => thread.id !== activeThreadId && thread.sideChatOf !== activeThreadId,
+    // Split view: the same rule as the sidebar and drag to split.
+    const besideThreads = sortedActiveThreads.filter((thread) =>
+      canOpenThreadBeside(activeThreadId, thread.id),
     );
     if (besideThreads.length > 0) {
       actionItems.push({
@@ -1043,9 +1043,7 @@ function OpenCommandPaletteDialog(props: {
               projectTitleById,
               icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
               runThread: async (thread) => {
-                useRightPanelStore
-                  .getState()
-                  .openThreadBeside(activeThreadId, thread.id, thread.title);
+                openThreadBeside(activeThreadId, thread.id);
               },
             }).map((item) => ({ ...item, value: `beside:${item.value}` })),
           },
