@@ -2447,6 +2447,16 @@ describe("ChatView timeline (full app)", () => {
           await page.getByTestId("sidebar-new-thread").click();
         } else {
           useCommandPaletteStore.getState().setOpen(true);
+          // Filter first: the list is virtualized, so a thread below the actions may not
+          // be rendered until the query narrows it.
+          const paletteInput = await vi.waitFor(() => {
+            const input = document.querySelector<HTMLInputElement>(
+              '[data-testid="command-palette"] input',
+            );
+            if (!input) throw new Error("Command palette input should render.");
+            return input;
+          });
+          await page.elementLocator(paletteInput).fill("Focus destination");
           await page.getByRole("option", { name: /Focus destination/ }).click();
         }
         await waitForURL(
