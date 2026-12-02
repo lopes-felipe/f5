@@ -32,6 +32,11 @@ const fakeInstaller = (legacy: boolean) =>
   [
     "#!/bin/sh",
     "set -eu",
+    // The staged runtime's idle check: a `busy` file in the install directory means in use.
+    'if [ "$1" = remote-host ] && [ "$2" = idle ]; then',
+    '  [ ! -e "$(dirname "$0")/../../busy" ]',
+    "  exit",
+    "fi",
     'if [ "$2" = --help ]; then',
     legacy ? "  echo 'install --archive PATH'" : "  echo 'install --archive-dir PATH'",
     "  exit 0",
@@ -176,6 +181,8 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
           `${fakeBin}:${process.env.PATH ?? ""}`,
         );
         expect(cramped.stderr).toMatch(/needs about \d+ MB free/);
+        // Its own exit code lets the workstation report a disk refusal.
+        expect(cramped.status).toBe(5);
       }
 
       // A full install from resumable chunks seeds the base layer, even for a runtime that
@@ -222,6 +229,15 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
       expect(layers).toContain(key);
       expect(await readdir(join(remote, "run"))).toEqual([]);
       expect(status()).toMatchObject({ version: "1.0.0", staged: "1.0.1" });
+      // Another device's fresh upload survives this one's chunks.
+      const fresh = join(remote, "run", "upload-" + "d".repeat(64));
+      await mkdir(fresh);
+      upload(app);
+      expect((await readdir(join(remote, "run"))).sort()).toEqual(
+        ["upload-" + "d".repeat(64), "upload-" + app.sha].sort(),
+      );
+      await rm(fresh, { recursive: true });
+      await rm(join(remote, "run", "upload-" + app.sha), { recursive: true });
       // The staged runtime shares the layer's files instead of copying them.
       const [linkedNode, layerNode] = await Promise.all([
         stat(join(remote, "cli", "versions", "1.0.1", "runtime", "node")),
@@ -234,9 +250,23 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
         ),
       ).toEqual({ sha256: full.sha });
 
-      expect(run([script, "apply", "9.9.9"]).stderr).toContain("No staged runtime update exists.");
-      ok(run([script, "apply", "1.0.1"]));
-      expect(status()).toMatchObject({ version: "1.0.1", staged: null });
+      expect(run([script, "apply", "9.9.9", "now"]).stderr).toContain(
+        "No staged runtime update exists.",
+      );
+      expect(run([script, "apply", "1.0.1", "later"]).stderr).toContain("Invalid apply mode.");
+      // An automatic apply leaves a host in use alone and says so with exit code 4.
+      await writeFile(join(remote, "cli", "busy"), "");
+      expect(run([script, "apply", "1.0.1", "auto"]).status).toBe(4);
+      expect(status()).toMatchObject({ version: "1.0.0", staged: "1.0.1" });
+      await rm(join(remote, "cli", "busy"));
+      ok(run([script, "apply", "1.0.1", "auto"]));
+      expect(status()).toMatchObject({ version: "1.0.1", staged: null, rolledBack: null });
+      // A launcher rollback is reported so later connects skip that version.
+      await writeFile(
+        join(remote, "cli", "outcome.json"),
+        JSON.stringify({ id: "x", outcome: "rolled-back", version: "1.0.2" }),
+      );
+      expect(status()).toMatchObject({ rolledBack: "1.0.2" });
     } finally {
       await rm(root, { force: true, recursive: true });
     }

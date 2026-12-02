@@ -7,7 +7,8 @@ export const REMOTE_CHUNK_BYTES = 16 * 1024 * 1024;
  * Sent over SSH as an opaque, content-addressed script. Requires a Linux glibc host.
  *
  * Commands (sizes in bytes, digests SHA-256 hex, MODE is `install` or `stage`):
- * - `status`: platform, installed and staged versions, identity, glibc, free KiB, base layers.
+ * - `status`: platform, installed and staged versions, the last rolled-back version, identity,
+ *   glibc, free KiB, base layers.
  * - `chunks SHA SIZE`: indexes of verified chunks already uploaded for SHA, so uploads resume.
  * - `chunk SHA SIZE INDEX DIGEST`: one verified chunk on stdin.
  * - `receive|finish VERSION SHA SIZE MODE`: a full archive from stdin or from chunks.
@@ -16,15 +17,27 @@ export const REMOTE_CHUNK_BYTES = 16 * 1024 * 1024;
  *   `node_modules/`) from chunks, hard-linked over base layer KEY. DIGEST names the release
  *   archive the app layer came from.
  *
- * Every full install seeds a base layer: hard links to its `runtime/` and `node_modules/` under
- * `layers/KEY`, where KEY is the SHA-256 of the target, the Node version and the runtime
- * `bun.lock` (see runtimeLayerKey). Later releases with the same key upload only the app layer.
- * - `apply VERSION`: activate a staged runtime through the managed launcher.
+ * Every full install tries to seed a base layer: hard links to its `runtime/` and
+ * `node_modules/` under `layers/KEY`, where KEY is the SHA-256 of the layer recipe version, the
+ * target, the Node version and the runtime `bun.lock` (see runtimeLayerKey). Later releases with
+ * the same key upload only the app layer. A filesystem that refuses hard links gets no layer.
+ * - `apply VERSION auto|now`: activate a staged runtime through the managed launcher. `auto`
+ *   first asks the staged runtime whether the host is idle and exits 4 when it is not.
+ *
+ * Exit codes: 3 when `fetch` cannot download (the caller uploads instead), 4 when an automatic
+ * apply finds the host in use, 5 when the host lacks disk space.
  * - `uninstall`.
  *
  * Apart from the chunk size, the script avoids brace expansions, which the template would
  * interpolate.
  */
+/**
+ * Version of how a release builds `runtime/` and `node_modules/` beyond what `bun.lock` records
+ * (native rebuilds, permission fixes, pruning). Raise it when that recipe changes so hosts stop
+ * reusing base layers built the old way. Part of every layer key.
+ */
+export const REMOTE_LAYER_RECIPE = 1;
+
 export const REMOTE_BOOTSTRAP_SCRIPT = String.raw`#!/bin/sh
 set -eu
 umask 077
@@ -99,6 +112,12 @@ status() {
       staged=\"$value\"
     fi
   fi
+  rolled_back=null
+  if [ -f "$cli/outcome.json" ] && [ ! -L "$cli/outcome.json" ] &&
+    grep -q '"rolled-back"' "$cli/outcome.json"; then
+    value=$(json_version "$cli/outcome.json")
+    if valid_version "$value"; then rolled_back=\"$value\"; fi
+  fi
   libc=null
   value=$(printf '%s\n' "$glibc" | sed 's/^glibc //')
   if printf '%s\n' "$value" | grep -Eq '^[0-9]+\.[0-9]+$'; then libc=\"$value\"; fi
@@ -116,15 +135,17 @@ status() {
       fi
     done
   fi
-  printf '{"platform":"%s","version":%s,"environmentId":%s,"glibc":%s,"freeKb":%s,"layers":[%s],"staged":%s}\n' \
-    "$target" "$version" "$identity" "$libc" "$free" "$present" "$staged"
+  printf '{"platform":"%s","version":%s,"environmentId":%s,"glibc":%s,"freeKb":%s,"layers":[%s],"staged":%s,"rolledBack":%s}\n' \
+    "$target" "$version" "$identity" "$libc" "$free" "$present" "$staged" "$rolled_back"
 }
 chunks() {
   valid_sha "$1" && valid_size "$2" || fail "Invalid archive metadata."
   count=$((($2 + chunk_size - 1) / chunk_size))
   upload=$run/upload-$1
   present=
-  if [ -d "$upload" ] && [ ! -L "$upload" ]; then
+  # An upload older than a week is about to be swept, so it offers nothing to resume.
+  if [ -d "$upload" ] && [ ! -L "$upload" ] &&
+    [ -z "$(find "$upload" -maxdepth 0 -mtime +7 2>/dev/null)" ]; then
     index=0
     while [ "$index" -lt "$count" ]; do
       if [ -f "$upload/$index" ] && [ ! -L "$upload/$index" ]; then
@@ -139,7 +160,7 @@ need_space() {
   avail=$(free_kb "$root")
   [ -n "$avail" ] || return 0
   awk -v need="$1" -v avail="$avail" 'BEGIN { exit !(avail * 1024 >= need * 1.1) }' ||
-    fail "The remote host needs about $((($1 * 11 / 10 + 1048575) / 1048576)) MB free under ~/.f5/remote."
+    { printf '%s\n' "The remote host needs about $((($1 * 11 / 10 + 1048575) / 1048576)) MB free under ~/.f5/remote." >&2; exit 5; }
 }
 
 action=
@@ -148,7 +169,7 @@ case "$action" in
   status) [ "$#" -eq 1 ] || fail "Invalid status arguments."; status; exit ;;
   chunks) [ "$#" -eq 3 ] || fail "Invalid chunk listing arguments."; chunks "$2" "$3"; exit ;;
   uninstall) [ "$#" -eq 1 ] || fail "Invalid uninstall arguments." ;;
-  apply) [ "$#" -eq 2 ] || fail "Invalid apply arguments." ;;
+  apply) [ "$#" -eq 3 ] || fail "Invalid apply arguments." ;;
   chunk|receive|finish) [ "$#" -eq 5 ] || fail "Invalid upload arguments." ;;
   fetch) [ "$#" -eq 6 ] || fail "Invalid fetch arguments." ;;
   app) [ "$#" -eq 7 ] || fail "Invalid app layer arguments." ;;
@@ -190,8 +211,14 @@ fi
 if [ "$action" = apply ]; then
   version=$2
   valid_version "$version" || fail "Invalid runtime version."
+  case "$3" in auto|now) ;; *) fail "Invalid apply mode." ;; esac
   [ -f "$cli/current.json" ] && [ -f "$cli/versions/$version/.install-complete" ] ||
     fail "No staged runtime update exists."
+  # An automatic apply restarts the server only when nothing uses it: the staged runtime checks
+  # turns, attached devices and terminals right before the handoff.
+  if [ "$3" = auto ]; then
+    "$cli/versions/$version/f5" remote-host idle 9<&- || exit 4
+  fi
   "$cli/versions/$version/f5" update --install-dir "$cli" --staged "$version" 9<&-
   exit
 fi
@@ -239,10 +266,10 @@ if [ "$action" = chunk ]; then
   [ "$remaining" -ge "$length" ] || length=$remaining
   head -c "$((length + 1))" > "$archive"
   verified "$archive" "$length" "$part" || fail "Chunk integrity verification failed."
-  # One upload resumes at a time; layers upload one after the other.
-  for previous in "$run"/upload-*; do
-    [ "$previous" = "$upload" ] || [ ! -d "$previous" ] || rm -rf -- "$previous"
-  done
+  # Another device may be uploading another version right now, so only uploads untouched for an
+  # hour are abandoned; anything older than a week is swept above.
+  find "$run" -mindepth 1 -maxdepth 1 -name 'upload-*' ! -name "upload-$sha" -mmin +60 \
+    -exec rm -rf -- {} + 2>/dev/null || true
   private_dir "$upload"
   mv -f -- "$archive" "$upload/$index"
   exit
@@ -250,13 +277,15 @@ fi
 
 private_dir "$layers"
 rm -rf -- "$layers"/.tmp.*
-[ "$action" != app ] || [ -d "$layers/$key" ] || fail "The base layer is missing. Retry the install."
+[ "$action" != app ] || { [ -d "$layers/$key" ] && [ ! -L "$layers/$key" ]; } ||
+  fail "The base layer is missing. Retry the install."
 
 case "$action" in
   receive) head -c "$((size + 1))" > "$archive" ;;
   fetch)
     case "$4" in https://*) ;; *) fail "Runtime URLs require HTTPS." ;; esac
-    need_space "$((size * 2))"
+    # The download, the verified archive and its extracted tree.
+    need_space "$((size * 5))"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --max-filesize "$size" --connect-timeout 15 --max-time 300 --output "$archive" -- "$4" || exit 3
     ;;
@@ -270,7 +299,11 @@ case "$action" in
     done > "$archive"
     ;;
 esac
-verified "$archive" "$size" "$sha" || fail "Archive integrity verification failed."
+if ! verified "$archive" "$size" "$sha"; then
+  # Chunks are verified on arrival, so a bad assembly means later corruption: start over.
+  rm -rf -- "$upload"
+  fail "Archive integrity verification failed."
+fi
 
 stem=f5-$version-$target
 app=0
@@ -302,12 +335,17 @@ if [ "$action" = app ]; then
 elif [ -f "$content/bun.lock" ] && [ -d "$content/runtime" ] && [ -d "$content/node_modules" ]; then
   node_version=$(sed -n 's/^.*"nodeVersion"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*$/\1/p' \
     "$content/runtime.json")
-  key=$({ printf '%s\n%s\n' "$target" "$node_version"; cat "$content/bun.lock"; } |
-    sha256sum | cut -d ' ' -f 1)
+  key=$({ printf '%s\n%s\n%s\n' "${REMOTE_LAYER_RECIPE}" "$target" "$node_version"
+    cat "$content/bun.lock"; } | sha256sum | cut -d ' ' -f 1)
   if [ -n "$node_version" ] && [ ! -d "$layers/$key" ]; then
     seed=$(mktemp -d "$layers/.tmp.XXXXXX")
-    cp -al -- "$content/runtime" "$content/node_modules" "$seed/"
-    mv -- "$seed" "$layers/$key"
+    # Seeding is an optimization: a filesystem without hard links still installs, without a layer.
+    if cp -al -- "$content/runtime" "$content/node_modules" "$seed/" 2>/dev/null; then
+      mv -- "$seed" "$layers/$key"
+    else
+      rm -rf -- "$seed"
+      key=
+    fi
   fi
 fi
 [ -z "$key" ] || [ ! -d "$layers/$key" ] || touch -- "$layers/$key"
@@ -324,7 +362,12 @@ else
 fi
 # Keep the newest two base layers: the one just used and the one before it. Installed
 # runtimes hold hard links, so removing a layer never breaks them.
-ls -1t -- "$layers" | tail -n +3 | while IFS= read -r name; do
+# The layer just used is kept by name, since equal mtimes would otherwise order by name.
+keep=2
+[ -z "$key" ] || keep=1
+ls -1t -- "$layers" | while IFS= read -r name; do
+  [ "$name" != "$key" ] || continue
+  if [ "$keep" -gt 0 ]; then keep=$((keep - 1)); continue; fi
   if valid_sha "$name"; then rm -rf -- "$layers/$name"; fi
 done
 rm -rf -- "$upload"

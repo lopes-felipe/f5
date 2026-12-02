@@ -25,11 +25,18 @@ protocol stays inside the [compatibility window](protocol-compatibility.md).
 With **Update the remote runtime automatically** on (the default):
 
 - When the remote runs an older F5 than this computer, F5 connects right away and stages
-  the newer runtime in the background without restarting the remote server. The next
-  connection with no active turns applies it. Environments shows "update … staged" until then.
-- When the remote falls below the compatibility window, F5 updates it during the connection
-  if no turns are active. Otherwise Environments reports **update required**.
-- F5 never downgrades a remote.
+  the newer runtime in the background without restarting the remote server. A later
+  connection applies it when the remote is idle. Environments shows "update … staged" until
+  then.
+- When the remote falls below the compatibility window, F5 uploads this computer's runtime
+  and applies it during the connection if the remote is idle. Otherwise Environments reports
+  **update required**.
+- Idle means no running turns, no other device attached, no device connecting and no open
+  terminal. The staged runtime checks this on the host right before it restarts the server.
+  A reconnect after a dropped connection never applies an update.
+- F5 only applies this computer's own runtime version. It never downgrades a remote, never
+  applies a newer runtime that another workstation staged, and does not retry automatically a
+  version the remote rolled back.
 
 Turn the setting off to update only from **Update runtime**.
 

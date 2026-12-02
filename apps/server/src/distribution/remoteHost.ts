@@ -140,6 +140,59 @@ async function activeTurns(state: string): Promise<number> {
   }
 }
 
+/** The parent and controlling terminal of one `/proc/PID/stat` line. */
+export function parseProcStat(
+  text: string,
+): { readonly pid: number; readonly ppid: number; readonly tty: number } | undefined {
+  // The command name may hold spaces and parentheses, so fields start after the last ")".
+  const close = text.lastIndexOf(")");
+  const pid = Number.parseInt(text, 10);
+  if (close < 0 || !Number.isSafeInteger(pid)) return undefined;
+  const fields = text.slice(close + 2).split(" ");
+  const ppid = Number(fields[1]);
+  const tty = Number(fields[4]);
+  return Number.isSafeInteger(ppid) && Number.isSafeInteger(tty) ? { pid, ppid, tty } : undefined;
+}
+
+/**
+ * Whether a descendant of `root` has a controlling terminal. Terminal sessions run shells on a
+ * pty; the server and provider CLIs run detached or on pipes.
+ */
+export function hasTerminalDescendant(
+  processes: ReadonlyArray<{ readonly pid: number; readonly ppid: number; readonly tty: number }>,
+  root: number,
+): boolean {
+  const children = new Map<number, number[]>();
+  for (const entry of processes)
+    children.set(entry.ppid, [...(children.get(entry.ppid) ?? []), entry.pid]);
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  const pending = [...(children.get(root) ?? [])];
+  const seen = new Set<number>();
+  while (pending.length) {
+    const pid = pending.pop()!;
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    if ((byPid.get(pid)?.tty ?? 0) !== 0) return true;
+    pending.push(...(children.get(pid) ?? []));
+  }
+  return false;
+}
+
+async function readProcesses() {
+  const entries = await fs.readdir("/proc");
+  const processes = await Promise.all(
+    entries
+      .filter((name) => /^\d+$/u.test(name))
+      .map((name) =>
+        fs
+          .readFile(`/proc/${name}/stat`, "utf8")
+          .then(parseProcStat)
+          .catch(() => undefined),
+      ),
+  );
+  return processes.filter((entry) => entry !== undefined);
+}
+
 export function waitForRemoteHoldEnd(input: Readable, silenceMs: number): Promise<void> {
   return new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout>;
@@ -169,11 +222,13 @@ export async function runRemoteHostCommand(
   if (
     !(
       (action === "ensure" && output === "--json" && args.length === 2) ||
-      ((action === "stop" || action === "uninstall") && args.length === 1) ||
+      ((action === "stop" || action === "uninstall" || action === "idle") && args.length === 1) ||
       (action === "hold" && (args.length === 1 || (args.length === 2 && output === "--persistent")))
     )
   )
-    throw new Error("Usage: f5 remote-host ensure --json | stop | hold [--persistent] | uninstall");
+    throw new Error(
+      "Usage: f5 remote-host ensure --json | stop | hold [--persistent] | idle | uninstall",
+    );
   const report = process.report?.getReport() as
     | { header: { glibcVersionRuntime?: string } }
     | undefined;
@@ -200,7 +255,7 @@ export async function runRemoteHostCommand(
   try {
     await assertPrivateDirectory(root);
   } catch (error) {
-    if (ABSENT(error) && (action === "stop" || action === "uninstall")) return;
+    if (ABSENT(error) && (action === "stop" || action === "uninstall" || action === "idle")) return;
     throw error;
   }
   const parent = await fs.lstat(base);
@@ -272,6 +327,27 @@ export async function runRemoteHostCommand(
   };
 
   if (action === "stop") return locked(stop);
+  if (action === "idle") {
+    // Run right before an automatic update restarts the server: it must not cut off a turn, a
+    // terminal or another device. An unreadable database or process table counts as in use.
+    return locked(async () => {
+      const owner = await readOwner(record);
+      if (!owner || !(await ownsProcess(owner))) return;
+      const inUse = (what: string) => new Error(`The remote host is in use (${what}).`);
+      for (const file of await fs.readdir(holds).catch(() => [] as string[])) {
+        if (!file.endsWith(".json")) continue;
+        const marker = await readOwner(path.join(holds, file)).catch(() => undefined);
+        if (marker && (await ownsProcess(marker))) throw inUse("another device is attached");
+      }
+      const acquiring = await fs.stat(lastAcquire).catch(() => undefined);
+      if (acquiring && Date.now() - acquiring.mtimeMs < 30_000)
+        throw inUse("another device is connecting");
+      if ((await activeTurns(state).catch(() => -1)) !== 0) throw inUse("turns are running");
+      const processes = await readProcesses().catch(() => undefined);
+      if (!processes || hasTerminalDescendant(processes, owner.pid))
+        throw inUse("a terminal is open");
+    });
+  }
   if (action === "uninstall") {
     return locked(async () => {
       const owner = await readOwner(record);

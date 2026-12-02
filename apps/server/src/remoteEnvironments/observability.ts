@@ -76,11 +76,18 @@ export function remoteEnvironmentEffect(event: RemoteEnvironmentEvent): Effect.E
       // One aggregate series: remote ids are random and unbounded, so they stay in logs.
       return Metric.update(remoteEnvironmentGatewayStreams, event.streams);
     case "stage":
-      return Effect.logInfo("remote environment runtime staging").pipe(
+      return (
+        event.outcome === "failed" ||
+        event.outcome === "rolled-back" ||
+        event.outcome === "fallback"
+          ? Effect.logWarning("remote environment runtime update")
+          : Effect.logInfo("remote environment runtime update")
+      ).pipe(
         Effect.annotateLogs({
           remoteId: event.id,
           outcome: event.outcome,
           ...(event.version ? { version: event.version } : {}),
+          ...(event.reason ? { reason: event.reason } : {}),
         }),
       );
     case "wake":

@@ -18,6 +18,7 @@ import {
   type RemoteConnection,
   type RemoteOutcomeClass,
   type RemoteState,
+  type RemoteUpdateEvent,
 } from "./sshRoute";
 
 type Settings = Omit<RemoteEnvironmentRecord, "id" | "pinnedEnvironmentId">;
@@ -41,12 +42,7 @@ export type RemoteEnvironmentEvent =
   | { readonly kind: "retry"; readonly id: string; readonly attempt: number }
   | { readonly kind: "gateway"; readonly id: string; readonly streams: number }
   | { readonly kind: "wake"; readonly driftMs: number; readonly checked: number }
-  | {
-      readonly kind: "stage";
-      readonly id: string;
-      readonly outcome: "staged" | "failed";
-      readonly version?: string;
-    };
+  | ({ readonly kind: "stage"; readonly id: string } & RemoteUpdateEvent);
 
 const TRANSITION_LIMIT = 100;
 export const remoteTransitionHistoryPath = (stateDir: string) =>
@@ -300,9 +296,10 @@ export class RemoteEnvironments {
       const current = this.runtime.get(id);
       if (current?.status === "connected" && current.updateStaged !== staged)
         this.setState(id, { ...current, updateStaged: staged });
-    } catch {
+    } catch (error) {
       // A disconnect or refusal ends staging; uploaded chunks resume on the next connect.
-      if (this.active.get(id) === active) this.observe({ kind: "stage", id, outcome: "failed" });
+      if (this.active.get(id) === active)
+        this.observe({ kind: "stage", id, outcome: "failed", reason: failureReason(error) });
     }
   }
 
@@ -505,6 +502,9 @@ export class RemoteEnvironments {
         cacheLeaseDirectory: path.dirname(this.indexPath(id)),
         signal: controller.signal,
         ...(action === "connect" ? {} : { action }),
+        // A retry after transport loss never restarts the remote for a staged update.
+        ...(attempt > 0 ? { reconnect: true } : {}),
+        onUpdate: (event) => this.observe({ kind: "stage", id, ...event }),
         onState: (state) => this.setState(id, state),
       });
       if (!connection) {

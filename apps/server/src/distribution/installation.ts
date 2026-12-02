@@ -357,13 +357,14 @@ export async function stageLocalDirectory(
     throw new Error("--archive-dir requires an absolute path and a SHA-256 digest.");
   const stat = await fs.lstat(input.directory);
   if (!stat.isDirectory()) throw new Error("--archive-dir must be a directory.");
+  // Refuse symbolic links before reading anything from the tree, runtime.json included.
+  await assertPlainTree(input.directory);
   const version = await readRuntimeMetadata(input.directory);
   if (version === undefined) throw new Error("Runtime directory architecture/version mismatch.");
   if (installedVersion !== undefined && compareCliReleaseVersions(version, installedVersion) <= 0)
     return installedVersion;
   const sha256 = input.sha256.toLowerCase();
   if (await reuseRuntime(root, version, sha256)) return version;
-  await assertPlainTree(input.directory);
   await commitRuntime(root, input.directory, { version, sha256 }, progress);
   return version;
 }

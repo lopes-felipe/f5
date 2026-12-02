@@ -432,6 +432,7 @@ it("reports open gateway streams as one total and ignores late releases of old c
   expect(events.filter((event) => event.kind === "gateway")).toHaveLength(before);
   expect(events.filter((event) => event.kind === "gateway").at(-1)).toMatchObject({ streams: 1 });
   if (live.status === 200) live.release();
+});
 
 it("shows a runtime staged in the background and logs the staging outcome", async () => {
   const staged = fakeConnection();
@@ -460,6 +461,31 @@ it("shows a runtime staged in the background and logs the staging outcome", asyn
   expect(events).toContainEqual({ kind: "stage", id, outcome: "staged", version: "1.0.1" });
   await service.disconnect(id);
   await service.connect(id);
-  await vi.waitFor(() => expect(events).toContainEqual({ kind: "stage", id, outcome: "failed" }));
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({
+      kind: "stage",
+      id,
+      outcome: "failed",
+      reason: "The remote connection failed. The server log has details.",
+    }),
+  );
   expect(service.list()[0]).toMatchObject({ status: "connected" });
+});
+
+it("marks only retry attempts as reconnects, so they never restart the remote for an update", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  expect(connector.mock.calls[0]?.[0].reconnect).toBeUndefined();
+  // In use, so a transport loss retries.
+  service.route(id, () => {});
+  first.lose();
+  await vi.waitFor(() => expect(connector).toHaveBeenCalledTimes(2));
+  expect(connector.mock.calls[1]?.[0].reconnect).toBe(true);
 });

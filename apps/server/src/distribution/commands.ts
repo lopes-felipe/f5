@@ -264,6 +264,25 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
         selected = await stageRelease(root, release, progress);
       }
       if (command === "stage") {
+        // Another workstation may have staged a newer runtime; never replace it with an older one.
+        const current = await readJson(stagedFile).catch(() => undefined);
+        const stagedVersion =
+          current && typeof current === "object" && "version" in current
+            ? (current as { version: unknown }).version
+            : undefined;
+        if (
+          typeof stagedVersion === "string" &&
+          (() => {
+            try {
+              return compareCliReleaseVersions(versionToken(stagedVersion), selected) > 0;
+            } catch {
+              return false;
+            }
+          })()
+        ) {
+          console.log(`F5 ${stagedVersion} is already staged; keeping it.`);
+          return true;
+        }
         await atomicJson(stagedFile, { schemaVersion: 1, version: selected });
         console.log(`Staged F5 ${selected}. Run f5 update --staged ${selected} to activate it.`);
         return true;
