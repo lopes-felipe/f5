@@ -73,6 +73,15 @@ export function isActive(thread: Thread, now: number) {
   );
 }
 
+/**
+ * The Inbox's "Needs you" count, shared by the tab badge, the app badge and widgets. It matches the
+ * host's push badge (`pushCounts`), so the badge doesn't change when the app opens.
+ */
+export function needsYouCount(threads: readonly Thread[], now: number) {
+  return threads.filter((thread) => isActive(thread, now) && threadDecision(thread) !== null)
+    .length;
+}
+
 /** The next time a snoozed thread wakes up, so lists can re-render then. */
 export function nextSnoozeExpiry(threads: readonly Thread[], now: number) {
   let next = Infinity;

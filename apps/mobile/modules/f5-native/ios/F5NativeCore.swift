@@ -2,7 +2,9 @@ import ActivityKit
 import Foundation
 import WidgetKit
 
-/// Must match `F5ActivityAttributes` in targets/_shared: ActivityKit pairs them by name.
+/// Must match `F5ActivityAttributes` in targets/_shared/F5Shared.swift field for field: ActivityKit
+/// pairs the app's and the widget's copies by name, and the module can't share the extension's
+/// source. `title` is always generic; the conversation title travels only in `summary`.
 struct F5ActivityAttributes: ActivityAttributes {
   public struct ContentState: Codable, Hashable {
     var state: String
@@ -23,6 +25,13 @@ enum F5AppGroup {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
   }
 
+  /// Shared items older than this are dropped unread.
+  static let outboxLifetime: TimeInterval = 24 * 60 * 60
+  /// A staging folder the share extension never finished.
+  static let stagingLifetime: TimeInterval = 60 * 60
+  /// An item folder without a readable item.json, from before staging existed.
+  static let damagedLifetime: TimeInterval = 10 * 60
+
   static func writeSnapshot(_ json: String) {
     guard let url = container?.appendingPathComponent("widget-snapshot.json") else { return }
     try? Data(json.utf8).write(
@@ -30,24 +39,30 @@ enum F5AppGroup {
     WidgetCenter.shared.reloadAllTimelines()
   }
 
-  /// Outbox items with image paths made absolute, as a JSON array. Items older than a day go.
+  /// Outbox items with image paths made absolute, as a JSON array. The share extension writes
+  /// into a hidden staging folder and renames it when complete, so only finished items are read.
   static func readShareOutbox(now: Date = Date()) -> String {
+    let manager = FileManager.default
     guard let root = container?.appendingPathComponent("ShareOutbox", isDirectory: true),
-      let folders = try? FileManager.default.contentsOfDirectory(
+      let folders = try? manager.contentsOfDirectory(
         at: root, includingPropertiesForKeys: [.creationDateKey])
     else { return "[]" }
     var items: [[String: Any]] = []
     for folder in folders {
-      let file = folder.appendingPathComponent("item.json")
-      guard let data = try? Data(contentsOf: file),
-        var item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-      else {
-        try? FileManager.default.removeItem(at: folder)
+      let created = (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? now
+      let age = now.timeIntervalSince(created)
+      if folder.lastPathComponent.hasPrefix(".") {
+        if age > stagingLifetime { try? manager.removeItem(at: folder) }
         continue
       }
-      let created = (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? now
-      if now.timeIntervalSince(created) > 24 * 60 * 60 {
-        try? FileManager.default.removeItem(at: folder)
+      if age > outboxLifetime || UUID(uuidString: folder.lastPathComponent) == nil {
+        try? manager.removeItem(at: folder)
+        continue
+      }
+      guard let data = try? Data(contentsOf: folder.appendingPathComponent("item.json")),
+        var item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      else {
+        if age > damagedLifetime { try? manager.removeItem(at: folder) }
         continue
       }
       let paths = (item["imagePaths"] as? [String]) ?? []
@@ -69,8 +84,9 @@ enum F5AppGroup {
     WidgetCenter.shared.reloadAllTimelines()
   }
 
+  /// Removes one shared item. Item ids are UUIDs; anything else is ignored.
   static func removeShareItem(_ id: String) {
-    guard !id.contains("/"), !id.contains(".."),
+    guard UUID(uuidString: id) != nil,
       let folder = container?.appendingPathComponent("ShareOutbox/" + id, isDirectory: true)
     else { return }
     try? FileManager.default.removeItem(at: folder)
@@ -90,22 +106,25 @@ final class F5ActivityController {
     _, _, _ in
   }
   var onActivityEnded: (_ activityId: String, _ threadId: String) -> Void = { _, _ in }
-  private var observers: [Task<Void, Never>] = []
-  private var observed = Set<String>()
+  private var isObserving = false
+  private var streams: [Task<Void, Never>] = []
+  /// Token and state observers per activity, cancelled when it ends.
+  private var perActivity: [String: [Task<Void, Never>]] = [:]
 
   var enabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
   func startObserving() {
-    guard observers.isEmpty else { return }
+    guard !isObserving else { return }
+    isObserving = true
     if #available(iOS 17.2, *) {
-      observers.append(
+      streams.append(
         Task { [weak self] in
           for await token in Activity<F5ActivityAttributes>.pushToStartTokenUpdates {
             self?.onPushToStartToken(Self.hex(token))
           }
         })
     }
-    observers.append(
+    streams.append(
       Task { [weak self] in
         for await activity in Activity<F5ActivityAttributes>.activityUpdates {
           self?.observe(activity)
@@ -115,35 +134,48 @@ final class F5ActivityController {
   }
 
   func stopObserving() {
-    for task in observers { task.cancel() }
-    observers.removeAll()
-    observed.removeAll()
+    isObserving = false
+    for task in streams { task.cancel() }
+    streams.removeAll()
+    for tasks in perActivity.values {
+      for task in tasks { task.cancel() }
+    }
+    perActivity.removeAll()
   }
 
   private func observe(_ activity: Activity<F5ActivityAttributes>) {
-    guard observed.insert(activity.id).inserted else { return }
+    let id = activity.id
+    guard perActivity[id] == nil else { return }
     let threadId = activity.attributes.threadId
-    observers.append(
+    perActivity[id] = [
       Task { [weak self] in
         for await token in activity.pushTokenUpdates {
-          self?.onActivityToken(activity.id, threadId, Self.hex(token))
+          self?.onActivityToken(id, threadId, Self.hex(token))
         }
-      })
-    observers.append(
+      },
       Task { [weak self] in
         for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
-          self?.onActivityEnded(activity.id, threadId)
+          self?.onActivityEnded(id, threadId)
+          self?.forget(id)
           break
         }
-      })
+      },
+    ]
+  }
+
+  private func forget(_ id: String) {
+    guard let tasks = perActivity.removeValue(forKey: id) else { return }
+    for task in tasks { task.cancel() }
   }
 
   func start(serverId: String, threadId: String, title: String, state: F5ActivityAttributes.ContentState)
     throws -> String
   {
     if let existing = Activity<F5ActivityAttributes>.activities.first(where: {
-      $0.attributes.threadId == threadId && $0.activityState == .active
+      $0.attributes.serverId == serverId && $0.attributes.threadId == threadId
+        && $0.activityState == .active
     }) {
+      observe(existing)
       return existing.id
     }
     let activity = try Activity.request(
@@ -165,7 +197,9 @@ final class F5ActivityController {
   {
     guard let activity = Self.find(activityId) else { return }
     let content = state.map { ActivityContent(state: $0, staleDate: nil) }
-    await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(seconds)))
+    let policy: ActivityUIDismissalPolicy =
+      seconds <= 0 ? .immediate : .after(Date().addingTimeInterval(seconds))
+    await activity.end(content, dismissalPolicy: policy)
   }
 
   func active() -> [[String: String]] {

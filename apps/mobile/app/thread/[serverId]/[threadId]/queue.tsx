@@ -29,6 +29,7 @@ import {
 } from "../../../../src/features/queue/queue";
 import { describeRpcError, rpcErrorCode } from "../../../../src/features/shared/hostAction";
 
+import { onActiveHost } from "../../../../src/features/thread/HostGuard";
 export { RouteErrorBoundary as ErrorBoundary } from "../../../../src/features/shared/ErrorBoundary";
 
 type Change = typeof mobileMethods.updateQueue.Type.change;
@@ -42,7 +43,7 @@ const QUEUE_ERRORS = {
 };
 
 /** The turns waiting to run after the current one. Edits always apply to the revision on screen. */
-export default function QueueSheet() {
+function QueueSheet() {
   const palette = useTheme();
   const { threadId } = useLocalSearchParams<{ threadId: string }>();
   const ready = useMobileModel((state) => state.status === "ready");
@@ -323,3 +324,5 @@ export default function QueueSheet() {
     </Screen>
   );
 }
+
+export default onActiveHost(QueueSheet);

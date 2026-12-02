@@ -1,8 +1,8 @@
 const { withAppDelegate } = require("expo/config-plugins");
 
-// Reply drafts and the offline cache stay on this phone: no backups, and files closed while the
+// Reply drafts, the offline cache and crash reports stay on this phone: no backups, and files closed while the
 // phone is locked can't be read until it's unlocked again.
-const PROTECTED_DIRECTORIES = ["f5-replies", "f5-cache"];
+const PROTECTED_DIRECTORIES = ["f5-replies", "f5-cache", "f5-app"];
 
 module.exports = (config) =>
   withAppDelegate(config, (config) => {

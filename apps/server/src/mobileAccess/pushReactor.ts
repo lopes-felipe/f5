@@ -147,6 +147,11 @@ export function alertPayload(input: {
   });
 }
 
+/** A badge-only APNs body: no alert, sound or banner. */
+export function badgePayload(serverId: string, counts: { needsYou: number; running: number }) {
+  return JSON.stringify({ aps: { badge: counts.needsYou }, f5: { serverId, counts } });
+}
+
 export function acceptsPushBundle(base: string, bundle: string) {
   return base.length > 0 && (bundle === base || bundle === base + ".dev");
 }
@@ -164,6 +169,8 @@ export function makeMobilePushReactor(options: {
   isQueueHoldCurrent: (placement: NextTurnQueueHoldPlacement) => Promise<boolean>;
   /** Every changed thread after the first full read, for Live Activity updates. */
   onThread?: (thread: Shell) => void;
+  /** A thread the shell no longer returns: deleted, or no longer visible to phones. */
+  onThreadRemoved?: (threadId: string) => void;
 }) {
   const dirty = new Set<string>();
   const previous = new Map<string, Shell>();
@@ -177,6 +184,7 @@ export function makeMobilePushReactor(options: {
   let generation = 0;
   let enabled = false;
   let seeded = false;
+  let lastCounts: { needsYou: number; running: number } | undefined;
   let projectsDirty = false;
 
   function schedule(delay: number) {
@@ -194,6 +202,32 @@ export function makeMobilePushReactor(options: {
       else if (peer.device === device && lease.threadId === threadId) return true;
     }
     return false;
+  }
+
+  /** A silent badge and widget-count update, for counts that went down without an alert. */
+  async function deliverBadge(device: MobileDevice, counts: { needsYou: number; running: number }) {
+    const config = options.client();
+    const token = device.push_token;
+    const environment = device.push_environment;
+    if (
+      !config ||
+      !enabled ||
+      !token ||
+      !options.store.active(device) ||
+      !acceptsPushBundle(config.baseBundleId, device.bundle_id) ||
+      (environment !== "sandbox" && environment !== "production")
+    )
+      return;
+    await config.client
+      .send({
+        environment,
+        token,
+        bundleId: device.bundle_id,
+        collapseId: "f5-badge",
+        priority: 5,
+        payload: badgePayload(options.serverId(), counts),
+      })
+      .catch(() => {});
   }
 
   async function deliver(
@@ -349,21 +383,36 @@ export function makeMobilePushReactor(options: {
         projects.clear();
         for (const { id, name } of snapshot.projects) projects.set(id, name);
       }
+      // Update every thread before delivering, so each alert's badge counts the whole batch.
       const returned = new Set<string>();
+      const changed: { thread: Shell; was: Shell | undefined }[] = [];
       for (const thread of snapshot.threads) {
         returned.add(thread.id);
-        const was = previous.get(thread.id);
+        changed.push({ thread, was: previous.get(thread.id) });
         previous.set(thread.id, thread);
+      }
+      for (const id of full ? previous.keys() : ids)
+        if (!returned.has(id)) {
+          if (previous.delete(id) && seeded) options.onThreadRemoved?.(id);
+        }
+      const before = lastCounts;
+      lastCounts = pushCounts(previous.values());
+      let alerted = false;
+      for (const { thread, was } of changed) {
         if (seeded) options.onThread?.(thread);
         if (!seeded || !visible(thread) || was?.archivedAt) continue;
         const known = new Set(was ? notifications(was).map((push) => JSON.stringify(push)) : []);
         for (const push of notifications(thread)) {
           if (known.has(JSON.stringify(push))) continue;
+          alerted = true;
           for (const device of options.store.devices())
             void deliver(device, push, thread).catch(() => {});
         }
       }
-      for (const id of full ? previous.keys() : ids) if (!returned.has(id)) previous.delete(id);
+      // Alerts carry the counts up; a request resolved elsewhere has to bring the badge down.
+      if (seeded && !alerted && before && lastCounts.needsYou < before.needsYou)
+        for (const device of options.store.devices())
+          void deliverBadge(device, lastCounts).catch(() => {});
       seeded = true;
     } catch {
       if (currentGeneration === generation) {

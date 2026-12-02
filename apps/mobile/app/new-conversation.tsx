@@ -41,6 +41,7 @@ import {
 } from "../src/features/composer/photos";
 import { relativeTime } from "../src/features/connection/connection";
 import { takeSharedImage, usePendingAttachments } from "../src/features/share/pendingAttachments";
+import { deletePhotoFile } from "../src/core/photoFiles";
 import { prepareReplyImage, type ReplyImageSource } from "../src/replyImages";
 import { startableProjects } from "../src/features/conversations/projectPicker";
 import { newConversationDraftKey } from "../src/features/share/shareDraft";
@@ -329,6 +330,9 @@ function FirstMessage({
       await saveDraft(next);
       current.current = next;
       if (mounted.current) setDraft(next);
+      void deletePhotoFile(
+        before.images?.find((image) => image.uploadId === uploadId)?.thumbnailUri,
+      );
       releasePhotos({
         ...before,
         images: (before.images ?? []).filter((image) => image.uploadId === uploadId),
@@ -344,8 +348,8 @@ function FirstMessage({
     if (!sharedWaiting || !ready || !loaded || !imageLimits || attaching || draft.newConversation)
       return;
     const uri = takeSharedImage(draftKey);
-    // attach reads the latest draft through refs.
-    if (uri) void attach({ uri });
+    // attach reads the latest draft through refs. The shared copy goes once uploaded.
+    if (uri) void attach({ uri }).finally(() => void deletePhotoFile(uri));
   }, [sharedWaiting, ready, loaded, imageLimits, attaching, draft.newConversation, draftKey]);
 
   async function send(action: "start" | "retry" | "check" | "discard") {

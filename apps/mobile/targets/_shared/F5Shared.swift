@@ -37,13 +37,18 @@ enum F5Shared {
     try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
   }
 
-  /// Counts from a push, so widgets stay current while the app is closed.
-  static func updateCounts(needsYou: Int, running: Int, at date: Date = Date()) {
-    guard var snapshot = readSnapshot() else { return }
+  /// Counts from a push, so widgets stay current while the app is closed. Only the host the
+  /// snapshot belongs to may change it, and "Updated … ago" stays with the thread list, which a
+  /// push doesn't refresh. Returns whether anything changed.
+  @discardableResult
+  static func updateCounts(serverId: String, needsYou: Int, running: Int) -> Bool {
+    guard var snapshot = readSnapshot(), snapshot.serverId == serverId,
+      snapshot.needsYou != needsYou || snapshot.running != running
+    else { return false }
     snapshot.needsYou = needsYou
     snapshot.running = running
-    snapshot.updatedAt = ISO8601DateFormatter().string(from: date)
     writeSnapshot(snapshot)
+    return true
   }
 }
 
@@ -94,7 +99,10 @@ struct ShareItem: Codable {
 }
 
 #if canImport(ActivityKit)
-/// Must match `F5ActivityAttributes` in the F5Native module: ActivityKit pairs them by name.
+/// Must match `F5ActivityAttributes` in modules/f5-native/ios/F5NativeCore.swift field for field:
+/// ActivityKit pairs the app's and the widget's copies by name, and the extension can't link the
+/// app module. `title` is always generic; the conversation title travels only in `summary`, which
+/// is cleared when notification previews are off.
 struct F5ActivityAttributes: ActivityAttributes {
   public struct ContentState: Codable, Hashable {
     /// working, approval, input, completed or failed.

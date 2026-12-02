@@ -5,9 +5,9 @@ module.exports = (config) => ({
   displayName: "F5",
   bundleIdentifier: ".share",
   deploymentTarget: "17.0",
-  frameworks: ["SwiftUI", "UniformTypeIdentifiers"],
+  frameworks: ["SwiftUI", "UniformTypeIdentifiers", "ImageIO"],
   colors: {
-    $accent: { color: "#1f5ed9", darkColor: "#2c6be7" },
+    $accent: { light: "#1f5ed9", dark: "#2c6be7" },
   },
   entitlements: {
     "com.apple.security.application-groups":

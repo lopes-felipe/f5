@@ -7,7 +7,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { hostsFull, MAX_HOSTS } from "../src/core/hosts";
+import { HostsFullError, hostsFull } from "../src/core/hosts";
 import { useMobileModel } from "../src/core/model";
 import { manualPairing, parsePairingUrl, type PairingAddress } from "../src/core/pairing";
 import { mobileSync } from "../src/core/sync";
@@ -101,8 +101,9 @@ export default function Pair() {
   async function pair() {
     if (!candidate || pairing || retryAt) return;
     const servers = useMobileModel.getState().servers;
-    if (candidate.serverId ? hostsFull(servers, candidate.serverId) : servers.length >= MAX_HOSTS) {
-      setProblem(`This phone has ${MAX_HOSTS} hosts. Forget one in Settings to add another.`);
+    // A manual code doesn't name its host, so a full phone only knows once the host answers.
+    if (candidate.serverId && hostsFull(servers, candidate.serverId)) {
+      setProblem(new HostsFullError().message);
       return;
     }
     setPairing(true);
@@ -113,6 +114,8 @@ export default function Pair() {
         platform: Platform.OS === "android" ? "android" : "ios",
         appVersion: nativeApplicationVersion ?? Constants.expoConfig?.version ?? "0.1.0",
         bundleId: applicationId ?? "io.github.lopesfelipe.f5.mobile",
+      }, (serverId) => {
+        if (hostsFull(useMobileModel.getState().servers, serverId)) throw new HostsFullError();
       });
       await mobileSync.setServer(paired);
       if (pushAvailable) void registerPushToken(true).catch(() => {});
@@ -124,7 +127,7 @@ export default function Pair() {
     } catch (error) {
       if (error instanceof MobileConnectionError && error.state === "rate-limited")
         setRetryAt(error.retryAt);
-      setProblem(pairingProblem(error));
+      setProblem(error instanceof HostsFullError ? error.message : pairingProblem(error));
       haptic.error();
     } finally {
       setPairing(false);

@@ -29,10 +29,12 @@ function reportFor(error: unknown, fatal: boolean) {
     route: currentRoute,
     appVersion: nativeApplicationVersion ?? "0.1.0",
     hostVersion: useMobileModel.getState().info?.serverVersion ?? null,
+    serverId: useMobileModel.getState().server?.serverId ?? null,
   });
 }
 
 let installed = false;
+const FATAL_WRITE_MS = 1000;
 
 /** Records uncaught JavaScript errors before React Native's own handler runs. */
 export function installCrashCapture() {
@@ -40,8 +42,15 @@ export function installCrashCapture() {
   installed = true;
   const previous = ErrorUtils.getGlobalHandler();
   ErrorUtils.setGlobalHandler((error, isFatal) => {
-    void recordCrash(reportFor(error, Boolean(isFatal))).catch(() => {});
-    previous(error, isFatal);
+    const write = recordCrash(reportFor(error, Boolean(isFatal))).catch(() => {});
+    if (!isFatal) {
+      previous(error, isFatal);
+      return;
+    }
+    // React Native's handler ends the app on a fatal error; give the report a moment to land.
+    void Promise.race([write, new Promise((resolve) => setTimeout(resolve, FATAL_WRITE_MS))]).then(
+      () => previous(error, isFatal),
+    );
   });
 }
 

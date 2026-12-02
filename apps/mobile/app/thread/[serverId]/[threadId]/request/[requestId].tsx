@@ -7,10 +7,11 @@ import { space } from "../../../../../src/design/tokens";
 import { showToast } from "../../../../../src/design/toast";
 import { ApprovalDetails, QuestionForm } from "../../../../../src/features/thread/requests";
 
+import { onActiveHost } from "../../../../../src/features/thread/HostGuard";
 export { RouteErrorBoundary as ErrorBoundary } from "../../../../../src/features/shared/ErrorBoundary";
 
 /** An approval or question in full. Closes itself once the host resolves the request. */
-export default function RequestSheet() {
+function RequestSheet() {
   const router = useRouter();
   const { threadId, requestId } = useLocalSearchParams<{ threadId: string; requestId: string }>();
   const detail = useMobileModel((state) => state.details.get(threadId));
@@ -47,3 +48,5 @@ export default function RequestSheet() {
     </Screen>
   );
 }
+
+export default onActiveHost(RequestSheet);

@@ -11,10 +11,29 @@ export function shouldLock(options: {
   return options.now - options.backgroundedAt >= options.afterMinutes * 60_000;
 }
 
+export type AuthenticationOutcome = "passed" | "cancelled" | "unavailable" | "failed";
+
 /**
- * Outcomes of a biometric prompt. A phone without a passcode has nothing to check against, so it
- * passes; a cancel or failure does not.
+ * Outcome of a Face ID or passcode prompt. A phone without a passcode has nothing to check against,
+ * so it never passes: the lock and approval confirmation need one.
  */
-export function authenticationPassed(result: { success: boolean; error?: string }) {
-  return result.success || result.error === "passcode_not_set" || result.error === "not_enrolled";
+export function authenticationOutcome(result: {
+  success: boolean;
+  error?: string;
+}): AuthenticationOutcome {
+  if (result.success) return "passed";
+  switch (result.error) {
+    case "user_cancel":
+    case "system_cancel":
+    case "app_cancel":
+      return "cancelled";
+    case "passcode_not_set":
+    case "not_enrolled":
+    case "not_available":
+      return "unavailable";
+    default:
+      return "failed";
+  }
 }
+
+export const AUTHENTICATION_UNAVAILABLE = "Set a passcode in iOS Settings to use this.";

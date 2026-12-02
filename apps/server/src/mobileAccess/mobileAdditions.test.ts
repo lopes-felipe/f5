@@ -7,6 +7,7 @@ import { mobileAttachmentScope } from "./attachmentScope.ts";
 import { activityPayload, activityPhase, makeLiveActivities } from "./liveActivities.ts";
 import { makeMobileNewConversations } from "./newConversations.ts";
 import { MobileRouteError } from "./listener.ts";
+import { makeReportLimiter, truncateUtf8 } from "./mobileAccessService.ts";
 import { mobileAppearance } from "./mobileAppearance.ts";
 import { archivedThreadPage, mobileTurnSummaries } from "./mobileApi.ts";
 import { alertPayload, MAX_PUSH_PAYLOAD_BYTES, pushCounts } from "./pushReactor.ts";
@@ -103,19 +104,36 @@ describe("thread controls", () => {
   it("turns a change into orchestration commands and rejects stale or unknown choices", () => {
     const current = thread();
     const revision = threadControlsRevision(current);
-    const commands = threadControlCommands(current, providers, {
+    const steps = threadControlCommands(current, providers, {
       threadId: current.id,
       revision,
       model: "gpt-5-mini",
       interactionMode: "plan",
       runtimeMode: "full-access",
     });
-    expect(commands.map((command) => command.type)).toEqual([
+    expect(steps.map(({ command }) => command.type)).toEqual([
       "thread.meta.update",
       "thread.interaction-mode.set",
       "thread.runtime-mode.set",
     ]);
-    expect(commands[0]).toMatchObject({ deferModelSwitch: true, model: "gpt-5-mini" });
+    expect(steps[0]!.command).toMatchObject({ deferModelSwitch: true, model: "gpt-5-mini" });
+    // Each step admits only the state the phone saw plus the earlier steps.
+    const afterModel = thread({
+      model: "gpt-5-mini",
+      modelSelection: { instanceId: "codex", model: "gpt-5-mini" } as never,
+    });
+    const afterMode = thread({ ...afterModel, interactionMode: "plan" });
+    expect(steps[0]!.admits(current)).toBe(true);
+    expect(steps[1]!.admits(afterModel)).toBe(true);
+    expect(steps[2]!.admits(afterMode)).toBe(true);
+    // A desktop write between steps (here, lowering access) stops the rest.
+    expect(steps[2]!.admits(thread({ ...afterMode, runtimeMode: "auto-accept-edits" }))).toBe(
+      false,
+    );
+    // A turn that starts before the model switch lands blocks it.
+    expect(
+      steps[0]!.admits(thread({ session: { status: "running", activeTurnId: "t" } as never })),
+    ).toBe(false);
     expect(() =>
       threadControlCommands(current, providers, { threadId: current.id, revision: "old" }),
     ).toThrow(MobileRouteError);
@@ -175,8 +193,29 @@ describe("turn summaries", () => {
       expect.objectContaining({
         turnId: "t1",
         diffStats: { files: 2, additions: 5, deletions: 1 },
+        review: { turnCount: 1, canReviewTurn: true },
       }),
       expect.objectContaining({ turnId: "t2", state: "running" }),
+    ]);
+    expect(turns[1]).not.toHaveProperty("review");
+  });
+
+  it("can't review a turn alone when the previous checkpoint is missing", () => {
+    const checkpoint = (turnId: string, checkpointTurnCount: number) => ({
+      turnId,
+      checkpointTurnCount,
+      status: "ready",
+      completedAt: "2026-12-01T01:00:00Z",
+      files: [],
+    });
+    const turns = mobileTurnSummaries({
+      checkpoints: [checkpoint("t1", 1), checkpoint("t3", 3), checkpoint("t4", 4)] as never,
+      latestTurn: null,
+    });
+    expect(turns.map((turn) => turn.review)).toEqual([
+      { turnCount: 1, canReviewTurn: true },
+      { turnCount: 3, canReviewTurn: false },
+      { turnCount: 4, canReviewTurn: true },
     ]);
   });
 });
@@ -232,41 +271,85 @@ describe("live activities", () => {
     expect(
       activityPhase(shell({ latestTurn: { turnId: "t", state: "completed", completedAt: "x" } })),
     ).toBe("completed");
+    // The turn that had finished before following doesn't end the activity.
+    expect(
+      activityPhase(
+        shell({ latestTurn: { turnId: "t", state: "completed", completedAt: "x" } }),
+        "t",
+      ),
+    ).toBeNull();
     const ended = JSON.parse(
-      activityPayload({ phase: "completed", startedAt: 10, title: null, now: 1_000_000 }),
+      activityPayload({
+        phase: "completed",
+        startedAt: 10,
+        title: null,
+        alert: false,
+        now: 1_000_000,
+      }),
     );
     expect(ended.aps).toMatchObject({ event: "end", "dismissal-date": 1000 + 15 * 60 });
     expect(ended.aps["content-state"].summary).toBeUndefined();
+    const quiet = JSON.parse(
+      activityPayload({ phase: "approval", startedAt: 10, title: "T", alert: false, now: 0 }),
+    );
+    expect(quiet.aps.alert).toBeUndefined();
+    const long = JSON.parse(
+      activityPayload({
+        phase: "approval",
+        startedAt: 0,
+        title: "x".repeat(500),
+        alert: true,
+        now: 0,
+      }),
+    );
+    expect(long.aps.alert.body).toHaveLength(120);
   });
 
-  it("throttles working updates, sends alerts and ends at once, and stops after the end", async () => {
-    const send = vi.fn(async (_input: { payload: string }) => ({ status: 200 }));
-    let now = 1_000_000;
+  function activitiesFixture(
+    send: (input: { payload: string; priority: number }) => Promise<{ status: number }>,
+    clock: { now: number },
+    change: Partial<Parameters<typeof makeLiveActivities>[0]> = {},
+  ) {
     const activities = makeLiveActivities({
       client: () => ({ client: { send } as never, baseBundleId: "app" }),
       active: () => true,
       previews: () => false,
-      now: () => now,
+      alerts: () => true,
+      acceptsBundle: (base, bundle) => bundle === base,
+      now: () => clock.now,
+      ...change,
     });
     activities.register("device", {
       pushToStartToken: null,
       environment: "sandbox",
       bundleId: "app",
     });
-    expect(activities.follow("device", "thread-1", "activity", "a".repeat(64))).toBe(true);
+    return activities;
+  }
+
+  it("throttles working updates, sends alerts and ends at once, and stops after the end", async () => {
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 200 }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    let now = clock.now;
+    const tick = (ms: number) => {
+      now += ms;
+      clock.now = now;
+    };
+    expect(activities.follow("device", shell(), "activity", "a".repeat(64))).toBe(true);
     activities.threadChanged(shell({ sessionStatus: "running" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledTimes(1);
-    now += 2000;
+    tick(2000);
     activities.threadChanged(shell({}, { pendingApprovalRequestIds: ["r"] }));
     await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledTimes(2);
     expect(JSON.parse(send.mock.calls[1]![0].payload).aps.alert.title).toBe("Approval needed");
-    now += 1000;
+    tick(1000);
     activities.threadChanged(shell({ sessionStatus: "running" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledTimes(2);
-    now += 10_000;
+    tick(10_000);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(send).toHaveBeenCalledTimes(3);
     activities.threadChanged(
@@ -274,24 +357,97 @@ describe("live activities", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledTimes(4);
+    expect(send.mock.calls[3]![0].priority).toBe(10);
     expect(activities.followedCount()).toBe(0);
   });
 
-  it("refuses tokens before the device registers and forgets a device's activities", () => {
+  it("cancels a queued update when the thread returns to the phase the phone shows", async () => {
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 200 }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    activities.follow("device", shell(), "activity", "a".repeat(64));
+    activities.threadChanged(shell({}, { pendingApprovalRequestIds: ["r"] }));
+    await vi.advanceTimersByTimeAsync(0);
+    clock.now += 1000;
+    activities.threadChanged(shell({ sessionStatus: "running" }));
+    clock.now += 1000;
+    activities.threadChanged(shell({}, { pendingApprovalRequestIds: ["r"] }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an activity started after a finished turn, and retries an end that failed", async () => {
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 503 }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    const done = shell({ latestTurn: { turnId: "old", state: "completed", completedAt: "x" } });
+    activities.follow("device", done, "activity", "a".repeat(64));
+    activities.threadChanged(done);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(activities.followedCount()).toBe(1);
+    activities.threadChanged(
+      shell({ latestTurn: { turnId: "new", state: "error", completedAt: "x" } }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(activities.followedCount()).toBe(0);
+  });
+
+  it("checks the bundle allowlist, the device's alert settings and its activity limit", async () => {
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 200 }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock, { alerts: () => false });
+    expect(
+      activities.register("other", {
+        pushToStartToken: null,
+        environment: "sandbox",
+        bundleId: "elsewhere",
+      }),
+    ).toBe(false);
+    activities.follow("device", shell(), "activity", "a".repeat(64));
+    activities.threadChanged(shell({}, { pendingApprovalRequestIds: ["r"] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(send.mock.calls[0]![0].payload).aps.alert).toBeUndefined();
+    for (let index = 1; index < 8; index++)
+      expect(
+        activities.follow("device", shell({ id: "t" + index }), "a" + index, "b".repeat(64)),
+      ).toBe(true);
+    expect(activities.follow("device", shell({ id: "t9" }), "a9", "b".repeat(64))).toBe(false);
+    activities.threadRemoved("t1");
+    expect(activities.followedCount()).toBe(7);
+  });
+
+  it("refuses tokens before the device registers or for unknown threads, and forgets a device", () => {
     const activities = makeLiveActivities({
       client: () => null,
       active: () => true,
       previews: () => false,
+      alerts: () => true,
+      acceptsBundle: () => true,
     });
-    expect(activities.follow("device", "t", "a", "b".repeat(64))).toBe(false);
+    expect(activities.follow("device", shell(), "a", "b".repeat(64))).toBe(false);
     activities.register("device", {
       pushToStartToken: null,
       environment: "sandbox",
       bundleId: "app",
     });
-    activities.follow("device", "t", "a", "b".repeat(64));
+    expect(activities.follow("device", undefined, "a", "b".repeat(64))).toBe(false);
+    activities.follow("device", shell(), "a", "b".repeat(64));
     activities.clearDevice("device");
     expect(activities.followedCount()).toBe(0);
+  });
+
+  it("limits client error reports per device and cuts them by bytes", () => {
+    let now = 0;
+    const limiter = makeReportLimiter(() => now);
+    for (let index = 0; index < 5; index++) expect(limiter.allow("d")).toBe(true);
+    expect(limiter.allow("d")).toBe(false);
+    expect(limiter.allow("other")).toBe(true);
+    now += 10 * 60_000 + 1;
+    expect(limiter.allow("d")).toBe(true);
+    expect(Buffer.byteLength(truncateUtf8("é".repeat(100), 51))).toBeLessThanOrEqual(51);
+    expect(truncateUtf8("short", 100)).toBe("short");
   });
 });
 

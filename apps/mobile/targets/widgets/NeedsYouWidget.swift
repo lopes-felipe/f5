@@ -58,7 +58,7 @@ struct NeedsYouView: View {
     case .accessoryRectangular:
       VStack(alignment: .leading, spacing: 2) {
         Text("F5").font(.headline)
-        Text(needsYou > 0 ? "\(needsYou) need you" : "All clear")
+        Text(needsYou == 0 ? "All clear" : needsYou == 1 ? "1 needs you" : "\(needsYou) need you")
         if running > 0 { Text("\(running) running").foregroundStyle(.secondary) }
       }
       .widgetURL(Links.inbox)
@@ -110,7 +110,12 @@ struct NeedsYouView: View {
         }
       } else {
         Spacer(minLength: 0)
-        Text(entry.snapshot == nil ? "Open F5 to pair with your host." : "Nothing needs you right now.")
+        // A push can raise the count before the app refreshes the list.
+        Text(
+          entry.snapshot == nil
+            ? "Open F5 to pair with your host."
+            : needsYou > 0 ? "Open F5 to see what needs you." : "Nothing needs you right now."
+        )
           .font(.subheadline)
           .foregroundStyle(Color("f5Muted"))
       }

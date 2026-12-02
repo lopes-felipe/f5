@@ -3,21 +3,12 @@ import { NativeTabs } from "expo-router/native-tabs";
 import { useMobileModel } from "../../src/core/model";
 import { useTheme } from "../../src/design/theme";
 import { RouteErrorBoundary } from "../../src/features/shared/ErrorBoundary";
-import { threadDecision } from "../../src/features/threads/status";
+import { needsYouCount } from "../../src/features/threads/status";
 
 export { RouteErrorBoundary as ErrorBoundary };
 
 function useNeedsYouCount() {
-  return useMobileModel(
-    (state) =>
-      state.shell?.threads.filter(
-        (thread) =>
-          !thread.archivedAt &&
-          !thread.settledAt &&
-          !thread.isSideChat &&
-          threadDecision(thread) !== null,
-      ).length ?? 0,
-  );
+  return useMobileModel((state) => needsYouCount(state.shell?.threads ?? [], Date.now()));
 }
 
 export default function TabsLayout() {
