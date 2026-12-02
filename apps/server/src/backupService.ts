@@ -15,7 +15,8 @@ import { backupMaintenanceEffect } from "./backupMaintenance.ts";
 import { withAttachmentRetentionLease } from "./storage/attachmentRetention.ts";
 
 import { ServerConfig, type ServerConfigShape } from "./config.ts";
-import { clearBackedUpMobileDevices, migrateStagedBackupDatabase } from "./backupDatabase.ts";
+import { clearBackedUpMobileDevices } from "./backupDatabase.ts";
+import { migrateStagedBackupDatabase } from "./backupRestoreDatabase.ts";
 import { MOBILE_APNS_KEY_SECRET, MOBILE_ID_SECRET } from "./mobileAccess/apnsClient.ts";
 import {
   decryptSecretValue,
@@ -25,7 +26,7 @@ import {
   SECRET_STORE_KEY_FILE,
 } from "./auth/secretStoreKey.ts";
 import { isExcludedBackupSecret } from "./backupSecretPolicy.ts";
-export { validateBackupDatabase } from "./backupDatabase.ts";
+export { validateBackupDatabase } from "./backupRestoreDatabase.ts";
 import { exists, isInside, listRegularFiles } from "./backupFiles.ts";
 import { openRuntimeSqliteDatabase } from "./persistence/runtimeSqlite.ts";
 import {
