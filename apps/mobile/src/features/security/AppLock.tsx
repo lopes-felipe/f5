@@ -152,7 +152,8 @@ export function ScreenCover() {
         <Button label="Unlock" variant="primary" loading={checking} onPress={() => void unlock()} />
       </View>
     );
-  if (!loaded || appState !== "active")
+  // "unknown" (possible at launch) isn't a reason to hide the app.
+  if (!loaded || appState === "inactive" || appState === "background")
     return (
       <View
         accessibilityElementsHidden

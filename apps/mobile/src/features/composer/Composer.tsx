@@ -308,12 +308,34 @@ export function Composer({
   // Photos shared from another app attach one at a time once the thread can take uploads.
   const sharedWaiting = usePendingAttachments((state) => state.byThread[threadId]?.length ?? 0);
   useEffect(() => {
-    if (!sharedWaiting || !ready || !loaded || !imageLimits || attaching || draft.pending) return;
+    // A send holds the busy guard, and attach would drop the photo it took.
+    if (
+      !sharedWaiting ||
+      !ready ||
+      !loaded ||
+      !imageLimits ||
+      attaching ||
+      working ||
+      draft.pending ||
+      busy.current
+    )
+      return;
     const uri = takeSharedImage(threadId);
     // attach reads the latest draft through refs.
     // The shared copy is ours; it goes once the upload has its own.
     if (uri) void attach({ uri }).finally(() => void deletePhotoFile(uri));
-  }, [sharedWaiting, ready, loaded, imageLimits, attaching, draft.pending, threadId]);
+    // A finished photo removal changes the images, which retries a photo skipped while it ran.
+  }, [
+    sharedWaiting,
+    ready,
+    loaded,
+    imageLimits,
+    attaching,
+    working,
+    draft.pending,
+    draft.images,
+    threadId,
+  ]);
 
   async function removeImage(uploadId: string) {
     if (busy.current || current.current.pending) return;
