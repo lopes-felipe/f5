@@ -52,7 +52,7 @@ it("reports every check after a successful probe without installing", async () =
     ["runtime", "ok"],
   ]);
   expect(result.checks.at(-1)?.detail).toBe(
-    "Not installed; the first connection uploads about 100 MB",
+    "Not installed; the first connection installs about 100 MB",
   );
 });
 
@@ -80,11 +80,14 @@ it("marks the failing step, skips the rest and offers consent or a terminal comm
     ...base,
     host: "vm",
     connector: async () => {
-      throw new RemoteRouteError({
+      const error = new RemoteRouteError({
         status: "refused",
         outcomeClass: "host-key",
-        reason: "This SSH host disables host-key checking. Explicit consent is required.",
+        reason: "Reworded policy message",
       });
+      // The typed flag, not the message text, shows the consent switch.
+      error.hostKeyConsentRequired = true;
+      throw error;
     },
   });
   expect(consent.hostKeyConsentRequired).toBe(true);
@@ -117,6 +120,88 @@ it("marks the failing step, skips the rest and offers consent or a terminal comm
   expect(oldLibc.command).toBeUndefined();
 });
 
+it("reports failures after sign-in as runtime failures without a terminal command", async () => {
+  // A bootstrap that cannot install (read-only home, noexec) throws a plain error.
+  const bootstrap = await testRemoteHost({
+    ...base,
+    host: "vm",
+    connector: async () => {
+      throw new Error("Could not install the remote bootstrap.");
+    },
+  });
+  expect(bootstrap.checks.map((check) => [check.id, check.status])).toEqual([
+    ["openssh", "ok"],
+    ["host-key", "ok"],
+    ["sign-in", "ok"],
+    ["platform", "ok"],
+    ["glibc", "ok"],
+    ["disk", "ok"],
+    ["runtime", "fail"],
+  ]);
+  expect(bootstrap.command).toBeUndefined();
+  expect(bootstrap.hostKeyConsentRequired).toBe(false);
+  const slow = await testRemoteHost({
+    ...base,
+    host: "vm",
+    timeoutMs: 10,
+    connector: (input) =>
+      new Promise((_, reject) =>
+        input.signal.addEventListener("abort", () => reject(input.signal.reason)),
+      ),
+  });
+  expect(slow.checks.find((check) => check.status === "fail")).toMatchObject({
+    id: "runtime",
+    detail: "The checks did not finish within a minute.",
+  });
+  expect(slow.command).toBeUndefined();
+});
+
+it("refuses a host F5 cannot pass to ssh before running anything", async () => {
+  const connector = vi.fn();
+  for (const host of ["dev box", "-oProxyCommand=x", "a;b", "$(id)", "host:22"])
+    await expect(testRemoteHost({ ...base, host, connector })).rejects.toThrow(
+      "Invalid SSH host or alias.",
+    );
+  expect(connector).not.toHaveBeenCalled();
+});
+
+it("needs no space or pin on an up-to-date host and marks estimates without a pin", async () => {
+  const resolvePin = vi.fn(async () => pin());
+  const current = await testRemoteHost({
+    ...base,
+    host: "devbox",
+    resolvePin,
+    connector: reporting({
+      platform: "linux-x64",
+      version: "99.0.0",
+      environmentId: null,
+      freeKb: 1024,
+      layers: [],
+    }),
+  });
+  expect(current.checks.find((check) => check.id === "disk")).toMatchObject({ status: "ok" });
+  expect(resolvePin).not.toHaveBeenCalled();
+  const offline = await testRemoteHost({
+    ...base,
+    host: "devbox",
+    resolvePin: async () => {
+      throw new Error("offline");
+    },
+    connector: reporting({
+      platform: "linux-x64",
+      version: null,
+      environmentId: null,
+      freeKb: 100 * 1024,
+      layers: [],
+    }),
+  });
+  expect(offline.checks.find((check) => check.id === "disk")).toMatchObject({
+    status: "warn",
+    detail: expect.stringContaining("(estimated)"),
+  });
+  expect(offline.checks.at(-1)?.detail).toContain("(estimated)");
+});
+
 it("suggests concrete Host aliases from the config and its includes", async () => {
   const home = await mkdtemp(join(tmpdir(), "f5-ssh-config-"));
   roots.push(home);
@@ -136,6 +221,7 @@ it("suggests concrete Host aliases from the config and its includes", async () =
   );
   await writeFile(join(home, ".ssh", "config.d", "work.conf"), "host=arm-vm\nHost x86-vm # note\n");
   await writeFile(join(home, ".ssh", "config.d", "ignored.txt"), "Host not-included\n");
-  expect(await suggestSshHosts(home)).toEqual(["arm-vm", "devbox", "quoted alias", "x86-vm"]);
+  // A quoted alias with a space can never reach ssh through F5, so it is not offered.
+  expect(await suggestSshHosts(home)).toEqual(["arm-vm", "devbox", "x86-vm"]);
   expect(await suggestSshHosts(join(home, "absent"))).toEqual([]);
 });

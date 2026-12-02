@@ -69,6 +69,8 @@ export interface InstallSample {
 
 /** Rate and ETA use the samples from this window, so a stall shows up quickly. */
 const RATE_WINDOW_MS = 10_000;
+/** No progress for this long hides the rate and ETA. */
+const STALL_MS = 60_000;
 
 export interface InstallProgress {
   readonly phase: "Preparing" | "Uploading" | "Verifying and starting";
@@ -82,6 +84,7 @@ export interface InstallProgress {
 export function installProgress(
   row: Pick<RemoteEnvironmentView, "status" | "bytesReceived" | "bytesTotal">,
   samples: readonly InstallSample[],
+  now: number = samples.at(-1)?.at ?? 0,
 ): InstallProgress | undefined {
   if (row.status !== "installing") return undefined;
   const total = row.bytesTotal;
@@ -91,8 +94,14 @@ export function installProgress(
   const bytes = `${formatBytes(received)} of ${formatBytes(total)}`;
   if (received >= total) return { phase: "Verifying and starting", fraction: 1, bytes };
   const last = samples.at(-1);
-  const first = last && samples.find((sample) => last.at - sample.at <= RATE_WINDOW_MS);
-  if (!last || !first || last.at <= first.at || last.bytes <= first.bytes)
+  // A stall shows no rate rather than a stale one.
+  if (!last || now - last.at > STALL_MS) return { phase: "Uploading", fraction, bytes };
+  // Progress arrives once per chunk, so on a slow link the window may hold only the newest
+  // sample; the one before it still gives a rate.
+  const windowStart = samples.findIndex((sample) => last.at - sample.at <= RATE_WINDOW_MS);
+  const first =
+    windowStart >= 0 && windowStart < samples.length - 1 ? samples[windowStart] : samples.at(-2);
+  if (!first || last.at <= first.at || last.bytes <= first.bytes)
     return { phase: "Uploading", fraction, bytes };
   const perSecond = ((last.bytes - first.bytes) * 1000) / (last.at - first.at);
   return {

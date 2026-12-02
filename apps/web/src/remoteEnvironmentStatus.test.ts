@@ -74,6 +74,20 @@ describe("installProgress", () => {
     });
     expect(installProgress(row, [{ at: 0, bytes: 48 * MB }])).not.toHaveProperty("rate");
   });
+
+  it("keeps a rate on slow links and drops it when the upload stalls", () => {
+    const row = { status: "installing" as const, bytesReceived: 32 * MB, bytesTotal: 100 * MB };
+    // One 16 MB chunk every 16 s: the 10 s window holds only the newest sample.
+    const slow = [
+      { at: 0, bytes: 16 * MB },
+      { at: 16_000, bytes: 32 * MB },
+    ];
+    expect(installProgress(row, slow, 20_000)).toMatchObject({ rate: "1.0 MB/s" });
+    // No progress for over a minute: no rate or ETA instead of the old ones.
+    const stalled = installProgress(row, slow, 90_000);
+    expect(stalled).not.toHaveProperty("rate");
+    expect(stalled).not.toHaveProperty("eta");
+  });
 });
 
 describe("environmentActions", () => {

@@ -40,8 +40,11 @@ export const RemoteEnvironmentUpdate = Schema.Struct({
   forgetIdentity: Schema.optionalKey(Schema.Boolean),
 });
 /** Checks an SSH alias without saving it or installing anything. */
+/** An OpenSSH alias or `user@host` that F5 passes to ssh as one argument. */
+export const SSH_HOST_PATTERN =
+  /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u;
 export const RemoteEnvironmentTestInput = Schema.Struct({
-  host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  host: Schema.String.check(Schema.isPattern(SSH_HOST_PATTERN)),
   allowUnverifiedHostKey: Schema.optionalKey(Schema.Boolean),
 });
 export const RemoteEnvironmentTestCheckId = Schema.Literals([

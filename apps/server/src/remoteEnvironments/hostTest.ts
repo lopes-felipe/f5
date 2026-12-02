@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { RemoteEnvironmentTestResult } from "@t3tools/contracts";
 import { compareCliReleaseVersions } from "@t3tools/shared/cliRelease";
+import { isSshHost } from "@t3tools/shared/ssh/command";
 import { version as localVersion } from "../../package.json" with { type: "json" };
 import { resolveRuntimePin } from "./runtimePins";
 import {
@@ -37,16 +38,29 @@ const CHECK_FOR_OUTCOME: Partial<Record<RemoteOutcomeClass, Check["id"]>> = {
 
 /** Used when the runtime pin cannot be resolved offline; roughly a release archive. */
 const FALLBACK_ARCHIVE_BYTES = 700 * 1024 ** 2;
+const TEST_TIMEOUT_MS = 60_000;
 const megabytes = (bytes: number) => `${Math.ceil(bytes / 1024 ** 2)} MB`;
 
-function outcomeOf(error: unknown): RemoteOutcomeClass | undefined {
-  if (error instanceof RemoteRouteError) return error.state.outcomeClass;
+/** Outcomes a terminal `ssh <alias>` reproduces; anything later already signed in. */
+const TERMINAL_OUTCOMES = new Set<RemoteOutcomeClass>(["auth", "host-key", "transport"]);
+
+function outcomeOf(error: unknown): RemoteOutcomeClass {
+  if (error instanceof RemoteRouteError) return error.state.outcomeClass ?? "runtime";
   if (error && typeof error === "object" && "outcomeClass" in error) {
     const value = (error as { outcomeClass: unknown }).outcomeClass;
     if (typeof value === "string") return value as RemoteOutcomeClass;
   }
-  return undefined;
+  // Every sign-in failure is classified; an unclassified error happened after it.
+  return "runtime";
 }
+
+const untilAborted = <A>(promise: Promise<A>, signal: AbortSignal): Promise<A> =>
+  new Promise<A>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 
 /**
  * Run the connection checks for an alias that is not saved yet: OpenSSH, the host-key policy,
@@ -62,7 +76,11 @@ export async function testRemoteHost(input: {
   readonly signal?: AbortSignal;
   readonly connector?: typeof connectSshRoute;
   readonly resolvePin?: typeof resolveRuntimePin;
+  readonly timeoutMs?: number;
 }): Promise<RemoteEnvironmentTestResult> {
+  if (!isSshHost(input.host)) throw new Error("Invalid SSH host or alias.");
+  const deadline = AbortSignal.timeout(input.timeoutMs ?? TEST_TIMEOUT_MS);
+  const signal = AbortSignal.any([input.signal ?? new AbortController().signal, deadline]);
   let status: BootstrapStatus | undefined;
   try {
     await (input.connector ?? connectSshRoute)({
@@ -80,10 +98,7 @@ export async function testRemoteHost(input: {
       installationRoot: input.installationRoot,
       cacheRoot: input.cacheRoot,
       profileId: input.profileId,
-      signal: AbortSignal.any([
-        input.signal ?? new AbortController().signal,
-        AbortSignal.timeout(60_000),
-      ]),
+      signal,
       onState: () => {},
       action: "test",
       onTest: (report) => {
@@ -91,9 +106,15 @@ export async function testRemoteHost(input: {
       },
     });
   } catch (error) {
-    const failed = CHECK_FOR_OUTCOME[outcomeOf(error) ?? "transport"] ?? "sign-in";
+    if (input.signal?.aborted) throw error;
+    const outcome = outcomeOf(error);
+    const failed = CHECK_FOR_OUTCOME[outcome] ?? "runtime";
     const index = ORDER.indexOf(failed);
-    const detail = error instanceof Error ? error.message : "The check failed.";
+    const detail = deadline.aborted
+      ? "The checks did not finish within a minute."
+      : error instanceof Error
+        ? error.message
+        : "The check failed.";
     return {
       checks: ORDER.map((id, position) =>
         position < index
@@ -102,16 +123,27 @@ export async function testRemoteHost(input: {
             ? { id, status: "fail", detail }
             : { id, status: "skipped" },
       ),
-      hostKeyConsentRequired: /disables host-key checking/u.test(detail),
-      ...(failed === "host-key" || failed === "sign-in" ? { command: `ssh ${input.host}` } : {}),
+      hostKeyConsentRequired: error instanceof RemoteRouteError && error.hostKeyConsentRequired,
+      ...(TERMINAL_OUTCOMES.has(outcome) && !deadline.aborted
+        ? { command: `ssh ${input.host}` }
+        : {}),
     };
   }
   if (!status) throw new Error("The SSH bootstrap did not report a status.");
   const report = status;
-  const pin = await (input.resolvePin ?? resolveRuntimePin)(report.platform).catch(() => undefined);
+  const upToDate =
+    report.version !== null && compareCliReleaseVersions(report.version, localVersion) >= 0;
+  // An up-to-date host transfers nothing, so it needs neither the pin nor free space.
+  const pin = upToDate
+    ? undefined
+    : await untilAborted((input.resolvePin ?? resolveRuntimePin)(report.platform), signal).catch(
+        () => undefined,
+      );
   const archiveBytes = pin?.size ?? FALLBACK_ARCHIVE_BYTES;
-  const needed =
-    report.version === null
+  const estimate = pin ? "" : " (estimated)";
+  const needed = upToDate
+    ? 0
+    : report.version === null
       ? requiredInstallBytes(archiveBytes, archiveBytes * 3)
       : requiredInstallBytes(archiveBytes / 4, archiveBytes / 2);
   const free = report.freeKb === undefined ? undefined : report.freeKb * 1024;
@@ -120,9 +152,10 @@ export async function testRemoteHost(input: {
       ? { id: "disk", status: "ok", detail: "Free space unknown" }
       : free < needed
         ? {
+            // Without a pin the requirement is only an estimate, so it warns instead of failing.
             id: "disk",
-            status: "fail",
-            detail: `${megabytes(free)} free; about ${megabytes(needed)} needed`,
+            status: pin ? "fail" : "warn",
+            detail: `${megabytes(free)} free; about ${megabytes(needed)} needed${estimate}`,
           }
         : { id: "disk", status: "ok", detail: `${megabytes(free)} free` };
   const runtime: Check =
@@ -130,15 +163,15 @@ export async function testRemoteHost(input: {
       ? {
           id: "runtime",
           status: "ok",
-          detail: `Not installed; the first connection uploads about ${megabytes(archiveBytes)}`,
+          detail: `Not installed; the first connection installs about ${megabytes(archiveBytes)}${estimate}`,
         }
-      : compareCliReleaseVersions(report.version, localVersion) < 0
-        ? {
+      : upToDate
+        ? { id: "runtime", status: "ok", detail: `${report.version} installed` }
+        : {
             id: "runtime",
             status: "ok",
             detail: `${report.version} installed; ${localVersion} updates it`,
-          }
-        : { id: "runtime", status: "ok", detail: `${report.version} installed` };
+          };
   return {
     checks: [
       { id: "openssh", status: "ok" },

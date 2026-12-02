@@ -1,6 +1,6 @@
 import { WS_METHODS, type RemoteEnvironmentView } from "@t3tools/contracts";
 import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { remoteEnvironmentRequest, useRemoteEnvironments } from "../../remoteEnvironments";
 import {
   environmentActions,
@@ -65,16 +65,37 @@ const OUTCOME_LABELS: Record<NonNullable<RemoteEnvironmentView["outcomeClass"]>,
 };
 
 /** Upload samples for rate and ETA; reset whenever the row leaves the installing state. */
-function useInstallSamples(row: RemoteEnvironmentView): readonly InstallSample[] {
-  const samples = useRef<InstallSample[]>([]);
+/**
+ * Progress samples for the install rate, kept in state so a render sees the sample its own
+ * progress event added. `now` ticks while installing, so a stalled upload drops its rate.
+ */
+function useInstallSamples(row: RemoteEnvironmentView): {
+  readonly samples: readonly InstallSample[];
+  readonly now: number;
+} {
+  const [samples, setSamples] = useState<readonly InstallSample[]>([]);
+  const [now, setNow] = useState(() => Date.now());
+  const installing = row.status === "installing";
   useEffect(() => {
-    if (row.status !== "installing" || row.bytesReceived === undefined) {
-      samples.current = [];
+    if (!installing || row.bytesReceived === undefined) {
+      setSamples([]);
       return;
     }
-    samples.current = [...samples.current.slice(-30), { at: Date.now(), bytes: row.bytesReceived }];
-  }, [row.status, row.bytesReceived]);
-  return samples.current;
+    const bytes = row.bytesReceived;
+    // A repeated effect run (StrictMode) reports the same bytes; keep one sample for them.
+    setSamples((previous) =>
+      previous.at(-1)?.bytes === bytes
+        ? previous
+        : [...previous.slice(-30), { at: Date.now(), bytes }],
+    );
+    setNow(Date.now());
+  }, [installing, row.bytesReceived]);
+  useEffect(() => {
+    if (!installing) return;
+    const timer = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, [installing]);
+  return { samples, now };
 }
 
 function EnvironmentRow({
@@ -93,7 +114,8 @@ function EnvironmentRow({
   const host = row.routes.find((route) => route.kind === "ssh")?.host;
   const pill = environmentStatusPill(row);
   const version = environmentVersionLine(row);
-  const progress = installProgress(row, useInstallSamples(row));
+  const install = useInstallSamples(row);
+  const progress = installProgress(row, install.samples, install.now);
   const { primary, menu } = environmentActions(row);
   const lastConnected = relativeTime(row.lastConnectedAt, Date.now());
   const [details, setDetails] = useState(false);
@@ -262,7 +284,7 @@ function EnvironmentRow({
             ) : null}
           </dl>
           <p className="mt-2 text-ui text-muted-foreground">
-            Settings → Diagnostics → System health check lists OpenSSH, the SSH agent and every
+            Settings → General → System health check (Doctor) lists OpenSSH, the SSH agent and every
             remote's recent outcome.
           </p>
         </CollapsiblePanel>

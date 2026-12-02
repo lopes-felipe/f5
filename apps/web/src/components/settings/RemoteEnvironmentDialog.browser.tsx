@@ -77,6 +77,67 @@ it("tests an alias, asks for host-key consent inline and saves without navigatin
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
+it("drops consent when an edited remote points at another alias", async () => {
+  request.mockImplementation(async (method, input) => {
+    if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: [] };
+    if (method === WS_METHODS.environmentsUpdate) return (input as { settings: object }).settings;
+    throw new Error("unexpected " + method);
+  });
+  const editing = {
+    id: "b".repeat(32),
+    name: "vm",
+    routes: [{ kind: "ssh", host: "vm", allowUnverifiedHostKey: true }],
+    status: "disconnected",
+  } as never;
+  await render(<RemoteEnvironmentDialog open onOpenChange={() => {}} editing={editing} />);
+  const host = page.getByRole("combobox", { name: "SSH host" });
+  await expect.element(host).toHaveValue("vm");
+  await expect
+    .element(page.getByRole("switch", { name: "Allow an unverified host key" }))
+    .toBeChecked();
+  await host.fill("other-vm");
+  // Consent was given for "vm", not for the new alias, so the switch is gone.
+  expect(page.getByRole("switch", { name: "Allow an unverified host key" }).query()).toBeNull();
+  await page.getByRole("button", { name: "Save" }).click();
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      WS_METHODS.environmentsUpdate,
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          routes: [{ kind: "ssh", host: "other-vm", allowUnverifiedHostKey: false }],
+        }),
+      }),
+    ),
+  );
+});
+
+it("ignores a test result that arrives after the host changed and reads aliases on each open", async () => {
+  let answer!: (result: RemoteEnvironmentTestResult) => void;
+  request.mockImplementation(async (method) => {
+    if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: ["devbox"] };
+    if (method === WS_METHODS.environmentsTest)
+      return new Promise<RemoteEnvironmentTestResult>((resolve) => (answer = resolve));
+    throw new Error("unexpected " + method);
+  });
+  const screen = await render(<RemoteEnvironmentDialog open onOpenChange={() => {}} />);
+  await page.getByRole("combobox", { name: "SSH host" }).fill("devbox");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+  await page.getByRole("combobox", { name: "SSH host" }).fill("build-vm");
+  answer(consentRequired);
+  // The late answer describes devbox, so nothing about it appears under build-vm.
+  await expect.element(page.getByRole("button", { name: "Test connection" })).toBeEnabled();
+  expect(page.getByText("Fix it in a terminal:").query()).toBeNull();
+  expect(page.getByRole("switch", { name: "Allow an unverified host key" }).query()).toBeNull();
+  await screen.rerender(<RemoteEnvironmentDialog open={false} onOpenChange={() => {}} />);
+  await screen.rerender(<RemoteEnvironmentDialog open onOpenChange={() => {}} />);
+  await vi.waitFor(() =>
+    expect(
+      request.mock.calls.filter(([method]) => method === WS_METHODS.environmentsSuggestHosts),
+    ).toHaveLength(2),
+  );
+});
+
 it("keeps the dialog open with the error when saving fails", async () => {
   request.mockImplementation(async (method) => {
     if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: [] };

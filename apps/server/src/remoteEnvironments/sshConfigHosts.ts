@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isSshHost } from "@t3tools/shared/ssh/command";
 
 const MAX_FILES = 64;
 const MAX_DEPTH = 8;
@@ -55,7 +56,9 @@ export async function suggestSshHosts(home = os.homedir()): Promise<string[]> {
       switch (keyword?.toLowerCase()) {
         case "host":
           for (const pattern of rest)
-            if (!/[*?!]/u.test(pattern) && hosts.size < MAX_HOSTS) hosts.add(pattern);
+            // Patterns and aliases F5 cannot pass to ssh (spaces, a leading "-", ":") are
+            // not offered, since connecting with them always fails.
+            if (isSshHost(pattern) && hosts.size < MAX_HOSTS) hosts.add(pattern);
           break;
         case "include":
           for (const argument of rest)

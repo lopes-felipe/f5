@@ -1,7 +1,18 @@
 // Adapted by behavior from upstream packages/ssh/src/command.ts at df2cbe3961.
+import { SSH_HOST_PATTERN } from "@t3tools/contracts";
 import { assertSshSocketPath } from "./socketPaths";
 
-const HOST = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u;
+const HOST = SSH_HOST_PATTERN;
+/** Whether F5 accepts this alias or `user@host`; anything else never reaches ssh. */
+export const isSshHost = (value: string): boolean => HOST.test(value) && value.trim() === value;
+
+/** The alias disables host-key checking and no consent was given for it. */
+export class SshHostKeyConsentRequiredError extends Error {
+  constructor() {
+    super("This SSH host disables host-key checking. Explicit consent is required.");
+    this.name = "SshHostKeyConsentRequiredError";
+  }
+}
 const MASTER_OPTIONS = [
   "BatchMode=yes",
   "ControlMaster=yes",
@@ -22,7 +33,7 @@ const MASTER_OPTIONS = [
 ] as const;
 
 function sshHost(host: string): string {
-  if (!HOST.test(host) || host.trim() !== host) throw new Error("Invalid SSH host or alias.");
+  if (!isSshHost(host)) throw new Error("Invalid SSH host or alias.");
   return host;
 }
 
@@ -52,7 +63,7 @@ export function resolveSshHostPolicy(output: string, allowUnverifiedHostKey = fa
     case "off":
     case "false":
       if (allowUnverifiedHostKey) return { hasProxyCommand, hostKeyChecking: "no" as const };
-      throw new Error("This SSH host disables host-key checking. Explicit consent is required.");
+      throw new SshHostKeyConsentRequiredError();
     default:
       throw new Error("Could not verify the effective SSH host-key policy.");
   }

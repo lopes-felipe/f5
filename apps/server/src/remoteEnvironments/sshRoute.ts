@@ -8,6 +8,7 @@ import { compareCliReleaseVersions, versionToken } from "@t3tools/shared/cliRele
 import {
   assertOpenSshVersion,
   resolveSshHostPolicy,
+  SshHostKeyConsentRequiredError,
   sshChildEnvironment,
   sshControlArgs,
   sshForwardArgs,
@@ -47,6 +48,8 @@ export type RemoteState = Pick<
   | "bytesTotal"
 >;
 export class RemoteRouteError extends Error {
+  /** The alias disables host-key checking; connecting needs explicit consent for it. */
+  hostKeyConsentRequired = false;
   constructor(readonly state: RemoteState) {
     super(state.reason ?? "Remote environment unavailable.");
   }
@@ -450,7 +453,12 @@ export async function connectSshRoute(input: {
   try {
     policy = resolveSshHostPolicy(setup.stdout, route.allowUnverifiedHostKey);
   } catch (error) {
-    throw refused(error instanceof Error ? error.message : "SSH setup failed.", "host-key");
+    const failure = refused(
+      error instanceof Error ? error.message : "SSH setup failed.",
+      "host-key",
+    );
+    failure.hostKeyConsentRequired = error instanceof SshHostKeyConsentRequiredError;
+    throw failure;
   }
   const { directory, control, forward } = await prepareSshSocketDirectory(
     input.installationRoot,

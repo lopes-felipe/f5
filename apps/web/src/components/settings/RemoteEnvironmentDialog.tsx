@@ -6,7 +6,7 @@ import {
   type RemoteEnvironmentView,
 } from "@t3tools/contracts";
 import { AlertTriangleIcon, CheckIcon, CircleIcon, CopyIcon, XIcon } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { remoteEnvironmentRequest } from "../../remoteEnvironments";
 import { Button } from "../ui/button";
 import {
@@ -37,20 +37,15 @@ const CHECK_LABELS: Record<Check["id"], string> = {
   runtime: "F5 runtime",
 };
 
-let suggestions: Promise<readonly string[]> | undefined;
-/** Aliases from ~/.ssh/config, read once per session. */
+/** Aliases from ~/.ssh/config, read each time the dialog opens so new aliases show up. */
 function hostSuggestions(): Promise<readonly string[]> {
-  suggestions ??= remoteEnvironmentRequest<{ hosts: readonly string[] }>(
+  return remoteEnvironmentRequest<{ hosts: readonly string[] }>(
     WS_METHODS.environmentsSuggestHosts,
     {},
   ).then(
     (result) => result.hosts,
-    () => {
-      suggestions = undefined;
-      return [];
-    },
+    () => [],
   );
-  return suggestions;
 }
 
 function CheckRow({ check }: { readonly check: Check }) {
@@ -109,9 +104,18 @@ export function RemoteEnvironmentDialog({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // Bumped whenever a running test's answer stops describing the form: another host, another
+  // consent setting, or another dialog session. Late answers with an old token are dropped.
+  const testToken = useRef(0);
+  const invalidateTest = () => {
+    testToken.current++;
+    setTest(null);
+    setTesting(false);
+  };
 
   useEffect(() => {
     if (!open) return;
+    invalidateTest();
     setHost(ssh?.host ?? "");
     setName(editing?.name ?? "");
     setNameEdited(Boolean(editing));
@@ -120,7 +124,6 @@ export function RemoteEnvironmentDialog({
     setAutoUpdate(editing?.autoUpdate !== "off");
     setInstallSource(editing?.installSource ?? "");
     setConsent(ssh?.allowUnverifiedHostKey ?? false);
-    setTest(null);
     setError("");
     let cancelled = false;
     void hostSuggestions().then((result) => {
@@ -128,6 +131,8 @@ export function RemoteEnvironmentDialog({
     });
     return () => {
       cancelled = true;
+      // Closing or switching rows also ends interest in a running test.
+      testToken.current++;
     };
   }, [open, editing?.id]); // Reset only when the dialog opens or switches rows.
 
@@ -135,23 +140,29 @@ export function RemoteEnvironmentDialog({
   const showConsent = consent || Boolean(test?.hostKeyConsentRequired);
   const changeHost = (value: string) => {
     setHost(value);
-    setTest(null);
+    invalidateTest();
+    // Consent belongs to the alias it was given for; another alias needs it again.
+    setConsent(Boolean(ssh?.allowUnverifiedHostKey) && value.trim() === ssh?.host);
     if (!nameEdited) setName(value.trim());
   };
   const runTest = async () => {
+    const token = ++testToken.current;
     setTesting(true);
     setError("");
     try {
-      setTest(
-        await remoteEnvironmentRequest<RemoteEnvironmentTestResult>(WS_METHODS.environmentsTest, {
+      const result = await remoteEnvironmentRequest<RemoteEnvironmentTestResult>(
+        WS_METHODS.environmentsTest,
+        {
           host: trimmedHost,
           ...(consent ? { allowUnverifiedHostKey: true } : {}),
-        }),
+        },
       );
+      if (token === testToken.current) setTest(result);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The connection test failed.");
+      if (token === testToken.current)
+        setError(cause instanceof Error ? cause.message : "The connection test failed.");
     } finally {
-      setTesting(false);
+      if (token === testToken.current) setTesting(false);
     }
   };
   const save = async () => {
@@ -293,7 +304,7 @@ export function RemoteEnvironmentDialog({
                     aria-label="Allow an unverified host key"
                     onCheckedChange={(checked) => {
                       setConsent(checked);
-                      setTest(null);
+                      invalidateTest();
                     }}
                   />
                 }
