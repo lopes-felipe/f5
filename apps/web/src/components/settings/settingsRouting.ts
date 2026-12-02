@@ -114,7 +114,29 @@ export const EXTERNAL_SETTINGS_CATEGORY_DESTINATIONS: Readonly<
 > = {
   performance: { to: "/system", search: { tab: "performance" } },
   archive: { to: "/archive" },
+  // Usage and cleanup moved to System status; storage items with a Settings home (backup,
+  // automation, worktree location) still resolve to Data & backup through their item ids.
+  storage: { to: "/system", search: { tab: "storage" } },
 };
+
+/** Where items that moved out of Settings now live, as shown in search and the palette. */
+export const SETTINGS_DESTINATION_LABELS: Readonly<
+  Record<SettingsItemDestination["to"], string>
+> = {
+  "/system": "System status",
+  "/archive": "Archive",
+  "/usage": "Usage",
+};
+
+/** The page an item belongs to: its Settings page, or where it lives outside Settings. */
+export function settingsItemPageLabel(item: {
+  readonly category: SettingsCategory;
+  readonly destination?: SettingsItemDestination | undefined;
+}): string {
+  return item.destination
+    ? SETTINGS_DESTINATION_LABELS[item.destination.to]
+    : SETTINGS_CATEGORY_LABELS[item.category];
+}
 
 /** Item IDs from before the settings reorganization, kept so old deep links resolve. */
 export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
@@ -472,7 +494,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "general.quit-shortcut": {
     category: "general",
   },
-  "general.keep-awake": { category: "general" },
+  "general.keep-awake": { category: "agents" },
   "general.confirm-delete": {
     category: "general",
   },

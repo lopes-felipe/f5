@@ -21,7 +21,6 @@ import { buildAppSettingsPatch } from "../../../appSettings";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
-import { Switch } from "../../ui/switch";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { AppIconPicker } from "../AppIconPicker";
 import { SettingsCard, SettingsRow, useSettingAdornments } from "../SettingsCard";
@@ -29,15 +28,22 @@ import { ThemeSettings } from "../ThemeSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useTheme } from "../../../hooks/useTheme";
-import { ScreenReaderAnnouncementsRow, ScrollMotionRow } from "./ConversationSettings";
+import { ScreenReaderAnnouncementsRow, ScrollMotionRow } from "../rows/AccessibilityRows";
 
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
+
+/** The Accessibility card's settings, which its Restore defaults resets. */
+const ACCESSIBILITY_KEYS = [
+  "diffColorPalette",
+  "timelineFollowMotion",
+  "screenReaderAnnouncements",
+] as const;
 
 const selectAppearanceSettings = pickSettings([
   "chatContentWidth",
   "chatFontFamily",
   "chatFontSize",
-  "diffColorPalette",
+  ...ACCESSIBILITY_KEYS,
   "monoFontFamily",
   "terminalFontSize",
   "uiFontFamily",
@@ -450,7 +456,21 @@ export function AppearanceSettings() {
         />
       </SettingsCard>
 
-      <SettingsCard title="Accessibility" description="Color, motion and screen reader options.">
+      <SettingsCard
+        title="Accessibility"
+        description="Color, motion and screen reader options."
+        actions={
+          ACCESSIBILITY_KEYS.some((key) => settings[key] !== defaults[key]) ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => updateSettings(buildAppSettingsPatch(ACCESSIBILITY_KEYS, defaults))}
+            >
+              Restore defaults
+            </Button>
+          ) : null
+        }
+      >
         <SettingsRow
           settingId="appearance.diff-colors"
           title="Diff colors"
@@ -481,31 +501,5 @@ export function AppearanceSettings() {
         <ScreenReaderAnnouncementsRow />
       </SettingsCard>
     </>
-  );
-}
-
-const selectMathSettings = pickSettings(["mathRenderingEnabled"]);
-
-/** Equation rendering; shown on the Chat page. */
-export function ChatMathSettings() {
-  const settings = useSettings(selectMathSettings);
-  const { updateSettings } = useUpdateSettings();
-  return (
-    <SettingsCard title="Chat math" description="Optional equation rendering.">
-      <SettingsRow
-        settingId="appearance.math"
-        title="Render LaTeX math in chat"
-        description="Render inline and display equations. Use the TeX button beside a formula to copy its source."
-        control={
-          <Switch
-            aria-label="Render LaTeX math in chat"
-            checked={settings.mathRenderingEnabled}
-            onCheckedChange={(checked) => {
-              void updateSettings({ mathRenderingEnabled: checked });
-            }}
-          />
-        }
-      />
-    </SettingsCard>
   );
 }

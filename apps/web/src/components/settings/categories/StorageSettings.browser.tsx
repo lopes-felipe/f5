@@ -73,9 +73,6 @@ vi.mock("./ThreadsSettings", async (importOriginal) => ({
 vi.mock("./ToolsSettings", () => ({
   ToolsSettings: () => <div>Tools settings mock</div>,
 }));
-vi.mock("./BrowserComputerSettings", () => ({
-  BrowserComputerSettings: () => <div>BrowserComputer settings mock</div>,
-}));
 vi.mock("./ProjectsSettings", () => ({
   ProjectsSettings: () => <div>Projects settings mock</div>,
 }));

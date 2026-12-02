@@ -20,11 +20,7 @@ import {
   buildAppSettingsPatch,
   getAppModelOptions,
 } from "../../../appSettings";
-import {
-  type UnifiedWebSettings,
-  useSettings,
-  useUpdateSettings,
-} from "../../../hooks/useSettings";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import {
   selectServerConfigSettings,
@@ -774,33 +770,5 @@ function PullRequestSettings() {
         }
       />
     </SettingsCard>
-  );
-}
-
-function selectPrHubDiscoverNotifications(settings: ServerSettings): boolean {
-  return settings.prHub.discoverNotifications ?? false;
-}
-
-/** Whether PR Hub reads GitHub notifications; shown on the Notifications page. */
-export function PrDiscoveryRow() {
-  const discoverNotifications = useSettings(selectPrHubDiscoverNotifications);
-  const { updateSettings } = useUpdateSettings();
-  return (
-    <SettingsRow
-      title="Discover PRs from GitHub notifications"
-      description="Include notification subjects, including mentions, in PR Hub. Never marks GitHub notifications as read."
-      control={
-        <Switch
-          aria-label="Discover PRs from GitHub notifications"
-          checked={discoverNotifications}
-          onCheckedChange={(checked) =>
-            // Nested fields merge on the server and in the optimistic layer.
-            void updateSettings({
-              prHub: { discoverNotifications: checked },
-            } as Partial<UnifiedWebSettings>)
-          }
-        />
-      }
-    />
   );
 }

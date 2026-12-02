@@ -8,14 +8,11 @@ import type {
   ResourceUsage,
 } from "@t3tools/contracts";
 import { formatByteSize } from "@t3tools/shared/byteSize";
+import { useSettingsPanelActive } from "../settingsPanelActive";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  serverResourceSummaryQueryOptions,
-  useDocumentVisible,
-  useResourceView,
-} from "../../../lib/serverReactQuery";
+import { useDocumentVisible, useResourceView } from "../../../lib/serverReactQuery";
 import { useNow } from "../../../lib/nowTicker";
 import { ensureNativeApi } from "../../../nativeApi";
 import { useServerCapability } from "../../../protocolState";
@@ -868,13 +865,16 @@ export function ResourceLimitsSettings() {
   const supported = useServerCapability("resource-usage");
   const controls = useServerCapability("resource-controls");
   const visible = useDocumentVisible();
-  const { data: summary } = useQuery(
-    serverResourceSummaryQueryOptions(supported && controls && visible),
-  );
+  const panelActive = useSettingsPanelActive();
+  // The live view opens a watch, which starts the server's sampler. The summary never does,
+  // so on a server with no history logging and no memory stop it would wait forever and the
+  // memory stop could never be enabled. Only while this page is on screen: it stays mounted
+  // when the user switches pages.
+  const { data: live } = useResourceView("live", supported && controls && visible && panelActive);
   if (!supported || !controls) return null;
   return (
     <ResourceControls
-      canSetMemoryStop={summary?.coverage === "full" && summary.available && !summary.stale}
+      canSetMemoryStop={live?.coverage === "full" && live.available && !live.stale}
     />
   );
 }

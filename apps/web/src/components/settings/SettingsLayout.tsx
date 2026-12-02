@@ -20,6 +20,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { SurfaceErrorBoundary, SurfaceErrorFallback } from "../ui/SurfaceErrorBoundary";
 import { lazySettingsCategory, preloadSettingsCategory } from "./settingsCategoryLoaders";
 import { useSettingsItemVisibility } from "./settingsItemVisibility";
+import { SettingsPanelActiveContext } from "./settingsPanelActive";
 import {
   ProjectBrowserOverrides,
   ProjectGitOverrides,
@@ -33,6 +34,7 @@ import { requestIdle } from "../../lib/requestIdle";
 import { cn } from "../../lib/utils";
 import { SectionLabel } from "../ui/section-label";
 import { resolveSettingsSearchShortcut } from "./settingsSearchShortcut";
+import { settingsItemPageLabel } from "./settingsRouting";
 import {
   SETTINGS_CATEGORY_LABELS,
   SETTINGS_ITEM_DESCRIPTORS,
@@ -67,10 +69,12 @@ interface SettingsLayoutProps {
 }
 
 /** Pages that poll or open live connections, so they render only while they are shown. */
+// Data & backup stays mounted like other pages so its form drafts survive page switches.
+// Its storage status reads share the app-wide cache, and cleanup work only starts from
+// System status.
 const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
   "environments",
   "accounts",
-  "data",
 ]);
 
 /** Global items bound to a setting: the ones the Changed filter and nav badges count. */
@@ -86,22 +90,13 @@ function getRegistryDescriptor(id: string): SettingsItemDescriptor | null {
   return getSettingsItemDescriptor(id);
 }
 
-const DESTINATION_LABELS: Record<NonNullable<SettingsItemDescriptor["destination"]>["to"], string> =
-  {
-    "/system": "System status",
-    "/archive": "Archive",
-    "/usage": "Usage",
-  };
-
 /** The heading a result is listed under: its page, or where it lives outside Settings. */
 function resultGroupKey(item: SettingsItemDescriptor): string {
   return item.destination?.to ?? item.category;
 }
 
 function resultGroupLabel(item: SettingsItemDescriptor): string {
-  return item.destination
-    ? DESTINATION_LABELS[item.destination.to]
-    : SETTINGS_CATEGORY_LABELS[item.category];
+  return settingsItemPageLabel(item);
 }
 
 /**
@@ -205,7 +200,9 @@ const LazyCategoryContent = memo(function LazyCategoryContent({
       )}
     >
       <Suspense fallback={<SettingsPageSkeleton />}>
-        <Page key={attempt} />
+        <SettingsPanelActiveContext.Provider value={active}>
+          <Page key={attempt} />
+        </SettingsPanelActiveContext.Provider>
       </Suspense>
     </SurfaceErrorBoundary>
   );
@@ -328,6 +325,8 @@ export function SettingsLayout({
   const modifiedCountByCategory = useMemo(() => {
     const counts = new Map<SettingsCategory, number>();
     for (const descriptor of modifiedItems) {
+      // Items that live outside Settings have no page here to badge.
+      if (descriptor.destination) continue;
       counts.set(descriptor.category, (counts.get(descriptor.category) ?? 0) + 1);
     }
     return counts;

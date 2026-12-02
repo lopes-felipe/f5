@@ -8,6 +8,7 @@ import {
   type SystemStatusTab,
 } from "../components/system/SystemStatusPage";
 import { SidebarInset } from "../components/ui/sidebar";
+import { getSettingsItemRoute } from "../components/settings/settingsRouting";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 
 function SystemRouteView() {
@@ -37,7 +38,7 @@ export interface SystemSearch {
 export const Route = createFileRoute("/_chat/system")({
   validateSearch: (search: Record<string, unknown>): SystemSearch => ({
     ...(isSystemStatusTab(search.tab) ? { tab: search.tab } : {}),
-    ...(typeof search.item === "string" && search.item ? { item: search.item } : {}),
+    ...(getSettingsItemRoute(search.item) ? { item: getSettingsItemRoute(search.item)!.id } : {}),
   }),
   component: SystemRouteView,
   errorComponent: RouteErrorView,

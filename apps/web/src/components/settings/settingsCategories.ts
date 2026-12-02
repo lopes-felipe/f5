@@ -48,7 +48,7 @@ export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = 
     label: "Monthly budget",
     description: "Set a monthly spending budget and see usage against it on the Usage page.",
     keywords: ["usage", "budget", "cost", "spend", "pricing", "limit", "money"],
-    targetSelector: '[data-settings-search-target="usage.monthly-budget"]',
+    targetSelector: "#usage-monthly-budget",
   },
   ...GENERAL_SETTINGS_DESCRIPTORS,
   ...APPEARANCE_SETTINGS_DESCRIPTORS,

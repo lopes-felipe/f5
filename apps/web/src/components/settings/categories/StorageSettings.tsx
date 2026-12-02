@@ -617,11 +617,13 @@ export function StorageSettings({ view = "overview" }: { readonly view?: "overvi
     };
   }, [status, pendingOperationId, acceptedOperation, queryClient]);
 
+  // The elapsed-time label only shows on the overview; Data & backup stays mounted while
+  // hidden, so it must not tick there.
   useEffect(() => {
-    if (status?.scan.state !== "scanning") return;
+    if (view !== "overview" || status?.scan.state !== "scanning") return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [status?.scan.state]);
+  }, [status?.scan.state, view]);
   const elapsedSeconds = status?.scan.startedAt
     ? Math.max(0, Math.floor((nowMs - Date.parse(status.scan.startedAt)) / 1000))
     : 0;

@@ -17,6 +17,7 @@ import {
   isProjectSettingsCategory,
   resolveSettingsCategoryFromSearch,
   resolveSettingsExternalRedirect,
+  settingsItemPageLabel,
   resolveSettingsNavigationSearch,
   resolveSettingsSearch,
 } from "./settingsCategories";
@@ -230,9 +231,32 @@ describe("resolveSettingsSearch", () => {
       to: "/system",
       search: { tab: "storage" },
     });
-    expect(resolveSettingsExternalRedirect({ category: "storage" })).toBeNull();
+    // Bare storage links land where usage and cleanup moved; storage items with a Settings
+    // home still resolve through their item ids.
+    expect(resolveSettingsExternalRedirect({ category: "storage" })).toEqual({
+      to: "/system",
+      search: { tab: "storage" },
+    });
     expect(resolveSettingsExternalRedirect({ item: "storage.automation" })).toBeNull();
     expect(resolveSettingsExternalRedirect({ category: "agents" })).toBeNull();
+  });
+
+  it("opens Keep computer awake on Agents, where it renders", () => {
+    expect(resolveSettingsSearch({ item: "general.keep-awake" })).toMatchObject({
+      category: "agents",
+      item: "general.keep-awake",
+    });
+  });
+
+  it("labels and indexes items that left Settings by where they live now", () => {
+    const budget = getSettingsItemDescriptor("usage.monthly-budget")!;
+    expect(settingsItemPageLabel(budget)).toBe("Usage");
+    expect(settingsItemPageLabel(getSettingsItemDescriptor("general.keep-awake")!)).toBe(
+      "Agents",
+    );
+    // Searching a page name no longer returns items that only sit on it as a placeholder.
+    expect(filterSettingsItems("about").some((item) => item.destination)).toBe(false);
+    expect(filterSettingsItems("system status").length).toBeGreaterThan(0);
   });
 
   it("moves rows to their new page without renaming them", () => {

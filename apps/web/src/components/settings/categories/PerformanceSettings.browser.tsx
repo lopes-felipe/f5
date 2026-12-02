@@ -10,7 +10,12 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { setServerBootstrap } from "../../../protocolState";
 import { noteWsConnectionOpened, resetWsConnectionStateForTests } from "../../../wsConnectionState";
-import { makePerformanceReport, PerformanceSettings } from "./PerformanceSettings";
+import {
+  makePerformanceReport,
+  PerformanceSettings,
+  ResourceLimitsSettings,
+} from "./PerformanceSettings";
+import { SettingsPanelActiveContext } from "../settingsPanelActive";
 import { useResourceView } from "../../../lib/serverReactQuery";
 
 const rpc = vi.hoisted(() => ({ resource: vi.fn(), health: vi.fn() }));
@@ -211,4 +216,34 @@ it("labels desktop processes by type and carries only the failure kind, without 
   expect(text).not.toContain("424242");
   expect(text).not.toContain("987654");
   expect(text).not.toContain("/Users/someone");
+});
+
+it("starts sampling from Agents so a fresh server can enable the memory stop", async () => {
+  bootstrap(["resource-usage", "resource-controls"]);
+  noteWsConnectionOpened();
+  // Only a watched live request starts the sampler; until then nothing is available.
+  let sampling = false;
+  rpc.resource.mockImplementation(async (input: ResourceUsageInput) => {
+    if (input.view === "live" && input.watch) sampling = true;
+    return { ...resource("live"), available: sampling, stale: !sampling };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const limits = (active: boolean) => (
+    <QueryClientProvider client={client}>
+      <SettingsPanelActiveContext.Provider value={active}>
+        <ResourceLimitsSettings />
+      </SettingsPanelActiveContext.Provider>
+    </QueryClientProvider>
+  );
+  // Hidden (another page is open): no watch.
+  const screen = await render(limits(false));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(rpc.resource).not.toHaveBeenCalled();
+  await screen.rerender(limits(true));
+  await expect.element(page.getByLabelText("Agent memory stop limit")).toBeEnabled();
+  expect(rpc.resource).toHaveBeenCalledWith(
+    expect.objectContaining({ view: "live", watch: true }),
+    expect.anything(),
+  );
+  await screen.unmount();
 });

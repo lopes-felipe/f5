@@ -3,11 +3,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { AppTitlebar } from "../components/AppTitlebar";
 import { RouteErrorView } from "../components/RouteErrorView";
 import { ArchiveSettings } from "../components/settings/categories/ArchiveSettings";
+import { getSettingsItemRoute } from "../components/settings/settingsRouting";
+import { useScrollToSettingsItem } from "../components/settings/useScrollToSettingsItem";
 import { SidebarInset } from "../components/ui/sidebar";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 
 function ArchiveRouteView() {
   useDocumentTitle("Archive");
+  useScrollToSettingsItem(Route.useSearch().item);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden bg-background text-foreground">
       <AppTitlebar webVisibility="mobile-only" breadcrumb={[{ label: "Archive" }]} />
@@ -26,7 +29,16 @@ function ArchiveRouteView() {
   );
 }
 
+export interface ArchiveSearch {
+  /** A settings item id to reveal (links from search and old Settings URLs). */
+  item?: string;
+}
+
 export const Route = createFileRoute("/_chat/archive")({
+  validateSearch: (search: Record<string, unknown>): ArchiveSearch => {
+    const route = getSettingsItemRoute(search.item);
+    return route ? { item: route.id } : {};
+  },
   component: ArchiveRouteView,
   errorComponent: RouteErrorView,
 });

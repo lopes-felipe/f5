@@ -4,7 +4,7 @@ import { buildAppSettingsPatch } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useNotificationPermissionControls } from "../useNotificationPermissionControls";
-import { PrDiscoveryRow } from "./GitSettings";
+import { PrDiscoveryRow } from "../rows/PrDiscoveryRow";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";

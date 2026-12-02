@@ -327,6 +327,16 @@ function createNativeApiMock(options?: { serverConfig?: Partial<ServerConfig> })
       startLogin: vi.fn(),
       onStatusUpdated: vi.fn(() => () => {}),
     },
+    // System status › Storage: subscriptions return an unsubscribe, reads stay pending.
+    storage: new Proxy(
+      {},
+      {
+        get: (_target, key) =>
+          typeof key === "string" && key.startsWith("on")
+            ? () => () => {}
+            : () => new Promise(() => {}),
+      },
+    ),
     orchestration: {
       getSnapshot: vi.fn(async () => ({
         snapshotSequence: 1,
@@ -809,7 +819,6 @@ describe("settings route", () => {
     ["/settings?category=threads", "agents", undefined],
     ["/settings?category=browser", "tools", undefined],
     ["/settings?category=phone", "accounts", undefined],
-    ["/settings?category=storage", "data", undefined],
     ["/settings?item=threads.keep-awake", "agents", "threads.keep-awake"],
     ["/settings?item=integrations.keybindings", "keyboard", "keyboard.keybindings"],
     ["/settings?item=notifications.pr-refresh", "git", "git.pr-refresh"],
@@ -842,6 +851,14 @@ describe("settings route", () => {
       "System status",
     ],
     ["/settings?category=archive", "/archive", {}, "Archive"],
+    ["/settings?category=storage", "/system", { tab: "storage" }, "System status"],
+    // A legacy item id is forwarded as its canonical id, so the destination finds the card.
+    [
+      "/settings?item=general.server-health",
+      "/system",
+      { tab: "health", item: "performance.server-health" },
+      "System status",
+    ],
   ])("sends %s out of Settings", async (url, pathname, search, heading) => {
     const { screen, router } = await renderSettingsRoute(url, { ready: new RegExp(heading) });
     try {
@@ -853,6 +870,23 @@ describe("settings route", () => {
       await expect
         .element(page.getByRole("heading", { level: 1, name: heading, exact: true }).last())
         .toBeVisible();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("forwards an archive item and focuses the archive search", async () => {
+    const { screen, router } = await renderSettingsRoute("/settings?item=archive.search", {
+      ready: /Archive/,
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(router.state.location.pathname).toBe("/archive");
+        expect(router.state.location.search).toEqual({ item: "archive.search" });
+        expect(document.activeElement).toBe(
+          document.querySelector('[placeholder="Search archived threads and workflows"]'),
+        );
+      });
     } finally {
       await screen.unmount();
     }

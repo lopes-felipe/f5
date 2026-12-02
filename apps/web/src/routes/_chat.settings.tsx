@@ -9,6 +9,7 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { SettingsRouteContext } from "../components/settings/SettingsRouteContext";
 import {
   isProjectSettingsCategory,
+  getSettingsItemRoute,
   resolveSettingsExternalRedirect,
   resolveSettingsSearch,
   type SettingsSearch,
@@ -71,7 +72,7 @@ function SettingsRouteView() {
               to: destination.to,
               search: {
                 ...destination.search,
-                ...(destination.to === "/system" ? { item: descriptor.id } : {}),
+                ...(destination.to === "/usage" ? {} : { item: descriptor.id }),
               } as never,
             });
             return;
@@ -100,8 +101,9 @@ export const Route = createFileRoute("/_chat/settings")({
     // Pages and items that moved out of Settings (System status, Archive, Usage).
     const external = resolveSettingsExternalRedirect(raw);
     if (external) {
-      const item =
-        typeof raw.item === "string" && external.to === "/system" ? { item: raw.item } : {};
+      // Forward the canonical id (legacy ids are aliased), so the destination finds the row.
+      const itemId = getSettingsItemRoute(raw.item)?.id;
+      const item = itemId && external.to !== "/usage" ? { item: itemId } : {};
       throw redirect({
         to: external.to,
         search: { ...external.search, ...item } as never,
