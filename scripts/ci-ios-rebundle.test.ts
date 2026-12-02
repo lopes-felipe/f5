@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { compareBundles, rebundleEnv, resolveInputs } from "./ci-ios-rebundle.ts";
+import {
+  compareBundles,
+  HIDDEN_IOS_DIR,
+  rebundleEnv,
+  resolveInputs,
+  verify,
+} from "./ci-ios-rebundle.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -122,6 +128,69 @@ describe("iOS rebundle", () => {
       expect(compareBundles(expected, actual).errors).toEqual([
         "The rebundled app has no Hermes bytecode.",
       ]);
+    });
+  });
+
+  describe("verify", () => {
+    const put = (path: string, content: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    };
+    /** A repository with a generated ios/ project and Xcode products to verify. */
+    const setup = () => {
+      const root = scratch();
+      const products = join(root, "products");
+      const target = join(root, "native");
+      const ios = join(root, "apps", "mobile", "ios");
+      put(join(ios, "Podfile"), "pods");
+      put(join(products, "main.jsbundle"), "metro");
+      put(join(products, "F5.app", "main.jsbundle"), "HERMES-v0099-body");
+      put(join(products, "F5.app", "assets", "icon.png"), "png");
+      return { root, products, target, ios, hidden: join(root, "apps", "mobile", HIDDEN_IOS_DIR) };
+    };
+    // Stands in for the bundle phase: writes what Xcode wrote, and checks that the
+    // generated project is hidden while it runs.
+    const fakeRebundle = (ios: string) => (dir: string) => {
+      expect(existsSync(ios)).toBe(false);
+      put(join(dir, "main.jsbundle"), "metro");
+      put(join(dir, "F5.app", "main.jsbundle"), "HERMES-v0099-body");
+    };
+
+    it("rebundles a copy with ios/ hidden, restores it and keeps the copy", () => {
+      const { root, products, target, ios, hidden } = setup();
+      expect(verify(products, target, { root, rebundle: fakeRebundle(ios) })).toBe(true);
+      expect(existsSync(join(ios, "Podfile"))).toBe(true);
+      expect(existsSync(hidden)).toBe(false);
+      expect(existsSync(join(target, "F5.app", "assets", "icon.png"))).toBe(true);
+    });
+
+    it("restores ios/ when the bundle phase throws", () => {
+      const { root, products, target, ios, hidden } = setup();
+      const failing = () => {
+        throw new Error("bundle phase failed");
+      };
+      expect(() => verify(products, target, { root, rebundle: failing })).toThrow(
+        "bundle phase failed",
+      );
+      expect(existsSync(join(ios, "Podfile"))).toBe(true);
+      expect(existsSync(hidden)).toBe(false);
+    });
+
+    it("refuses to run over a project hidden by an interrupted run", () => {
+      const { root, products, target, ios, hidden } = setup();
+      put(join(hidden, "Podfile"), "older pods");
+      expect(() => verify(products, target, { root, rebundle: fakeRebundle(ios) })).toThrow(
+        /interrupted run/,
+      );
+      expect(existsSync(join(ios, "Podfile"))).toBe(true);
+      expect(existsSync(join(hidden, "Podfile"))).toBe(true);
+    });
+
+    it("leaves a missing ios/ missing", () => {
+      const { root, products, target, ios } = setup();
+      rmSync(ios, { recursive: true });
+      expect(verify(products, target, { root, rebundle: fakeRebundle(ios) })).toBe(true);
+      expect(existsSync(ios)).toBe(false);
     });
   });
 

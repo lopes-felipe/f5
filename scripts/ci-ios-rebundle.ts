@@ -177,14 +177,20 @@ export function compareBundles(
  * generated `ios/` project hidden) and compares the result with Xcode's products. The
  * rebundled copy stays in `targetDir` for CI to test and cache.
  */
+export const HIDDEN_IOS_DIR = ".ios-hidden-for-verify";
+
 export function verify(
   productsDir: string,
   targetDir: string,
-  options: { root?: string } = {},
+  options: { root?: string; rebundle?: typeof rebundle } = {},
 ): boolean {
   const mobileDir = join(options.root ?? repoRoot, "apps", "mobile");
   const ios = join(mobileDir, "ios");
-  const hidden = join(mobileDir, ".ios-hidden-for-verify");
+  const hidden = join(mobileDir, HIDDEN_IOS_DIR);
+  // A killed earlier run can leave the project hidden; restoring it blindly could
+  // overwrite a newer one, so stop and let a person decide.
+  if (existsSync(hidden))
+    throw new Error(`${hidden} exists from an interrupted run; move it back to ios/ or delete it.`);
   rmSync(join(targetDir, APP_NAME), { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
   cpSync(join(productsDir, APP_NAME), join(targetDir, APP_NAME), {
@@ -192,11 +198,12 @@ export function verify(
     verbatimSymlinks: true,
   });
   // A cache hit has no generated project; bundle without it.
-  if (existsSync(ios)) renameSync(ios, hidden);
+  const hid = existsSync(ios);
+  if (hid) renameSync(ios, hidden);
   try {
-    rebundle(targetDir, options);
+    (options.rebundle ?? rebundle)(targetDir, options.root ? { root: options.root } : {});
   } finally {
-    if (existsSync(hidden)) renameSync(hidden, ios);
+    if (hid) renameSync(hidden, ios);
   }
   const { errors, notes } = compareBundles(productsDir, targetDir);
   for (const note of notes) console.log(note);

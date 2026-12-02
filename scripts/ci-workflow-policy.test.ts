@@ -375,7 +375,8 @@ describe("CI workflow policy", () => {
     expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
       group: "ios-companion-${{ github.ref }}",
       // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
-      // Main runs never cancel: one may be about to save the native app cache.
+      // Running main runs are never cancelled: one may be about to save the native app
+      // cache. (A newer pending main run still replaces an older pending one.)
       "cancel-in-progress":
         "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
     });
@@ -386,17 +387,28 @@ describe("CI workflow policy", () => {
       pull_request: { paths: string[] };
       push: { branches: string[]; paths: string[] };
       schedule: { cron: string }[];
-      workflow_dispatch: null;
+      workflow_dispatch: { inputs: { rebuild: { type: string; default: boolean } } };
     };
     expect(on.push.branches).toEqual(["main"]);
     expect(on.push.paths).toEqual(on.pull_request.paths);
     // Everything hashed into the cache key, and the app icon (a native input), triggers.
     for (const path of ["scripts/ci-ios-rebundle.ts", "patches/**", "assets/icon.png"])
       expect(on.pull_request.paths, path).toContain(path);
-    // The weekly run reseeds main's cache when the key rolls; dispatch does it by hand.
-    expect(on.schedule).toHaveLength(1);
-    expect(on).toHaveProperty("workflow_dispatch");
-    const steps = ios.jobs.simulator!.steps!;
+    // The weekly run reseeds main's cache right after the key rolls at Monday 00:00 UTC.
+    expect(on.schedule).toEqual([{ cron: "23 0 * * 1" }]);
+    // A dispatch can discard a bad cached app; only that job may delete caches, and the
+    // simulator still runs when it is skipped.
+    expect(on.workflow_dispatch.inputs.rebuild).toMatchObject({ type: "boolean", default: false });
+    const discard = ios.jobs["discard-cache"]!;
+    expect(discard.if).toBe("github.event_name == 'workflow_dispatch' && inputs.rebuild");
+    expect(discard.permissions).toEqual({ actions: "write" });
+    expect(discard.steps!.at(-1)!.run).toContain("gh cache delete");
+    expect(ios.permissions).toEqual({ contents: "read" });
+    const simulator = ios.jobs.simulator!;
+    expect(simulator.needs).toBe("discard-cache");
+    expect(simulator.if).toBe("${{ !cancelled() && needs.discard-cache.result != 'failure' }}");
+    expect(simulator.permissions).toBeUndefined();
+    const steps = simulator.steps!;
     const named = (name: string) => {
       const index = steps.findIndex((step) => step.name === name);
       expect(index, name).toBeGreaterThanOrEqual(0);
@@ -406,6 +418,9 @@ describe("CI workflow policy", () => {
     expect(fingerprint.run).toContain("fingerprint:generate --platform ios");
     expect(fingerprint.run).toContain("xcodebuild -version");
     expect(fingerprint.run).toContain("date -u +%G-W%V");
+    // The fingerprint's default preset skips the app version, which Info.plist embeds.
+    expect(fingerprint.run).toContain("jq -er .version apps/mobile/package.json");
+    expect(fingerprint.run).toMatch(/\$week-\$version-\$fingerprint/);
     for (const input of [".github/workflows/mobile-ios.yml", "scripts/ci-ios-rebundle.ts"])
       expect(fingerprint.env?.INPUTS_HASH).toContain(`'${input}'`);
     expect(fingerprint.env?.INPUTS_HASH).toContain("'patches/**'");
@@ -442,11 +457,15 @@ describe("CI workflow policy", () => {
     const boot = named("Boot an iPhone simulator");
     expect(boot.index).toBeGreaterThan(rebundle.index);
     expect(boot.step.run).toContain('xcrun simctl bootstatus "$udid" -b');
-    // Background groups record failures too, despite the step's errexit.
+    // Background groups record failures too, despite the step's errexit, and a stalled
+    // download times out before the wait step gives up.
     expect(maestro.run).toContain("set +e");
+    expect(maestro.run).toContain("--max-time 240");
     // The fixture waits a limited time for the phone, so it starts once the simulator is up.
+    // It starts after the install, so a slow install doesn't use up its window.
     const fixture = named("Start the approval fixture");
-    expect(fixture.index).toBe(boot.index + 1);
+    expect(fixture.index).toBe(named("Install the release build on an iPhone simulator").index + 1);
+    expect(fixture.index).toBe(boot.index + 2);
     expect(fixture.step.run).toContain("|| status=$?");
     expect(smoke.step.run).toContain("f5-phone-fixture.status");
     expect(smoke.step.run).toContain("seq 1 300");

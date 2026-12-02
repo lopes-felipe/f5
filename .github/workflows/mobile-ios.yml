@@ -32,24 +32,55 @@ on:
       - "assets/icon.png"
       - "bun.lock"
       - "package.json"
-  # The cache key rolls weekly (unpinned pods can change) and includes the Xcode build;
-  # Monday's run rebuilds main's app so pull requests hit it. Dispatch reseeds by hand.
+  # The cache key rolls weekly at Monday 00:00 UTC (unpinned pods can change) and
+  # includes the Xcode build; this run rebuilds main's app right after the roll so pull
+  # requests hit it. Dispatch reseeds by hand, and `rebuild` discards a bad cached app.
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "23 0 * * 1"
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Discard this branch's cached native apps and build from scratch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # A new push makes the previous simulator build moot; free its macOS runner. Only pull
-# requests cancel: a main run may be about to save the cache, and every main commit
-# keeps its check. A rerun keeps its older SHA, so it waits instead of cancelling.
+# requests cancel in-progress runs: a running main run may be about to save the cache.
+# Main runs still share one group, so while one runs GitHub keeps only the newest
+# pending run and cancels older pending ones (no parallel cold builds on scarce
+# runners). A rerun keeps its older SHA, so it waits instead of cancelling.
 concurrency:
   group: ios-companion-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
+  # Cache entries are immutable per key, so forcing a rebuild means deleting them. Only
+  # a manual dispatch gets this write access; pull request code never does.
+  discard-cache:
+    if: github.event_name == 'workflow_dispatch' && inputs.rebuild
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete this branch's cached native apps
+        run: |
+          gh cache list --ref "$GITHUB_REF" --key ios-sim-app- --limit 100 --json id,key \
+            --jq '.[] | "\(.id) \(.key)"' |
+            while read -r id key; do
+              echo "Deleting $key"
+              gh cache delete "$id"
+            done
   simulator:
+    needs: discard-cache
+    # Runs whether discard-cache ran or was skipped, but not after it failed.
+    if: ${{ !cancelled() && needs.discard-cache.result != 'failure' }}
     runs-on: xcode-27
     # A cache miss on a slow runner can need ~45 minutes; a hit needs about 15.
     timeout-minutes: 60
@@ -71,7 +102,8 @@ jobs:
             # The step's errexit would end this group before it records a failure.
             set +e
             maestro_zip="$RUNNER_TEMP/maestro.zip"
-            curl --fail --silent --show-error --location --retry 3 -o "$maestro_zip" \
+            curl --fail --silent --show-error --location --retry 3 \
+              --connect-timeout 30 --max-time 240 -o "$maestro_zip" \
               https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip &&
               printf '%s  %s\n' '54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7' "$maestro_zip" | shasum -a 256 -c - &&
               unzip -q "$maestro_zip" -d "$RUNNER_TEMP" &&
@@ -82,9 +114,10 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bun run --cwd apps/mobile check:bundle
       # The cached app depends only on native inputs: Expo's fingerprint (config,
-      # plugins, autolinking, React Native), the Xcode build, the build flags in this
-      # file, the rebundle script and dependency patches. Generated projects pin no pod
-      # versions, so the key also rolls each ISO week. Bump v1 to discard every app.
+      # plugins, autolinking, React Native), the app version (the fingerprint's default
+      # preset skips it, but Info.plist embeds it), the Xcode build, the build flags in
+      # this file, the rebundle script and dependency patches. Generated projects pin no
+      # pod versions, so the key also rolls each ISO week. Bump v1 to discard every app.
       - name: Fingerprint the native app
         id: native
         env:
@@ -93,8 +126,9 @@ jobs:
           fingerprint="$(cd apps/mobile && node_modules/.bin/fingerprint fingerprint:generate --platform ios | jq -er .hash)"
           xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
           test -n "$xcode"
+          version="$(jq -er .version apps/mobile/package.json)"
           week="$(date -u +%G-W%V)"
-          echo "key=ios-sim-app-v1-$RUNNER_ARCH-$xcode-$week-$fingerprint-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+          echo "key=ios-sim-app-v1-$RUNNER_ARCH-$xcode-$week-$version-$fingerprint-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
       - name: Restore the cached native app
         id: native-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -134,8 +168,10 @@ jobs:
           echo "F5_SIM_UDID=$udid" >> "$GITHUB_ENV"
           # Boots the device and waits until it is ready.
           xcrun simctl bootstatus "$udid" -b
+      - name: Install the release build on an iPhone simulator
+        run: xcrun simctl install "$F5_SIM_UDID" "$RUNNER_TEMP/f5-ios-native/F5.app"
       # The fixture gives the phone 15 minutes after it publishes the pairing code, so it
-      # starts once the simulator is up and overlaps the install and Maestro's startup.
+      # starts after the install; the smoke allows 300 s for its own startup.
       - name: Start the approval fixture
         run: |
           fixture_info="$RUNNER_TEMP/f5-phone-fixture.json"
@@ -152,8 +188,6 @@ jobs:
             mv "$RUNNER_TEMP/f5-phone-fixture.status.tmp" "$RUNNER_TEMP/f5-phone-fixture.status"
           } > "$RUNNER_TEMP/f5-phone-fixture.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/f5-phone-fixture.pid"
-      - name: Install the release build on an iPhone simulator
-        run: xcrun simctl install "$F5_SIM_UDID" "$RUNNER_TEMP/f5-ios-native/F5.app"
       - name: Wait for Maestro
         run: |
           status="$RUNNER_TEMP/maestro-download.status"
@@ -162,7 +196,7 @@ jobs:
             sleep 1
           done
           if [ "$(cat "$status" 2>/dev/null)" != 0 ]; then
-            echo '::error::Maestro did not download and verify'
+            echo "::error::Maestro did not download and verify (exit: $(cat "$status" 2>/dev/null || echo "still running"))"
             cat "$RUNNER_TEMP/maestro-download.log"
             exit 1
           fi
