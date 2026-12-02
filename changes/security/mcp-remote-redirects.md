@@ -1,0 +1,2 @@
+- Keep MCP credentials on their original origin across redirects, refuse unsafe redirect schemes and body replay, and harden OAuth callback admission.
+- Block public hostnames that F5 connects to for MCP from resolving to private addresses. Private DNS names require a per-server opt-in that expires at an origin-changing redirect.

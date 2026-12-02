@@ -6,6 +6,7 @@ import {
 } from "./AgentProcessPolicy.ts";
 import { normalizeSupportedSlashCommands } from "./supportedSlashCommands.ts";
 import { pathToFileURL } from "node:url";
+import { randomBytes } from "node:crypto";
 
 import type {
   ChatAttachment,
@@ -551,11 +552,14 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       const timeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
       const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
       const inheritedEnvironment = input.environment ?? process.env;
-      const serverPassword = input.serverPassword ?? inheritedEnvironment.OPENCODE_SERVER_PASSWORD;
+      const serverPassword =
+        input.serverPassword ||
+        inheritedEnvironment.OPENCODE_SERVER_PASSWORD ||
+        randomBytes(32).toString("base64url");
       const environment = {
         ...inheritedEnvironment,
         OPENCODE_CONFIG_CONTENT: inheritedEnvironment.OPENCODE_CONFIG_CONTENT ?? "{}",
-        ...(serverPassword !== undefined ? { OPENCODE_SERVER_PASSWORD: serverPassword } : {}),
+        OPENCODE_SERVER_PASSWORD: serverPassword,
       };
       const resolved = yield* resolveInvocationEffect(input.binaryPath, args, environment).pipe(
         Effect.mapError((cause) =>
@@ -677,8 +681,8 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             if (Option.isNone(drained)) {
               yield* Fiber.interruptAll([stdoutFiber, stderrFiber]);
             }
-            const stdout = yield* Ref.get(stdoutRef);
-            const stderr = yield* Ref.get(stderrRef);
+            const stdout = (yield* Ref.get(stdoutRef)).replaceAll(serverPassword, "[REDACTED]");
+            const stderr = (yield* Ref.get(stderrRef)).replaceAll(serverPassword, "[REDACTED]");
             const exitCode = Number(code);
             yield* Deferred.fail(
               readyDeferred,
@@ -732,7 +736,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
       return {
         url: readyOption.value,
-        ...(serverPassword !== undefined ? { serverPassword } : {}),
+        serverPassword,
         ...(inheritedEnvironment.OPENCODE_SERVER_USERNAME
           ? { serverUsername: inheritedEnvironment.OPENCODE_SERVER_USERNAME }
           : {}),

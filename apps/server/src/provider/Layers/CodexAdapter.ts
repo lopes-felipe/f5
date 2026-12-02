@@ -2086,10 +2086,10 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             },
             catch: (cause) => toRequestError(threadId, "mcpServerStatus/list", cause),
           }),
-        callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, approved }) =>
+        callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, toolDigest }) =>
           Effect.tryPromise({
             try: () =>
-              manager.callMcpAppTool(threadId, server, tool, args, sessionIdentity, approved),
+              manager.callMcpAppTool(threadId, server, tool, args, sessionIdentity, toolDigest),
             catch: (cause) => toRequestError(threadId, "mcpServer/tool/call", cause),
           }),
         readResource: ({ threadId, server, uri, originCallId, target }) =>
