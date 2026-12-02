@@ -1,13 +1,14 @@
-import type {
-  DesktopPreviewColorScheme,
+import {
+  type DesktopPreviewColorScheme,
   PreviewAutomationClickInput,
   PreviewAutomationEvaluateInput,
   PreviewAutomationPressInput,
   PreviewAutomationScrollInput,
   PreviewAutomationTypeInput,
   PreviewAutomationWaitForInput,
-  PreviewViewportSize,
+  type PreviewViewportSize,
 } from "@t3tools/contracts";
+import { Option, Schema } from "effect";
 import type { AppIpcRegistrar } from "../ipcRegistry";
 
 export const PREVIEW_IPC_CHANNELS = {
@@ -71,9 +72,9 @@ export interface PreviewIpcOperations {
   readonly captureThumbnail: (tabId: string) => unknown;
   readonly setViewport: (tabId: string, viewport: PreviewViewportSize | null) => unknown;
   readonly setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => unknown;
-  readonly captureScreenshot: (tabId: string) => unknown;
+  readonly captureScreenshot: (tabId: string, agent: boolean) => unknown;
   readonly setArtifactRetention: (days: number | null) => unknown;
-  readonly recordingStart: (tabId: string) => unknown;
+  readonly recordingStart: (tabId: string, agent: boolean) => unknown;
   readonly recordingAppend: (recordingId: string, chunk: Uint8Array) => unknown;
   readonly recordingStop: (recordingId: string) => unknown;
   readonly recordingDiscard: (recordingId: string) => unknown;
@@ -84,6 +85,12 @@ function nonEmptyString(value: unknown, label: string): string {
     throw new Error(`${label} is invalid.`);
   }
   return value;
+}
+
+function automationInput<S extends Schema.Decoder<unknown>>(schema: S, input: unknown): S["Type"] {
+  const parsed = Schema.decodeUnknownOption(schema)(input);
+  if (Option.isNone(parsed)) throw new Error("Invalid preview automation input.");
+  return parsed.value;
 }
 
 function replaceHandler(
@@ -173,12 +180,20 @@ export function registerPreviewIpc(
     [channels.automationStatus, "automationStatus"],
     [channels.automationCancel, "automationCancel"],
     [channels.captureThumbnail, "captureThumbnail"],
-    [channels.captureScreenshot, "captureScreenshot"],
-    [channels.recordingStart, "recordingStart"],
   ] as const) {
     replaceHandler(handleAppIpc, channel, operationsForSender, (operations, tabId) =>
       operations[operationName](nonEmptyString(tabId, "Preview tab id")),
     );
+  }
+  for (const [channel, operation] of [
+    [channels.captureScreenshot, "captureScreenshot"],
+    [channels.recordingStart, "recordingStart"],
+  ] as const) {
+    replaceHandler(handleAppIpc, channel, operationsForSender, (operations, tabId, agent) => {
+      if (agent !== undefined && typeof agent !== "boolean")
+        throw new Error("Invalid preview recording or screenshot request.");
+      return operations[operation](nonEmptyString(tabId, "Preview tab id"), agent === true);
+    });
   }
   replaceHandler(
     handleAppIpc,
@@ -226,7 +241,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationClick(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationClickInput,
+        automationInput(PreviewAutomationClickInput, input),
       ),
   );
   replaceHandler(
@@ -236,7 +251,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationType(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationTypeInput,
+        automationInput(PreviewAutomationTypeInput, input),
       ),
   );
   replaceHandler(
@@ -246,7 +261,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationPress(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationPressInput,
+        automationInput(PreviewAutomationPressInput, input),
       ),
   );
   replaceHandler(
@@ -256,7 +271,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationScroll(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationScrollInput,
+        automationInput(PreviewAutomationScrollInput, input),
       ),
   );
   replaceHandler(
@@ -266,7 +281,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationEvaluate(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationEvaluateInput,
+        automationInput(PreviewAutomationEvaluateInput, input),
       ),
   );
   replaceHandler(
@@ -276,7 +291,7 @@ export function registerPreviewIpc(
     (operations, tabId, input) =>
       operations.automationWaitFor(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationWaitForInput,
+        automationInput(PreviewAutomationWaitForInput, input),
       ),
   );
   replaceHandler(
