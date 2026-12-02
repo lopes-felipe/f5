@@ -83,7 +83,13 @@ interface Followed {
   /** The turn that had already finished when following began, which mustn't end the activity. */
   readonly baselineTurnId: string | null;
   startedAt: number;
+  /** The phase last sent, whether or not the APNs service has answered yet. */
   lastPhase: ActivityPhase | null;
+  /** The newest phase the APNs service accepted, which a failed send falls back to. */
+  acceptedPhase: ActivityPhase | null;
+  acceptedSeq: number;
+  /** Numbers each send, so overlapping answers resolve to the newest one. */
+  sentSeq: number;
   /** The phase waiting behind the throttle, if any. */
   pendingPhase: ActivityPhase | null;
   lastSentAt: number;
@@ -138,7 +144,7 @@ export function makeLiveActivities(options: {
       drop(entry);
       return;
     }
-    const shownPhase = entry.lastPhase;
+    const seq = ++entry.sentSeq;
     entry.lastSentAt = now();
     entry.lastPhase = phase;
     entry.pendingPhase = null;
@@ -165,13 +171,18 @@ export function makeLiveActivities(options: {
     }
     const retryable = response.status === 0 || response.status === 429 || response.status >= 500;
     if (!isEnd(phase)) {
-      // The phone never saw it: forget it, so the next thread change sends it again.
+      if (response.status >= 200 && response.status < 300 && seq > entry.acceptedSeq) {
+        entry.acceptedPhase = phase;
+        entry.acceptedSeq = seq;
+      }
+      // The phone never saw it: fall back to what it last accepted, so the next thread change
+      // sends it again. An older send failing while a newer one is in flight leaves that to it.
       if (
         retryable &&
-        entry.lastPhase === phase &&
+        seq === entry.sentSeq &&
         followed.get(key(entry.deviceId, entry.activityId)) === entry
       )
-        entry.lastPhase = shownPhase;
+        entry.lastPhase = entry.acceptedPhase;
       return;
     }
     const wait = LIVE_ACTIVITY_END_RETRY_MS[attempt];
@@ -259,6 +270,9 @@ export function makeLiveActivities(options: {
         baselineTurnId: running ? null : (thread.latestTurn?.turnId ?? null),
         startedAt: Math.floor(now() / 1000),
         lastPhase: null,
+        acceptedPhase: null,
+        acceptedSeq: 0,
+        sentSeq: 0,
         pendingPhase: null,
         lastSentAt: 0,
         pending: undefined,
