@@ -68,11 +68,9 @@ interface SettingsLayoutProps {
 
 /** Pages that poll or open live connections, so they render only while they are shown. */
 const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
-  "phone",
   "environments",
   "accounts",
-  "storage",
-  "performance",
+  "data",
 ]);
 
 /** Global items bound to a setting: the ones the Changed filter and nav badges count. */
@@ -88,35 +86,56 @@ function getRegistryDescriptor(id: string): SettingsItemDescriptor | null {
   return getSettingsItemDescriptor(id);
 }
 
+const DESTINATION_LABELS: Record<NonNullable<SettingsItemDescriptor["destination"]>["to"], string> =
+  {
+    "/system": "System status",
+    "/archive": "Archive",
+    "/usage": "Usage",
+  };
+
+/** The heading a result is listed under: its page, or where it lives outside Settings. */
+function resultGroupKey(item: SettingsItemDescriptor): string {
+  return item.destination?.to ?? item.category;
+}
+
+function resultGroupLabel(item: SettingsItemDescriptor): string {
+  return item.destination
+    ? DESTINATION_LABELS[item.destination.to]
+    : SETTINGS_CATEGORY_LABELS[item.category];
+}
+
 /**
  * Keeps each page's results together, pages ordered by their best result, so the grouped
  * list and arrow-key order agree.
  */
 function orderByCategory(results: ReadonlyArray<SettingsItemDescriptor>): SettingsItemDescriptor[] {
-  const categoryRank = new Map<SettingsCategory, number>();
+  const groupRank = new Map<string, number>();
   results.forEach((item) => {
-    if (!categoryRank.has(item.category)) categoryRank.set(item.category, categoryRank.size);
+    const key = resultGroupKey(item);
+    if (!groupRank.has(key)) groupRank.set(key, groupRank.size);
   });
   return results.toSorted(
-    (left, right) => categoryRank.get(left.category)! - categoryRank.get(right.category)!,
+    (left, right) => groupRank.get(resultGroupKey(left))! - groupRank.get(resultGroupKey(right))!,
   );
 }
 
 /** Search and Changed results under their page headings, with each row's flat index. */
 function groupResultsByCategory(results: ReadonlyArray<SettingsItemDescriptor>): Array<{
-  category: SettingsCategory;
+  key: string;
+  label: string;
   items: Array<{ item: SettingsItemDescriptor; index: number }>;
 }> {
   const groups = new Map<
-    SettingsCategory,
-    Array<{ item: SettingsItemDescriptor; index: number }>
+    string,
+    { label: string; items: Array<{ item: SettingsItemDescriptor; index: number }> }
   >();
   results.forEach((item, index) => {
-    const group = groups.get(item.category) ?? [];
-    group.push({ item, index });
-    groups.set(item.category, group);
+    const key = resultGroupKey(item);
+    const group = groups.get(key) ?? { label: resultGroupLabel(item), items: [] };
+    group.items.push({ item, index });
+    groups.set(key, group);
   });
-  return [...groups].map(([category, items]) => ({ category, items }));
+  return [...groups].map(([key, group]) => ({ key, ...group }));
 }
 
 /** Delay before a loading page shows its skeleton, so cached pages never flash one. */
@@ -200,7 +219,7 @@ const ProjectCategoryContent = memo(function ProjectCategoryContent({
   switch (category) {
     case "project":
       return <LazyCategoryContent category="project" active />;
-    case "threads":
+    case "agents":
       return (
         <ProjectScopeGate>
           <ProjectThreadsOverrides />
@@ -210,11 +229,6 @@ const ProjectCategoryContent = memo(function ProjectCategoryContent({
       return (
         <ProjectScopeGate>
           <ProjectToolsOverrides />
-        </ProjectScopeGate>
-      );
-    case "browser":
-      return (
-        <ProjectScopeGate>
           <ProjectBrowserOverrides />
         </ProjectScopeGate>
       );
@@ -631,13 +645,9 @@ export function SettingsLayout({
                       >
                         {searchResults.length > 0 ? (
                           groupedSearchResults.map((group) => (
-                            <div
-                              key={group.category}
-                              role="group"
-                              aria-label={SETTINGS_CATEGORY_LABELS[group.category]}
-                            >
+                            <div key={group.key} role="group" aria-label={group.label}>
                               <SectionLabel as="div" className="px-2.5 pt-2 pb-1">
-                                {SETTINGS_CATEGORY_LABELS[group.category]}
+                                {group.label}
                               </SectionLabel>
                               {group.items.map(({ item: result, index }) => (
                                 <button

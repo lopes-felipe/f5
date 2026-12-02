@@ -1,5 +1,5 @@
 import type { UnifiedWebSettings } from "../../hooks/useSettings";
-import type { SettingsCategory } from "./settingsCategories";
+import type { SettingsCategory, SettingsItemDestination } from "./settingsRouting";
 
 /**
  * Which settings scope renders the item: the global pages, the project-scope
@@ -40,11 +40,6 @@ export interface SettingsItemBinding {
    * palette shows and writes the state the row shows.
    */
   readonly invert?: boolean;
-}
-
-export interface SettingsItemDestination {
-  readonly to: "/system" | "/archive" | "/usage";
-  readonly search?: Readonly<Record<string, string>>;
 }
 
 export function settingsItemTier(descriptor: Pick<SettingsItemDescriptor, "tier">) {

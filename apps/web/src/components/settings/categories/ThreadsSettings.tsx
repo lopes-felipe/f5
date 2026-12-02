@@ -22,7 +22,7 @@ import {
 import { useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
-import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
+import { KeepAwakeSettings } from "../KeepAwakeSettings";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -52,7 +52,7 @@ export function ThreadsSettings() {
   return (
     <>
       <NewThreadDefaults />
-      <SnoozePresetsSettings />
+      <KeepAwakeCard />
       <RuntimeSettings />
       <HelperSettings />
     </>
@@ -82,8 +82,7 @@ function NewThreadDefaults() {
   const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const changed =
     settings.defaultRuntimeMode !== defaults.defaultRuntimeMode ||
-    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode ||
-    settings.followUpBehavior !== defaults.followUpBehavior;
+    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode;
 
   return (
     <SettingsCard
@@ -98,7 +97,6 @@ function NewThreadDefaults() {
               updateSettings({
                 defaultRuntimeMode: defaults.defaultRuntimeMode,
                 defaultThreadEnvMode: defaults.defaultThreadEnvMode,
-                followUpBehavior: defaults.followUpBehavior,
               })
             }
           >
@@ -153,34 +151,73 @@ function NewThreadDefaults() {
           </Select>
         }
       />
+    </SettingsCard>
+  );
+}
+
+/**
+ * Both ways to keep the machine awake: the desktop app's mode (desktop only) and the
+ * server flag standalone servers use while agents work.
+ */
+function KeepAwakeCard() {
+  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
+  const { updateSettings: updateServerSettings } = useUpdateSettings();
+  return (
+    <SettingsCard
+      title="Keep awake"
+      description="Stop the computer from sleeping while agents work."
+    >
+      {typeof window !== "undefined" && window.desktopBridge ? <KeepAwakeSettings /> : null}
       <SettingsRow
-        settingId="threads.follow-up"
-        title="Follow-up behavior"
-        description="What sending a message does while a turn is running."
+        settingId="threads.keep-awake"
+        title="Keep the server awake while agents work"
+        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
         control={
-          <Select
-            value={settings.followUpBehavior}
-            onValueChange={(value) => {
-              if (value === "queue" || value === "steer")
-                updateSettings({ followUpBehavior: value });
-            }}
-          >
-            <SelectTrigger className="w-56" aria-label="Follow-up behavior">
-              <SelectValue>{FOLLOW_UP_BEHAVIOR_LABELS[settings.followUpBehavior]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value="queue">{FOLLOW_UP_BEHAVIOR_LABELS.queue}</SelectItem>
-              <SelectItem value="steer">{FOLLOW_UP_BEHAVIOR_LABELS.steer}</SelectItem>
-            </SelectPopup>
-          </Select>
+          <Switch
+            aria-label="Keep the server awake while agents work"
+            checked={keepAwakeWhileAgentsWork}
+            onCheckedChange={(value) =>
+              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
+            }
+          />
         }
       />
     </SettingsCard>
   );
 }
 
+const selectFollowUpBehavior = pickSettings(["followUpBehavior"]);
+
+/** What sending does while a turn runs; shown on the Chat page. */
+export function FollowUpBehaviorRow() {
+  const settings = useSettings(selectFollowUpBehavior);
+  const { updateSettings } = useUpdateSettings();
+  return (
+    <SettingsRow
+      settingId="threads.follow-up"
+      title="Follow-up behavior"
+      description="What sending a message does while a turn is running."
+      control={
+        <Select
+          value={settings.followUpBehavior}
+          onValueChange={(value) => {
+            if (value === "queue" || value === "steer") updateSettings({ followUpBehavior: value });
+          }}
+        >
+          <SelectTrigger className="w-56" aria-label="Follow-up behavior">
+            <SelectValue>{FOLLOW_UP_BEHAVIOR_LABELS[settings.followUpBehavior]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end">
+            <SelectItem value="queue">{FOLLOW_UP_BEHAVIOR_LABELS.queue}</SelectItem>
+            <SelectItem value="steer">{FOLLOW_UP_BEHAVIOR_LABELS.steer}</SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 function RuntimeSettings() {
-  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
   const resumeActiveTurnsAfterRestart = useSettings(
     (settings) => settings.resumeActiveTurnsAfterRestart,
   );
@@ -196,20 +233,6 @@ function RuntimeSettings() {
       title="Runtime"
       description="What happens to running turns when F5 restarts or a provider limit is hit."
     >
-      <SettingsRow
-        settingId="threads.keep-awake"
-        title="Keep the server awake while agents work"
-        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
-        control={
-          <Switch
-            aria-label="Keep the server awake while agents work"
-            checked={keepAwakeWhileAgentsWork}
-            onCheckedChange={(value) =>
-              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
-            }
-          />
-        }
-      />
       <SettingsRow
         settingId="threads.resume-turns"
         title="Resume active turns after restart"

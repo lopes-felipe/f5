@@ -20,7 +20,11 @@ import {
   buildAppSettingsPatch,
   getAppModelOptions,
 } from "../../../appSettings";
-import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import {
+  type UnifiedWebSettings,
+  useSettings,
+  useUpdateSettings,
+} from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import {
   selectServerConfigSettings,
@@ -164,7 +168,7 @@ function WorktreeSettings() {
             size="xs"
             variant="outline"
             render={
-              <Link to="/settings" search={{ category: "storage", item: "storage.automation" }} />
+              <Link to="/settings" search={{ category: "data", item: "storage.automation" }} />
             }
           >
             Open cleanup rules
@@ -663,17 +667,6 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
-        title="Discover PRs from GitHub notifications"
-        description="Include notification subjects, including mentions. Never marks GitHub notifications as read."
-        control={
-          <Switch
-            aria-label="Discover PRs from GitHub notifications"
-            checked={prHubSettings.discoverNotifications ?? false}
-            onCheckedChange={(checked) => savePrHubSettings({ discoverNotifications: checked })}
-          />
-        }
-      />
-      <SettingsRow
         title="Flag my PRs as stalled after"
         description="Hours waiting; 0 disables. Marks the row as Stalled in the queue, without notifications."
         control={
@@ -781,5 +774,33 @@ function PullRequestSettings() {
         }
       />
     </SettingsCard>
+  );
+}
+
+function selectPrHubDiscoverNotifications(settings: ServerSettings): boolean {
+  return settings.prHub.discoverNotifications ?? false;
+}
+
+/** Whether PR Hub reads GitHub notifications; shown on the Notifications page. */
+export function PrDiscoveryRow() {
+  const discoverNotifications = useSettings(selectPrHubDiscoverNotifications);
+  const { updateSettings } = useUpdateSettings();
+  return (
+    <SettingsRow
+      title="Discover PRs from GitHub notifications"
+      description="Include notification subjects, including mentions, in PR Hub. Never marks GitHub notifications as read."
+      control={
+        <Switch
+          aria-label="Discover PRs from GitHub notifications"
+          checked={discoverNotifications}
+          onCheckedChange={(checked) =>
+            // Nested fields merge on the server and in the optimistic layer.
+            void updateSettings({
+              prHub: { discoverNotifications: checked },
+            } as Partial<UnifiedWebSettings>)
+          }
+        />
+      }
+    />
   );
 }

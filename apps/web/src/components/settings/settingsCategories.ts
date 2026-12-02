@@ -1,8 +1,8 @@
 export * from "./settingsRouting";
 import {
   LEGACY_SETTINGS_ITEM_ALIASES,
+  SETTINGS_ITEM_ROUTES,
   SETTINGS_CATEGORY_LABELS,
-  type SettingsCategory,
   type SettingsScope,
 } from "./settingsRouting";
 import { ABOUT_SETTINGS_DESCRIPTORS } from "./categories/AboutSettings.descriptors";
@@ -30,20 +30,25 @@ import {
 
 export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = [
   {
-    category: "phone",
-    id: "phone.access",
+    ...SETTINGS_ITEM_ROUTES["phone.access"],
     label: "Phone access",
     description: "Pair an iPhone over Tailscale and manage paired devices.",
     keywords: ["mobile", "pair", "qr", "ios", "tailscale", "revoke"],
     targetSelector: '[data-settings-search-target="phone.access"]',
   },
   {
-    category: "phone",
-    id: "phone.push",
+    ...SETTINGS_ITEM_ROUTES["phone.push"],
     label: "Phone push notifications",
     description: "Configure APNs and send a test notification.",
     keywords: ["mobile", "apple", "apns", "push", "p8"],
     targetSelector: '[data-settings-search-target="phone.push"]',
+  },
+  {
+    ...SETTINGS_ITEM_ROUTES["usage.monthly-budget"],
+    label: "Monthly budget",
+    description: "Set a monthly spending budget and see usage against it on the Usage page.",
+    keywords: ["usage", "budget", "cost", "spend", "pricing", "limit", "money"],
+    targetSelector: '[data-settings-search-target="usage.monthly-budget"]',
   },
   ...GENERAL_SETTINGS_DESCRIPTORS,
   ...APPEARANCE_SETTINGS_DESCRIPTORS,

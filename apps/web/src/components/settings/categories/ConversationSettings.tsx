@@ -12,6 +12,8 @@ import {
 import { useServerCapability } from "../../../protocolState";
 import { isElectron } from "../../../env";
 import { DisplayProfileSelector } from "../DisplayProfileSelector";
+import { ChatMathSettings } from "./AppearanceSettings";
+import { FollowUpBehaviorRow } from "./ThreadsSettings";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -92,17 +94,11 @@ const TIMELINE_FOLLOW_MOTION_LABELS = {
 
 const MESSAGE_KEYS = [
   "enableAssistantStreaming",
-  "timelineFollowMotion",
   "loadRemoteImagesInChat",
   "diffWordWrap",
   "diffFileDefaultState",
 ] as const;
-const WORK_LOG_KEYS = [
-  "workLogMode",
-  "workLogFilter",
-  "keepEarlierTurnWork",
-  "screenReaderAnnouncements",
-] as const;
+const WORK_LOG_KEYS = ["workLogMode", "workLogFilter", "keepEarlierTurnWork"] as const;
 
 function hasSettingsChanges<K extends keyof AppSettings>(
   keys: readonly K[],
@@ -194,6 +190,7 @@ export function ConversationSettings() {
             </Select>
           }
         />
+        <FollowUpBehaviorRow />
         <SettingsRow
           settingId="conversation.composer-editor"
           title="Rich text editor"
@@ -243,7 +240,6 @@ export function ConversationSettings() {
               onClick={() =>
                 updateSettings({
                   enableAssistantStreaming: defaults.enableAssistantStreaming,
-                  timelineFollowMotion: defaults.timelineFollowMotion,
                   loadRemoteImagesInChat: defaults.loadRemoteImagesInChat,
                   diffWordWrap: defaults.diffWordWrap,
                   diffFileDefaultState: defaults.diffFileDefaultState,
@@ -265,33 +261,6 @@ export function ConversationSettings() {
               }
               aria-label="Stream assistant messages"
             />
-          }
-        />
-        <SettingsRow
-          settingId="conversation.follow-motion"
-          title="Scroll to new messages"
-          description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
-          control={
-            <Select
-              value={settings.timelineFollowMotion}
-              onValueChange={(value) => {
-                if (value === "smooth" || value === "instant")
-                  updateSettings({ timelineFollowMotion: value });
-              }}
-            >
-              <SelectTrigger className="w-36" aria-label="Scroll to new messages">
-                <SelectValue>
-                  {TIMELINE_FOLLOW_MOTION_LABELS[settings.timelineFollowMotion]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end">
-                {TIMELINE_FOLLOW_MOTION_OPTIONS.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {TIMELINE_FOLLOW_MOTION_LABELS[option]}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
           }
         />
         <SettingsRow
@@ -357,6 +326,8 @@ export function ConversationSettings() {
         />
       </SettingsCard>
 
+      <ChatMathSettings />
+
       <SettingsCard
         title="Activity detail"
         searchTarget="conversation.display-density"
@@ -376,36 +347,6 @@ export function ConversationSettings() {
       >
         <div className="space-y-4">
           <div>
-            <SettingsRow
-              settingId="conversation.screen-reader-announcements"
-              title="Screen reader announcements"
-              description="Status only reads turn transitions. Status and messages also reads finished messages during a turn. Everything adds the agent's current step. This setting applies to this device."
-              control={
-                <Select
-                  value={settings.screenReaderAnnouncements}
-                  onValueChange={(value) => {
-                    if (SCREEN_READER_ANNOUNCEMENT_OPTIONS.some((option) => option === value))
-                      updateSettings({
-                        screenReaderAnnouncements:
-                          value as AppSettings["screenReaderAnnouncements"],
-                      });
-                  }}
-                >
-                  <SelectTrigger className="w-48" aria-label="Screen reader announcements">
-                    <SelectValue>
-                      {SCREEN_READER_ANNOUNCEMENT_LABELS[settings.screenReaderAnnouncements]}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {SCREEN_READER_ANNOUNCEMENT_OPTIONS.map((value) => (
-                      <SelectItem key={value} value={value}>
-                        {SCREEN_READER_ANNOUNCEMENT_LABELS[value]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
             <SettingsRow
               settingId="conversation.work-log-detail"
               title="Work log detail level"
@@ -679,5 +620,80 @@ export function ConversationSettings() {
         </div>
       </SettingsCard>
     </>
+  );
+}
+
+const selectScrollMotion = pickSettings(["timelineFollowMotion"]);
+const selectScreenReaderAnnouncements = pickSettings(["screenReaderAnnouncements"]);
+
+/** Scroll motion for new messages; shown in Appearance's Accessibility section. */
+export function ScrollMotionRow() {
+  const settings = useSettings(selectScrollMotion);
+  const { updateSettings } = useUpdateSettings();
+  return (
+    <SettingsRow
+      settingId="conversation.follow-motion"
+      title="Scroll to new messages"
+      description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
+      control={
+        <Select
+          value={settings.timelineFollowMotion}
+          onValueChange={(value) => {
+            if (value === "smooth" || value === "instant")
+              updateSettings({ timelineFollowMotion: value });
+          }}
+        >
+          <SelectTrigger className="w-36" aria-label="Scroll to new messages">
+            <SelectValue>
+              {TIMELINE_FOLLOW_MOTION_LABELS[settings.timelineFollowMotion]}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end">
+            {TIMELINE_FOLLOW_MOTION_OPTIONS.map((option) => (
+              <SelectItem key={option} value={option}>
+                {TIMELINE_FOLLOW_MOTION_LABELS[option]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+/** How much the screen reader announces; shown in Appearance's Accessibility section. */
+export function ScreenReaderAnnouncementsRow() {
+  const settings = useSettings(selectScreenReaderAnnouncements);
+  const { updateSettings } = useUpdateSettings();
+  return (
+    <SettingsRow
+      settingId="conversation.screen-reader-announcements"
+      title="Screen reader announcements"
+      description="Status only reads turn transitions. Status and messages also reads finished messages during a turn. Everything adds the agent's current step. This setting applies to this device."
+      control={
+        <Select
+          value={settings.screenReaderAnnouncements}
+          onValueChange={(value) => {
+            if (SCREEN_READER_ANNOUNCEMENT_OPTIONS.some((option) => option === value))
+              updateSettings({
+                screenReaderAnnouncements: value as AppSettings["screenReaderAnnouncements"],
+              });
+          }}
+        >
+          <SelectTrigger className="w-48" aria-label="Screen reader announcements">
+            <SelectValue>
+              {SCREEN_READER_ANNOUNCEMENT_LABELS[settings.screenReaderAnnouncements]}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            {SCREEN_READER_ANNOUNCEMENT_OPTIONS.map((value) => (
+              <SelectItem key={value} value={value}>
+                {SCREEN_READER_ANNOUNCEMENT_LABELS[value]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
   );
 }

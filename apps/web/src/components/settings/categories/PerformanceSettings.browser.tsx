@@ -111,14 +111,14 @@ afterEach(() => {
   resetWsConnectionStateForTests();
 });
 
-it("offers only the health card for older servers", async () => {
+it("explains that older servers report no resource usage", async () => {
   bootstrap([]);
-  rpc.health.mockRejectedValue(new Error("Unavailable"));
   await mount();
   await expect
     .element(page.getByText(/This F5 server does not report resource usage/))
     .toBeInTheDocument();
-  await expect.element(page.getByRole("heading", { name: "Server health" })).toBeInTheDocument();
+  // Server health lives on its own System status tab now.
+  expect(page.getByRole("heading", { name: "Server health" }).query()).toBeNull();
   expect(rpc.resource).not.toHaveBeenCalled();
 });
 
@@ -147,12 +147,9 @@ it("polls visible views, bounds the process table and stops polling while paused
   });
   await mount();
   await expect.element(page.getByText(/Stale process data/)).toBeInTheDocument();
-  await expect.element(page.getByText("Database statements slower than 200ms")).toBeInTheDocument();
-  await expect.element(page.getByText("select measured")).toBeInTheDocument();
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect.poll(() => rpc.health.mock.calls.length).toBe(2);
+  // Resource limits moved to the Agents page.
   await expect
-    .element(page.getByRole("heading", { name: "Resource controls" }))
+    .element(page.getByRole("heading", { name: "Resource limits" }))
     .not.toBeInTheDocument();
   expect(rpc.resource.mock.calls.map(([input]) => input.view)).not.toContain("processes");
   await page.getByRole("button", { name: "Expand" }).click();

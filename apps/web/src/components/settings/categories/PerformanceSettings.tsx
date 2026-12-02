@@ -11,7 +11,11 @@ import { formatByteSize } from "@t3tools/shared/byteSize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useDocumentVisible, useResourceView } from "../../../lib/serverReactQuery";
+import {
+  serverResourceSummaryQueryOptions,
+  useDocumentVisible,
+  useResourceView,
+} from "../../../lib/serverReactQuery";
 import { useNow } from "../../../lib/nowTicker";
 import { ensureNativeApi } from "../../../nativeApi";
 import { useServerCapability } from "../../../protocolState";
@@ -19,7 +23,6 @@ import { useThreadSummaries } from "../../../threadSelectors";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
-import { ServerHealthSettings } from "../ServerHealthSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { pickSettings } from "../../../hooks/settingsSelection";
 
@@ -371,7 +374,11 @@ function ResourceControls({ canSetMemoryStop }: { canSetMemoryStop: boolean }) {
     value !== null && !values.includes(value) ? [...values, value].sort((a, b) => a - b) : values;
   const inputClass = "rounded-md border border-border bg-background px-2 py-1 text-ui";
   return (
-    <SettingsCard title="Resource controls" searchTarget="performance.controls">
+    <SettingsCard
+      title="Resource limits"
+      description="Agent process priority, idle and memory stops, and resource history."
+      searchTarget="performance.controls"
+    >
       <SettingsRow
         title="Run agents at lower priority"
         description="Applies to agent processes started after this setting changes."
@@ -593,7 +600,6 @@ function downloadReport(report: ReturnType<typeof makePerformanceReport>) {
 }
 
 function ResourcePerformance() {
-  const controls = useServerCapability("resource-controls");
   const visible = useDocumentVisible();
   const [paused, setPaused] = useState(false);
   const [processesOpen, setProcessesOpen] = useState(false);
@@ -793,8 +799,9 @@ function ResourcePerformance() {
       <SettingsCard title="Activity" searchTarget="performance.activity">
         <ActivityRows rows={live?.activity ?? []} />
       </SettingsCard>
-      <ServerHealthSettings enabled={enabled && watched.connected}>
-        {live?.server ? (
+      {/* Slow requests and event loop delays are on the Health tab. */}
+      {live?.server ? (
+        <SettingsCard title="Server process">
           <div className="space-y-3">
             <Stats
               values={[
@@ -830,14 +837,9 @@ function ResourcePerformance() {
               </details>
             ) : null}
           </div>
-        ) : null}
-      </ServerHealthSettings>
-      <Diagnose enabled={enabled} />
-      {controls ? (
-        <ResourceControls
-          canSetMemoryStop={live?.coverage === "full" && live.available && !live.stale}
-        />
+        </SettingsCard>
       ) : null}
+      <Diagnose enabled={enabled} />
     </>
   );
 }
@@ -852,11 +854,27 @@ export function PerformanceSettings() {
   return supported ? (
     <ResourcePerformance />
   ) : (
-    <>
-      <p className="text-ui text-muted-foreground">
-        This F5 server does not report resource usage. Update F5 to see it.
-      </p>
-      <ServerHealthSettings />
-    </>
+    <p className="text-ui text-muted-foreground">
+      This F5 server does not report resource usage. Update F5 to see it.
+    </p>
+  );
+}
+
+/**
+ * Agent resource limits; shown on the Agents page. A complete process sample (from the
+ * 30-second summary, not the live view) is needed before a memory stop can be set.
+ */
+export function ResourceLimitsSettings() {
+  const supported = useServerCapability("resource-usage");
+  const controls = useServerCapability("resource-controls");
+  const visible = useDocumentVisible();
+  const { data: summary } = useQuery(
+    serverResourceSummaryQueryOptions(supported && controls && visible),
+  );
+  if (!supported || !controls) return null;
+  return (
+    <ResourceControls
+      canSetMemoryStop={summary?.coverage === "full" && summary.available && !summary.stale}
+    />
   );
 }

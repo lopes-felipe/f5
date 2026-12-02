@@ -20,8 +20,11 @@ export function useSettingsItemVisibility(): (
     (item) => {
       if (item.id === "conversation.composer-collapse") return composerRedesign;
       if (item.category === "environments") return remoteEnvironments;
-      if (item.category !== "performance" || item.id === "performance.server-health") return true;
-      return resourceUsage && (item.id !== "performance.controls" || resourceControls);
+      if (item.id === "performance.controls") return resourceUsage && resourceControls;
+      // Performance items keep their ids after moving to System status and Agents.
+      if (item.id.startsWith("performance.") && item.id !== "performance.server-health")
+        return resourceUsage;
+      return true;
     },
     [composerRedesign, remoteEnvironments, resourceUsage, resourceControls],
   );

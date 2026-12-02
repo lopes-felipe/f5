@@ -16,6 +16,7 @@ import {
   getSettingsItemDescriptor,
   isProjectSettingsCategory,
   resolveSettingsCategoryFromSearch,
+  resolveSettingsExternalRedirect,
   resolveSettingsNavigationSearch,
   resolveSettingsSearch,
 } from "./settingsCategories";
@@ -46,15 +47,14 @@ describe("settings navigation groups", () => {
     ]);
   });
 
-  it("groups Interface, Agents, Workspace, Account & data, then About on its own", () => {
-    expect(SETTINGS_CATEGORY_GROUPS.map((group) => group.label)).toEqual([
-      "Interface",
-      "Agents",
-      "Workspace",
-      "Account & data",
-      null,
+  it("groups 12 pages under Interface, Agents, Workspace and Account", () => {
+    expect(SETTINGS_CATEGORY_GROUPS.map((group) => [group.label, [...group.categories]])).toEqual([
+      ["Interface", ["general", "appearance", "chat", "notifications", "keyboard"]],
+      ["Agents", ["agents", "tools"]],
+      ["Workspace", ["projects", "environments", "git", "data"]],
+      ["Account", ["accounts", "about"]],
     ]);
-    expect(SETTINGS_CATEGORY_GROUPS.at(-1)?.categories).toEqual(["about"]);
+    expect(PROJECT_SETTINGS_CATEGORIES).toEqual(["project", "agents", "tools", "git"]);
   });
 
   it("keeps the Project page out of global scope", () => {
@@ -75,10 +75,23 @@ describe("settings item descriptors", () => {
     expect(new Set(SETTINGS_ITEM_DESCRIPTORS.map((descriptor) => descriptor.id)).size).toBe(
       SETTINGS_ITEM_DESCRIPTORS.length,
     );
+    // Item IDs stay stable when a row moves page, so saved links and the palette keep working;
+    // the ID prefix names the page the row first lived on, not where it is now.
     for (const descriptor of SETTINGS_ITEM_DESCRIPTORS) {
       expect(SETTINGS_CATEGORIES).toContain(descriptor.category);
-      expect(descriptor.id.startsWith(`${descriptor.category}.`)).toBe(true);
     }
+  });
+
+  it("keeps items that left Settings on About, with a destination outside Settings", () => {
+    for (const descriptor of SETTINGS_ITEM_DESCRIPTORS) {
+      if (!descriptor.destination) continue;
+      expect(descriptor.category, descriptor.id).toBe("about");
+      expect(["/system", "/archive", "/usage"]).toContain(descriptor.destination.to);
+    }
+    expect(getSettingsItemDescriptor("usage.monthly-budget")?.destination).toEqual({
+      to: "/usage",
+      search: { tab: "pricing" },
+    });
   });
 
   it("only marks items as project-scoped on pages that exist in project scope", () => {
@@ -100,6 +113,8 @@ describe("settings item descriptors", () => {
     );
     expect(filterSettingsItems("merge method")[0]?.id).toBe("git.merge-method");
     expect(filterSettingsItems("scroll to new messages")[0]?.id).toBe("conversation.follow-motion");
+    expect(filterSettingsItems("monthly budget")[0]?.id).toBe("usage.monthly-budget");
+    expect(filterSettingsItems("archived threads")[0]?.destination?.to).toBe("/archive");
     expect(filterSettingsItems("follow new messages")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("smooth scroll")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("manage worktrees")[0]?.id).toBe("git.manage-worktrees");
@@ -169,11 +184,17 @@ describe("legacy aliases", () => {
 
 describe("resolveSettingsCategoryFromSearch", () => {
   it("returns the requested category when valid", () => {
-    expect(resolveSettingsCategoryFromSearch({ category: "storage" })).toBe("storage");
+    expect(resolveSettingsCategoryFromSearch({ category: "data" })).toBe("data");
   });
 
   it("resolves legacy category names", () => {
-    expect(resolveSettingsCategoryFromSearch({ category: "display" })).toBe("conversation");
+    expect(resolveSettingsCategoryFromSearch({ category: "display" })).toBe("chat");
+    expect(resolveSettingsCategoryFromSearch({ category: "conversation" })).toBe("chat");
+    expect(resolveSettingsCategoryFromSearch({ category: "agents" })).toBe("agents");
+    expect(resolveSettingsCategoryFromSearch({ category: "threads" })).toBe("agents");
+    expect(resolveSettingsCategoryFromSearch({ category: "browser" })).toBe("tools");
+    expect(resolveSettingsCategoryFromSearch({ category: "phone" })).toBe("accounts");
+    expect(resolveSettingsCategoryFromSearch({ category: "storage" })).toBe("data");
     expect(resolveSettingsCategoryFromSearch({ category: "integrations" })).toBe("tools");
     expect(resolveSettingsCategoryFromSearch({ category: "profiles" })).toBe("accounts");
   });
@@ -191,35 +212,61 @@ describe("resolveSettingsCategoryFromSearch", () => {
         category: "general",
         item: "providers.claude-args",
       }),
-    ).toBe("providers");
+    ).toBe("agents");
   });
 });
 
 describe("resolveSettingsSearch", () => {
-  it("routes the old server health link to Performance", () => {
-    expect(resolveSettingsSearch({ category: "general", item: "general.server-health" })).toEqual({
-      category: "performance",
-      item: "performance.server-health",
+  it("redirects pages and items that left Settings", () => {
+    expect(resolveSettingsExternalRedirect({ category: "performance" })).toEqual({
+      to: "/system",
+      search: { tab: "performance" },
+    });
+    expect(resolveSettingsExternalRedirect({ category: "archive" })).toEqual({ to: "/archive" });
+    expect(
+      resolveSettingsExternalRedirect({ category: "general", item: "general.server-health" }),
+    ).toEqual({ to: "/system", search: { tab: "health" } });
+    expect(resolveSettingsExternalRedirect({ item: "storage.overview" })).toEqual({
+      to: "/system",
+      search: { tab: "storage" },
+    });
+    expect(resolveSettingsExternalRedirect({ category: "storage" })).toBeNull();
+    expect(resolveSettingsExternalRedirect({ item: "storage.automation" })).toBeNull();
+    expect(resolveSettingsExternalRedirect({ category: "agents" })).toBeNull();
+  });
+
+  it("moves rows to their new page without renaming them", () => {
+    expect(resolveSettingsSearch({ item: "threads.keep-awake" })).toEqual({
+      category: "agents",
+      item: "threads.keep-awake",
+    });
+    expect(resolveSettingsSearch({ item: "browser.links" })).toEqual({
+      category: "general",
+      item: "browser.links",
+    });
+    expect(resolveSettingsSearch({ item: "git.pr-discovery" })).toEqual({
+      category: "notifications",
+      item: "git.pr-discovery",
     });
   });
 
   it("keeps a provider instance focus only on the instances item", () => {
     expect(
       resolveSettingsSearch({
-        category: "providers",
+        category: "agents",
         item: "providers.instances",
         instance: "codex_work",
       }),
-    ).toEqual({ category: "providers", item: "providers.instances", instance: "codex_work" });
+    ).toEqual({ category: "agents", item: "providers.instances", instance: "codex_work" });
     expect(
-      resolveSettingsSearch({ category: "providers", item: "providers.updates", instance: "x" }),
-    ).toEqual({ category: "providers", item: "providers.updates" });
-    expect(resolveSettingsSearch({ category: "providers", instance: "codex_work" })).toEqual({
-      category: "providers",
+      resolveSettingsSearch({ category: "agents", item: "providers.updates", instance: "x" }),
+    ).toEqual({ category: "agents", item: "providers.updates" });
+    expect(resolveSettingsSearch({ category: "agents", instance: "codex_work" })).toEqual({
+      category: "agents",
     });
     expect(
       resolveSettingsSearch({ item: "providers.instances", instance: "x".repeat(300) }),
-    ).toEqual({ category: "providers", item: "providers.instances" });
+    ).toEqual({ category: "agents", item: "providers.instances" });
   });
 
   it("keeps the inventory project only alongside an instance focus", () => {
@@ -230,13 +277,13 @@ describe("resolveSettingsSearch", () => {
         instanceProject: "p-1",
       }),
     ).toEqual({
-      category: "providers",
+      category: "agents",
       item: "providers.instances",
       instance: "codex_work",
       instanceProject: "p-1",
     });
     expect(resolveSettingsSearch({ item: "providers.instances", instanceProject: "p-1" })).toEqual({
-      category: "providers",
+      category: "agents",
       item: "providers.instances",
     });
   });
@@ -248,7 +295,7 @@ describe("resolveSettingsSearch", () => {
       server: "docs",
     });
     expect(resolveSettingsSearch({ item: "providers.instances", server: "docs" })).toEqual({
-      category: "providers",
+      category: "agents",
       item: "providers.instances",
     });
     expect(resolveSettingsSearch({ item: "tools.mcp", server: "x".repeat(300) })).toEqual({

@@ -1,3 +1,4 @@
+import { PhoneAccessSettings } from "../PhoneAccessSettings";
 import type { ProfileSummary } from "@t3tools/contracts";
 import { InfoIcon, PlusIcon, RotateCwIcon, TriangleAlertIcon, UsersIcon } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -206,6 +207,7 @@ export function AccountsSettings() {
       {active ? <ProfileAccountsSection profile={active} /> : null}
       <GithubAccountPanel />
       <ForgeAccountsPanel />
+      <PhoneAccessSettings />
 
       {metadataRoot || active ? (
         <section

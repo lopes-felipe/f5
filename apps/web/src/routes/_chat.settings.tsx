@@ -9,6 +9,7 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { SettingsRouteContext } from "../components/settings/SettingsRouteContext";
 import {
   isProjectSettingsCategory,
+  resolveSettingsExternalRedirect,
   resolveSettingsSearch,
   type SettingsSearch,
 } from "../components/settings/settingsRouting";
@@ -63,6 +64,18 @@ function SettingsRouteView() {
         onItemChange={(item) => {
           const descriptor = getSettingsItemDescriptor(item);
           if (!descriptor) return;
+          const destination = descriptor.destination;
+          if (destination) {
+            // Items on System status, Archive or Usage open there.
+            void navigate({
+              to: destination.to,
+              search: {
+                ...destination.search,
+                ...(destination.to === "/system" ? { item: descriptor.id } : {}),
+              } as never,
+            });
+            return;
+          }
           void navigate({
             search: (prev) => ({
               ...prev,
@@ -84,6 +97,17 @@ export const Route = createFileRoute("/_chat/settings")({
   // rewrites the address bar, so replace legacy URLs once with the canonical form.
   beforeLoad: ({ location }) => {
     const raw = location.search as Record<string, unknown>;
+    // Pages and items that moved out of Settings (System status, Archive, Usage).
+    const external = resolveSettingsExternalRedirect(raw);
+    if (external) {
+      const item =
+        typeof raw.item === "string" && external.to === "/system" ? { item: raw.item } : {};
+      throw redirect({
+        to: external.to,
+        search: { ...external.search, ...item } as never,
+        replace: true,
+      });
+    }
     const canonical = resolveSettingsSearch(raw);
     const stale =
       "projectId" in raw ||

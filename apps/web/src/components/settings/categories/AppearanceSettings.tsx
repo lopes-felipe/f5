@@ -29,6 +29,7 @@ import { ThemeSettings } from "../ThemeSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useTheme } from "../../../hooks/useTheme";
+import { ScreenReaderAnnouncementsRow, ScrollMotionRow } from "./ConversationSettings";
 
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
 
@@ -37,7 +38,6 @@ const selectAppearanceSettings = pickSettings([
   "chatFontFamily",
   "chatFontSize",
   "diffColorPalette",
-  "mathRenderingEnabled",
   "monoFontFamily",
   "terminalFontSize",
   "uiFontFamily",
@@ -260,22 +260,6 @@ export function AppearanceSettings() {
 
   return (
     <>
-      <SettingsCard title="Chat math" description="Optional equation rendering.">
-        <SettingsRow
-          settingId="appearance.math"
-          title="Render LaTeX math in chat"
-          description="Render inline and display equations. Use the TeX button beside a formula to copy its source."
-          control={
-            <Switch
-              aria-label="Render LaTeX math in chat"
-              checked={settings.mathRenderingEnabled}
-              onCheckedChange={(checked) => {
-                void updateSettings({ mathRenderingEnabled: checked });
-              }}
-            />
-          }
-        />
-      </SettingsCard>
       <section className="rounded-xl border border-border bg-card p-5">
         <div className="mb-4">
           <h2 className="text-sm font-medium text-foreground">Theme</h2>
@@ -466,7 +450,7 @@ export function AppearanceSettings() {
         />
       </SettingsCard>
 
-      <SettingsCard title="Diffs" description="Colors used for added and removed lines.">
+      <SettingsCard title="Accessibility" description="Color, motion and screen reader options.">
         <SettingsRow
           settingId="appearance.diff-colors"
           title="Diff colors"
@@ -493,7 +477,35 @@ export function AppearanceSettings() {
             </Select>
           }
         />
+        <ScrollMotionRow />
+        <ScreenReaderAnnouncementsRow />
       </SettingsCard>
     </>
+  );
+}
+
+const selectMathSettings = pickSettings(["mathRenderingEnabled"]);
+
+/** Equation rendering; shown on the Chat page. */
+export function ChatMathSettings() {
+  const settings = useSettings(selectMathSettings);
+  const { updateSettings } = useUpdateSettings();
+  return (
+    <SettingsCard title="Chat math" description="Optional equation rendering.">
+      <SettingsRow
+        settingId="appearance.math"
+        title="Render LaTeX math in chat"
+        description="Render inline and display equations. Use the TeX button beside a formula to copy its source."
+        control={
+          <Switch
+            aria-label="Render LaTeX math in chat"
+            checked={settings.mathRenderingEnabled}
+            onCheckedChange={(checked) => {
+              void updateSettings({ mathRenderingEnabled: checked });
+            }}
+          />
+        }
+      />
+    </SettingsCard>
   );
 }

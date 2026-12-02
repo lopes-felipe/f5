@@ -124,7 +124,7 @@ export function ProjectHistoryImportPanel() {
         <Button
           size="sm"
           variant="outline"
-          render={<Link to="/settings" search={{ category: "providers" }} />}
+          render={<Link to="/settings" search={{ category: "agents" }} />}
         >
           Set up agents
         </Button>

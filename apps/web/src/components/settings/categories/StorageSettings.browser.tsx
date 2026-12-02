@@ -409,6 +409,13 @@ async function renderStorageSettings(report = usageReport(), result?: StorageCle
   return { ...rendered, nativeApi };
 }
 
+/** The Data & backup page: automatic cleanup, worktree location and backups. */
+async function renderDataSettings(report = usageReport(), result?: StorageCleanupResult) {
+  const nativeApi = createNativeApiMock(report, result);
+  const rendered = await renderWithQueryClient(<StorageSettings view="data" />);
+  return { ...rendered, nativeApi };
+}
+
 function pressEnter(element: Element) {
   element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 }
@@ -1024,7 +1031,7 @@ describe("StorageSettings", () => {
   });
 
   it("saves automatic cleanup settings and previews targets with exact skip reasons", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       await vi.waitFor(() => expect(document.body.textContent).toContain("Auto-pull: Pulled"));
@@ -1051,7 +1058,7 @@ describe("StorageSettings", () => {
   });
 
   it("rejects an out-of-range retention without saving it", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       const input = page.getByRole("textbox", {

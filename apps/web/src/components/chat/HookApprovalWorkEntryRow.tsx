@@ -13,7 +13,7 @@ export function hookApprovalSettingsSearch(input: {
   readonly projectId?: string | undefined;
 }) {
   return {
-    category: "providers" as const,
+    category: "agents" as const,
     item: "providers.instances",
     instance: input.instanceId,
     ...(input.projectId ? { instanceProject: input.projectId } : {}),
