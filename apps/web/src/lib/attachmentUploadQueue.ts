@@ -2,10 +2,7 @@ import { Schema } from "effect";
 import { environmentUrl } from "../environmentUrl";
 import {
   ATTACHMENT_CLIENT_UPLOAD_CONCURRENCY,
-  F5_PROTOCOL_HEADER,
-  F5_PROTOCOL_MIN_SERVER,
-  F5_PROTOCOL_MIN_SERVER_HEADER,
-  F5_PROTOCOL_VERSION,
+  F5_PROTOCOL_REQUEST_HEADERS,
   AttachmentUpload,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -131,8 +128,8 @@ export function uploadAttachment(
                 );
                 xhr.withCredentials = true;
                 xhr.timeout = 10 * 60 * 1000;
-                xhr.setRequestHeader(F5_PROTOCOL_HEADER, String(F5_PROTOCOL_VERSION));
-                xhr.setRequestHeader(F5_PROTOCOL_MIN_SERVER_HEADER, String(F5_PROTOCOL_MIN_SERVER));
+                for (const [name, value] of Object.entries(F5_PROTOCOL_REQUEST_HEADERS))
+                  xhr.setRequestHeader(name, value);
                 xhr.setRequestHeader("X-F5-File-Name", encodeURIComponent(file.name));
                 xhr.setRequestHeader("X-F5-Upload-Client", clientId);
                 xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");

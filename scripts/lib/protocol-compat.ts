@@ -39,6 +39,24 @@ type JsonNode = Record<string, unknown>;
 const isNode = (value: unknown): value is JsonNode =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+const STRUCTURAL_KEYWORDS = [
+  "$ref",
+  "anyOf",
+  "oneOf",
+  "allOf",
+  "const",
+  "enum",
+  "type",
+  "properties",
+  "items",
+  "prefixItems",
+  "additionalProperties",
+  "patternProperties",
+];
+
+const isStructural = (value: unknown): value is JsonNode =>
+  isNode(value) && STRUCTURAL_KEYWORDS.some((keyword) => keyword in value);
+
 /** Normalizes one JSON Schema node, collecting referenced definitions into `definitions`. */
 export function shapeOf(
   node: unknown,
@@ -56,6 +74,15 @@ export function shapeOf(
     }
     return { t: "ref", n: name };
   }
+  if (Array.isArray(node.allOf)) {
+    // Effect puts value refinements (minimum, pattern, lengths) in allOf next to the type, so
+    // only members that describe structure take part in the shape.
+    const { allOf, ...base } = node;
+    const parts = [...(isStructural(base) ? [base] : []), ...allOf.filter(isStructural)];
+    if (parts.length === 1) return shapeOf(parts[0], sourceDefinitions, definitions, prefix);
+    // An intersection of several structural schemas is not modelled.
+    return { t: "any" };
+  }
   const members = (node.anyOf ?? node.oneOf) as unknown[] | undefined;
   if (Array.isArray(members)) {
     const shapes = members.flatMap((member) => {
@@ -63,11 +90,6 @@ export function shapeOf(
       return shape.t === "union" ? shape.m : [shape];
     });
     return shapes.length === 1 ? shapes[0]! : { t: "union", m: shapes };
-  }
-  if (Array.isArray(node.allOf)) {
-    if (node.allOf.length === 1)
-      return shapeOf(node.allOf[0], sourceDefinitions, definitions, prefix);
-    return { t: "any" };
   }
   if ("const" in node) return { t: "enum", v: [JSON.stringify(node.const)] };
   if (Array.isArray(node.enum))
@@ -257,13 +279,31 @@ export function decodes(
   encoder: Shape,
   context: CompatContext,
   path = "",
-  seen = new Set<string>(),
+  inProgress = new Set<string>(),
 ): string | undefined {
+  // `inProgress` holds the ref pairs on the current recursion path: a pair met again is
+  // assumed compatible (coinduction). A pair leaves the set once decided, so a union branch
+  // that rejects a pair cannot make a later branch skip it.
   if (decoder.t === "ref" && encoder.t === "ref") {
     const key = decoder.n + "|" + encoder.n;
-    if (seen.has(key)) return undefined;
-    seen.add(key);
+    if (inProgress.has(key)) return undefined;
+    inProgress.add(key);
+    try {
+      return decodesResolved(decoder, encoder, context, path, inProgress);
+    } finally {
+      inProgress.delete(key);
+    }
   }
+  return decodesResolved(decoder, encoder, context, path, inProgress);
+}
+
+function decodesResolved(
+  decoder: Shape,
+  encoder: Shape,
+  context: CompatContext,
+  path: string,
+  inProgress: Set<string>,
+): string | undefined {
   const resolveDecoder = (shape: Shape): Shape =>
     shape.t === "ref" ? resolveDecoder(context.decoderDefinitions[shape.n] ?? { t: "any" }) : shape;
   const resolveEncoder = (shape: Shape): Shape =>
@@ -271,7 +311,7 @@ export function decodes(
   const d = decoder.t === "ref" ? resolveDecoder(decoder) : decoder;
   const e = encoder.t === "ref" ? resolveEncoder(encoder) : encoder;
   const recurse = (nextDecoder: Shape, nextEncoder: Shape, nextPath: string) =>
-    decodes(nextDecoder, nextEncoder, context, nextPath, seen);
+    decodes(nextDecoder, nextEncoder, context, nextPath, inProgress);
 
   if (d.t === "any") return undefined;
   if (e.t === "union") {
@@ -363,6 +403,23 @@ export function decodes(
   return undefined;
 }
 
+export const SINGULAR = { requests: "request", pushes: "push", responses: "response" } as const;
+
+/** The window cannot be checked without a snapshot at its floor. */
+export function checkFloorSnapshot(
+  versions: readonly number[],
+  current: number,
+  minClient: number,
+  minServer: number,
+): string[] {
+  const floor = Math.min(minClient, minServer);
+  return floor < current && !versions.includes(floor)
+    ? [
+        `The protocol ${floor} snapshot is missing, so the window from ${floor} cannot be checked. Restore packages/contracts/protocol-snapshots/${floor}.json or raise the floors.`,
+      ]
+    : [];
+}
+
 export interface CompatInput {
   readonly current: ProtocolSnapshot;
   readonly snapshots: readonly ProtocolSnapshot[];
@@ -412,7 +469,7 @@ export function checkProtocolCompat(input: CompatInput): string[] {
           const reason = decodes(before, shape, oldDecodes);
           if (reason)
             problems.push(
-              `Protocol ${v} clients cannot decode ${kind.slice(0, -2)} ${name} (${reason}). Raise F5_PROTOCOL_MIN_CLIENT.`,
+              `Protocol ${v} clients cannot decode ${SINGULAR[kind]} ${name} (${reason}). Raise F5_PROTOCOL_MIN_CLIENT.`,
             );
         }
       }
@@ -444,7 +501,7 @@ export function checkProtocolCompat(input: CompatInput): string[] {
           const reason = decodes(now, shape, currentDecodes);
           if (reason)
             problems.push(
-              `This client cannot decode ${kind.slice(0, -2)} ${name} from protocol ${v} servers (${reason}). Make it optional or raise F5_PROTOCOL_MIN_SERVER.`,
+              `This client cannot decode ${SINGULAR[kind]} ${name} from protocol ${v} servers (${reason}). Make it optional or raise F5_PROTOCOL_MIN_SERVER.`,
             );
         }
       }

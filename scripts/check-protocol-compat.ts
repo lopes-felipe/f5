@@ -6,6 +6,10 @@
  *   bun scripts/check-protocol-compat.ts --write  record the current protocol's snapshot and
  *                                                 drop snapshots below the window
  *
+ * `<N>.json` is the latest snapshot at protocol N. `<N>.base.json` keeps the first snapshot
+ * recorded at N, because two-way compatibility is not transitive: dropping an optional field
+ * and re-adding it with another type passes each step but breaks builds released in between.
+ *
  * See docs/protocol-compatibility.md for the rules.
  */
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,8 +26,10 @@ import {
   WsPush,
 } from "@t3tools/contracts";
 import {
+  checkFloorSnapshot,
   checkProtocolCompat,
   decodes,
+  SINGULAR,
   internSnapshot,
   shapeOf,
   type ProtocolSnapshot,
@@ -100,17 +106,24 @@ export function serializeSnapshot(snapshot: ProtocolSnapshot): string {
   );
 }
 
-async function readSnapshots(): Promise<ProtocolSnapshot[]> {
-  const names = await readdir(SNAPSHOT_DIR).catch(() => [] as string[]);
-  const snapshots = await Promise.all(
+interface StoredSnapshot {
+  readonly name: string;
+  readonly base: boolean;
+  readonly snapshot: ProtocolSnapshot;
+}
+
+async function readSnapshots(): Promise<StoredSnapshot[]> {
+  const names = await readdir(SNAPSHOT_DIR);
+  const stored = await Promise.all(
     names
-      .filter((name) => /^\d+\.json$/u.test(name))
-      .map(
-        async (name) =>
-          JSON.parse(await readFile(join(SNAPSHOT_DIR, name), "utf8")) as ProtocolSnapshot,
-      ),
+      .filter((name) => /^\d+(?:\.base)?\.json$/u.test(name))
+      .map(async (name) => ({
+        name,
+        base: name.endsWith(".base.json"),
+        snapshot: JSON.parse(await readFile(join(SNAPSHOT_DIR, name), "utf8")) as ProtocolSnapshot,
+      })),
   );
-  return snapshots.sort((a, b) => a.protocolVersion - b.protocolVersion);
+  return stored.sort((a, b) => a.snapshot.protocolVersion - b.snapshot.protocolVersion);
 }
 
 /** Changes at the same protocol number must stay compatible both ways and add nothing new. */
@@ -134,7 +147,7 @@ export function checkSameVersion(previous: ProtocolSnapshot, current: ProtocolSn
       const backward = decodes(shape, before, both(current, previous));
       if (forward || backward)
         problems.push(
-          `${kind.slice(0, -1)} ${name} changed incompatibly without a protocol bump (${forward ?? backward}).`,
+          `${SINGULAR[kind]} ${name} changed incompatibly without a protocol bump (${forward ?? backward}).`,
         );
     }
     if (kind === "requests")
@@ -150,9 +163,20 @@ export function checkSameVersion(previous: ProtocolSnapshot, current: ProtocolSn
 async function main() {
   const write = process.argv.includes("--write");
   const current = buildSnapshot();
-  const snapshots = await readSnapshots();
-  const sameVersion = snapshots.find((entry) => entry.protocolVersion === current.protocolVersion);
+  const stored = await readSnapshots();
+  const snapshots = stored.map((entry) => entry.snapshot);
+  const atCurrent = stored.filter(
+    (entry) => entry.snapshot.protocolVersion === current.protocolVersion,
+  );
+  const sameVersion = atCurrent.find((entry) => !entry.base)?.snapshot;
+  const base = atCurrent.find((entry) => entry.base)?.snapshot;
   const problems = [
+    ...checkFloorSnapshot(
+      snapshots.map((snapshot) => snapshot.protocolVersion),
+      current.protocolVersion,
+      F5_PROTOCOL_MIN_CLIENT,
+      F5_PROTOCOL_MIN_SERVER,
+    ),
     ...checkProtocolCompat({
       current,
       snapshots,
@@ -161,6 +185,9 @@ async function main() {
       sinceProtocol: WS_METHOD_SINCE_PROTOCOL,
     }),
     ...(sameVersion ? checkSameVersion(sameVersion, current) : []),
+    ...(base
+      ? checkSameVersion(base, current).map((problem) => problem + " (first recorded)")
+      : []),
   ];
   if (problems.length > 0) {
     console.error(
@@ -173,10 +200,16 @@ async function main() {
   const file = join(SNAPSHOT_DIR, `${current.protocolVersion}.json`);
   if (write) {
     await mkdir(SNAPSHOT_DIR, { recursive: true });
+    // The first snapshot at this protocol stays as the base for later same-version changes.
+    if (sameVersion && !base && serializeSnapshot(sameVersion) !== serialized)
+      await writeFile(
+        join(SNAPSHOT_DIR, `${current.protocolVersion}.base.json`),
+        serializeSnapshot(sameVersion),
+      );
     await writeFile(file, serialized);
     const floor = Math.min(F5_PROTOCOL_MIN_CLIENT, F5_PROTOCOL_MIN_SERVER);
-    for (const old of snapshots)
-      if (old.protocolVersion < floor) await rm(join(SNAPSHOT_DIR, `${old.protocolVersion}.json`));
+    for (const old of stored)
+      if (old.snapshot.protocolVersion < floor) await rm(join(SNAPSHOT_DIR, old.name));
     console.log(`Wrote ${file}.`);
     return;
   }

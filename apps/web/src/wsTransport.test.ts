@@ -15,7 +15,12 @@ import {
   resetProtocolStateForTests,
   protocolFetch,
 } from "./protocolState";
-import { ORCHESTRATION_WS_METHODS, WS_CHANNELS, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_CHANNELS,
+  WS_METHOD_SINCE_PROTOCOL,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_UPDATE_TIMEOUT_MS } from "@t3tools/shared/providerUpdate";
 
@@ -29,6 +34,7 @@ import {
   isQueryRetryable,
   jitterReconnectDelay,
   ORPHAN_RELEASE_GRACE_MS,
+  REMOTE_PROTOCOL_REJECTED_MESSAGE,
   UnconfirmedSubmissionError,
   WsRequestError,
   WsTransport,
@@ -930,6 +936,57 @@ it("accepts a remote environment's server inside the window but keeps local exac
   // A remote mismatch never asks the local renderer to reload.
   expect(getProtocolState().upgradeRequired).toBe(false);
   refused.dispose();
+
+  // A pre-window remote reports no floor and accepts only its own protocol, even when it sits
+  // inside this client's window.
+  const preWindow = new WsTransport("ws://localhost:3020/", { id: "c".repeat(32) });
+  const rejected = vi.fn();
+  preWindow.onProtocolRejected(rejected);
+  const preWindowSocket = getSocket();
+  preWindowSocket.open();
+  const pending = preWindow.request("server.probe", {}, { timeoutMs: null });
+  const failed = expect(pending).rejects.toThrow(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindowSocket.serverMessage(welcome(F5_PROTOCOL_VERSION - 1));
+  expect(preWindowSocket.readyState).toBe(MockWebSocket.CLOSED);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindow.dispose();
+  return failed;
+});
+
+it("refuses a method the remote runtime predates on every remote request", async () => {
+  const since = WS_METHOD_SINCE_PROTOCOL as Record<string, number>;
+  since["test.newMethod"] = F5_PROTOCOL_VERSION + 1;
+  try {
+    const remote = new WsTransport("ws://localhost:3020/", {
+      id: "e".repeat(32),
+      name: () => "build box",
+    });
+    const socket = getSocket();
+    socket.open();
+    await expect(remote.request("test.newMethod", {})).rejects.toThrow(
+      "Update the runtime on build box to use this feature.",
+    );
+    expect(socket.sent).toHaveLength(0);
+    remote.dispose();
+  } finally {
+    delete since["test.newMethod"];
+  }
+});
+
+it("stops reconnecting a remote that closes with the protocol refusal code", () => {
+  const remote = new WsTransport("ws://localhost:3020/", { id: "d".repeat(32) });
+  const rejected = vi.fn();
+  remote.onProtocolRejected(rejected);
+  const socket = getSocket();
+  socket.open();
+  socket.close(F5_UPGRADE_REQUIRED_CLOSE_CODE);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("online"));
+  vi.advanceTimersByTime(60_000);
+  expect(sockets).toHaveLength(1);
+  remote.dispose();
 });
 
 it.each([

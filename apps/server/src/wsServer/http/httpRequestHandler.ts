@@ -61,6 +61,8 @@ const gzipSnapshot = promisify(gzip);
 
 export interface HttpRequestHandlerDependencies {
   readonly remoteEnvironments?: RemoteEnvironments | undefined;
+  /** True on a managed remote runtime, which admits clients inside the protocol window. */
+  readonly protocolWindow?: boolean;
   readonly port: number;
   readonly mode: string;
   readonly devUrl: URL | undefined;
@@ -299,6 +301,7 @@ export function createHttpRequestListener(
           !protocolAccepted(
             req.headers[F5_PROTOCOL_HEADER.toLowerCase()],
             req.headers[F5_PROTOCOL_MIN_SERVER_HEADER.toLowerCase()],
+            { window: deps.protocolWindow === true },
           )
         ) {
           respond(

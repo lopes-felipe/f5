@@ -1,8 +1,11 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  checkFloorSnapshot,
   checkProtocolCompat,
   decodes,
   internSnapshot,
+  shapeOf,
   type ProtocolSnapshot,
   type Shape,
 } from "./protocol-compat.ts";
@@ -69,6 +72,45 @@ describe("decodes", () => {
         },
       ),
     ).toBe(undefined);
+  });
+});
+
+describe("shapeOf", () => {
+  const shape = (schema: Schema.Top) => {
+    const document = Schema.toJsonSchemaDocument(schema);
+    const definitions: Record<string, Shape> = {};
+    return shapeOf(
+      document.schema,
+      (document.definitions ?? {}) as Record<string, unknown>,
+      definitions,
+      "",
+    );
+  };
+
+  it("keeps the type of schemas with several value checks", () => {
+    expect(shape(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)))).toEqual(str);
+    expect(shape(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)))).toEqual(
+      num,
+    );
+    expect(shape(Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)))).toEqual(str);
+    expect(
+      shape(
+        Schema.Struct({
+          name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+          routes: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+        }),
+      ),
+    ).toEqual(obj({ name: [str, true], routes: [{ t: "arr", i: str }, true] }));
+  });
+
+  it("catches a type change behind several checks", () => {
+    const before = shape(
+      Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(9)) }),
+    );
+    const after = shape(
+      Schema.Struct({ id: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)) }),
+    );
+    expect(decodes(before, after, context)).toBe(".id: expects a string");
   });
 });
 
@@ -159,6 +201,31 @@ describe("checkProtocolCompat", () => {
         snapshots: [snapshot(55)],
       }),
     ).toEqual([]);
+  });
+});
+
+describe("decodes across union branches", () => {
+  it("re-checks a ref pair that an earlier branch rejected", () => {
+    const definitions = {
+      decoderDefinitions: { D: num },
+      encoderDefinitions: { E: str },
+    };
+    const branch = obj({ a: [{ t: "ref", n: "D" }, true] });
+    expect(
+      decodes(
+        { t: "union", m: [branch, branch] },
+        obj({ a: [{ t: "ref", n: "E" }, true] }),
+        definitions,
+      ),
+    ).toBe("value: variant obj is not accepted");
+  });
+});
+
+describe("checkFloorSnapshot", () => {
+  it("fails when the window floor has no snapshot", () => {
+    expect(checkFloorSnapshot([56], 56, 55, 56)).toHaveLength(1);
+    expect(checkFloorSnapshot([55, 56], 56, 55, 56)).toEqual([]);
+    expect(checkFloorSnapshot([56], 56, 56, 56)).toEqual([]);
   });
 });
 

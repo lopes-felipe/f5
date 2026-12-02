@@ -19,6 +19,11 @@ export const F5_PROTOCOL_QUERY = "protocol";
 /** Carries the client's F5_PROTOCOL_MIN_SERVER so a server can refuse a client it is too old for. */
 export const F5_PROTOCOL_MIN_SERVER_QUERY = "minServerProtocol";
 export const F5_PROTOCOL_MIN_SERVER_HEADER = "X-F5-Min-Server-Protocol";
+/** Protocol headers and values every private HTTP mutation sends; the CORS allowlist uses it. */
+export const F5_PROTOCOL_REQUEST_HEADERS: Readonly<Record<string, string>> = {
+  [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION),
+  [F5_PROTOCOL_MIN_SERVER_HEADER]: String(F5_PROTOCOL_MIN_SERVER),
+};
 
 /**
  * The first protocol version that serves a method. Unlisted methods exist at every protocol
@@ -27,12 +32,17 @@ export const F5_PROTOCOL_MIN_SERVER_HEADER = "X-F5-Min-Server-Protocol";
 export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {};
 
 /** Whether a client and server at these protocols can talk inside the compatibility window. */
+/**
+ * Whether a client and server can talk. A server that reports no minimum client protocol
+ * predates the window and accepts only its own protocol.
+ */
 export function protocolsCompatible(input: {
   readonly client: number;
   readonly clientMinServer: number;
   readonly server: number;
-  readonly serverMinClient: number;
+  readonly serverMinClient: number | undefined;
 }): boolean {
+  if (input.serverMinClient === undefined) return input.client === input.server;
   return input.client >= input.serverMinClient && input.server >= input.clientMinServer;
 }
 export const F5_UPGRADE_REQUIRED_CLOSE_CODE = 4426;

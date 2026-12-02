@@ -96,12 +96,10 @@ import { clearPrHubReadCache } from "./lib/prHubReadCache";
 import { LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import { useNextTurnQueueStore } from "./nextTurnQueueStore";
 import {
-  getObservedEnvironmentRows,
   observeEnvironmentRows,
   resetEnvironmentConnections,
   retainEnvironment,
 } from "./environmentConnections";
-import { assertRemoteSupports } from "./remoteRuntimeTooOld";
 import { environmentsForPath, visibleEnvironmentId } from "./environmentCapabilities";
 import { localPathBridge } from "./localPathBridge";
 import { environmentUrl } from "./environmentUrl";
@@ -439,15 +437,7 @@ function routeEnvironmentRequest<T>(
     return Promise.reject(new Error("This action is unavailable on remote environments."));
   const connection = retainEnvironment(environmentId, local);
   return connection.ready
-    .then((transport) => {
-      assertRemoteSupports(
-        method,
-        transport.serverProtocolVersion,
-        getObservedEnvironmentRows().find((row) => row.id === environmentId)?.name ??
-          "this remote host",
-      );
-      return transport.request<T>(method, body, options);
-    })
+    .then((transport) => transport.request<T>(method, body, options))
     .finally(connection.release);
 }
 

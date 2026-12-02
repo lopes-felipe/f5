@@ -1,8 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
-  F5_PROTOCOL_HEADER,
-  F5_PROTOCOL_MIN_SERVER,
-  F5_PROTOCOL_MIN_SERVER_HEADER,
+  F5_PROTOCOL_REQUEST_HEADERS,
   F5_PROTOCOL_VERSION,
   F5_UPGRADE_REQUIRED_MESSAGE,
   type ServerBootstrap,
@@ -86,8 +84,7 @@ export async function protocolFetch(
 ): Promise<Response> {
   if (state.upgradeRequired) throw new Error(F5_UPGRADE_REQUIRED_MESSAGE);
   const headers = new Headers(init.headers);
-  headers.set(F5_PROTOCOL_HEADER, String(F5_PROTOCOL_VERSION));
-  headers.set(F5_PROTOCOL_MIN_SERVER_HEADER, String(F5_PROTOCOL_MIN_SERVER));
+  for (const [name, value] of Object.entries(F5_PROTOCOL_REQUEST_HEADERS)) headers.set(name, value);
   const response = await fetch(input, { ...init, headers });
   if (response.status === 426) {
     const url = input instanceof Request ? input.url : input.toString();

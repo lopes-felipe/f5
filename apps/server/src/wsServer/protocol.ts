@@ -89,14 +89,22 @@ const parseProtocol = (value: unknown): number | undefined =>
   typeof value === "string" && /^\d{1,6}$/u.test(value) ? Number(value) : undefined;
 
 /**
- * Accepts a client inside the compatibility window. A client that sends no minimum server
- * protocol predates the window and only works with an exactly matching server.
+ * Admits a client. Only a managed remote runtime (`window`) accepts other protocols inside the
+ * compatibility window: the local client always runs the same build, so a mismatch there means a
+ * stale renderer that must reload. A client that sends no minimum server protocol predates the
+ * window and only works with an exactly matching server.
  */
-export const protocolAccepted = (protocol: unknown, minServer?: unknown): boolean => {
+export const protocolAccepted = (
+  protocol: unknown,
+  minServer: unknown,
+  options: { readonly window: boolean },
+): boolean => {
   const client = parseProtocol(protocol);
   if (client === undefined) return false;
-  const clientMinServer = minServer === undefined ? client : parseProtocol(minServer);
+  if (minServer === undefined) return client === F5_PROTOCOL_VERSION;
+  const clientMinServer = parseProtocol(minServer);
   if (clientMinServer === undefined) return false;
+  if (!options.window) return client === F5_PROTOCOL_VERSION;
   return protocolsCompatible({
     client,
     clientMinServer,

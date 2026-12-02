@@ -100,7 +100,8 @@ function descriptor(raw: string) {
   )
     throw refused("The host returned an invalid F5 server descriptor.", "runtime");
   assertSshSocketPath(item.socket, "remote");
-  // Runtimes from before the compatibility window only talk to an exactly matching client.
+  // Runtimes from before the compatibility window report no floor and only talk to an exactly
+  // matching client; remoteVersionPolicy treats an absent floor that way.
   const minClient =
     "minClientProtocolVersion" in item &&
     typeof item.minClientProtocolVersion === "number" &&
@@ -108,12 +109,12 @@ function descriptor(raw: string) {
     item.minClientProtocolVersion >= 0 &&
     item.minClientProtocolVersion <= item.protocolVersion
       ? item.minClientProtocolVersion
-      : item.protocolVersion;
+      : undefined;
   return {
     environmentId: EnvironmentId.makeUnsafe(item.environmentId),
     version: versionToken(item.version),
     protocolVersion: item.protocolVersion,
-    minClientProtocolVersion: minClient,
+    ...(minClient === undefined ? {} : { minClientProtocolVersion: minClient }),
     socket: item.socket,
     token: item.token,
     platform: item.platform,
@@ -124,18 +125,56 @@ function descriptor(raw: string) {
 /**
  * The version policy inside the compatibility window. A remote below this client's minimum
  * server protocol needs a runtime update; a remote whose minimum client protocol is above this
- * client needs F5 on this computer updated. Everything between connects.
+ * client needs F5 on this computer updated. Everything between connects. A remote without a
+ * floor predates the window and connects only on an exact match.
  */
 export function remoteVersionPolicy(
-  remote: { readonly protocolVersion: number; readonly minClientProtocolVersion: number },
+  remote: { readonly protocolVersion: number; readonly minClientProtocolVersion?: number },
   local: { readonly protocolVersion: number; readonly minServerProtocolVersion: number } = {
     protocolVersion: F5_PROTOCOL_VERSION,
     minServerProtocolVersion: F5_PROTOCOL_MIN_SERVER,
   },
 ): "compatible" | "update-required" | "client-outdated" {
+  if (remote.minClientProtocolVersion === undefined) {
+    if (remote.protocolVersion < local.protocolVersion) return "update-required";
+    if (remote.protocolVersion > local.protocolVersion) return "client-outdated";
+    return "compatible";
+  }
   if (remote.protocolVersion < local.minServerProtocolVersion) return "update-required";
   if (local.protocolVersion < remote.minClientProtocolVersion) return "client-outdated";
   return "compatible";
+}
+
+/**
+ * Polls `ensure` until the runtime reports the target version. The old runtime may still answer
+ * inside the protocol window, so running out of time is an update failure, not a connection.
+ */
+export async function awaitRuntimeSwitch<
+  T extends {
+    readonly version: string;
+    readonly platform: string;
+    readonly activeTurns: number;
+  },
+>(
+  initial: T,
+  target: string,
+  poll: () => Promise<T | undefined>,
+  timeoutMs = 90_000,
+  now: () => number = Date.now,
+): Promise<T> {
+  let server = initial;
+  const deadline = now() + timeoutMs;
+  while (server.version !== target && now() < deadline) server = (await poll()) ?? server;
+  if (server.version === target) return server;
+  throw new RemoteRouteError({
+    outcomeClass: "runtime",
+    installed: true,
+    status: "error",
+    reason: `The remote runtime did not switch to ${target}. It still runs ${server.version}.`,
+    version: server.version,
+    platform: server.platform,
+    activeTurns: server.activeTurns,
+  });
 }
 
 function probe(socket: string, token: string, signal: AbortSignal) {
@@ -460,12 +499,11 @@ export async function connectSshRoute(input: {
     if (input.action === "update") {
       // installLatest refuses unless the pinned runtime is newer, so F5 never downgrades.
       const target = await installLatest();
-      const deadline = Date.now() + 90_000;
-      while (server.version !== target && Date.now() < deadline) {
+      server = await awaitRuntimeSwitch(server, target, async () => {
         await delay(500, undefined, { signal });
         const result = await command(runtimeCommand(["ensure", "--json"]), undefined, 10_000);
-        if (result.code === 0) server = descriptor(result.stdout.trim());
-      }
+        return result.code === 0 ? descriptor(result.stdout.trim()) : undefined;
+      });
       verifyIdentity(server.environmentId);
     }
     const policyResult = remoteVersionPolicy(server);

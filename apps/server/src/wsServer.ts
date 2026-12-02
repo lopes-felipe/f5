@@ -1338,6 +1338,9 @@ export const createServer = Effect.fn(function* (
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
   const remoteLogServices = yield* Effect.services<never>();
   const runRemoteObservation = Effect.runForkWith(remoteLogServices);
+  // Only the remote-host launcher serves the private Unix socket, so it marks the managed remote
+  // runtime: the one server that admits clients from other builds inside the protocol window.
+  const protocolWindow = serverConfig.localSocket !== undefined;
   const remoteEnvironments =
     process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
     (process.platform === "darwin" || process.platform === "linux")
@@ -2282,6 +2285,7 @@ export const createServer = Effect.fn(function* (
   const httpServer = http.createServer(
     createHttpRequestListener({
       remoteEnvironments,
+      protocolWindow,
       port,
       mode,
       devUrl,
@@ -6475,6 +6479,7 @@ export const createServer = Effect.fn(function* (
         !protocolAccepted(
           url.searchParams.get(F5_PROTOCOL_QUERY),
           url.searchParams.get(F5_PROTOCOL_MIN_SERVER_QUERY) ?? undefined,
+          { window: protocolWindow },
         )
       ) {
         ws.on("error", () => {});
