@@ -320,6 +320,8 @@ export const makeMobileAccessService = (options: {
           }
           if (call.method === "registerLiveActivityToken") {
             const { threadId, activityId, token } = call.body;
+            // Reading the thread needs the engine; during startup the phone retries on `starting`.
+            if (!options.isReady()) throw new MobileRouteError("starting");
             const thread = (await options.api.shell([threadId])).threads.find(
               (entry) => entry.id === threadId,
             );

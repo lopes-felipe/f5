@@ -2691,6 +2691,8 @@ export const createServer = Effect.fn(function* (
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
   // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  // Subscribed before the first read: a write in between is in the read or on the stream.
+  const mobileSettingsChanges = yield* serverSettings.subscribeChanges;
   let mobileTheme = mobileAppearance(
     yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
@@ -2942,7 +2944,7 @@ export const createServer = Effect.fn(function* (
     Effect.tap((settings) => Effect.sync(() => void mobileAccess.apply(settings.mobileAccess))),
     Effect.ignore,
   );
-  yield* Stream.runForEach(serverSettings.streamChanges, (settings) =>
+  yield* Stream.runForEach(mobileSettingsChanges, (settings) =>
     Effect.sync(() => {
       mobileTheme = mobileAppearance(settings);
       void mobileAccess.apply(settings.mobileAccess);
