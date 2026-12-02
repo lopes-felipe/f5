@@ -10,6 +10,8 @@ const fixture = vi.hoisted(() => {
     "Review this generated subject\n\nKeep the entire generated body for inspection.";
   return {
     hasWorkingTreeChanges: true,
+    // Overrides for the default-branch push scenario.
+    branchOverride: null as { name: string; aheadCount: number } | null,
     // Replaces the thread's resolved PRs when set.
     pullRequests: null as ReadonlyArray<ThreadPullRequestItem> | null,
     openEditor: vi.fn(async () => {}),
@@ -53,7 +55,7 @@ vi.mock("../nativeApi", () => {
   const api = {
     git: {
       status: async () => ({
-        branch: "feature/test",
+        branch: fixture.branchOverride?.name ?? "feature/test",
         hasWorkingTreeChanges: fixture.hasWorkingTreeChanges,
         workingTree: {
           rootPath: "/repo",
@@ -61,8 +63,8 @@ vi.mock("../nativeApi", () => {
           insertions: 1,
           deletions: 0,
         },
-        hasUpstream: false,
-        aheadCount: 0,
+        hasUpstream: fixture.branchOverride !== null,
+        aheadCount: fixture.branchOverride?.aheadCount ?? 0,
         behindCount: 0,
         pr: null,
       }),
@@ -71,10 +73,10 @@ vi.mock("../nativeApi", () => {
         hasOriginRemote: false,
         branches: [
           {
-            name: "feature/test",
+            name: fixture.branchOverride?.name ?? "feature/test",
             current: true,
             isRemote: false,
-            isDefault: false,
+            isDefault: fixture.branchOverride !== null,
             worktreePath: null,
           },
         ],
@@ -144,6 +146,34 @@ describe("commit context changed", () => {
       expect(fixture.run).toHaveBeenCalledTimes(1);
     } finally {
       await screen.cleanup();
+    }
+  });
+});
+
+describe("Push on the default branch", () => {
+  it("pushes without committing files that changed while the dialog was open", async () => {
+    fixture.run.mockClear();
+    fixture.hasWorkingTreeChanges = false;
+    fixture.branchOverride = { name: "main", aheadCount: 1 };
+    const screen = await renderControl();
+    try {
+      const push = page.getByRole("button", { name: "Push", exact: true });
+      await expect.element(push).toBeEnabled();
+      await push.click();
+      await expect
+        .element(page.getByRole("button", { name: "Push to main", exact: true }))
+        .toBeVisible();
+      // An agent edits a file while the confirmation is open.
+      fixture.hasWorkingTreeChanges = true;
+      await page.getByRole("button", { name: "Push to main", exact: true }).click();
+      await vi.waitFor(() => expect(fixture.run).toHaveBeenCalledTimes(1));
+      expect(fixture.run).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "commit_push", filePaths: [] }),
+      );
+    } finally {
+      await screen.cleanup();
+      fixture.hasWorkingTreeChanges = true;
+      fixture.branchOverride = null;
     }
   });
 });

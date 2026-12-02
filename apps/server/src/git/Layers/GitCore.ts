@@ -4900,13 +4900,32 @@ const makeGitCore = Effect.gen(function* () {
           [],
           "The target branch changed after workspace verification.",
         );
-      const checkoutArgs = target.checkoutArgs;
+      // A remote branch with no local counterpart gets its tracking branch created first, so
+      // the shared-config lock is held only for that short write, not while files are checked
+      // out. The branch is not rolled back if the checkout fails: post-checkout hooks may
+      // already have run on it.
+      const newTrackingBranch =
+        target.checkoutArgs[1] === "--track" && target.branch !== null ? target.branch : null;
+      if (newTrackingBranch !== null) {
+        yield* withSharedConfigLock(
+          input.cwd,
+          executeGit(
+            "GitCore.checkoutBranch.createTrackingBranch",
+            input.cwd,
+            ["branch", "--track", "--", newTrackingBranch, input.branch],
+            { timeoutMs: 10_000, fallbackErrorMessage: "git branch create failed" },
+          ),
+        );
+      }
+      const checkoutArgs =
+        newTrackingBranch !== null ? ["checkout", newTrackingBranch] : target.checkoutArgs;
       const checkout = executeGit(
         "GitCore.checkoutBranch.checkout",
         input.cwd,
         [checkoutArgs[0]!, "--no-overwrite-ignore", ...checkoutArgs.slice(1), "--"],
         {
-          timeoutMs: 10_000,
+          // Killing a checkout midway (large or LFS repositories) leaves a half-updated tree.
+          timeoutMs: null,
           fallbackErrorMessage: "git checkout failed",
           // Keep diagnostics stable for classification, regardless of the host's locale.
           env: { LC_ALL: "C" },

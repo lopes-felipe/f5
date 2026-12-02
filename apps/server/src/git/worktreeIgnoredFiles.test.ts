@@ -71,6 +71,29 @@ it("looks inside a build directory before trusting it by name", async () => {
   }
 });
 
+it("keeps a build directory that holds a nested Git repository", async () => {
+  const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "f5-nested-repo-ignored-"));
+  try {
+    const policy = { kind: "rebuildable" } as const;
+    const entries = ["dist/", "build/", "out/"];
+    for (const entry of entries) await FS.mkdir(Path.join(root, entry), { recursive: true });
+    // A clone inside a build directory: Git status reports neither it nor its work.
+    await FS.mkdir(Path.join(root, "dist", "vendor", "lib", ".git"), { recursive: true });
+    // A bare repository, recognized by its layout.
+    for (const name of ["HEAD", "objects", "refs"])
+      if (name === "HEAD") await FS.writeFile(Path.join(root, "build", name), "ref: x\n");
+      else await FS.mkdir(Path.join(root, "build", name));
+    await FS.writeFile(Path.join(root, "out", "bundle.js"), "built");
+
+    expect((await blockingIgnoredEntriesOnDisk(root, entries, policy)).toSorted()).toEqual([
+      "build/",
+      "dist/",
+    ]);
+  } finally {
+    await FS.rm(root, { recursive: true, force: true });
+  }
+});
+
 it("keeps the conservative default node_modules exception without approving other ignored paths", () => {
   expect(
     blockingIgnoredEntries(["node_modules/", "apps/web/node_modules/", ".env", "dist/"]),

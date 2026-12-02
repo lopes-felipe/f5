@@ -2356,6 +2356,39 @@ it.layer(TestLayer)("git integration", (it) => {
       }),
     );
 
+    // Killing a slow checkout (large or LFS repositories) midway left a half-updated tree.
+    liveIt.skipIf(process.platform === "win32")(
+      "lets a remote branch checkout run past ten seconds and tracks its upstream",
+      () =>
+        Effect.gen(function* () {
+          const remote = yield* makeTmpDir();
+          const source = yield* makeTmpDir();
+          yield* git(remote, ["init", "--bare"]);
+          yield* initRepoWithCommit(source);
+          const initialBranch = yield* git(source, ["branch", "--show-current"]);
+          yield* git(source, ["remote", "add", "origin", remote]);
+          yield* git(source, ["push", "-u", "origin", initialBranch]);
+          yield* git(source, ["checkout", "-b", "feature/slow"]);
+          yield* writeTextFile(path.join(source, "slow.txt"), "slow\n");
+          yield* git(source, ["add", "slow.txt"]);
+          yield* git(source, ["commit", "-m", "slow commit"]);
+          yield* git(source, ["push", "-u", "origin", "feature/slow"]);
+          yield* git(source, ["checkout", initialBranch]);
+          yield* git(source, ["branch", "-D", "feature/slow"]);
+          const hookPath = path.join(source, ".git", "hooks", "post-checkout");
+          writeFileSync(hookPath, "#!/bin/sh\nsleep 11\n", { mode: 0o755 });
+
+          yield* checkoutGitBranch({ cwd: source, branch: "origin/feature/slow" });
+
+          expect(yield* git(source, ["branch", "--show-current"])).toBe("feature/slow");
+          expect(yield* git(source, ["rev-parse", "--abbrev-ref", "@{upstream}"])).toBe(
+            "origin/feature/slow",
+          );
+          expect(existsSync(path.join(source, "slow.txt"))).toBe(true);
+        }).pipe(Effect.provide(TestLayer)),
+      { timeout: 60_000 },
+    );
+
     it.effect(
       "falls back to detached checkout when --track would conflict with an existing local branch",
       () =>

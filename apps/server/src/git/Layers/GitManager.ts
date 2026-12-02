@@ -1281,6 +1281,33 @@ export const makeGitManager = Effect.gen(function* () {
       };
     });
 
+  // A stale or missing origin/HEAD can hide the default branch from the client, so check on the
+  // server before anything is committed or pushed to the branch a PR would merge into.
+  const ensurePrHeadIsNotBase = (
+    cwd: string,
+    status: { branch: string; upstreamRef: string | null },
+  ) =>
+    Effect.gen(function* () {
+      const headContext = yield* resolveBranchHeadContext(cwd, status);
+      if (headContext.isCrossRepository || headContext.localTracking) return;
+      const sourceControlProvider = yield* sourceControlProviderForIdentity(
+        yield* resolveSourceControlProviderIdentity(cwd),
+      );
+      const baseBranch = yield* resolveBaseBranch(
+        cwd,
+        status.branch,
+        status.upstreamRef,
+        headContext,
+        sourceControlProvider,
+      );
+      if (baseBranch !== headContext.headBranch) return;
+      if (yield* findOpenPr(cwd, headContext, sourceControlProvider)) return;
+      return yield* gitManagerError(
+        "runStackedAction",
+        `${baseBranch} is the base branch. Check out a feature branch to create a pull request.`,
+      );
+    });
+
   const runPrStep = (
     settings: ServerSettings,
     cwd: string,
@@ -1968,6 +1995,12 @@ export const makeGitManager = Effect.gen(function* () {
           "runStackedAction",
           "Cannot create a pull request from detached HEAD.",
         );
+      }
+      if (!input.featureBranch && wantsPr && initialStatus.branch) {
+        yield* ensurePrHeadIsNotBase(input.cwd, {
+          branch: initialStatus.branch,
+          upstreamRef: initialStatus.upstreamRef ?? null,
+        });
       }
 
       let branchStep: { status: "created" | "renamed" | "skipped_not_requested"; name?: string };

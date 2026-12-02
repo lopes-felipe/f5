@@ -974,6 +974,40 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
     );
   }
 
+  it.effect(
+    "commit_push_pr refuses to commit or push on the default branch when origin/HEAD is missing",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("f5-pr-base-head-");
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, ["branch", "-m", "develop"]);
+        const remote = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remote]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "develop"]);
+        const readRemoteDevelop = runGit(repoDir, [
+          "ls-remote",
+          "origin",
+          "refs/heads/develop",
+        ]).pipe(Effect.map((output) => output.stdout));
+        const remoteBefore = yield* readRemoteDevelop;
+        const localBefore = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout;
+        fs.writeFileSync(path.join(repoDir, "change.txt"), "change\n");
+        const { manager, ghCalls } = yield* makeManager({
+          ghScenario: { defaultBranch: "develop" },
+        });
+
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit_push_pr",
+        }).pipe(Effect.flip);
+
+        expect(error.message).toContain("develop is the base branch");
+        expect(yield* readRemoteDevelop).toBe(remoteBefore);
+        expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout).toBe(localBefore);
+        expect(ghCalls.some((call) => call.startsWith("pr create "))).toBe(false);
+      }),
+  );
+
   it.effect("pushes a renamed fork PR worktree and reuses the existing PR", () =>
     Effect.gen(function* () {
       const cwd = yield* makeTempDir("f5-fork-push-");

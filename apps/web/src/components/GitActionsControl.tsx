@@ -661,6 +661,9 @@ function RepositoryGitActionsControl({
         isDefaultBranchOverride ?? (featureBranch ? false : isDefaultBranch);
       const includesCommit =
         !forcePushOnlyProgress && (action === "commit" || !!actionStatus?.hasWorkingTreeChanges);
+      // A push chosen with nothing to commit stays a push: files that change before it runs
+      // (for example while the default-branch dialog is open) must not be committed with it.
+      const resolvedFilePaths = filePaths ?? (includesCommit ? undefined : []);
       if (
         !skipDefaultBranchPrompt &&
         requiresDefaultBranchConfirmation(action, actionIsDefaultBranch) &&
@@ -676,7 +679,7 @@ function RepositoryGitActionsControl({
           ...(commitMessage ? { commitMessage } : {}),
           forcePushOnlyProgress,
           ...(onConfirmed ? { onConfirmed } : {}),
-          ...(filePaths ? { filePaths } : {}),
+          ...(resolvedFilePaths ? { filePaths: resolvedFilePaths } : {}),
         });
         return;
       }
@@ -726,8 +729,8 @@ function RepositoryGitActionsControl({
         action,
         ...(commitMessage ? { commitMessage } : {}),
         ...(featureBranch ? { featureBranch } : {}),
-        ...(filePaths
-          ? { filePaths }
+        ...(resolvedFilePaths
+          ? { filePaths: resolvedFilePaths }
           : nestedScopes.length > 0
             ? { filePaths: (gitStatusForActions?.workingTree.files ?? []).map((file) => file.path) }
             : {}),

@@ -100,12 +100,18 @@ async function holdsProtectedLocalFile(root: string, entry: string): Promise<boo
     let read = 0;
     const pending = [target];
     for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+      const names = new Set<string>();
       for (const child of await FS.readdir(directory, { withFileTypes: true })) {
         if (++read > PROTECTED_FILE_SCAN_LIMIT) return true;
         if (isProtectedLocalFile(child.name)) return true;
+        names.add(child.name.toLowerCase());
         if (child.isDirectory() && !UNSCANNED_REBUILDABLE_DIRECTORIES.has(child.name))
           pending.push(Path.join(directory, child.name));
       }
+      // A nested Git repository (a clone or a bare repository) is not build output, and
+      // Git status does not report one inside an ignored directory.
+      if (names.has(".git") || (names.has("head") && names.has("objects") && names.has("refs")))
+        return true;
     }
     return false;
   } catch (error) {
