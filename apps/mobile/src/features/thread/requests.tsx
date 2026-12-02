@@ -73,7 +73,11 @@ export function ApprovalDecisions({
             onPress={async () => {
               // Confirm before the action starts, so "Sent" never shows behind Face ID and a
               // cancel stays quiet.
-              if (choice === "accept" && confirm && !(await confirmWithDevice("Approve this request")))
+              if (
+                choice === "accept" &&
+                confirm &&
+                !(await confirmWithDevice("Approve this request"))
+              )
                 return;
               void action.run(async () => {
                 await mobileSync.rpc(

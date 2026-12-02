@@ -69,7 +69,12 @@ it("keeps the newest messages without pending requests and round-trips", () => {
   expect(detail.cursor).toBeNull();
   const restored = decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), server);
   expect(restored?.details[0]?.[1].messages).toHaveLength(CACHED_MESSAGES);
-  expect(decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), { serverId: "server-b", deviceId: "device-a" })).toBeNull();
+  expect(
+    decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), {
+      serverId: "server-b",
+      deviceId: "device-a",
+    }),
+  ).toBeNull();
   expect(decodeCachedSnapshot({ version: 2 }, server)).toBeNull();
   // Pairing the same host again doesn't bring back the old pairing's copy.
   expect(

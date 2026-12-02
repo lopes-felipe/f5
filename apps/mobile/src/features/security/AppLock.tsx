@@ -162,7 +162,13 @@ export function ScreenCover() {
   return null;
 }
 
-const PRESENTED = new Set(["modal", "formSheet", "fullScreenModal", "transparentModal", "pageSheet"]);
+const PRESENTED = new Set([
+  "modal",
+  "formSheet",
+  "fullScreenModal",
+  "transparentModal",
+  "pageSheet",
+]);
 
 /** Wraps root screens so sheets, which iOS presents above the root cover, get their own. */
 export function CoveredScreen(props: { presentation?: string | undefined; children: ReactNode }) {
