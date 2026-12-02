@@ -10,6 +10,7 @@ import {
   activeQuarantine,
   checkQuarantine,
   isQuarantined,
+  repoRelative,
   type QuarantineEntry,
   raiseRetry,
 } from "./lib/ci-quarantine.ts";
@@ -85,11 +86,21 @@ describe("CI quarantine rules", () => {
   it("matches whole files or exactly one named test", () => {
     const named = [entry({ file: "scripts/x.test.ts", test: "group > one" })];
     const whole = [entry({ file: "scripts/x.test.ts", test: null })];
-    expect(isQuarantined(named, "/repo/scripts/x.test.ts", "group > one")).toBe(true);
-    expect(isQuarantined(named, "/repo/scripts/x.test.ts", "group > two")).toBe(false);
-    expect(isQuarantined(named, "C:\\repo\\scripts\\x.test.ts", "group > one")).toBe(true);
-    expect(isQuarantined(named, "/repo/other-scripts/x.test.ts", "group > one")).toBe(false);
-    expect(isQuarantined(whole, "/repo/scripts/x.test.ts", "anything")).toBe(true);
+    expect(isQuarantined(named, "scripts/x.test.ts", "group > one")).toBe(true);
+    expect(isQuarantined(named, "scripts/x.test.ts", "group > two")).toBe(false);
+    expect(isQuarantined(named, "scripts\\x.test.ts", "group > one")).toBe(true);
+    expect(isQuarantined(named, "other-scripts/x.test.ts", "group > one")).toBe(false);
+    expect(isQuarantined(whole, "scripts/x.test.ts", "anything")).toBe(true);
+    // Exact paths only: a root-level entry does not cover a nested file of that name.
+    const rootLevel = [entry({ file: "x.test.ts", test: null })];
+    expect(isQuarantined(rootLevel, "scripts/x.test.ts", "anything")).toBe(false);
+  });
+
+  it("makes absolute paths repository-relative", () => {
+    expect(repoRelative("/repo/scripts/x.test.ts", "/repo")).toBe("scripts/x.test.ts");
+    expect(repoRelative("/repo/scripts/x.test.ts", "/repo/")).toBe("scripts/x.test.ts");
+    expect(repoRelative("d:/a/f5/f5/apps/x.test.ts", "D:\\a\\f5\\f5\\")).toBe("apps/x.test.ts");
+    expect(repoRelative("/repository/x.test.ts", "/repo")).toBe("/repository/x.test.ts");
   });
 
   it("requires every linked issue to be an open ci-flaky issue", async () => {
@@ -226,7 +237,7 @@ describe("CI quarantine at runtime", () => {
     // Burn-in: no reports and no global retry, but quarantined tests keep extra attempts.
     expect(ciTestReports({ F5_CI_QUARANTINE: "1" })).toEqual({
       setupFiles: setup,
-      provide: { f5Quarantine: expect.any(Array) },
+      provide: { f5Quarantine: expect.any(Array), f5RepoRoot: expect.any(String) },
     });
     expect(
       ciTestReports({ ...env, F5_CI_TEST_RETRY: "0", F5_CI_QUARANTINE: "1" }).setupFiles,
@@ -248,7 +259,10 @@ describe("CI quarantine at runtime", () => {
     writeFileSync(
       join(directory, "vitest.config.mjs"),
       `import { ciTestReports } from ${JSON.stringify(reports)};
-const reports = ciTestReports(process.env, { quarantineFile: ${JSON.stringify(quarantine)} });
+const reports = ciTestReports(process.env, {
+  quarantineFile: ${JSON.stringify(quarantine)},
+  root: ${JSON.stringify(directory)},
+});
 export default { test: { ...reports, globals: true, include: ["*.test.mjs"], reporters: ["default"] } };`,
     );
     // Each test fails its first two attempts: only the quarantined one can pass.

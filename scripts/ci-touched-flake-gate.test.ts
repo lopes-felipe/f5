@@ -56,7 +56,7 @@ function harness(artifacts: (RunArtifact & { records?: FlakyRecord[] })[], chang
   const run = (quarantine = []) =>
     runGate({
       root,
-      repository: "o/r",
+      repository: "o/f5",
       runId: "9",
       pullRequest: 1,
       quarantine,
@@ -85,6 +85,7 @@ describe("touched-file flake gate", () => {
         "apps/server/src/q.test.ts",
         "src/untouched.test.tsx",
       ],
+      "f5",
       [
         {
           file: "apps/server/src/q.test.ts",
@@ -98,6 +99,17 @@ describe("touched-file flake gate", () => {
       "apps/server/src/a.test.ts",
       "apps/server/src/b.test.ts",
     ]);
+  });
+
+  it("compares repository-relative paths exactly, not by suffix", () => {
+    const nested = record("test", "/home/runner/work/f5/f5/scripts/gate.test.ts");
+    // A root-level file with the same name neither trips the gate for scripts/...
+    expect(touchedFlakes([nested], ["gate.test.ts"], "f5")).toEqual([]);
+    // ...nor does a root-level quarantine entry exempt scripts/gate.test.ts.
+    const rootEntry = { file: "gate.test.ts", test: null, issue: 1, expires: "2099-01-01" };
+    expect(
+      touchedFlakes([nested], ["scripts/gate.test.ts"], "f5", [rootEntry]).map((m) => m.file),
+    ).toEqual(["scripts/gate.test.ts"]);
   });
 
   it("pages through the PR's files and skips removed ones", async () => {
@@ -129,7 +141,7 @@ describe("touched-file flake gate", () => {
   });
 
   it("fails on a touched flake in the latest attempt and passes once a rerun is clean", async () => {
-    const flaky = record("test", "/w/f5/apps/server/src/a.test.ts");
+    const flaky = record("test", "/w/f5/f5/apps/server/src/a.test.ts");
     const first = harness(
       [{ name: "reports-server-unit-Linux-0-1", expired: false, records: [flaky] }],
       ["apps/server/src/a.test.ts"],
@@ -156,7 +168,7 @@ describe("touched-file flake gate", () => {
         {
           name: "reports-browser-Linux-0-1",
           expired: false,
-          records: [record("test", "/w/f5/apps/web/src/S.browser.tsx", "sidebar > flake")],
+          records: [record("test", "/w/f5/f5/apps/web/src/S.browser.tsx", "sidebar > flake")],
         },
       ],
       ["apps/web/src/S.browser.tsx"],
@@ -192,7 +204,7 @@ describe("touched-file flake gate", () => {
         {
           name: "reports-browser-Linux-0-1",
           expired: false,
-          records: [record("test", "/w/f5/apps/web/src/Other.browser.tsx")],
+          records: [record("test", "/w/f5/f5/apps/web/src/Other.browser.tsx")],
         },
       ],
       ["docs/ci.md"],
@@ -206,7 +218,7 @@ describe("touched-file flake gate", () => {
         {
           name: "reports-test-Linux-0-1",
           expired: false,
-          records: [record("test", "/w/f5/scripts/a.test.ts", "line\nbreak 100%")],
+          records: [record("test", "/w/f5/f5/scripts/a.test.ts", "line\nbreak 100%")],
         },
       ],
       ["scripts/a.test.ts"],

@@ -8,6 +8,7 @@ import {
   activeQuarantine,
   isQuarantined,
   raiseRetry,
+  repoRelative,
   type TestRetry,
   utcDay,
 } from "./ci-quarantine.ts";
@@ -15,6 +16,7 @@ import {
 declare module "vitest" {
   export interface ProvidedContext {
     f5Quarantine: unknown;
+    f5RepoRoot: string;
   }
 }
 
@@ -26,12 +28,13 @@ interface Task {
 }
 
 const entries = activeQuarantine(inject("f5Quarantine"), utcDay(new Date()));
+const root = inject("f5RepoRoot");
 
 if (entries.length)
   // Vitest 4 passes fixtures first (they must be destructured) and the file suite last.
   // oxlint-disable-next-line no-empty-pattern
   beforeAll(({}, file) => {
-    const filepath = (file as unknown as { filepath: string }).filepath;
+    const filepath = repoRelative((file as unknown as { filepath: string }).filepath, root);
     const visit = (tasks: readonly Task[], prefix: string) => {
       for (const task of tasks) {
         const fullName = prefix ? `${prefix} > ${task.name}` : task.name;

@@ -12,7 +12,7 @@
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runGh, type Gh } from "./lib/github-cli.ts";
-import { readFlakyRecords, type FlakyRecord } from "./lib/ci-flaky-records.ts";
+import { readFlakyRecords, type FlakyRecord, workspaceRelative } from "./lib/ci-flaky-records.ts";
 import {
   activeQuarantine,
   isQuarantined,
@@ -64,18 +64,24 @@ export function latestReports<T extends { name: string }>(artifacts: readonly T[
     .toSorted((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-/** Vitest records absolute paths; match them to the PR's repository-relative paths. */
+/**
+ * Vitest records absolute paths below the runner's `<work>/<repo>/<repo>/` checkout;
+ * compare their repository-relative part exactly with the PR's paths, so a file
+ * elsewhere with the same tail neither trips nor escapes the gate.
+ */
 export function touchedFlakes(
   records: readonly FlakyRecord[],
   changed: readonly string[],
+  repoName: string,
   quarantine: readonly QuarantineEntry[] = [],
 ): { record: FlakyRecord; file: string }[] {
+  const touched = new Set(changed);
   const matches: { record: FlakyRecord; file: string }[] = [];
   for (const record of records) {
-    if (record.kind !== "test" || isQuarantined(quarantine, record.file, record.name)) continue;
-    const path = record.file.replaceAll("\\", "/");
-    const file = changed.find((candidate) => path === candidate || path.endsWith(`/${candidate}`));
-    if (file) matches.push({ record, file });
+    if (record.kind !== "test") continue;
+    const file = workspaceRelative(record.file, repoName);
+    if (touched.has(file) && !isQuarantined(quarantine, file, record.name))
+      matches.push({ record, file });
   }
   return matches;
 }
@@ -167,7 +173,9 @@ export async function runGate(options: {
         ]),
       ) as PullFile[],
   );
-  const lines = renderGate(touchedFlakes(records, changed, options.quarantine));
+  const lines = renderGate(
+    touchedFlakes(records, changed, options.repository.split("/")[1] ?? "", options.quarantine),
+  );
   if (!lines.length) {
     write("Tests passed only on retry, but none unquarantined in files this pull request changes.");
     return true;

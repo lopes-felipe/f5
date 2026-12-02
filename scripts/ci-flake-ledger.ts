@@ -8,10 +8,16 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { FAILURE_RECORD_FILE, readFlakyRecords, truncateUtf8 } from "./lib/ci-flaky-records.ts";
+import {
+  FAILURE_RECORD_FILE,
+  readFlakyRecords,
+  truncateUtf8,
+  workspaceRelative,
+} from "./lib/ci-flaky-records.ts";
 import { runGh, type Gh } from "./lib/github-cli.ts";
 
 export { runGh, type Gh } from "./lib/github-cli.ts";
+export { workspaceRelative } from "./lib/ci-flaky-records.ts";
 
 export const LABEL = "ci-flaky";
 export const MAX_ISSUES_PER_RUN = 20;
@@ -94,14 +100,6 @@ export function describeReportedFailure(message: unknown, durationMs: unknown): 
       ? ` after ${Math.round(durationMs)} ms`
       : "";
   return `Test or hook timed out${after}. Vitest's JSON report keeps no message or location for a timeout.`;
-}
-
-/** GitHub checks out to `<work>/<repo>/<repo>/`; keep the repository-relative part. */
-export function workspaceRelative(path: string, repoName: string): string {
-  const normalized = path.replaceAll("\\", "/");
-  const marker = `/${repoName}/${repoName}/`;
-  const index = normalized.indexOf(marker);
-  return index === -1 ? normalized : normalized.slice(index + marker.length);
 }
 
 function walk(directory: string, name: string): string[] {

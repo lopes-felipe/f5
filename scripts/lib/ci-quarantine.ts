@@ -116,16 +116,27 @@ export function activeQuarantine(value: unknown, today: string): QuarantineEntry
   );
 }
 
-/** `filepath` is absolute (either separator); `fullName` is `describe > test`. */
+const posixPath = (path: string) =>
+  path.replaceAll("\\", "/").replace(/^([a-z]):/i, (drive) => drive.toUpperCase());
+
+/** `filepath` below `root` as a repository-relative POSIX path; other paths unchanged. */
+export function repoRelative(filepath: string, root: string): string {
+  const path = posixPath(filepath);
+  const base = posixPath(root).replace(/\/+$/, "");
+  return path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
+}
+
+/**
+ * `file` is repository-relative and must equal the entry's path exactly, so a file
+ * elsewhere with the same tail is not exempt; `fullName` is `describe > test`.
+ */
 export function isQuarantined(
   entries: readonly QuarantineEntry[],
-  filepath: string,
+  file: string,
   fullName: string,
 ): boolean {
-  const path = filepath.replaceAll("\\", "/");
+  const path = posixPath(file);
   return entries.some(
-    (entry) =>
-      (path === entry.file || path.endsWith(`/${entry.file}`)) &&
-      (entry.test === null || entry.test === fullName),
+    (entry) => path === entry.file && (entry.test === null || entry.test === fullName),
   );
 }

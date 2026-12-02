@@ -26,14 +26,17 @@ export function reportPath(identity: SuiteIdentity): string {
 
 export function ciTestReports(
   env: NodeJS.ProcessEnv = process.env,
-  options: { quarantineFile?: string } = {},
+  options: { quarantineFile?: string; root?: string } = {},
 ): InlineConfig {
   // Burn-in repeats with retries off but keeps quarantined tests on their extra attempts,
   // so a PR touching a file with a known flake is not blocked by that flake.
   const forceQuarantine = env.F5_CI_QUARANTINE === "1";
   const quarantine = {
     setupFiles: [fileURLToPath(new URL("./ci-quarantine-setup.ts", import.meta.url))],
-    provide: { f5Quarantine: readQuarantineFile(options.quarantineFile) },
+    provide: {
+      f5Quarantine: readQuarantineFile(options.quarantineFile),
+      f5RepoRoot: options.root ?? REPO_ROOT,
+    },
   };
   if (!env.F5_CI_REPORT_DIR) return forceQuarantine ? quarantine : {};
   const packageName = env.F5_CI_SUITE_ID ? "suites" : env.npm_package_name;
@@ -61,6 +64,9 @@ export function ciTestReports(
     outputFile: { json, junit: json.replace(/\.json$/, ".xml") },
   };
 }
+
+/** Quarantine entries name files relative to this directory. */
+export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 export const QUARANTINE_FILE = fileURLToPath(
   new URL("../../.github/ci-quarantine.json", import.meta.url),
