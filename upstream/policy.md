@@ -34,6 +34,21 @@ Use the reason keys in `rules.json`.
 - Trailing toast icons
 - Environment-configured OTLP export (f5 exports only to a collector set in Settings)
 - Two-row composer redesign (upstream #25869): f5 keeps model, effort, mode, Access and Plan-panel chips inline in a scrollable footer, attachments in the + menu, collapse while scrolling, and a model picker that closes on select
+- UI translations and the language setting (#31313, #37893, #46460 and later string-extraction or General Translation changes). Port UI changes with English strings only.
+
+## Port by theme
+
+Upstream is too large to port PR by PR. Port the themes below; skip low-impact topics outside them; triage medium-impact topics only when they touch a theme. High-impact bug fixes are always triaged.
+
+1. Data safety in git and worktrees (lost commits, dropped files, wrong pushes, cleanup deleting work).
+2. Server freezes and SQLite (blocked writes, WAL pinning, lock waits, event-loop stalls).
+3. Provider turn liveness and recovery (hung or looping turns, stuck retries, native resume of stopped threads).
+4. Message delivery and security (resends, queue ordering, IPC and file access containment, secret redaction).
+5. Per-thread MCP servers and skills (#45175, #45306, #45362, #46510), built on f5's project `mcpServers`.
+6. Web performance (timeline, Markdown, streaming re-renders, thread switches, cold connects, checkpoints).
+7. Selected features: typed turn results (#38874), moving threads between projects (#47234), dictation on a chosen environment (#30625), the Grok Build SDK (#46363), stopping a thread's dev servers (#22542), image annotation (#44657, #45251), customizable sidebar rows (#42576, keeping `SidebarAttentionSection`).
+
+Outside these themes and still left to normal triage: managed policy (#27197), the settings regroup (#25651) and the boring sidebar (#21039).
 
 ## Porting defaults
 
@@ -52,6 +67,8 @@ Use the reason keys in `rules.json`.
 Valuable changes that depend on an unfinished upstream series. Revisit after 30 days.
 
 - Use `relay-cloud` to watch T3 Connect, relay, outside-agent OAuth, pairing grants and webhooks while F5's relay route is pending.
+- Issue tracking (#19259 series: Issues page, forge, Linear and Jira trackers, issue-thread links, agent issue tools; follow-ups such as #38003, #41795, #39179). Deferred by choice; revisit before porting anything that depends on it.
+- Durable workflows (#38882 series: scripted checkpointed runs, questions, pools, subjects; follow-ups #42518, #42515, #42517, #42008). Overlaps f5's workflow board and still churning upstream. Typed turn results (#38874) are ported on their own.
 
 ## Open questions
 
