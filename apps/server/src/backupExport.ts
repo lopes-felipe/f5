@@ -12,9 +12,8 @@ import {
 } from "./auth/secretStoreKey.ts";
 import { version as appVersion } from "../package.json" with { type: "json" };
 import { openRuntimeSqliteDatabase } from "./persistence/runtimeSqlite.ts";
-import { clearBackedUpMobileDevices } from "./backupDatabase.ts";
-import { MOBILE_APNS_KEY_SECRET, MOBILE_ID_SECRET } from "./mobileAccess/apnsClient.ts";
-import { validateBackupDatabase } from "./backupDatabase.ts";
+import { clearBackedUpMobileDevices, inspectBackupDatabase } from "./backupDatabase.ts";
+import { isExcludedBackupSecret } from "./backupSecretPolicy.ts";
 import { exists, isInside, listRegularFiles, archivePathForFile } from "./backupFiles.ts";
 import {
   backupTemporaryStorageBudget,
@@ -48,7 +47,9 @@ export async function buildBackupArchive(input: {
   } finally {
     database.close();
   }
-  await validateBackupDatabase(databaseSnapshot);
+  // This snapshot comes from the live profile. Check integrity here and reserve
+  // the imported-schema trust check for restore.
+  await inspectBackupDatabase(databaseSnapshot);
   const archivePath = resolve(stagingDir, "backup.f5backup");
   const snapshotBytes = (await stat(databaseSnapshot)).size;
   const availableTemporaryBytes = await backupTemporaryStorageBudget(stagingDir, restoreLimits);
@@ -144,13 +145,16 @@ export async function buildBackupArchive(input: {
       encrypt: false,
     });
   if (includeSecrets && config.secretsDir) {
+    const files = (await listRegularFiles(config.secretsDir)).filter(
+      (file) => !isExcludedBackupSecret(file),
+    );
     const plainSecrets = await exportableSecrets(
       config.secretsDir,
       stagingDir,
       input.secretStoreKey,
+      files,
     );
-    for (const file of await listRegularFiles(config.secretsDir)) {
-      if (isMobileSecretFile(file)) continue;
+    for (const file of files) {
       entries.push({
         archivePath: archivePathForFile("secrets", config.secretsDir, file),
         sourcePath: plainSecrets.get(file) ?? file,
@@ -184,14 +188,14 @@ export async function buildBackupArchive(input: {
 /**
  * Values encrypted at rest are tied to this profile's key, which never leaves the
  * machine. Export them decrypted (the archive encrypts them with the backup
- * password); restore re-encrypts plain values with the destination's key on first
- * read. Returns staging copies by source path; a value that cannot be decrypted is
- * exported as stored.
+ * password). Restore seals protected values with the destination's key before activation.
+ * Returns staging copies by source path.
  */
 export async function exportableSecrets(
   secretsDir: string,
   stagingDir: string,
   configuredKey: string | undefined,
+  files?: ReadonlyArray<string>,
 ): Promise<Map<string, string>> {
   const keys: Uint8Array[] = [];
   if (configuredKey) keys.push(Buffer.from(configuredKey, "base64"));
@@ -200,8 +204,8 @@ export async function exportableSecrets(
   );
   if (fileKey?.length === 32) keys.push(fileKey);
   const copies = new Map<string, string>();
-  for (const file of await listRegularFiles(secretsDir)) {
-    if (isMobileSecretFile(file)) continue;
+  for (const file of files ?? (await listRegularFiles(secretsDir))) {
+    if (isExcludedBackupSecret(file)) continue;
     const filename = basename(file);
     if (!filename.endsWith(".bin")) continue;
     const name = filename.slice(0, -".bin".length);
@@ -216,11 +220,7 @@ export async function exportableSecrets(
       copies.set(file, copy);
       break;
     }
+    if (!copies.has(file)) throw new Error("Cannot export an unreadable encrypted credential.");
   }
   return copies;
-}
-
-function isMobileSecretFile(path: string) {
-  const filename = basename(path);
-  return filename === MOBILE_APNS_KEY_SECRET + ".bin" || filename === MOBILE_ID_SECRET + ".bin";
 }
