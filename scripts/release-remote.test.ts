@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   posts: 0,
   pages: 0,
   ambiguous: false,
+  refused: false,
   found: false,
   args: [] as string[],
   release: {
@@ -24,7 +25,17 @@ vi.mock("./release/release-github.ts", () => ({
     state.posts++;
     state.args = args;
     if (state.ambiguous) throw new Error("ECONNRESET");
-    return JSON.stringify(state.release);
+    if (state.refused)
+      throw Object.assign(new Error("gh: Resource not accessible by integration (HTTP 403)"), {
+        stdout:
+          "HTTP/2.0 403 Forbidden\r\nX-Accepted-Github-Permissions: contents=write; workflows=write\r\n" +
+          'X-Github-Request-Id: ABCD:1234\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+      });
+    return (
+      "HTTP/2.0 201 Created\r\nX-Github-Request-Id: ABCD:1234\r\n\r\n" +
+      JSON.stringify(state.release)
+    );
   },
   pages: () => {
     state.pages++;
@@ -36,7 +47,7 @@ const notes = join(mkdtempSync(join(tmpdir(), "f5-draft-test-")), "notes.md");
 writeFileSync(notes, "Fixture release notes\n");
 beforeEach(() => {
   state.posts = state.pages = 0;
-  state.ambiguous = state.found = false;
+  state.ambiguous = state.found = state.refused = false;
   state.release.id = 42;
   state.release.draft = true;
   state.release.target_commitish = source;
@@ -51,6 +62,21 @@ it("uses the creation response even when listings have not caught up", async () 
 it("names the source commit so the draft needs no tag", async () => {
   await createDraft(state.release.tag_name, true, notes, source);
   expect(state.args).toContain("target_commitish=" + source);
+  expect(state.args).toContain("--include");
+});
+it("logs the permissions GitHub accepts when it refuses the draft, without retrying", async () => {
+  state.refused = true;
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(createDraft(state.release.tag_name, true, notes, source)).rejects.toThrow(
+    "HTTP 403",
+  );
+  expect(log).toHaveBeenCalledWith(
+    "Draft creation response: 403 Forbidden; X-Accepted-GitHub-Permissions: " +
+      "contents=write; workflows=write; X-GitHub-Request-Id: ABCD:1234",
+  );
+  expect(state.posts).toBe(1);
+  expect(state.pages).toBe(0);
+  log.mockRestore();
 });
 it("discovers one ambiguous creation without issuing another POST", async () => {
   vi.useFakeTimers();
