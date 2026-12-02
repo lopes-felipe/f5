@@ -164,17 +164,29 @@ describe("CI workflow policy", () => {
     expect(prepare.env?.GIT_CONFIG_VALUE_0).toBe("!gh auth git-credential");
     expect(prepare.env?.GH_TOKEN).toBe("${{ steps.app.outputs.token }}");
   });
-  it("lets the publication App token create releases at stable sources behind main's workflows", () => {
-    const publication = readWorkflow("release-publish.yml");
-    const token = Object.values(publication.jobs)
-      .flatMap((job) => job.steps ?? [])
-      .find((s) => s.uses?.startsWith("actions/create-github-app-token@")) as {
-      with: Record<string, unknown>;
+  it("pins the exact permissions of every release App token", () => {
+    // With no permission-* inputs the action requests everything the installation holds,
+    // so each token lists its own set and nothing can be added unnoticed.
+    const permissions = (file: string, job: string) => {
+      const tokens = readWorkflow(file).jobs[job]!.steps!.filter((s) =>
+        s.uses?.startsWith("actions/create-github-app-token@"),
+      );
+      expect(tokens, file).toHaveLength(1);
+      return Object.fromEntries(
+        Object.entries(tokens[0]!.with ?? {}).filter(([key]) => key.startsWith("permission-")),
+      );
     };
-    expect(token.with).toMatchObject({
+    expect(permissions("release-prepare.yml", "prepare")).toEqual({
+      "permission-contents": "write",
+      "permission-pull-requests": "write",
+    });
+    // Workflows write is requested for stable candidates only; for betas the expression
+    // yields an empty input, which the action ignores.
+    expect(permissions("release-publish.yml", "reconcile")).toEqual({
       "permission-contents": "write",
       "permission-actions": "write",
-      "permission-workflows": "write",
+      "permission-workflows":
+        "${{ steps.lease.outputs.candidate_kind == 'stable' && 'write' || '' }}",
     });
   });
   it("lets each workspace preserve its package report identity without overwriting sibling reports", () => {
