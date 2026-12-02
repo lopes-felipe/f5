@@ -4,6 +4,7 @@
 // as untrusted data, never executed, and never trusted for markers or metadata.
 //
 //   node scripts/ci-flake-ledger.ts <downloaded-artifacts-dir>
+//   node scripts/ci-flake-ledger.ts --sweep-stale   # weekly: close issues idle 30 days
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -123,8 +124,9 @@ function walk(directory: string, name: string): string[] {
   return found.sort();
 }
 
-// Unit shards rebalance over time; one issue per suite, not per shard.
-const unshardedSuite = (suite: string) => suite.replace(/\/(server-unit)-\d+$/, "/$1");
+// Shards rebalance over time; one issue per suite, not per shard.
+export const unshardedSuite = (suite: string) =>
+  suite.replace(/\/(server-unit|web-browser)-\d+$/, "/$1");
 
 function suiteName(artifactDir: string, report: string): string {
   const parts = relative(artifactDir, report).split(sep).slice(0, -1).map(decodeURIComponent);
@@ -539,6 +541,82 @@ export async function updateLedger(
   }
 }
 
+export const STALE_DAYS = 30;
+export const STALE_COMMENT =
+  `No occurrence in ${STALE_DAYS} days; closing as fixed or dormant. ` +
+  "A default-branch recurrence reopens this issue.";
+
+export interface LedgerIssueActivity {
+  number: number;
+  createdAt: string;
+  /** The newest ledger occurrence comment, if any. */
+  lastOccurrence?: string;
+}
+
+/** Open issues with no occurrence (or, without any, no creation) in `days` days. */
+export function staleIssues(
+  issues: readonly LedgerIssueActivity[],
+  now: Date,
+  days: number = STALE_DAYS,
+): number[] {
+  const cutoff = now.getTime() - days * 86_400_000;
+  return issues
+    .filter((issue) => Date.parse(issue.lastOccurrence ?? issue.createdAt) < cutoff)
+    .map((issue) => issue.number);
+}
+
+/**
+ * Weekly hygiene: closes stale open issues as completed, so the ledger tracks what is
+ * still flaking. `mayReopen` reopens them on a default-branch recurrence.
+ */
+export async function sweepStale(
+  gh: Gh,
+  now: Date = new Date(),
+  log: (message: string) => void = console.log,
+): Promise<number[]> {
+  const open = JSON.parse(
+    await gh([
+      "issue",
+      "list",
+      "--label",
+      LABEL,
+      "--state",
+      "open",
+      "--limit",
+      "1000",
+      "--json",
+      "number,createdAt",
+    ]),
+  ) as { number: number; createdAt: string }[];
+  const activity: LedgerIssueActivity[] = [];
+  for (const issue of open) {
+    const dates = await gh([
+      "api",
+      "--paginate",
+      `repos/{owner}/{repo}/issues/${issue.number}/comments`,
+      "--jq",
+      `.[] | select(.user.login == "${LEDGER_AUTHOR}" and (.body | contains("<!-- ci-flaky-run:"))) | .created_at`,
+    ]);
+    const lastOccurrence = dates.trim().split("\n").filter(Boolean).toSorted().at(-1);
+    activity.push({ ...issue, ...(lastOccurrence ? { lastOccurrence } : {}) });
+  }
+  const stale = staleIssues(activity, now);
+  for (const number of stale) {
+    await gh([
+      "issue",
+      "close",
+      String(number),
+      "--reason",
+      "completed",
+      "--comment",
+      STALE_COMMENT,
+    ]);
+    log(`Closed #${number}: no occurrence in ${STALE_DAYS} days.`);
+  }
+  log(`Swept ${open.length} open ${LABEL} issues; closed ${stale.length}.`);
+  return stale;
+}
+
 export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): RunContext {
   const runAttempt = Number(env.RUN_ATTEMPT);
   if (!env.RUN_ID || !Number.isSafeInteger(runAttempt) || runAttempt < 1)
@@ -556,7 +634,14 @@ export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): RunContext
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href &&
+  process.argv[2] === "--sweep-stale"
+) {
+  // Unlike filing, the sweep has no CI verdict to protect: let failures fail the job.
+  await sweepStale(runGh);
+} else if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const context = contextFromEnv();
     const occurrences = collectOccurrences(resolve(process.argv[2] ?? "."), context);

@@ -17,6 +17,10 @@ import {
   occurrenceComment,
   occurrenceMarker,
   type RunContext,
+  STALE_COMMENT,
+  staleIssues,
+  sweepStale,
+  unshardedSuite,
   updateLedger,
   withCount,
   workspaceRelative,
@@ -578,5 +582,51 @@ describe("rendering", () => {
       runAttempt: 2,
       repoName: "f5",
     });
+  });
+});
+
+describe("stale issue sweep", () => {
+  const now = new Date("2026-12-31T12:00:00Z");
+  it("closes only issues idle for more than 30 days, by last occurrence or creation", () => {
+    expect(
+      staleIssues(
+        [
+          { number: 1, createdAt: "2026-10-01T00:00:00Z", lastOccurrence: "2026-12-01T11:59:59Z" },
+          { number: 2, createdAt: "2026-10-01T00:00:00Z", lastOccurrence: "2026-12-01T12:00:01Z" },
+          { number: 3, createdAt: "2026-11-30T00:00:00Z" },
+          { number: 4, createdAt: "2026-12-20T00:00:00Z" },
+        ],
+        now,
+      ),
+    ).toEqual([1, 3]);
+  });
+
+  it("reads ledger occurrence comments and closes stale issues as completed", async () => {
+    const calls: (readonly string[])[] = [];
+    const gh: Gh = async (args) => {
+      calls.push(args);
+      if (args[0] === "issue" && args[1] === "list")
+        return JSON.stringify([
+          { number: 10, createdAt: "2026-09-01T00:00:00Z" },
+          { number: 11, createdAt: "2026-09-01T00:00:00Z" },
+        ]);
+      if (args[0] === "api")
+        return args[2]!.includes("/10/")
+          ? "2026-10-01T00:00:00Z\n2026-11-01T00:00:00Z\n"
+          : "2026-12-30T00:00:00Z\n";
+      return "";
+    };
+    expect(await sweepStale(gh, now, () => {})).toEqual([10]);
+    expect(calls.find((args) => args[0] === "api")!.at(-1)).toContain("<!-- ci-flaky-run:");
+    expect(calls.filter((args) => args[1] === "close")).toEqual([
+      ["issue", "close", "10", "--reason", "completed", "--comment", STALE_COMMENT],
+    ]);
+    expect(STALE_COMMENT).toContain("A default-branch recurrence reopens this issue.");
+  });
+
+  it("files browser shards under one suite, like server-unit shards", () => {
+    expect(unshardedSuite("suites/web-browser-2")).toBe("suites/web-browser");
+    expect(unshardedSuite("suites/server-unit-3")).toBe("suites/server-unit");
+    expect(unshardedSuite("suites/server-git-smoke")).toBe("suites/server-git-smoke");
   });
 });

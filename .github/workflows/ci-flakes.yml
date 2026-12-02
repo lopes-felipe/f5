@@ -6,6 +6,10 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  # Weekly: close issues with no occurrence in 30 days (a recurrence reopens them).
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
 permissions:
   contents: read
 # No concurrency group: a pending run would cancel the previous pending one and
@@ -15,7 +19,7 @@ jobs:
   ledger:
     # Fork PRs control their CI workflow and its artifacts; only this repository's
     # runs may publish through the ledger's issue token.
-    if: ${{ github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -57,3 +61,26 @@ jobs:
       - name: Update flake ledger
         run: |
           node scripts/ci-flake-ledger.ts "$RUNNER_TEMP/ci-reports"
+  sweep:
+    if: ${{ github.event_name != 'workflow_run' && github.repository == 'lopes-felipe/f5' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .node-version
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Close stale flake issues
+        run: node scripts/ci-flake-ledger.ts --sweep-stale

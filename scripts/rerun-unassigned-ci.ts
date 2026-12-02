@@ -28,8 +28,32 @@ export function onlyUnassignedJobsFailed(jobs: readonly Job[]): boolean {
 }
 
 /**
- * Rerun the current main CI run when GitHub never assigned runners to its failed jobs.
- * Stable release commits are left to the release publisher, which owns their retries.
+ * Jobs whose failures are deterministic: formatting, lint, types, builds. A rerun only
+ * delays the red signal, so a run where any of them failed is never retried.
+ */
+export const DETERMINISTIC_JOBS = ["static", "windows-build", "desktop"];
+
+const jobId = (name: string) => name.replace(/ \(.*\)$/, "");
+
+/**
+ * A first attempt whose failed jobs all ran tests. One rerun turns a flake green (the
+ * ledger still files it from the first attempt) and leaves a real regression red.
+ */
+export function retryableTestFailure(jobs: readonly Job[], attempt: number): boolean {
+  const failed = jobs.filter(
+    (job) => job.name !== "CI result" && !PASSING.has(job.conclusion ?? ""),
+  );
+  return (
+    attempt === 1 &&
+    failed.length > 0 &&
+    failed.every((job) => !DETERMINISTIC_JOBS.includes(jobId(job.name)))
+  );
+}
+
+/**
+ * Rerun the current main CI run when GitHub never assigned runners to its failed jobs,
+ * or once when only test jobs failed on the first attempt. Stable release commits are
+ * left to the release publisher, which owns their retries.
  */
 export async function rerunUnassignedCi(
   repository: string,
@@ -71,14 +95,18 @@ export async function rerunUnassignedCi(
       "actions/runs/" + run.id + "/attempts/" + run.run_attempt + "/jobs?per_page=100",
     )
   ).flatMap((page) => page.jobs);
-  if (!onlyUnassignedJobsFailed(jobs))
-    return `CI run ${run.id} has failures that ran; leaving them for review`;
+  const reason = onlyUnassignedJobsFailed(jobs)
+    ? "unassigned jobs"
+    : retryableTestFailure(jobs, run.run_attempt)
+      ? "failed test jobs once, in case they flaked,"
+      : null;
+  if (!reason) return `CI run ${run.id} has failures that ran; leaving them for review`;
   // Re-read immediately before the POST so a manual rerun is not doubled.
   const current = await read<WorkflowRun>("actions/runs/" + run.id);
   if (current.run_attempt !== run.run_attempt || current.status !== "completed")
     return `CI run ${run.id} changed since it was read`;
   await gh(["api", "--method", "POST", root + "actions/runs/" + run.id + "/rerun-failed-jobs"]);
-  return `Re-running unassigned jobs of CI run ${run.id} (attempt ${run.run_attempt + 1} of ${MAX_CI_ATTEMPTS})`;
+  return `Re-running ${reason} of CI run ${run.id} (attempt ${run.run_attempt + 1} of ${MAX_CI_ATTEMPTS})`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

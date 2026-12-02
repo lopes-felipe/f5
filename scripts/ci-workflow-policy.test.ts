@@ -170,6 +170,28 @@ describe("CI workflow policy", () => {
           expect(step.env?.F5_CI_SUITE_ID, id).toBeUndefined();
   });
   it("gates every job and bounds all jobs and matrices", () => assertWorkflowPolicy(workflow.jobs));
+  it("shards the browser suite with one report identity per shard", () => {
+    const job = workflow.jobs.browser!;
+    expect(job.strategy).toEqual({ "fail-fast": false, matrix: { shard: [1, 2] } });
+    const tests = job.steps!.find((step) => step.name === "Browser tests")!;
+    expect(tests.env).toEqual({
+      F5_CI_SUITE_ID: "web-browser-${{ matrix.shard }}",
+      SHARD: "${{ matrix.shard }}",
+    });
+    expect(tests.run).toContain('--shard="$SHARD/2"');
+    for (const shard of [1, 2])
+      expect(inventories[`browser-${shard}`]).toEqual([
+        { packageName: "suites", event: `web-browser-${shard}` },
+      ]);
+    expect(job.steps!.find((step) => step.name === "Summarize test reports")!.run).toBe(
+      "node scripts/ci-test-summary.ts browser-${{ matrix.shard }}",
+    );
+    // Shards must not overwrite each other's diagnostics.
+    for (const step of job.steps!.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    ))
+      expect(step.with?.name, step.name).toContain("${{ strategy.job-index }}");
+  });
   it("has a report inventory for every configured server unit shard", () => {
     expect(workflow.jobs["server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2] });
     expect(workflow.jobs["windows-server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2, 3] });
@@ -546,12 +568,22 @@ describe("flake workflows", () => {
 
   it("files flakes after CI with least privilege and never runs PR code", () => {
     const ledger = readWorkflow("ci-flakes.yml");
-    expect(ledger.on).toEqual({ workflow_run: { workflows: ["CI"], types: ["completed"] } });
+    expect(ledger.on).toEqual({
+      workflow_run: { workflows: ["CI"], types: ["completed"] },
+      schedule: [{ cron: "41 5 * * 1" }],
+      workflow_dispatch: null,
+    });
     expect(ledger.permissions).toEqual({ contents: "read" });
     // A pending run must not cancel the previous one and lose its occurrences.
     expect(ledger.concurrency).toBeUndefined();
-    expect(Object.keys(ledger.jobs)).toEqual(["ledger"]);
+    expect(Object.keys(ledger.jobs)).toEqual(["ledger", "sweep"]);
+    // The weekly sweep reads and closes issues only; it never sees CI artifacts.
+    const sweep = ledger.jobs.sweep!;
+    expect(sweep.if).toContain("github.event_name != 'workflow_run'");
+    expect(sweep.permissions).toEqual({ contents: "read", issues: "write" });
+    expect(sweep.steps!.at(-1)!.run).toBe("node scripts/ci-flake-ledger.ts --sweep-stale");
     const job = ledger.jobs.ledger!;
+    expect(job.if).toContain("github.event_name == 'workflow_run'");
     expect(job.permissions).toEqual({ contents: "read", actions: "read", issues: "write" });
     expect(job["timeout-minutes"]).toBeGreaterThan(0);
     expect(job.concurrency).toBeUndefined();

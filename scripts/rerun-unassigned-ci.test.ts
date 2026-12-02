@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { onlyUnassignedJobsFailed, rerunUnassignedCi } from "./rerun-unassigned-ci.ts";
+import {
+  onlyUnassignedJobsFailed,
+  rerunUnassignedCi,
+  retryableTestFailure,
+} from "./rerun-unassigned-ci.ts";
 import type { Gh } from "./lib/github-cli.ts";
 import type { WorkflowRun } from "./release/release-github.ts";
 
@@ -83,7 +87,28 @@ describe("onlyUnassignedJobsFailed", () => {
   });
 });
 
+describe("retryableTestFailure", () => {
+  const failed = (name: string) => ({ name, conclusion: "failure", steps: [{}] });
+  it("retries a first attempt whose failed jobs all ran tests", () => {
+    expect(
+      retryableTestFailure([failed("browser (2)"), failed("windows-server-unit (1)")], 1),
+    ).toBe(true);
+    expect(retryableTestFailure([{ ...failed("test"), conclusion: "cancelled" }], 1)).toBe(true);
+  });
+  it("never retries a later attempt, a build or type failure, or a run with nothing failed", () => {
+    expect(retryableTestFailure([failed("browser (1)")], 2)).toBe(false);
+    for (const name of ["static", "desktop", "windows-build"])
+      expect(retryableTestFailure([failed("test"), failed(name)], 1), name).toBe(false);
+    expect(retryableTestFailure([{ name: "CI result", conclusion: "failure" }], 1)).toBe(false);
+  });
+});
+
 describe("rerunUnassignedCi", () => {
+  it("reruns a first attempt once when only test jobs failed", async () => {
+    const { gh, reran } = harness({ run: ciRun(), jobs: [ranAndFailed] });
+    expect(await rerunUnassignedCi(repository, 7, gh)).toContain("in case they flaked");
+    expect(reran()).toBe(true);
+  });
   it("reruns the current main run when only unassigned jobs failed", async () => {
     const { gh, reran } = harness({ run: ciRun(), jobs: [unassigned] });
     expect(await rerunUnassignedCi(repository, 7, gh)).toContain("attempt 2 of 3");
@@ -95,7 +120,12 @@ describe("rerunUnassignedCi", () => {
     expect(reran()).toBe(true);
   });
   it.each([
-    ["a real failure", { jobs: [unassigned, ranAndFailed] }],
+    ["a test failure on a rerun", { jobs: [ranAndFailed], run: ciRun({ run_attempt: 2 }) }],
+    [
+      "a static failure",
+      { jobs: [ranAndFailed, { name: "static", conclusion: "failure", steps: [{}] }] },
+    ],
+    ["a pull request run", { jobs: [ranAndFailed], run: ciRun({ event: "pull_request" }) }],
     ["a stale source", { jobs: [unassigned], main: "c".repeat(40) }],
     ["a release intent commit", { jobs: [unassigned], files: ["release-intent.json"] }],
     ["the attempt cap", { jobs: [unassigned], run: ciRun({ run_attempt: 3 }) }],
