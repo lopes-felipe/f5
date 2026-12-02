@@ -1,1 +1,0 @@
-- Click the version in Settings → About to copy it to the clipboard.
