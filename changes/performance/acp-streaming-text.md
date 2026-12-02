@@ -1,1 +1,0 @@
-- ACP agents show the first text immediately and group subsequent chunks into short updates, reducing event traffic during long replies.

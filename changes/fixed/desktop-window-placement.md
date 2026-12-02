@@ -1,1 +1,0 @@
-- Desktop profile windows reopen at their last position and size when the saved placement fits a connected display.

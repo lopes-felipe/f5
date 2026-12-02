@@ -1,1 +1,0 @@
-- Image reads by Antigravity and other ACP agents now offer a workspace image preview in chat.
