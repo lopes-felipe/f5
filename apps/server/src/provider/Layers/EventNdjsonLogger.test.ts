@@ -207,11 +207,15 @@ describe("EventNdjsonLogger", () => {
         filePath,
         '[2026-10-19T00:00:00.000Z] NTIVE: {"type":"assistant"}\n[partial completion',
       );
-      const logPath = fs.realpathSync(filePath);
+      // The writer opens path.resolve(filePath). Windows paths are case-insensitive, and realpath
+      // can expand the temp directory's 8.3 short name, so compare resolved, case-folded paths.
+      const comparable = (value: string) =>
+        process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+      const logPath = comparable(filePath);
       const open = fs.promises.open.bind(fs.promises);
       let appendAttempts = 0;
       const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
-        if (args[0] === logPath && args[1] === "r+") {
+        if (typeof args[0] === "string" && comparable(args[0]) === logPath && args[1] === "r+") {
           appendAttempts += 1;
           if (appendAttempts === 1) throw new Error("temporary disk failure");
         }
