@@ -5,7 +5,7 @@ import {
 } from "@t3tools/shared/threadWorkspace";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { applyBulkThreadAction } from "../../bulkThreadActions";
 import {
@@ -81,6 +81,10 @@ export function useSidebarThreadActions(input: {
 }) {
   const { projects, threads, routeThreadId, activeThread, activeDraftThread, confirmThreadDelete } =
     input;
+  const routeThreadIdRef = useRef(routeThreadId);
+  routeThreadIdRef.current = routeThreadId;
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
   const navigate = useNavigate();
   const createProjectBackedDraftThread = useCreateProjectBackedDraftThread();
   const startScratchThread = useStartScratchThread();
@@ -446,8 +450,10 @@ export function useSidebarThreadActions(input: {
 
       // Option/Alt-click opens the thread beside the current one (split view);
       // Cmd/Ctrl-click stays multi-select.
+      // Read through refs so switching threads doesn't re-render every row.
       if (!isDraft && event.altKey && !isModClick && !isShiftClick) {
-        const title = threads.find((entry) => entry.id === threadId)?.title;
+        const routeThreadId = routeThreadIdRef.current;
+        const title = threadsRef.current.find((entry) => entry.id === threadId)?.title;
         const ownSideChat =
           selectThreadById(useStore.getState(), threadId)?.sideChatOf === routeThreadId;
         if (routeThreadId && routeThreadId !== threadId && title !== undefined && !ownSideChat) {
@@ -485,15 +491,7 @@ export function useSidebarThreadActions(input: {
         params: { threadId },
       });
     },
-    [
-      clearSelection,
-      navigate,
-      rangeSelectTo,
-      routeThreadId,
-      setSelectionAnchor,
-      threads,
-      toggleThreadSelection,
-    ],
+    [clearSelection, navigate, rangeSelectTo, setSelectionAnchor, toggleThreadSelection],
   );
 
   /** Plain navigation with no selection semantics ("Needs you" rows). */
