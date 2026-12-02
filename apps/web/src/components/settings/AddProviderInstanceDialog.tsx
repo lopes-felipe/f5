@@ -1,5 +1,5 @@
-const selectProviderInstanceSettings = pickSettings(["providerInstances"]);
-("use client");
+"use client";
+
 
 import { decodeDriverConfigField, isDriverConfigFieldVisible } from "./providerConfigFields";
 import { NativeSelect } from "../ui/select";
@@ -32,6 +32,8 @@ import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS, type DriverOption } from "./providerDriverMeta";
+
+const selectProviderInstanceSettings = pickSettings(["providerInstances"]);
 
 /**
  * Normalize a user-provided label into a slug suffix for the instance id.

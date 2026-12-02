@@ -1,6 +1,4 @@
 import {
-  CLAUDE_SUBAGENT_EFFORT_OPTIONS,
-  type ClaudeSubagentEffort,
   DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
   type ServerConfig,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
@@ -8,8 +6,6 @@ import {
 import { useQuery } from "@tanstack/react-query";
 
 import {
-  CLAUDE_SUBAGENT_MODEL_INHERIT,
-  type ClaudeSubagentSettingsPatch,
   DEFAULT_CLAUDE_PROJECT_SETTINGS,
   getAppModelOptions,
   resolveAuxiliaryAppModelSelection,
@@ -17,9 +13,13 @@ import {
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions } from "../../../lib/serverReactQuery";
-import { resolveClaudeSubagentModel } from "../../ChatView.logic";
-import { RUNTIME_MODE_PRESENTATION } from "../../chat/runtimeModePresentation";
-import { useClaudeSubagentModels, useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
+import { ClaudeSubagentControls } from "../ClaudeSubagentControls";
+import {
+  RUNTIME_MODE_LABELS,
+  THREAD_TITLE_INSTRUCTIONS_HINT,
+  THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
+} from "../threadsSettingsShared";
+import { useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
 import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
@@ -33,12 +33,6 @@ import { useCommitOnBlur } from "../../../hooks/useCommitOnBlur";
 
 export { THREADS_SETTINGS_DESCRIPTORS } from "./ThreadsSettings.descriptors";
 
-export const RUNTIME_MODE_LABELS = {
-  "full-access": RUNTIME_MODE_PRESENTATION["full-access"].label,
-  "approval-required": RUNTIME_MODE_PRESENTATION["approval-required"].label,
-  "auto-accept-edits": RUNTIME_MODE_PRESENTATION["auto-accept-edits"].label,
-  auto: RUNTIME_MODE_PRESENTATION.auto.label,
-} as const;
 type RuntimeModeOption = keyof typeof RUNTIME_MODE_LABELS;
 const RUNTIME_MODE_OPTIONS = Object.keys(RUNTIME_MODE_LABELS) as RuntimeModeOption[];
 const isRuntimeModeOption = (value: unknown): value is RuntimeModeOption =>
@@ -322,11 +316,6 @@ function HelperSettings() {
   );
 }
 
-export const THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER =
-  "Keep titles to a few words. Lead with the main subject.";
-
-export const THREAD_TITLE_INSTRUCTIONS_HINT = `Up to ${THREAD_TITLE_INSTRUCTIONS_MAX_CHARS.toLocaleString("en-US")} characters.`;
-
 function reportThreadTitleInstructionsError(error: unknown) {
   toastManager.add({
     type: "error",
@@ -338,7 +327,8 @@ function reportThreadTitleInstructionsError(error: unknown) {
 function ThreadTitleInstructionsField() {
   const threadTitleInstructions = useSettings((settings) => settings.threadTitleInstructions);
   const { updateSettings: updateServerSettings } = useUpdateSettings();
-  const save = (value: string) => updateServerSettings({ threadTitleInstructions: value });
+  const save = (value: string) =>
+    updateServerSettings({ threadTitleInstructions: value }, { reportErrors: false });
   const draft = useCommitOnBlur(threadTitleInstructions, save, {
     multiline: true,
     trim: true,
@@ -373,116 +363,7 @@ function ThreadTitleInstructionsField() {
   );
 }
 
-/**
- * Sub-agent controls for one layer: the global defaults, or a project's override.
- * Exported for the project-scope Threads page.
- */
-export function ClaudeSubagentControls({
-  value,
-  onChange,
-}: {
-  readonly value: typeof DEFAULT_CLAUDE_PROJECT_SETTINGS;
-  readonly onChange: (patch: ClaudeSubagentSettingsPatch) => void;
-}) {
-  const { claudeSubagentModelOptions, claudeSubagentModelLabel } = useClaudeSubagentModels();
-  const effectiveModel = resolveClaudeSubagentModel(
-    value.subagentModel,
-    claudeSubagentModelOptions,
-  );
-  return (
-    <>
-      <SettingsRow
-        title="Enable Claude sub-agents"
-        description="Allow Claude to spawn helper agents for broad exploration and post-change verification."
-        control={
-          <Switch
-            checked={value.subagentsEnabled}
-            onCheckedChange={(checked) => onChange({ subagentsEnabled: checked })}
-            aria-label="Enable Claude sub-agents"
-          />
-        }
-      />
-      <SettingsRow
-        title="Claude sub-agent model"
-        description={
-          <>
-            <span className="font-mono">Inherit</span> keeps sub-agents on the thread model. Any
-            other choice overrides <span className="font-mono">CLAUDE_CODE_SUBAGENT_MODEL</span>.
-          </>
-        }
-        control={
-          <Select
-            value={effectiveModel}
-            onValueChange={(model) => (model ? onChange({ subagentModel: model }) : undefined)}
-          >
-            <SelectTrigger className="w-56" aria-label="Claude sub-agent model">
-              <SelectValue>{claudeSubagentModelLabel(value.subagentModel)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value={CLAUDE_SUBAGENT_MODEL_INHERIT}>Inherit from parent</SelectItem>
-              {claudeSubagentModelOptions
-                .filter((option) => option.slug !== CLAUDE_SUBAGENT_MODEL_INHERIT)
-                .map((option) => (
-                  <SelectItem key={option.slug} value={option.slug}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
-      <SettingsRow
-        title="Claude sub-agent effort"
-        description={
-          <>
-            <span className="font-mono">Default</span> lets a sub-agent on another model use that
-            model&apos;s default effort. Any other choice sets{" "}
-            <span className="font-mono">CLAUDE_CODE_SUBAGENT_EFFORT</span> at the next session
-            start.
-          </>
-        }
-        control={
-          <Select
-            value={value.subagentEffort ?? CLAUDE_SUBAGENT_EFFORT_DEFAULT}
-            onValueChange={(effort) =>
-              onChange({
-                subagentEffort:
-                  effort && effort !== CLAUDE_SUBAGENT_EFFORT_DEFAULT
-                    ? (effort as ClaudeSubagentEffort)
-                    : undefined,
-              })
-            }
-          >
-            <SelectTrigger className="w-56" aria-label="Claude sub-agent effort">
-              <SelectValue>
-                {value.subagentEffort
-                  ? CLAUDE_SUBAGENT_EFFORT_LABELS[value.subagentEffort]
-                  : "Default"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value={CLAUDE_SUBAGENT_EFFORT_DEFAULT}>Default</SelectItem>
-              {CLAUDE_SUBAGENT_EFFORT_OPTIONS.map((effort) => (
-                <SelectItem key={effort} value={effort}>
-                  {CLAUDE_SUBAGENT_EFFORT_LABELS[effort]}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
-    </>
-  );
-}
 
-const CLAUDE_SUBAGENT_EFFORT_DEFAULT = "default";
-const CLAUDE_SUBAGENT_EFFORT_LABELS: Record<ClaudeSubagentEffort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
-};
 
 function ClaudeSubagentSettings() {
   const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useClaudeSubagentSettings();

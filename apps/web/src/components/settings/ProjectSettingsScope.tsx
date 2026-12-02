@@ -51,12 +51,12 @@ import { McpServersSettings } from "./McpServersSettings";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
 import { useClaudeSubagentSettings } from "./useClaudeSubagentSettings";
 import { BRANCH_PREFIX_HELP } from "./branchPrefixHelp";
+import { ClaudeSubagentControls } from "./ClaudeSubagentControls";
 import {
-  ClaudeSubagentControls,
   RUNTIME_MODE_LABELS,
   THREAD_TITLE_INSTRUCTIONS_HINT,
   THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
-} from "./categories/ThreadsSettings";
+} from "./threadsSettingsShared";
 import { useCommitOnBlur } from "../../hooks/useCommitOnBlur";
 
 export function SettingsScopePicker({

@@ -17,6 +17,7 @@ import { AppTitlebar } from "../AppTitlebar";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SidebarInset } from "../ui/sidebar";
+import { SurfaceErrorBoundary, SurfaceErrorFallback } from "../ui/SurfaceErrorBoundary";
 import { lazySettingsCategory, preloadSettingsCategory } from "./settingsCategoryLoaders";
 import {
   ProjectBrowserOverrides,
@@ -109,13 +110,29 @@ const LazyCategoryContent = memo(function LazyCategoryContent({
   readonly category: SettingsCategory;
   readonly active: boolean;
 }) {
+  // Bumped by "Try again" so a page whose chunk failed to load gets a fresh lazy
+  // component (the loader evicts failed ones) instead of rethrowing the cached error.
+  const [attempt, setAttempt] = useState(0);
   if (ACTIVE_ONLY_CATEGORIES.has(category) && !active) return null;
   const Page = lazySettingsCategory(category);
   if (!Page) return null;
   return (
-    <Suspense fallback={<SettingsPageSkeleton />}>
-      <Page />
-    </Suspense>
+    <SurfaceErrorBoundary
+      name={`settings:${category}`}
+      resetKeys={[attempt]}
+      fallback={({ error }) => (
+        <SurfaceErrorFallback
+          name={`settings:${category}`}
+          title="This settings page could not be loaded."
+          error={error}
+          reset={() => setAttempt((value) => value + 1)}
+        />
+      )}
+    >
+      <Suspense fallback={<SettingsPageSkeleton />}>
+        <Page key={attempt} />
+      </Suspense>
+    </SurfaceErrorBoundary>
   );
 });
 
@@ -209,12 +226,20 @@ export function SettingsLayout({
   );
   // Pages mount the first time they are opened and then stay mounted (hidden), so
   // unsaved drafts survive switching pages without rendering every page up front.
-  const [visitedCategories, setVisitedCategories] = useState<ReadonlySet<SettingsCategory>>(
-    () => new Set([category]),
-  );
-  if (!visitedCategories.has(category)) {
-    setVisitedCategories((previous) => new Set(previous).add(category));
+  // Tracked per scope: switching projects starts over, so a project's pages don't
+  // mount another project's visited set.
+  const scopeKey = projectId ?? "global";
+  const [visited, setVisited] = useState<{
+    readonly scopeKey: string;
+    readonly categories: ReadonlySet<SettingsCategory>;
+  }>(() => ({ scopeKey, categories: new Set([category]) }));
+  if (visited.scopeKey !== scopeKey) {
+    setVisited({ scopeKey, categories: new Set([category]) });
+  } else if (!visited.categories.has(category)) {
+    setVisited({ scopeKey, categories: new Set(visited.categories).add(category) });
   }
+  const visitedCategories =
+    visited.scopeKey === scopeKey ? visited.categories : new Set<SettingsCategory>([category]);
 
   // Once the first page has painted, fetch the other pages' code (without rendering
   // them) so switching pages later does not wait for a download.
@@ -222,6 +247,9 @@ export function SettingsLayout({
     return requestIdle(() => {
       for (const candidate of settingsCategoriesForScope(scope)) {
         if (candidate === "environments" && !remoteEnvironments) continue;
+        // Project-scope override pages render eagerly from ProjectSettingsScope; only the
+        // project page itself is code-split there.
+        if (scope === "project" && candidate !== "project") continue;
         preloadSettingsCategory(candidate);
       }
     });

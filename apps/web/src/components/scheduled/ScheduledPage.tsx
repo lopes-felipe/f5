@@ -150,7 +150,10 @@ export function ScheduledPage({
               disabled={busy}
               onCheckedChange={(enabled) =>
                 void run(() =>
-                  updateSettings({ scheduledTasks: { ...settings.scheduledTasks, enabled } }),
+                  updateSettings(
+                    { scheduledTasks: { ...settings.scheduledTasks, enabled } },
+                    { reportErrors: false },
+                  ),
                 )
               }
             />
@@ -172,9 +175,10 @@ export function ScheduledPage({
                 const cap = Number(e.target.value);
                 if (Number.isInteger(cap) && cap >= 1 && cap <= 10)
                   void run(() =>
-                    updateSettings({
-                      scheduledTasks: { ...settings.scheduledTasks, maxConcurrentRuns: cap },
-                    }),
+                    updateSettings(
+                      { scheduledTasks: { ...settings.scheduledTasks, maxConcurrentRuns: cap } },
+                      { reportErrors: false },
+                    ),
                   );
               }}
             />

@@ -66,7 +66,14 @@ export function lazySettingsCategory(
   if (!loader) return null;
   let component = lazyCategories.get(category);
   if (!component) {
-    component = lazy(loader);
+    // A failed chunk load (offline, or a stale chunk after a deploy) would otherwise stay
+    // cached in the lazy component forever. Evict it so a retry downloads again.
+    component = lazy(() =>
+      loader().catch((error: unknown) => {
+        lazyCategories.delete(category);
+        throw error;
+      }),
+    );
     lazyCategories.set(category, component);
   }
   return component;

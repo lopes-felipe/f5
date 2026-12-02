@@ -12,7 +12,12 @@ const mocks = vi.hoisted(() => ({ update: vi.fn().mockResolvedValue(undefined) }
 let settings = DEFAULT_UNIFIED_SETTINGS;
 vi.mock("../../hooks/useSettings", () => ({
   useSettings: () => settings,
-  useUpdateSettings: () => ({ updateSettings: mocks.update }),
+  useUpdateSettings: () => ({
+    updateSettings: mocks.update,
+    // Edits run against the current settings, so tests assert on the resulting patch.
+    updateServerSettingsWith: (edit: (current: typeof settings) => unknown, options?: unknown) =>
+      options === undefined ? mocks.update(edit(settings)) : mocks.update(edit(settings), options),
+  }),
 }));
 
 const savedGenerator: TextGeneratorConfig = {

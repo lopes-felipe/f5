@@ -15,6 +15,7 @@ import { render } from "vitest-browser-react";
 
 import { parsePersistedAppSettings } from "../appSettings";
 import { migrateLegacyClientSetting } from "../hooks/useMigrateClientSettings";
+import { resetPendingServerSettingsForTests } from "../hooks/pendingServerSettings";
 import { getRouter } from "../router";
 import { useStore } from "../store";
 import { createTestServerProvider } from "../testServerProvider";
@@ -397,6 +398,7 @@ async function renderSettingsRoute(
 describe("settings route", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetPendingServerSettingsForTests();
     nativeApiRef.current = undefined;
     localStorage.clear();
     document.body.innerHTML = "";

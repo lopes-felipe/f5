@@ -192,7 +192,7 @@ function SyncSettings() {
   const autoLinkShellCreatedMergeRequests = useSettings(
     (unified) => unified.autoLinkShellCreatedMergeRequests,
   );
-  const { updateSettings: updateServerSettings } = useUpdateSettings();
+  const updateServerSettings = updateSettings;
   const gitAutoRefreshEnabled = settings.enableGitStatusAutoRefresh;
 
   return (
@@ -506,7 +506,7 @@ function PullRequestSettings() {
   const { updateSettings } = useUpdateSettings();
   const defaultMergeMethod = useSettings((unified) => unified.prHubDefaultMergeMethod);
   const removeAgentCredits = useSettings((unified) => unified.removeAgentCreditsOnMerge);
-  const { updateSettings: updateServerSettings } = useUpdateSettings();
+  const updateServerSettings = updateSettings;
   const serverConfigQuery = useQuery({
     ...serverConfigQueryOptions(),
     select: selectServerConfigSettings,

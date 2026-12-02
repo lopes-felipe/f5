@@ -66,3 +66,28 @@ it("saves on Enter and keeps validation failures next to the draft", async () =>
     await view.unmount();
   }
 });
+
+it("keeps the typed path when an optimistic save rolls back", async () => {
+  let reject: (error: Error) => void = () => {};
+  state.save.mockImplementation(({ worktreesDirectory }) => {
+    // The shown value flips while the write is in flight, as the pending overlay does.
+    state.directory = worktreesDirectory;
+    return new Promise((_, fail) => {
+      reject = fail;
+    });
+  });
+  const view = await render(<WorktreeLocationSettings />);
+  try {
+    const field = page.getByRole("textbox", { name: "Worktree location" });
+    await field.fill("/rejected");
+    await userEvent.keyboard("{Enter}");
+    await view.rerender(<WorktreeLocationSettings />);
+    state.directory = "/worktrees";
+    await view.rerender(<WorktreeLocationSettings />);
+    reject(new Error("Folder is not writable."));
+    await expect.element(page.getByRole("alert")).toHaveTextContent("not writable");
+    await expect.element(field).toHaveValue("/rejected");
+  } finally {
+    await view.unmount();
+  }
+});

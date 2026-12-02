@@ -18,6 +18,7 @@ import {
 } from "../appSettings";
 import { projectSettingsQueryOptions } from "../lib/projectSettingsQuery";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
+import { resetPendingServerSettingsForTests } from "./pendingServerSettings";
 import { LOCAL_STORAGE_CHANGE_EVENT } from "./useLocalStorage";
 import {
   selectServerSettings,
@@ -26,11 +27,20 @@ import {
   type UnifiedWebSettings,
 } from "./useSettings";
 
+const nativeServer = vi.hoisted(() => ({
+  updateSettings: null as null | ((patch: unknown) => Promise<unknown>),
+}));
+
 vi.mock("../nativeApi", () => ({
   ensureNativeApi: () => {
-    throw new Error("useSettings must read seeded query data in this test");
+    const updateSettings = nativeServer.updateSettings;
+    if (!updateSettings) throw new Error("useSettings must read seeded query data in this test");
+    return { server: { updateSettings } };
   },
 }));
+
+const toastAdd = vi.hoisted(() => vi.fn());
+vi.mock("../components/ui/toast", () => ({ toastManager: { add: toastAdd } }));
 
 const PROJECT_ID = ProjectId.makeUnsafe("project-settings-browser");
 
@@ -76,6 +86,9 @@ function probe(name: string) {
 afterEach(() => {
   localStorage.clear();
   document.body.innerHTML = "";
+  nativeServer.updateSettings = null;
+  toastAdd.mockReset();
+  resetPendingServerSettingsForTests();
 });
 
 describe("useSettings", () => {
@@ -259,6 +272,76 @@ describe("settings writers", () => {
       writeAppSettings({ sidebarThreadPreviewCount: 12 });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(renders).toBe(initial);
+    } finally {
+      await screen.unmount();
+    }
+  });
+});
+
+describe("useUpdateSettings write contract", () => {
+  async function renderWriter(queryClient: QueryClient) {
+    let api: ReturnType<typeof useUpdateSettings> | null = null;
+    function Writer() {
+      api = useUpdateSettings();
+      return null;
+    }
+    const screen = await render(
+      <QueryClientProvider client={queryClient}>
+        <Writer />
+      </QueryClientProvider>,
+    );
+    if (!api) throw new Error("writer did not render");
+    return { api: api as ReturnType<typeof useUpdateSettings>, screen };
+  }
+
+  it("resolves and toasts a rejected write by default", async () => {
+    nativeServer.updateSettings = () => Promise.reject(new Error("offline"));
+    const { api, screen } = await renderWriter(seedQueryClient());
+    try {
+      await expect(api.updateSettings({ keepAwakeWhileAgentsWork: true })).resolves.toBeUndefined();
+      expect(toastAdd).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", description: "offline" }),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("rejects without a toast when the caller reports errors itself", async () => {
+    nativeServer.updateSettings = () => Promise.reject(new Error("offline"));
+    const { api, screen } = await renderWriter(seedQueryClient());
+    try {
+      await expect(
+        api.updateSettings({ keepAwakeWhileAgentsWork: true }, { reportErrors: false }),
+      ).rejects.toThrow("offline");
+      expect(toastAdd).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("builds full-map edits from acknowledged settings, so a failed write isn't resent", async () => {
+    const queryClient = seedQueryClient();
+    const sent: unknown[] = [];
+    let call = 0;
+    nativeServer.updateSettings = (patch) => {
+      sent.push(patch);
+      call += 1;
+      if (call === 1) return Promise.reject(new Error("rejected"));
+      return Promise.resolve({ ...DEFAULT_SERVER_SETTINGS, ...(patch as object) });
+    };
+    const { api, screen } = await renderWriter(queryClient);
+    try {
+      const addGenerator = (id: string) => (settings: ServerSettings) => ({
+        textGenerators: { ...settings.textGenerators, [id]: { id } },
+      });
+      const first = api.updateServerSettingsWith(addGenerator("first") as never, {
+        reportErrors: false,
+      });
+      const second = api.updateServerSettingsWith(addGenerator("second") as never);
+      await expect(first).rejects.toThrow("rejected");
+      await second;
+      expect(Object.keys((sent[1] as ServerSettings).textGenerators)).toEqual(["second"]);
     } finally {
       await screen.unmount();
     }

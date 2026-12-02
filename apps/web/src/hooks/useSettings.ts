@@ -1,5 +1,5 @@
 import { projectSettingsQueryOptions } from "../lib/projectSettingsQuery";
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { hashKey, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -216,15 +216,77 @@ export interface UpdateSettingsOptions {
   readonly reportErrors?: boolean;
 }
 
+/**
+ * Builds a server patch from the settings it applies to. `useUpdateSettings().updateServerSettingsWith`
+ * calls it twice: once on the shown settings (pending writes included) for the immediate
+ * value, and again when the write is sent, on the settings the server has acknowledged.
+ * Full-replacement fields (maps such as `textGenerators`) built this way never carry an
+ * earlier write that later failed.
+ */
+export type ServerSettingsEdit = (settings: ServerSettings) => ServerSettingsPatch;
+
 function settingsErrorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Unknown error.";
+}
+
+/**
+ * One write queue per query client, shared by every `useUpdateSettings` caller. Replies
+ * replace the whole cached config, so they must land in the order the writes were sent:
+ * separate queues let an older reply overwrite a newer one.
+ */
+const serverWriteQueues = new WeakMap<object, Promise<void>>();
+
+function enqueueServerWrite(queryClient: object, run: () => Promise<void>): Promise<void> {
+  const previous = serverWriteQueues.get(queryClient) ?? Promise.resolve();
+  const write = previous.then(run);
+  serverWriteQueues.set(
+    queryClient,
+    write.catch(() => undefined),
+  );
+  return write;
 }
 
 export function useUpdateSettings() {
   // Writes go straight to storage, so updating settings does not subscribe the caller.
   const queryClient = useQueryClient();
-  // Each caller's writes reach the server in the order it made them.
-  const serverUpdateQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const sendServerPatch = useCallback(
+    async (
+      shownPatch: ServerSettingsPatch,
+      patchAtSend: () => ServerSettingsPatch,
+      options: UpdateSettingsOptions,
+    ) => {
+      // Shown immediately; dropped once the reply is in the cache or the write fails.
+      const pendingId = addPendingServerSettings(shownPatch);
+      const update = enqueueServerWrite(queryClient, async () => {
+        try {
+          const settings = await ensureNativeApi().server.updateSettings(patchAtSend());
+          let cached = false;
+          queryClient.setQueryData(serverQueryKeys.config(), (existing) => {
+            cached = existing !== undefined;
+            return existing ? { ...existing, settings } : existing;
+          });
+          // Without a cached config the reply has nowhere to go; fetch it so the saved
+          // value does not fall back to the default when the pending patch is dropped.
+          if (!cached) void queryClient.invalidateQueries({ queryKey: serverQueryKeys.config() });
+          void queryClient.invalidateQueries({ queryKey: ["server", "project-settings"] });
+        } finally {
+          removePendingServerSettings(pendingId);
+        }
+      });
+      try {
+        await update;
+      } catch (error) {
+        if (options.reportErrors === false) throw error;
+        toastManager.add({
+          type: "error",
+          title: "Couldn't save setting",
+          description: settingsErrorMessage(error),
+        });
+      }
+    },
+    [queryClient],
+  );
 
   const updateSettings = useCallback(
     async (patch: Partial<UnifiedWebSettings>, options: UpdateSettingsOptions = {}) => {
@@ -233,34 +295,23 @@ export function useUpdateSettings() {
         updateAppSettings(appPatch);
       }
       if (Object.keys(serverPatch).length > 0) {
-        // Shown immediately; dropped once the reply is in the cache or the write fails.
-        const pendingId = addPendingServerSettings(serverPatch);
-        const update = serverUpdateQueueRef.current.then(async () => {
-          try {
-            const settings = await ensureNativeApi().server.updateSettings(serverPatch);
-            queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
-              existing ? { ...existing, settings } : existing,
-            );
-            void queryClient.invalidateQueries({ queryKey: ["server", "project-settings"] });
-          } finally {
-            removePendingServerSettings(pendingId);
-          }
-        });
-        serverUpdateQueueRef.current = update.catch(() => undefined);
-        try {
-          await update;
-        } catch (error) {
-          if (options.reportErrors === false) throw error;
-          toastManager.add({
-            type: "error",
-            title: "Couldn't save setting",
-            description: settingsErrorMessage(error),
-          });
-        }
+        await sendServerPatch(serverPatch, () => serverPatch, options);
       }
     },
-    [queryClient],
+    [sendServerPatch],
   );
 
-  return { updateSettings } as const;
+  /** For full-replacement fields: see `ServerSettingsEdit`. */
+  const updateServerSettingsWith = useCallback(
+    async (edit: ServerSettingsEdit, options: UpdateSettingsOptions = {}) => {
+      const acknowledged = () =>
+        queryClient.getQueryData<{ settings: ServerSettings }>(serverQueryKeys.config())
+          ?.settings ?? DEFAULT_SERVER_SETTINGS;
+      const shown = applyPendingServerSettings(acknowledged(), readPendingServerSettings());
+      await sendServerPatch(edit(shown), () => edit(acknowledged()), options);
+    },
+    [queryClient, sendServerPatch],
+  );
+
+  return { updateSettings, updateServerSettingsWith } as const;
 }

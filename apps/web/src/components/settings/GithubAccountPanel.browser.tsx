@@ -178,6 +178,13 @@ it("shows server errors without transport prefixes and keeps the token on failur
     .toHaveValue("bad-token");
 });
 
+/** Sets an input's value the way typing does, so React's onChange sees it. */
+function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 it("normalizes pasted hosts, rejects invalid ones, and debounces checks", async () => {
   vi.mocked(api.githubStatus).mockRejectedValueOnce(new Error("offline"));
   await render(<GithubAccountPanel />);
@@ -194,8 +201,11 @@ it("normalizes pasted hosts, rejects invalid ones, and debounces checks", async 
   await expect.element(page.getByRole("button", { name: "Check account" })).toBeDisabled();
   await new Promise((resolve) => setTimeout(resolve, 450));
   expect(api.githubStatus).toHaveBeenCalledTimes(1);
-  await field.fill("git.example.com");
-  await field.fill(" https://Enterprise.Example.com/ ");
+  // Two edits in the same tick, so the debounce is what drops the first one. Separate
+  // `fill` calls can land more than the debounce apart on a loaded CI runner.
+  const input = field.element() as HTMLInputElement;
+  typeInto(input, "git.example.com");
+  typeInto(input, " https://Enterprise.Example.com/ ");
   await expect.element(statusLine("enterprise.example.com: Not connected")).toBeInTheDocument();
   expect(api.githubStatus).toHaveBeenCalledTimes(2);
   expect(api.githubStatus).toHaveBeenLastCalledWith({ host: "enterprise.example.com" });
