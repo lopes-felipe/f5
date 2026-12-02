@@ -1118,13 +1118,33 @@ describe("collapseCompletedWorkLogs", () => {
 });
 
 describe("chatContentWidth", () => {
-  it("defaults to comfortable and rejects unknown values", () => {
-    expect(parsePersistedAppSettings(null).chatContentWidth).toBe("comfortable");
+  it("defaults to auto and rejects unknown values without resetting other settings", () => {
+    expect(parsePersistedAppSettings(null).chatContentWidth).toBe("auto");
     expect(
       parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "wide" })).chatContentWidth,
     ).toBe("wide");
+    const unknown = parsePersistedAppSettings(
+      JSON.stringify({ chatContentWidth: "huge", chatFontSize: 17 }),
+    );
+    expect(unknown.chatContentWidth).toBe("auto");
+    expect(unknown.chatFontSize).toBe(17);
+  });
+
+  it("moves the old Comfortable default to Auto exactly once", () => {
+    const migrated = parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "comfortable" }));
+    expect(migrated.chatContentWidth).toBe("auto");
+    expect(migrated.chatContentWidthAutoMigrated).toBe(true);
+    expect(parsePersistedAppSettings(JSON.stringify({})).chatContentWidth).toBe("auto");
+
+    // After the migration is persisted, an explicit Comfortable choice sticks.
     expect(
-      parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "huge" })).chatContentWidth,
+      parsePersistedAppSettings(
+        JSON.stringify({ chatContentWidth: "comfortable", chatContentWidthAutoMigrated: true }),
+      ).chatContentWidth,
     ).toBe("comfortable");
+    // Other explicit presets are never migrated.
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "narrow" })).chatContentWidth,
+    ).toBe("narrow");
   });
 });
