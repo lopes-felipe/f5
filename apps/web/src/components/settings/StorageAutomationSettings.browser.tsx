@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../hooks/useSettings", () => ({
   useSettings: (selector: (value: typeof DEFAULT_SERVER_SETTINGS) => unknown) =>
     selector(mocks.settings ?? DEFAULT_SERVER_SETTINGS),
+  useUpdateSettings: () => ({
+    updateSettings: (patch: unknown) => mocks.updateSettings(patch),
+  }),
 }));
 vi.mock("../../nativeApi", () => ({
   ensureNativeApi: () => ({

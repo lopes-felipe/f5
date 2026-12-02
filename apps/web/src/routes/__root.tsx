@@ -9,7 +9,7 @@ export {
 import { usePreviewArtifactRetentionSync } from "../hooks/usePreviewArtifactRetentionSync";
 import { useMigrateClientSettings } from "../hooks/useMigrateClientSettings";
 
-import { type ProviderInstanceId } from "@t3tools/contracts";
+import { type ProviderInstanceId, type ServerConfig } from "@t3tools/contracts";
 import {
   Outlet,
   Link,
@@ -150,6 +150,11 @@ function selectRootSettings(settings: AppSettings) {
   };
 }
 
+/** Undefined while a config has no provider list yet, so advisories are not pruned early. */
+function selectRootProviders(config: ServerConfig): ServerConfig["providers"] | undefined {
+  return config.providers;
+}
+
 function EventRouter() {
   const applyDomainEvent = useStore((store) => store.applyDomainEvent);
   const applyDomainEventBatch = useStore((store) => store.applyDomainEventBatch);
@@ -163,7 +168,11 @@ function EventRouter() {
   const markRecoveryComplete = useRecoveryStateStore((store) => store.markRecoveryComplete);
   const syncThreadTailDetails = useStore((store) => store.syncThreadTailDetails);
   const queryClient = useQueryClient();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  // Only the provider list: config pushes for settings or keybindings skip this router.
+  const { data: providers } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectRootProviders,
+  });
   const navigate = useNavigate();
   const settings = useAppSettingsSelector(selectRootSettings);
   const updateSettings = updateAppSettings;
@@ -199,7 +208,6 @@ function EventRouter() {
   };
 
   useEffect(() => {
-    const providers = serverConfigQuery.data?.providers;
     if (!providers) return;
     const dismissed = settings.dismissedProviderUpdateAdvisories;
     const providerIds = new Set(providers.map((provider) => provider.instanceId));
@@ -212,11 +220,7 @@ function EventRouter() {
       return;
     }
     updateSettings({ dismissedProviderUpdateAdvisories: pruned });
-  }, [
-    serverConfigQuery.data?.providers,
-    settings.dismissedProviderUpdateAdvisories,
-    updateSettings,
-  ]);
+  }, [providers, settings.dismissedProviderUpdateAdvisories, updateSettings]);
 
   useEffect(() => {
     const api = readNativeApi();

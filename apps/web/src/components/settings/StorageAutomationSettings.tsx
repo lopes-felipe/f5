@@ -4,13 +4,12 @@ import type {
   StorageAutomationAuditEntry,
   StorageAutomationTarget,
 } from "@t3tools/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2Icon } from "lucide-react";
 
 import { Link } from "@tanstack/react-router";
 
-import { useSettings } from "../../hooks/useSettings";
-import { serverQueryKeys } from "../../lib/serverReactQuery";
+import { type UnifiedWebSettings, useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { ensureNativeApi } from "../../nativeApi";
 import { rpcQueryContext, rpcQueryMeta } from "../../lib/rpcQueryContext";
 import { Button } from "../ui/button";
@@ -59,55 +58,23 @@ export function StorageAutomationSettings() {
   const databaseSnapshotsEnabled = useSettings((settings) => settings.databaseSnapshotsEnabled);
   const storageCleanup = useSettings((settings) => settings.storageCleanup);
   const autoPullDefaultBranch = useSettings((settings) => settings.autoPullDefaultBranch);
-  const queryClient = useQueryClient();
+  const { updateSettings } = useUpdateSettings();
+  // Optimistic: the switch moves at once and rolls back if the server rejects the write.
+  const save = (patch: ServerSettingsPatch, failureTitle: string) =>
+    // Nested fields are partial; the server and the optimistic layer deep-merge them.
+    void updateSettings(patch as Partial<UnifiedWebSettings>, { reportErrors: false }).catch(
+      (error: unknown) =>
+        toastManager.add({ type: "error", title: failureTitle, description: errorMessage(error) }),
+    );
   const saveScheduledBackups = (enabled: boolean) =>
-    void ensureNativeApi()
-      .server.updateSettings({ scheduledBackupsEnabled: enabled })
-      .then((settings) =>
-        queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
-          existing ? { ...existing, settings } : existing,
-        ),
-      )
-      .catch((error: unknown) =>
-        toastManager.add({
-          type: "error",
-          title: "Could not save scheduled backups",
-          description: errorMessage(error),
-        }),
-      );
+    save({ scheduledBackupsEnabled: enabled }, "Could not save scheduled backups");
   const saveDatabaseSnapshots = (enabled: boolean) =>
-    void ensureNativeApi()
-      .server.updateSettings({ databaseSnapshotsEnabled: enabled })
-      .then((settings) =>
-        queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
-          existing ? { ...existing, settings } : existing,
-        ),
-      )
-      .catch((error: unknown) =>
-        toastManager.add({
-          type: "error",
-          title: "Could not save database snapshots",
-          description: errorMessage(error),
-        }),
-      );
+    save({ databaseSnapshotsEnabled: enabled }, "Could not save database snapshots");
 
   // Send only the changed fields; the server deep-merges them. Spreading the
   // rendered `storageCleanup` would let a second quick edit revert the first.
   const saveCleanup = (next: NonNullable<ServerSettingsPatch["storageCleanup"]>) =>
-    void ensureNativeApi()
-      .server.updateSettings({ storageCleanup: next })
-      .then((settings) =>
-        queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
-          existing ? { ...existing, settings } : existing,
-        ),
-      )
-      .catch((error: unknown) =>
-        toastManager.add({
-          type: "error",
-          title: "Could not save storage automation",
-          description: errorMessage(error),
-        }),
-      );
+    save({ storageCleanup: next }, "Could not save storage automation");
 
   const dryRun = useMutation({
     mutationFn: () => ensureNativeApi().storage.automationDryRun(),

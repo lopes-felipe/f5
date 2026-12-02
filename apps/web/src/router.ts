@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 
+import { RoutePendingSkeleton } from "./components/RoutePendingSkeleton";
 import { followPrHubAccountSetting } from "./lib/prHubAccountSetting";
 import { routeTree } from "./routeTree.gen";
 import { StoreProvider } from "./store";
@@ -29,6 +30,12 @@ export function getRouter(history: RouterHistory) {
     context: {
       queryClient,
     },
+    // The query cache owns data freshness: the router always runs loaders, and they answer
+    // from what a preload already fetched instead of the router keeping its own copy.
+    defaultPreloadStaleTime: 0,
+    // Cached pages switch without a skeleton; slower loads show one instead of a frozen view.
+    defaultPendingMs: 150,
+    defaultPendingComponent: RoutePendingSkeleton,
     Wrap: ({ children }) =>
       createElement(
         QueryClientProvider,

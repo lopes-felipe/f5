@@ -1,10 +1,21 @@
 import { useRouter } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
+import { requestIdle } from "../lib/requestIdle";
 import type { AppRouter } from "../router";
 
-/** Pages that can be preloaded by path. */
-export type PreloadablePath = "/settings";
+/** Top-level pages, preloaded at idle after startup and on intent from their entry points. */
+export const PRELOADABLE_PATHS = [
+  "/",
+  "/pull-requests",
+  "/usage",
+  "/upstream",
+  "/scheduled",
+  "/worktrees",
+  "/settings",
+] as const;
+
+export type PreloadablePath = (typeof PRELOADABLE_PATHS)[number];
 
 /**
  * Starts loading a page's code and data without navigating. Safe to call repeatedly.
@@ -18,6 +29,8 @@ export function preloadAppRoute(router: AppRouter, path: PreloadablePath): void 
         .preloadRoute({ to: "/settings", search: { category: "general" } })
         .catch(() => undefined);
       return;
+    default:
+      void router.preloadRoute({ to: path }).catch(() => undefined);
   }
 }
 
@@ -32,4 +45,16 @@ export function usePreloadRouteOnIntent(path: PreloadablePath) {
     const preload = () => preloadAppRoute(router, path);
     return { onPointerEnter: preload, onFocus: preload };
   }, [router, path]);
+}
+
+/** Once the app is idle after mounting, loads every top-level page's code. */
+export function useIdlePreloadAppRoutes(): void {
+  const router = useRouter();
+  useEffect(
+    () =>
+      requestIdle(() => {
+        for (const path of PRELOADABLE_PATHS) preloadAppRoute(router, path);
+      }),
+    [router],
+  );
 }

@@ -31,7 +31,10 @@ import { buildLocalDraftThread } from "../../lib/draftThreads";
 import { gitBranchesQueryOptions } from "../../lib/gitReactQuery";
 import { waitForProjectInStore } from "../../lib/projectArrival";
 import { resolveProjectThreadEnvMode } from "../../lib/projectConfigReactQuery";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  selectServerProvidersAndSettings,
+} from "../../lib/serverReactQuery";
 import {
   type BackgroundThreadStartResult,
   startThreadInBackground,
@@ -115,7 +118,10 @@ export default function HomeComposerControls(props: {
   const settings = useAppSettingsSelector(selectComposerDispatchAppSettings);
   const modelCatalogSettings = useSettings(selectModelCatalogSettings);
   const projectSettings = useSettings(selectServerSettings, projectId);
-  const serverConfig = useQuery(serverConfigQueryOptions()).data;
+  const serverConfig = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProvidersAndSettings,
+  }).data;
   const providerStatuses = useMemo(
     () =>
       projectProviderSnapshots(

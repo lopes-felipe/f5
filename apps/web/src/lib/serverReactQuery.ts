@@ -184,6 +184,13 @@ export function selectServerProviders(config: ServerConfig): ServerConfig["provi
   return config.providers ?? EMPTY_PROVIDERS;
 }
 
+/** Providers and settings: what model pickers and composer dispatch read. */
+export function selectServerProvidersAndSettings(
+  config: ServerConfig,
+): Pick<ServerConfig, "providers" | "settings"> {
+  return { providers: config.providers, settings: config.settings };
+}
+
 export function selectServerConfigSettings(config: ServerConfig): ServerConfig["settings"] {
   return config.settings;
 }
