@@ -270,6 +270,8 @@ describe("CI workflow policy", () => {
     // Jobs whose checks never read one app skip pull requests that change only that app.
     const unaffectedBy: Record<string, string | undefined> = {
       "server-unit": "web",
+      // Pull requests run the Windows shards: skipping them let Windows-only breakage merge.
+      "windows-server-unit": "web",
       browser: "server",
       desktop: undefined,
       "windows-build": undefined,
@@ -298,9 +300,8 @@ describe("CI workflow policy", () => {
       }
     }
   });
-  it("runs the full Windows and macOS suites outside pull requests only", () => {
+  it("runs the full macOS suites outside pull requests only", () => {
     for (const id of [
-      "windows-server-unit",
       "macos-workspaces",
       "macos-server-unit",
       "macos-integration",
@@ -349,10 +350,8 @@ describe("CI workflow policy", () => {
     expect(Object.keys(onDemand.jobs)).toEqual(["windows-server-unit"]);
     for (const job of Object.values(onDemand.jobs)) expect(job.name).toBeUndefined();
     expect(workflow.jobs["ci-result"]!.name).toBe("CI result");
-    // Same shards, workers and steps as the CI job, apart from its non-PR condition.
-    const { if: condition, ...ciJob } = workflow.jobs["windows-server-unit"]!;
-    expect(condition).toBe("github.event_name != 'pull_request'");
-    expect(onDemand.jobs["windows-server-unit"]).toEqual(ciJob);
+    // Same shards, workers, permissions and steps as the CI job.
+    expect(onDemand.jobs["windows-server-unit"]).toEqual(workflow.jobs["windows-server-unit"]);
     expect(onDemand.env).toEqual(ci.env);
   });
   it("retains the exact docs-only filter and bypasses it for main/nightly/manual runs", () => {
