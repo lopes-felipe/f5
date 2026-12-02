@@ -73,13 +73,8 @@ export function remoteEnvironmentEffect(event: RemoteEnvironmentEvent): Effect.E
         { discard: true },
       );
     case "gateway":
-      return Metric.update(
-        Metric.withAttributes(
-          remoteEnvironmentGatewayStreams,
-          metricAttributes({ remote_id: event.id }),
-        ),
-        event.streams,
-      );
+      // One aggregate series: remote ids are random and unbounded, so they stay in logs.
+      return Metric.update(remoteEnvironmentGatewayStreams, event.streams);
     case "wake":
       return event.checked === 0
         ? Effect.void

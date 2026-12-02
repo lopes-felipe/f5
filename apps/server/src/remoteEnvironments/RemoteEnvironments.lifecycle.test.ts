@@ -323,3 +323,105 @@ it("records secret-free transitions and persists them for support bundles", asyn
   expect(JSON.stringify(events)).not.toContain(TOKEN);
   expect(service.list()[0]?.lastConnectedAt).toEqual(expect.any(String));
 });
+
+it("treats a connected remote as installed, even right after a first install", async () => {
+  const live = fakeConnection();
+  const { service } = await setup({
+    connector: async (input) => {
+      input.onState({ status: "connecting", installed: false });
+      return live.connection;
+    },
+  });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  expect(service.list()[0]).toMatchObject({ status: "connected", installed: true });
+  // Pointing the record at another host forgets what was known about the old one.
+  await service.update(id, { name: "host", routes: [{ kind: "ssh", host: "other" }] });
+  expect(service.list()[0]?.installed).toBeUndefined();
+  expect(service.list()[0]?.lastConnectedAt).toBeUndefined();
+});
+
+it("settles an idle remote that loses its transport without a failure class", async () => {
+  const live = fakeConnection();
+  const { service } = await setup({ connector: async () => live.connection });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  live.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({
+      status: "disconnected",
+      reason: "SSH connection closed.",
+    }),
+  );
+  expect(service.list()[0]?.outcomeClass).toBeUndefined();
+  // The loss is not attributed to the connect attempt that ended long before.
+  expect(service.transitions().at(-1)).toMatchObject({ attempt: 0, durationMs: 0 });
+});
+
+it("records each failed retry, ends the attempt when it settles and hides raw error text", async () => {
+  const first = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockRejectedValueOnce(new Error("EACCES: open '/Users/alice/.f5/x'"))
+    .mockRejectedValue(new RemoteTransportError("unreachable"));
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  service.route(id, () => {});
+  first.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]?.reason).toBe("SSH reconnect attempts exhausted."),
+  );
+  const failures = service
+    .transitions()
+    .filter((entry) => entry.status === "connecting" && entry.outcomeClass);
+  expect(failures.length).toBeGreaterThanOrEqual(4);
+  expect(failures[0]).toMatchObject({
+    outcomeClass: "runtime",
+    reason: "The remote connection failed. The server log has details.",
+  });
+  expect(JSON.stringify(service.transitions())).not.toContain("/Users/alice");
+});
+
+it("keeps the last connected time across a restart and sets it only on connect", async () => {
+  const live = fakeConnection();
+  let now = Date.parse("2026-12-01T10:00:00.000Z");
+  const first = await setup({ connector: async () => live.connection, now: () => now });
+  const { id } = await first.service.add({
+    name: "host",
+    routes: [{ kind: "ssh", host: "host" }],
+  });
+  await first.service.connect(id);
+  now += 60_000;
+  // A later state update while connected (an index refresh) keeps the original time.
+  await first.service.disconnect(id);
+  await first.service.close();
+  const second = await setup({
+    connector: async () => live.connection,
+    stateDir: first.directory,
+    installationRoot: first.directory,
+  });
+  expect(second.service.list()[0]?.lastConnectedAt).toBe("2026-12-01T10:00:00.000Z");
+});
+
+it("reports open gateway streams as one total and ignores late releases of old connections", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service, events } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const old = service.route(id, () => {});
+  await service.disconnect(id);
+  await service.connect(id);
+  const live = service.route(id, () => {});
+  const before = events.filter((event) => event.kind === "gateway").length;
+  if (old.status === 200) old.release();
+  expect(events.filter((event) => event.kind === "gateway")).toHaveLength(before);
+  expect(events.filter((event) => event.kind === "gateway").at(-1)).toMatchObject({ streams: 1 });
+  if (live.status === 200) live.release();
+});

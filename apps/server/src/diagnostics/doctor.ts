@@ -555,7 +555,16 @@ export async function runDoctorDiagnostics(input: RunDoctorInput): Promise<Serve
   }
 
   if (input.remoteEnvironmentChecks) {
-    checks.push(...(await input.remoteEnvironmentChecks().catch(() => [])));
+    // Remote rows carry names and failure reasons; scrub them like every other check.
+    const remote = await input.remoteEnvironmentChecks().catch(() => []);
+    checks.push(
+      ...remote.map((check) => ({
+        ...check,
+        title: redactDiagnosticText(check.title),
+        summary: redactDiagnosticText(check.summary),
+        ...(check.hint ? { hint: redactDiagnosticText(check.hint) } : {}),
+      })),
+    );
   }
 
   // 2. Database integrity, WAL size, migrations & damage markers

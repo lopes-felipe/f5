@@ -214,12 +214,16 @@ export async function connectSshRoute(input: {
   } catch (error) {
     throw refused(error instanceof Error ? error.message : "SSH is unavailable.", "openssh");
   }
+  const setup = await run(sshResolveArgs(host));
+  if (setup.code !== 0)
+    // `ssh -G` reads only the local configuration, so this is a config or alias problem.
+    throw refused(
+      `SSH could not read the configuration for ${host}. Run \`ssh -G ${host}\` in a terminal to see why.`,
+      "transport",
+    );
   try {
-    const setup = await run(sshResolveArgs(host));
-    if (setup.code !== 0) throw detail(setup);
     policy = resolveSshHostPolicy(setup.stdout, route.allowUnverifiedHostKey);
   } catch (error) {
-    if (error instanceof RemoteRouteError) throw error;
     throw refused(error instanceof Error ? error.message : "SSH setup failed.", "host-key");
   }
   const { directory, control, forward } = await prepareSshSocketDirectory(
@@ -263,13 +267,23 @@ export async function connectSshRoute(input: {
   const command = (args: readonly string[], stdin?: Buffer | string, timeout?: number) =>
     run(sshMuxArgs(host, control, args), stdin, timeout);
   const requireResult = (result: ProcessRunResult, message: string) => {
-    if (result.code !== 0 || result.stdoutTruncated)
-      throw result.code === 255 ? detail(result) : new Error(message);
+    if (result.code !== 0 || result.stdoutTruncated) {
+      if (result.code === 255) throw detail(result);
+      if (result.timedOut)
+        throw new RemoteTransportError("The remote host stopped responding over SSH.");
+      // The bootstrap refuses unsupported hosts before printing a status.
+      if (/requires Linux with glibc|requires ARM64 or x64/u.test(result.stderr))
+        throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.", "platform");
+      throw refused(message, "runtime");
+    }
     return result.stdout.trim();
   };
   let hold: ReturnType<typeof spawn> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  // Once set, a late wake probe must not touch the control path: a reconnect reuses it.
+  let closing = false;
   const close = async () => {
+    closing = true;
     clearInterval(heartbeat);
     hold?.stdin?.end();
     await run(ctl("exit"), undefined, 2000, new AbortController().signal).catch(() => undefined);
@@ -468,11 +482,19 @@ export async function connectSshRoute(input: {
       ),
       stopServer,
       check: async () => {
-        const alive = await command(["true"], undefined, 5000).then(
-          (result) => result.code === 0 && !result.timedOut,
-          () => false,
-        );
-        if (!alive) {
+        const probeOnce = (timeout: number) =>
+          command(["true"], undefined, timeout).then(
+            (result) => result.code === 0 && !result.timedOut,
+            () => false,
+          );
+        // Right after wake the network may not be back yet, and a slow login shell can exceed
+        // one probe. Retry once after a grace period before ending a master that may be fine.
+        let alive = await probeOnce(5000);
+        if (!alive && !closing && !lifetime.signal.aborted) {
+          await delay(3000, undefined, { signal: lifetime.signal }).catch(() => undefined);
+          alive = closing || lifetime.signal.aborted ? false : await probeOnce(10_000);
+        }
+        if (!alive && !closing && !lifetime.signal.aborted) {
           await run(ctl("exit"), undefined, 2000, new AbortController().signal).catch(
             () => undefined,
           );

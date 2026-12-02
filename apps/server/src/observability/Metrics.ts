@@ -583,7 +583,7 @@ export const remoteEnvironmentRefusalsTotal = Metric.counter(
 );
 export const remoteEnvironmentGatewayStreams = Metric.gauge(
   "f5_remote_environment_gateway_streams",
-  { description: "Open gateway streams per remote environment." },
+  { description: "Open gateway streams across all remote environments." },
 );
 
 export const scheduledRunTransitionsTotal = Metric.counter("f5_scheduled_run_transitions_total", {
