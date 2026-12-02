@@ -64,7 +64,6 @@ export const ADVANCED_SETTINGS_ITEM_IDS: ReadonlySet<string> = new Set([
   "notifications.toast-position",
   // Agents
   "providers.updates",
-  "providers.legacy-overrides",
   "providers.text-generators",
   "threads.resume-turns",
   "threads.usage-sampling",
@@ -96,7 +95,6 @@ export const ADVANCED_SETTINGS_ITEM_IDS: ReadonlySet<string> = new Set([
   "git.pr-direct-teams",
   "git.pr-exclude",
   // Data & backup
-  "storage.backup-credentials",
   // Account & devices
   "phone.push",
   "accounts.storage",

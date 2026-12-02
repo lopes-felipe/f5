@@ -164,7 +164,7 @@ describe("settings item descriptors", () => {
 });
 
 describe("advanced tier", () => {
-  it("only names registered items that render in Settings", () => {
+  it("only names registered, advanced items that live in Settings", () => {
     for (const id of ADVANCED_SETTINGS_ITEM_IDS) {
       const descriptor = getSettingsItemDescriptor(id);
       expect(descriptor?.id, id).toBe(id);
@@ -175,6 +175,9 @@ describe("advanced tier", () => {
 
   it("keeps the plan's basic rows basic", () => {
     for (const id of [
+      // These change what an action does (export contents, a migration path), not tuning.
+      "storage.backup-credentials",
+      "providers.legacy-overrides",
       "browser.links",
       "general.timestamp-format",
       "general.confirm-delete",

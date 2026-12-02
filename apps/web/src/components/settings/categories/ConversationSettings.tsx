@@ -346,7 +346,11 @@ export function ConversationSettings() {
             />
           </div>
 
-          <DisplayProfileSelector settings={settings} updateSettings={updateSettings}>
+          <DisplayProfileSelector
+            settings={settings}
+            updateSettings={updateSettings}
+            disclosure={false}
+          >
             <SettingsRow
               settingId="conversation.workflow-expand"
               title="Auto-expand workflows in sidebar"

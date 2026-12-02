@@ -26,13 +26,15 @@ export function RefreshIntervalSelect({
   readonly onChange: (seconds: number) => void;
   readonly label: string;
 }) {
-  const options = [0, ...new Set([...presets, ...(value > 0 ? [value] : [])])]
+  const options = [...new Set([0, ...presets, ...(value > 0 ? [value] : [])])]
     .toSorted((left, right) => left - right)
     .map(String);
   return (
     <Select
       value={String(value)}
       onValueChange={(next) => {
+        // `Number(null)` and `Number("")` are 0, which would silently mean "Off".
+        if (next === null || next === "") return;
         const seconds = Number(next);
         if (Number.isFinite(seconds) && seconds !== value) onChange(seconds);
       }}

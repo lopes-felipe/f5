@@ -307,7 +307,11 @@ function HelperSettings() {
         </label>
         <ThreadTitleInstructionsField />
       </SettingsCard>
-      <ClaudeSubagentSettings />
+      {/* Hidden as a whole: its effort row and Restore would otherwise stay without the
+          switch and model they depend on. */}
+      <SettingsAdvancedGate settingId="threads.claude-subagents">
+        <ClaudeSubagentSettings />
+      </SettingsAdvancedGate>
     </>
   );
 }

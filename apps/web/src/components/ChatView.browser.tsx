@@ -3397,21 +3397,18 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
-    it.each(["capability"])(
-      "keeps the legacy expanded layout when disabled by %s",
-      async (disabledBy) => {
-        const { mounted, form, wheel } = await composerScrollFixture();
-        try {
-          if (disabledBy === "capability") setServerBootstrap(baseServerBootstrapFixture);
-          await waitForLayout();
-          wheel();
-          await waitForLayout();
-          expect(form.dataset.composerCollapsed).toBe("false");
-        } finally {
-          await mounted.cleanup();
-        }
-      },
-    );
+    it("keeps the legacy expanded layout without the composer redesign capability", async () => {
+      const { mounted, form, wheel } = await composerScrollFixture();
+      try {
+        setServerBootstrap(baseServerBootstrapFixture);
+        await waitForLayout();
+        wheel();
+        await waitForLayout();
+        expect(form.dataset.composerCollapsed).toBe("false");
+      } finally {
+        await mounted.cleanup();
+      }
+    });
 
     it("expands a different draft after leaving a scroll-collapsed thread", async () => {
       const { mounted, form, wheel } = await composerScrollFixture();

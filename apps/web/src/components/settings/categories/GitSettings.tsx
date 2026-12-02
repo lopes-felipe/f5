@@ -22,11 +22,11 @@ import {
   serverQueryKeys,
 } from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
-import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow, useSettingHiddenAsAdvanced } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { IntervalSecondsField } from "../IntervalSecondsField";
-import { RefreshIntervalSelect } from "../RefreshIntervalSelect";
+import { formatRefreshInterval, RefreshIntervalSelect } from "../RefreshIntervalSelect";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { Textarea } from "../../ui/textarea";
@@ -96,12 +96,14 @@ function WorktreeSettings() {
   const settings = useSettings(selectGitPageSettings);
   const { updateSettings } = useUpdateSettings();
   const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
+  // The card's restore resets the submodules row, so it hides with that row.
+  const submodulesHidden = useSettingHiddenAsAdvanced("git.submodules");
   return (
     <SettingsCard
       title="Worktrees"
       description="How F5 creates and removes git worktrees for threads."
       actions={
-        settings.worktreeSubmodules !== defaults.worktreeSubmodules ? (
+        !submodulesHidden && settings.worktreeSubmodules !== defaults.worktreeSubmodules ? (
           <Button
             size="xs"
             variant="outline"
@@ -165,6 +167,7 @@ function WorktreeSettings() {
       <SettingsRow
         title="Disposable worktree changes"
         searchTarget="git.worktree-disposable-paths"
+        keepMountedWhenHidden
         description="Uncommitted changes Storage cleanup may discard, such as regenerated files. Projects can override this list."
       >
         <WorktreeDisposablePathsEditor
@@ -186,14 +189,17 @@ function SyncSettings() {
   );
   const updateServerSettings = updateSettings;
   const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
+  // The card's restore resets the refresh row, so it hides with that row.
+  const refreshHidden = useSettingHiddenAsAdvanced("git.status-refresh");
 
   return (
     <SettingsCard
       title="Sync"
       description="Background git status refreshes and default-branch pulls."
       actions={
+        !refreshHidden &&
         settings.gitStatusAutoRefreshIntervalSeconds !==
-        defaults.gitStatusAutoRefreshIntervalSeconds ? (
+          defaults.gitStatusAutoRefreshIntervalSeconds ? (
           <Button
             size="xs"
             variant="outline"
@@ -209,7 +215,7 @@ function SyncSettings() {
         title="Auto-refresh git status"
         description={
           gitAutoRefreshEnabled
-            ? `Keeps local git status refreshed every ${settings.gitStatusAutoRefreshIntervalSeconds} seconds.`
+            ? `Keeps local git status refreshed every ${formatRefreshInterval(settings.gitStatusAutoRefreshIntervalSeconds).toLowerCase()}.`
             : "Stops background refreshes and upstream fetches. Local git status still loads when opened and after explicit git actions."
         }
         control={

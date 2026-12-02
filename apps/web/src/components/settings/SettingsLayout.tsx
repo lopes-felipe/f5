@@ -1,5 +1,6 @@
 import { SETTINGS_CATEGORY_ICONS } from "./settingsCategoryIcons";
 import { useServerCapability } from "../../protocolState";
+import { isElectron } from "../../env";
 import { SearchIcon, XIcon } from "lucide-react";
 import {
   memo,
@@ -73,7 +74,18 @@ interface SettingsLayoutProps {
 // Data & backup stays mounted like other pages so its form drafts survive page switches.
 // Its storage status reads share the app-wide cache, and cleanup work only starts from
 // System status.
-const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set(["environments", "accounts"]);
+/** Rows that only render in the desktop app. */
+const DESKTOP_ONLY_ITEM_IDS: ReadonlySet<string> = new Set([
+  "general.quit-shortcut",
+  "browser.profiles",
+  "browser.cookie-import",
+  "browser.snapshot",
+]);
+
+const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
+  "environments",
+  "accounts",
+]);
 
 /** Global items bound to a setting: the ones the Changed filter and nav badges count. */
 const BOUND_GLOBAL_DESCRIPTORS = SETTINGS_ITEM_DESCRIPTORS.filter(
@@ -355,6 +367,9 @@ export function SettingsLayout({
   ) {
     setAdvancedOpenedFor(routedDescriptor.id);
     setAdvancedOpenCategories((previous) => new Set(previous).add(routedDescriptor.category));
+  } else if (!routedDescriptor && advancedOpenedFor !== null) {
+    // Leaving the item lets a later link to the same item open its rows again.
+    setAdvancedOpenedFor(null);
   }
   const setAdvancedOpen = useCallback((target: SettingsCategory, open: boolean) => {
     setAdvancedOpenCategories((previous) => {
@@ -369,6 +384,8 @@ export function SettingsLayout({
     for (const descriptor of SETTINGS_ITEM_DESCRIPTORS) {
       if ((descriptor.scope ?? "global") === "project" || descriptor.destination) continue;
       if (settingsItemTier(descriptor) !== "advanced" || !isItemVisible(descriptor)) continue;
+      // Desktop-only rows don't render on the web, so they shouldn't count there.
+      if (!isElectron && DESKTOP_ONLY_ITEM_IDS.has(descriptor.id)) continue;
       counts.set(descriptor.category, (counts.get(descriptor.category) ?? 0) + 1);
     }
     return counts;
@@ -427,9 +444,13 @@ export function SettingsLayout({
     (resultId: string) => {
       clearSearch();
       setSelectionNonce((value) => value + 1);
+      // Picking the item that is already routed doesn't change the route, so show its page's
+      // advanced rows here too (the user may have turned them off since).
+      const picked = getSettingsItemDescriptor(resultId);
+      if (picked && settingsItemTier(picked) === "advanced") setAdvancedOpen(picked.category, true);
       onItemChange?.(resultId);
     },
-    [clearSearch, onItemChange],
+    [clearSearch, onItemChange, setAdvancedOpen],
   );
 
   useEffect(() => {

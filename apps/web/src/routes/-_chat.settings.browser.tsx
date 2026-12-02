@@ -1054,8 +1054,9 @@ describe("settings route", () => {
   });
 
   it("counts turning git auto-refresh off as one change, and resets it", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=git", {
-      appSettings: { gitStatusAutoRefreshIntervalSeconds: 0, enableGitStatusAutoRefresh: false },
+    // The item link shows the advanced row.
+    const { screen } = await renderSettingsRoute("/settings?item=git.status-refresh", {
+      appSettings: { gitStatusAutoRefreshIntervalSeconds: 0 },
     });
 
     try {
@@ -1066,11 +1067,10 @@ describe("settings route", () => {
             ?.querySelector("[data-settings-category-changed-count]")?.textContent,
         ).toBe("1");
       });
-      await page.getByRole("button", { name: "Reset Git refresh interval to default" }).click();
+      await page.getByRole("button", { name: "Reset Auto-refresh git status to default" }).click();
       await vi.waitFor(() => {
         const stored = parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY));
         expect(stored.gitStatusAutoRefreshIntervalSeconds).toBeGreaterThan(0);
-        expect(stored.enableGitStatusAutoRefresh).toBe(true);
       });
     } finally {
       await screen.unmount();
@@ -1118,6 +1118,39 @@ describe("settings route", () => {
       await toggle.click();
       await vi.waitFor(() =>
         expect(getCategoryPanelText("git")).not.toContain("Excluded repositories"),
+      );
+
+      // Picking the same, still-routed result again shows the rows again.
+      await page.getByRole("combobox", { name: "Search settings" }).fill("excluded repositories");
+      await results.getByRole("option", { name: /Excluded repositories/ }).click();
+      await vi.waitFor(() => expect(getCategoryPanelText("git")).toContain("Excluded repositories"));
+      await expect.element(toggle).toBeChecked();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("jumps to a display detail row without a nested disclosure", async () => {
+    const { screen } = await renderSettingsRoute("/settings?item=conversation.reasoning");
+    try {
+      await vi.waitFor(() => {
+        expect(getCategoryPanelText("chat")).toContain("Auto-expand reasoning");
+        expect(document.activeElement?.closest('[data-settings-search-target="conversation.reasoning"]')).not.toBeNull();
+      });
+      expect(getCategoryPanelText("chat")).not.toContain("Show individual settings");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("hides the whole Claude sub-agents card with advanced rows", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=agents");
+    try {
+      await vi.waitFor(() => expect(getCategoryPanelText("agents")).toContain("New thread"));
+      expect(getCategoryPanelText("agents")).not.toContain("Claude sub-agent effort");
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("agents")).toContain("Claude sub-agent effort"),
       );
     } finally {
       await screen.unmount();
@@ -1349,8 +1382,7 @@ describe("settings route", () => {
   });
 
   it("moves a legacy Codex binary into a never-edited default instance", async () => {
-    // The legacy card is advanced; a link to it shows the page's advanced rows.
-    const { screen } = await renderSettingsRoute("/settings?item=providers.legacy-overrides", {
+    const { screen } = await renderSettingsRoute("/settings?category=agents", {
       appSettings: { codexBinaryPath: "/opt/homebrew/bin/codex" },
     });
     const updateSettings = vi.mocked(nativeApiRef.current!.server.updateSettings);
@@ -1428,16 +1460,16 @@ describe("settings route", () => {
     }
   });
 
-  it("preserves display disclosure state, project memory drafts, and keybinding errors across category switches", async () => {
+  it("preserves Show advanced, project memory drafts, and keybinding errors across category switches", async () => {
     const { screen } = await renderSettingsRoute("/settings?category=chat");
 
     try {
-      await page.getByRole("button", { name: "Show" }).click();
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
       await page.getByRole("button", { name: "General", exact: true }).click();
       await page.getByRole("button", { name: "Chat", exact: true }).click();
 
       await vi.waitFor(() => {
-        expect(getCategoryPanelText("chat")).toContain("Hide");
+        expect(getCategoryPanelText("chat")).toContain("Auto-expand reasoning");
       });
 
       await page.getByRole("button", { name: "Keyboard", exact: true }).click();

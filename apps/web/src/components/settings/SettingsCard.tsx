@@ -143,6 +143,7 @@ export function SettingsRow({
   settingId,
   searchTarget,
   className,
+  keepMountedWhenHidden = false,
   children,
 }: {
   readonly title: ReactNode;
@@ -152,12 +153,17 @@ export function SettingsRow({
   /** @deprecated Use `settingId`. */
   readonly searchTarget?: string;
   readonly className?: string;
+  /**
+   * While hidden as advanced, keep the row mounted (and its editor's unsaved draft) instead
+   * of unmounting it.
+   */
+  readonly keepMountedWhenHidden?: boolean;
   readonly children?: ReactNode;
 }) {
   const id = settingId ?? searchTarget;
   const bound = useBoundSetting(id);
   const hidden = useHiddenAsAdvanced(id);
-  if (hidden) return null;
+  if (hidden && !keepMountedWhenHidden) return null;
   const heading = (
     <div className="min-w-0 flex-[1_1_14rem]">
       <SettingTitle
@@ -181,6 +187,7 @@ export function SettingsRow({
       <div
         className={cn("group/setting-row border-b border-border py-2 last:border-b-0", className)}
         data-settings-search-target={id}
+        hidden={hidden}
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
           {heading}
@@ -197,6 +204,7 @@ export function SettingsRow({
         className,
       )}
       data-settings-search-target={id}
+      hidden={hidden}
     >
       {heading}
       {controls ?? <div className="shrink-0" />}
@@ -210,10 +218,23 @@ export function SettingsRow({
  */
 export function SettingsAdvancedGate({
   settingId,
+  keepMounted = false,
   children,
 }: {
   readonly settingId: string;
+  /**
+   * Hide instead of unmounting, for editors whose unsaved draft lives in component state,
+   * so turning "Show advanced" off and on keeps what the user typed.
+   */
+  readonly keepMounted?: boolean;
   readonly children: ReactNode;
 }) {
-  return useHiddenAsAdvanced(settingId) ? null : children;
+  const hidden = useHiddenAsAdvanced(settingId);
+  if (keepMounted) return <div hidden={hidden}>{children}</div>;
+  return hidden ? null : children;
+}
+
+/** Whether an advanced row is hidden right now, for card actions that would reset it. */
+export function useSettingHiddenAsAdvanced(settingId: string): boolean {
+  return useHiddenAsAdvanced(settingId);
 }

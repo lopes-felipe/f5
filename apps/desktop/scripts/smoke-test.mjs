@@ -609,12 +609,14 @@ finally:
   await waitForTitles("Usage · F5");
   await openRoute("#/pull-requests");
   await waitForTitles("Pull Requests · F5");
-  await openRoute("#/settings");
+  // Window title is an advanced row; its item link shows it.
+  await openRoute("#/settings?item=general.window-title");
   await waitForTitles("Settings · F5");
   await selectWindowTitleDetail("Thread title");
   await openRoute(threadHash);
   await waitForTitles("New thread · F5");
-  await openRoute("#/settings");
+  // Window title is an advanced row; its item link shows it.
+  await openRoute("#/settings?item=general.window-title");
   await waitForTitles("Settings · F5");
   await selectWindowTitleDetail("Project name");
   await openRoute(threadHash);

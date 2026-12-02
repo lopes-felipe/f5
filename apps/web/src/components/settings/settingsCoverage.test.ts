@@ -3,7 +3,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_UNIFIED_WEB_SETTINGS } from "../../hooks/settingsSelection";
-import { SETTINGS_ITEM_DESCRIPTORS, getSettingsItemDescriptor } from "./settingsCategories";
+import {
+  ADVANCED_SETTINGS_ITEM_IDS,
+  SETTINGS_ITEM_DESCRIPTORS,
+  getSettingsItemDescriptor,
+} from "./settingsCategories";
 import { settingsItemVisibleInScope } from "./settingsSearch";
 
 const COMPONENTS_ROOT = join(import.meta.dirname, "..");
@@ -93,5 +97,17 @@ describe("settings search coverage", () => {
         : [],
     );
     expect(unrendered).toEqual([]);
+  });
+
+  // An advanced id hides only through a row, card or gate that names it; otherwise it would
+  // count under "Show advanced" while its row stays visible.
+  it("hides every advanced item through a row, card or gate", () => {
+    const unhidden = [...ADVANCED_SETTINGS_ITEM_IDS].filter(
+      (id) =>
+        !DYNAMIC_TARGETS.has(id) &&
+        !SOURCE.includes(`settingId="${id}"`) &&
+        !SOURCE.includes(`searchTarget="${id}"`),
+    );
+    expect(unhidden).toEqual([]);
   });
 });

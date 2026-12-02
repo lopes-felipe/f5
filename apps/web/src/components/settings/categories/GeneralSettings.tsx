@@ -10,7 +10,7 @@ import {
   WORKSPACE_FILE_TREE_ENTRY_LIMIT_OPTIONS,
   buildAppSettingsPatch,
 } from "../../../appSettings";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
@@ -272,6 +272,8 @@ export function GeneralSettings() {
       </SettingsCard>
 
       {typeof window !== "undefined" && window.desktopBridge && (
+        // Its only row is advanced, so the whole card hides with it.
+        <SettingsAdvancedGate settingId="general.quit-shortcut">
         <SettingsCard title="Desktop">
           <SettingsRow
             settingId="general.quit-shortcut"
@@ -303,6 +305,7 @@ export function GeneralSettings() {
             }
           />
         </SettingsCard>
+        </SettingsAdvancedGate>
       )}
 
       <SettingsCard
