@@ -45,11 +45,12 @@ export const WINDOWS_JSON_SERIALIZER =
 
 /** Audit a sensitive path without changing its ownership or inherited permissions. */
 export async function assertPrivateWindowsAcl(file: string, directory: boolean): Promise<void> {
-  const literalPath = file.replaceAll("'", "''");
+  const encodedPath = Buffer.from(file, "utf8").toString("base64");
   const type = directory ? "DirectoryInfo" : "FileInfo";
   try {
     await runWindowsPowerShell(
-      `$item = [System.IO.${type}]::new('${literalPath}'); ` +
+      `$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedPath}')); ` +
+        `$item = [System.IO.${type}]::new($path); ` +
         "if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Required a real path' }; " +
         "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; " +
         "$acl = $item.GetAccessControl(); " +

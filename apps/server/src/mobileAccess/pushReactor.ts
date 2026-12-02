@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import type { NextTurnQueueHoldPlacement, OrchestrationEvent } from "@t3tools/contracts";
 import {
   MobileNotificationPrefs,
@@ -315,7 +315,7 @@ export function makeMobilePushReactor(options: {
       preference.requestDetails !== currentPrefs.requestDetails
     )
       return;
-    const collapseId = createHash("sha256")
+    const collapseId = createHmac("sha256", device.token_hash)
       .update(JSON.stringify({ threadId: push.threadId, kind: push.kind, identity: push.identity }))
       .digest("base64url")
       .slice(0, 32);

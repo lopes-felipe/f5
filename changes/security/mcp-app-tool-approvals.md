@@ -1,0 +1,1 @@
+- Require approval for MCP app tool calls and invalidate approvals when the session or tool definition changes.

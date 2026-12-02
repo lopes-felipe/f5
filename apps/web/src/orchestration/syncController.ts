@@ -429,6 +429,10 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       clearPromotedDraftThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
     }
     if (event.type === "project.deleted") {
+      if (typeof window !== "undefined")
+        void window.desktopBridge
+          ?.closeActiveHtmlFilePreviewForProject?.(event.payload.projectId)
+          .catch(() => undefined);
       useComposerMentionHistoryStore
         .getState()
         .retainThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));

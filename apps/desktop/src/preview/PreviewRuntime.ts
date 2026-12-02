@@ -18,6 +18,7 @@ export interface PreviewTabEntry {
   ownerWebContentsId: number | null;
   partition?: string;
   browserProfileId?: string;
+  browserProfileAllowsAgents?: boolean;
   muted?: boolean;
   defaultsApplied?: boolean;
   webContentsId: number | null;
@@ -26,6 +27,7 @@ export interface PreviewTabEntry {
   colorScheme: DesktopPreviewColorScheme;
   faviconDataUrl: string | null;
   faviconRequestGeneration: number;
+  documentGeneration: number;
   faviconAbortController: AbortController | null;
   removeListeners: Array<() => void>;
   /** User-configured external sites this tab may load besides loopback. */
@@ -38,6 +40,8 @@ export interface PreviewTabEntry {
   agentNavigationUntil?: number;
   /** An agent-driven main-frame load still in progress; its redirects stay agent-driven. */
   agentNavigationActive?: boolean;
+  /** Keep this page's subresource restrictions until the user takes over. */
+  agentNetworkRestricted?: boolean;
   /** Closes agent-opened popups that the current allowlist no longer permits. */
   enforcePopupPolicy?: () => void;
 }
@@ -108,6 +112,7 @@ export class PreviewRuntime {
         colorScheme: "system",
         faviconDataUrl: null,
         faviconRequestGeneration: 0,
+        documentGeneration: 0,
         faviconAbortController: null,
         removeListeners: [],
       };

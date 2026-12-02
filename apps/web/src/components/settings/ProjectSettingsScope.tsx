@@ -266,6 +266,19 @@ export function ProjectScopeProvider({
           {error}
         </p>
       )}
+      {query.data?.ignoredCheckedIn && (
+        <ul role="status" className="rounded-lg border border-border p-3 text-sm">
+          {Object.entries(query.data.ignoredCheckedIn).map(([key, { requested, sourceFile }]) => (
+            <li key={key} className="break-all">
+              <code>{sourceFile}</code> requested <code>{JSON.stringify(requested)}</code> for{" "}
+              <code>{key}</code>.{" "}
+              {key === "defaultRuntimeMode" || key === "worktreeSubmodules"
+                ? "Ignored because it is wider than your setting."
+                : "This setting is controlled by you."}
+            </li>
+          ))}
+        </ul>
+      )}
       {(query.data?.skillScanWarnings?.length ?? 0) > 0 && (
         <div role="status" className="rounded-lg border border-border p-3 text-sm">
           <p>Some project skills could not be loaded.</p>

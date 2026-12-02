@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/shared",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "type": "module",
   "exports": {
@@ -387,6 +387,10 @@
     "./backendPaths": {
       "types": "./src/backendPaths.ts",
       "import": "./src/backendPaths.ts"
+    },
+    "./activeHtmlGrant": {
+      "types": "./src/activeHtmlGrant.ts",
+      "import": "./src/activeHtmlGrant.ts"
     },
     "./profileProviderAccounts": {
       "types": "./src/profileProviderAccounts.ts",

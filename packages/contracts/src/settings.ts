@@ -800,7 +800,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Global within this profile. Fast masking can miss fields omitted by accessibility. */
   computerUsePasswordMasking: ComputerPasswordMasking.pipe(
-    Schema.withDecodingDefault(() => "fast" as const),
+    Schema.withDecodingDefault(() => "conservative" as const),
   ),
   /** Allow agents to request control of apps. Each app still requires approval. */
   enableAgentComputerUse: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
@@ -1111,6 +1111,17 @@ export const ProjectSkillScanWarning = Schema.Struct({
 });
 export type ProjectSkillScanWarning = typeof ProjectSkillScanWarning.Type;
 export const ProjectSettingsResult = Schema.Struct({
+  ignoredCheckedIn: Schema.optional(
+    Schema.Record(
+      Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS),
+      Schema.optionalKey(
+        Schema.Struct({
+          requested: Schema.Unknown,
+          sourceFile: Schema.Literals(["f5.json", "t3.json"]),
+        }),
+      ),
+    ),
+  ),
   skillScanWarnings: Schema.optional(Schema.Array(ProjectSkillScanWarning)),
   settings: ServerSettings,
   sources: Schema.Record(Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS), ProjectSettingSource),

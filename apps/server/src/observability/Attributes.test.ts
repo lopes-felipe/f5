@@ -7,16 +7,25 @@ import {
 } from "./Attributes.ts";
 
 describe("Attributes", () => {
-  it("bounds SQL and nested trace strings without changing the span", () => {
+  it("removes SQL text and bounds nested trace strings without changing the span", () => {
     const text = "x".repeat(2_000);
     const attributes = { "db.query.text": text, nested: { stack: text, values: [text, 1] } };
     const result = truncateTraceAttributes(compactTraceAttributes(attributes));
-    assert.strictEqual(result["db.query.text"], "x".repeat(200) + "…[truncated]");
+    assert.notProperty(result, "db.query.text");
     assert.deepStrictEqual(result.nested, {
       stack: "x".repeat(500) + "…[truncated]",
       values: ["x".repeat(500) + "…[truncated]", 1],
     });
     assert.strictEqual(attributes.nested.stack, text);
+  });
+  it("redacts credentials and email addresses from nested trace strings", () => {
+    const attributes = compactTraceAttributes({
+      nested: { url: "https://example.test/?token=privatevalue", owner: "owner@example.test" },
+      "db.query.parameter.0": "private SQL value",
+    });
+    assert.deepStrictEqual(attributes, {
+      nested: { url: "https://example.test/?token=***", owner: "[REDACTED_EMAIL]" },
+    });
   });
   it("normalizes circular arrays, maps, and sets without recursing forever", () => {
     const array: Array<unknown> = ["alpha"];

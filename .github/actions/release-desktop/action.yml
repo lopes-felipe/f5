@@ -64,16 +64,27 @@ runs:
         AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
         AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
       run: |
-        signed=true
         for key in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TRUSTED_SIGNING_PUBLISHER_NAME AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME AZURE_TRUSTED_SIGNING_ACCOUNT_NAME; do
-          [[ -n "${!key}" ]] || signed=false
+          [[ -n "${!key}" ]] || { echo "::error::Missing Windows release signing configuration ($key)"; exit 1; }
         done
-        args=()
-        if [[ "$signed" == true ]]; then args+=(--signed); else
-          [[ "$WINDOWS_SIGNING_REQUIRED" != true ]] || { echo '::error::Windows signing credentials required'; exit 1; }
-          echo '::warning::Building Windows installer unsigned'
-        fi
-        node scripts/build-desktop-artifact.ts --skip-build --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts "${args[@]}"
+        node scripts/build-desktop-artifact.ts --skip-build --signed --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts
+    - name: Verify Windows distribution
+      shell: pwsh
+      if: inputs.platform == 'win'
+      env:
+        AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ env.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
+      run: |
+        $installer = "release-artifacts/F5-$env:VERSION-$env:ARCH.exe"
+        $signature = Get-AuthenticodeSignature -LiteralPath $installer
+        if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) {
+          throw "Windows installer Authenticode validation failed ($($signature.Status))."
+        }
+        $publisher = $env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME
+        $signer = $signature.SignerCertificate
+        $commonName = $signer.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        if ($publisher -cne $signer.Subject -and $publisher -cne $commonName) {
+          throw 'Windows installer publisher does not match the updater configuration.'
+        }
     - name: Package Linux desktop
       shell: bash
       if: inputs.platform == 'linux'

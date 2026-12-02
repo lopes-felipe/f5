@@ -1,1 +1,0 @@
-- macOS updates can reuse unchanged fonts and 3D models, reducing incremental download sizes.

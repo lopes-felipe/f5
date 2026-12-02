@@ -1,3 +1,0 @@
-- Checkpoint capture skips repositories that exceed the capture budget and saves the repositories that completed. Capture activities include elapsed time and skipped repositories.
-- The checkpoint reactor attempts each finished turn once, including across restarts.
-- After a failed capture, retry the latest finished turn from the command palette to save the current files.

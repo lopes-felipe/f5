@@ -1,1 +1,0 @@
-- The chat and composer retain fewer old renders during long sessions.
