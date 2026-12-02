@@ -91,8 +91,9 @@ interface ReconcileOptions {
 }
 export async function reconcileReleases(options: ReconcileOptions = {}): Promise<void> {
   await observeRelease(async () => {
-    const lease = await reconcile(options);
+    const leased = await reconcile(options);
     if (!options.leaseOnly) return;
+    const lease = leased?.lease;
     // Publish a marker for every successful selection, including waiting/terminal
     // outcomes. Missing markers still mean the publisher has not selected safely.
     writeFileSync(
@@ -105,13 +106,24 @@ export async function reconcileReleases(options: ReconcileOptions = {}): Promise
         "selection_ready=true\nlease_key=" +
           (lease ? lease.candidateRun + "-" + lease.attempt : "none") +
           "\n" +
-          (lease
-            ? "candidate_run=" + lease.candidateRun + "\nattempt=" + lease.attempt + "\n"
+          (leased
+            ? "candidate_run=" +
+              leased.lease.candidateRun +
+              "\nattempt=" +
+              leased.lease.attempt +
+              "\ncandidate_kind=" +
+              leased.kind +
+              "\n"
             : ""),
       );
   });
 }
-async function reconcile(options: ReconcileOptions): Promise<PublicationLease | undefined> {
+/** The lease plus its candidate kind, which the workflow uses to scope the App token. */
+interface LeasedCandidate {
+  lease: PublicationLease;
+  kind: "beta" | "stable";
+}
+async function reconcile(options: ReconcileOptions): Promise<LeasedCandidate | undefined> {
   const mode = automationMode(process.env.RELEASE_AUTOMATION_MODE);
   releaseFields({
     mode,
@@ -283,7 +295,7 @@ async function reconcile(options: ReconcileOptions): Promise<PublicationLease | 
   }
   if (options.leaseOnly) {
     releaseFields({ status: "candidate-ready" });
-    return identity;
+    return { lease: identity, kind: candidate.kind };
   }
   const fresh = upgradePlan(candidate, releases);
   const cacheKey = fresh.key + "-" + publisherIdentity();
