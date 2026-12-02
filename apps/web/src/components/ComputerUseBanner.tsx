@@ -33,17 +33,22 @@ const PAUSE_CAUSE_LABEL: Record<NonNullable<AgentComputerUseHolder["pauseCause"]
 
 /**
  * The holder the banner speaks for: foreground control first, then the first background
- * one. A Chrome runtime that is only holding its lease comes last.
+ * one. A Chrome runtime that is only holding its lease comes last. An active Chrome holder
+ * that doesn't report its calls yields to one with a call running on the shared lease, so
+ * the banner stays loud and its controls reach the thread driving Chrome.
  */
 export function primaryComputerHolder(
   leases: typeof AgentComputerUseChanged.Type,
 ): AgentComputerUseHolder | undefined {
   const busy = leases.holders.filter((holder) => holder.browser !== "idle");
-  return (
+  const primary =
     busy.find((holder) => holder.delivery === "foreground") ??
     busy.find((holder) => holder.state === "active") ??
     busy[0] ??
-    leases.holders[0]
+    leases.holders[0];
+  if (primary?.browser !== "unknown" || primary.state !== "active") return primary;
+  return (
+    busy.find((holder) => holder.browser === "working" && holder.state === "active") ?? primary
   );
 }
 
@@ -203,6 +208,7 @@ export function computerUseBannerAmbient(
 
 export function ComputerUseBanner() {
   const [error, setError] = useState("");
+  const [labelFocused, setLabelFocused] = useState(false);
   const stopUnconfirmed = useAgentComputerActivityStore((state) => state.stopUnconfirmed);
   const leases = useAgentComputerActivityStore((state) => state.leases);
   const shortcut = computerStopShortcutLabel(leases);
@@ -233,10 +239,16 @@ export function ComputerUseBanner() {
     !retryTargets.length &&
     computerUseBannerAmbient(leases, paused, chromeLinger, holderTurnRunning);
   // Ready Chrome folds into a chip; hover or focus grows it back (index.css animates it).
-  const collapsible = phase === "ready" && !error;
+  // Only when it is also quiet: another profile's control keeps the full warning banner.
+  const collapsible = phase === "ready" && ambient && !error;
+  const quietChrome = (phase === "ready" || phase === "unreported") && ambient;
   const label = retryTargets.length ? "Stop unconfirmed · check the app before resuming" : text;
-  const blocker = holder?.state === "waiting-agent" ? holder.blockedBy : undefined;
+  // The backend says whether Stop acts at once or after the current action, so the chip
+  // truncates only the title and keeps it.
   const backend = holder?.backend;
+  const backendLabel = backend ? (backend === "native" ? "F5" : backend) : undefined;
+  const inlineDetails = `${title ? ` · ${title}` : ""}${backendLabel ? ` · ${backendLabel}` : ""}`;
+  const blocker = holder?.state === "waiting-agent" ? holder.blockedBy : undefined;
   // A summary of several background agents controls all of them; otherwise just the one shown.
   const summarized = leases.pendingTakeover ? [] : computerUseBannerTargets(leases);
   const targets = summarized.length > 1 ? summarized : threadId ? [threadId] : [];
@@ -259,7 +271,7 @@ export function ComputerUseBanner() {
         "pointer-events-auto flex max-w-full flex-wrap items-center border bg-background/95 [-webkit-app-region:no-drag]",
         collapsible
           ? "rounded-full py-0.5 pr-2.5 pl-2.5 text-xs"
-          : "rounded-2xl py-1 pr-1 pl-3 text-sm",
+          : "gap-2 rounded-2xl py-1 pr-1 pl-3 text-sm",
         ambient ? "border-border text-muted-foreground shadow-sm" : "border-warning/50 shadow-md",
       )}
       data-testid="computer-use-banner"
@@ -269,8 +281,15 @@ export function ComputerUseBanner() {
       data-collapsible={collapsible ? "true" : "false"}
     >
       <span
-        // Focusable while folded, so a tap or Tab grows the chip through :focus-within.
-        tabIndex={collapsible ? 0 : undefined}
+        // Focusable while folded, so a tap or Tab grows the chip through :focus-within. It
+        // stays focusable while focused, so a Chrome call starting doesn't drop focus.
+        tabIndex={collapsible || labelFocused ? 0 : undefined}
+        onFocus={() => setLabelFocused(true)}
+        onBlur={() => setLabelFocused(false)}
+        // iOS Safari doesn't reliably focus a tabindex span on tap.
+        onClick={(event) => {
+          if (collapsible) event.currentTarget.focus();
+        }}
         className={cn(
           "flex min-w-0 items-center gap-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
           collapsible && "whitespace-nowrap",
@@ -289,31 +308,54 @@ export function ComputerUseBanner() {
             className={ambient ? "size-4 shrink-0" : "size-4 shrink-0 text-warning-foreground"}
           />
         )}
-        <span key={label} className="motion-safe:animate-fade-in">
-          {label}
-        </span>
-      </span>
-      <div data-computer-banner-reveal="" className="min-w-0">
-        <div
-          className={cn(
-            "flex min-w-0 items-center gap-2 overflow-hidden",
-            collapsible ? "flex-nowrap whitespace-nowrap" : "flex-wrap",
-          )}
-        >
-          {/* With the row's gap, spaces the reveal from the label; clipped away when folded. */}
-          <span aria-hidden className="-mr-1 shrink-0" />
-          {title || backend ? (
-            <span className="max-w-48 truncate">
-              {title ? `· ${title}` : ""}
-              {backend ? `${title ? " " : ""}· ${backend === "native" ? "F5" : backend}` : ""}
+        {/* The live region keeps one sentence across Chrome calls, so assistive tech isn't
+            told "using" then "ready" every few seconds; the visible label shows the phase. */}
+        {phase === "live" || phase === "ready" ? (
+          <>
+            <span aria-hidden key={label} className="motion-safe:animate-fade-in">
+              {label}
+              {collapsible ? "" : inlineDetails}
             </span>
+            <span className="sr-only">
+              {CHROME_PHASE_TEXT.live}
+              {inlineDetails}
+            </span>
+          </>
+        ) : (
+          <span>
+            {label}
+            {inlineDetails}
+          </span>
+        )}
+      </span>
+      {/* Outside the chip the reveal wrappers are `contents`: the controls sit in the
+          banner's own wrapping row, unclipped, exactly as they did before the chip. */}
+      <div data-computer-banner-reveal="" className={collapsible ? "min-w-0" : "contents"}>
+        <div
+          className={
+            collapsible
+              ? "flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap"
+              : "contents"
+          }
+        >
+          {collapsible ? (
+            <>
+              {/* With the row's gap, spaces the reveal from the label; clipped when folded. */}
+              <span aria-hidden className="shrink-0" />
+              {title ? <span className="min-w-0 max-w-48 truncate">· {title}</span> : null}
+              {backendLabel ? <span className="shrink-0">· {backendLabel}</span> : null}
+            </>
           ) : null}
           {threadId ? (
             <>
               <Button
                 size="xs"
                 variant="ghost"
-                onClick={() => void navigate({ to: "/$threadId", params: { threadId } })}
+                onClick={(event) => {
+                  // The banner outlives the route change; a focused View would hold the chip open.
+                  if (collapsible) event.currentTarget.blur();
+                  void navigate({ to: "/$threadId", params: { threadId } });
+                }}
               >
                 View
               </Button>
@@ -333,7 +375,7 @@ export function ComputerUseBanner() {
               </Button>
               <Button
                 size="xs"
-                variant={phase && phase !== "live" ? "ghost" : "destructive"}
+                variant={quietChrome ? "ghost" : "destructive"}
                 title={
                   backend === "native" ? "Stop computer input" : "Stops after the current action"
                 }

@@ -381,6 +381,35 @@ describe("computer use banner text", () => {
       ),
     ).toBeUndefined();
     expect(chromeBannerPhase({ holders: [chrome] }, false)).toBeUndefined();
+    // Another profile's control keeps the warning style even over ready Chrome.
+    expect(
+      computerUseBannerAmbient(
+        { holders: [{ ...chrome, browser: "idle" }], otherProfile: true },
+        false,
+        false,
+        true,
+      ),
+    ).toBe(false);
+  });
+  it("lets an unreported Chrome holder yield to one with a call running", () => {
+    const chrome = { delivery: "foreground" as const, state: "active" as const };
+    const silent = {
+      ...chrome,
+      threadId: ThreadId.makeUnsafe("silent"),
+      browser: "unknown" as const,
+    };
+    const working = { ...chrome, threadId, browser: "working" as const };
+    const leases = { holders: [silent, working] };
+    expect(primaryComputerHolder(leases)).toBe(working);
+    expect(chromeBannerPhase(leases, false)).toBe("live");
+    expect(computerUseBannerAmbient(leases, false)).toBe(false);
+    expect(computerUseBannerTargets(leases)).toEqual([threadId]);
+    // Alone, or with nothing running, it still speaks for itself; recovery keeps it first.
+    expect(primaryComputerHolder({ holders: [silent] })).toBe(silent);
+    const idle = { ...working, browser: "idle" as const };
+    expect(primaryComputerHolder({ holders: [silent, idle] })).toBe(silent);
+    const recovering = { ...silent, state: "recovery" as const };
+    expect(primaryComputerHolder({ holders: [recovering, working] })).toBe(recovering);
   });
 });
 
