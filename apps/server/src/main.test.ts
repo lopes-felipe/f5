@@ -627,6 +627,20 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
+  it.effect("rejects disabled web authentication with a proxy or an external origin", () =>
+    Effect.gen(function* () {
+      for (const flags of [
+        ["--trusted-proxy", "127.0.0.1", "--external-origin", "https://f5.example"],
+        ["--external-origin", "https://f5.example"],
+      ]) {
+        yield* runCli(["--insecure-no-auth", ...flags], { F5_NO_BROWSER: "true" }).pipe(
+          Effect.catch(() => Effect.void),
+        );
+        assert.equal(start.mock.calls.length, 0);
+      }
+    }),
+  );
+
   it.effect("reads trusted proxies from the flag or the environment and rejects bad ones", () =>
     Effect.gen(function* () {
       yield* runCli(["--trusted-proxy", "10.0.0.5, 172.16.0.0/12"], {

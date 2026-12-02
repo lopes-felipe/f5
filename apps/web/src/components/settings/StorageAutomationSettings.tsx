@@ -181,14 +181,22 @@ export function StorageAutomationSettings() {
         <span>
           Daily backups
           <span className="block text-xs text-muted-foreground">
-            Retain seven successful archives in this profile’s backups folder. Credentials are
-            excluded. Runs while F5 is open.
+            Retain seven unencrypted archives in this profile’s backups folder. They include
+            conversations and attachments and exclude credentials. Runs while F5 is open.
           </span>
         </span>
         <Switch
           aria-label="Daily backups"
           checked={scheduledBackupsEnabled}
-          onCheckedChange={saveScheduledBackups}
+          onCheckedChange={(enabled) => {
+            if (
+              !enabled ||
+              window.confirm(
+                "Enable daily backups that store conversations and attachments without encryption?",
+              )
+            )
+              saveScheduledBackups(enabled);
+          }}
         />
       </label>
       <div className="space-y-1 text-xs text-muted-foreground" aria-live="polite">

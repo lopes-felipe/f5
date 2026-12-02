@@ -156,6 +156,8 @@ const GIT_READ_SUBCOMMANDS = new Set([
 
 /** Long options that write a file or run a program; git also accepts their abbreviations. */
 const GIT_REFUSED_LONG_OPTIONS = [
+  "help",
+  "upload-pack",
   "output",
   "ext-diff",
   "textconv",
@@ -959,6 +961,7 @@ function classifyProgram(
   program: string,
   args: ReadonlyArray<string>,
 ): ReadOnlyShellClassification {
+  if (args.some(isCredentialPath)) return refuse("credential directories are not allowed");
   if (program === "cd") directoryUses?.push({ kind: "cd", path: cdTarget(args) });
   if (PLAIN_READ_PROGRAMS.has(program)) return READ_ONLY;
 
@@ -976,8 +979,14 @@ function classifyProgram(
         : READ_ONLY;
     case "jq":
       // `env` and `$ENV` read the whole inherited environment, which can hold credentials.
-      return args.some((arg) => /\benv\b|\$ENV\b/.test(arg))
-        ? refuse("`jq` may not read the environment")
+      return args.some(
+        (arg) =>
+          readsJqEnvironmentOrModules(arg) ||
+          /^-[^-]*[fL]/u.test(arg) ||
+          abbreviatesLongOption(arg, "from-file") ||
+          abbreviatesLongOption(arg, "library-path"),
+      )
+        ? refuse("jq may not read the environment or load programs and modules")
         : READ_ONLY;
     case "file":
       return args.some((arg) => /^-[a-zA-Z]*C/.test(arg) || abbreviatesLongOption(arg, "compile"))
@@ -990,10 +999,12 @@ function classifyProgram(
         ? READ_ONLY
         : refuse("`date` may only format the current time");
     case "rg":
-      return args.some(
-        (arg) => arg === "--pre" || arg.startsWith("--pre=") || arg.startsWith("--pre-glob"),
+      return args.some((arg) =>
+        ["--pre", "--pre-glob", "--hostname-bin", "--hyperlink-format"].includes(
+          arg.split("=", 1)[0]!,
+        ),
       )
-        ? refuse("`rg --pre` runs a program")
+        ? refuse("ripgrep preprocessors and custom hyperlinks are not allowed")
         : READ_ONLY;
     case "find":
       return args.some((arg) => FIND_REFUSED_PREDICATES.has(arg) || arg.startsWith("-fprint"))
@@ -1029,7 +1040,9 @@ function classifyRedirection(redirection: Redirection): ReadOnlyShellClassificat
   if (redirection.type === "HereString") return READ_ONLY;
   switch (redirection.operator) {
     case "<":
-      return READ_ONLY;
+      return /^\/dev\/(?:tcp|udp)\//u.test(target.value) || isCredentialPath(target.value)
+        ? refuse("network sockets and credential paths are not allowed as input")
+        : READ_ONLY;
     case ">":
     case "&>":
       return target.value === "/dev/null"
@@ -1042,6 +1055,23 @@ function classifyRedirection(redirection: Redirection): ReadOnlyShellClassificat
     default:
       return refuse(`\`${redirection.operator}\` redirection is not allowed`);
   }
+}
+
+function isCredentialPath(value: string): boolean {
+  const segments = value.toLowerCase().split(/[/\\]/u);
+  return (
+    /(?:^|[/\\])\.(?:aws|ssh|gnupg|kube|azure|docker|netrc|git-credentials|npmrc|pypirc|config[/\\]gh)(?:[/\\]|$)/iu.test(
+      value,
+    ) ||
+    segments.some(
+      (segment, index) =>
+        segment === ".f5" && (segments[index + 1] !== "worktrees" || segments.includes("..")),
+    )
+  );
+}
+
+function readsJqEnvironmentOrModules(value: string): boolean {
+  return /\b(?:env|import|include)\b|\$ENV\b/u.test(value);
 }
 
 /**
@@ -1299,6 +1329,49 @@ function classifyGh(args: ReadonlyArray<string>): ReadOnlyShellClassification {
     return refuse(
       `\`gh ${group}${subcommand ? ` ${subcommand}` : ""}\` is not on the read-only allowlist`,
     );
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const shortOption = /^-([a-zA-Z]*?)q(.*)$/u.exec(arg);
+    if (shortOption && !/^c*$/u.test(shortOption[1]!))
+      return refuse("GitHub CLI jq flags must be separate from other options");
+    const shortFilter = shortOption?.[2];
+    if (shortFilter !== undefined || arg === "--jq" || arg.startsWith("--jq=")) {
+      const filter = arg.startsWith("--jq=")
+        ? arg.slice("--jq=".length)
+        : shortFilter || args[++index] || "";
+      if (readsJqEnvironmentOrModules(filter))
+        return refuse("GitHub CLI jq filters may not read the environment or load modules");
+      continue;
+    }
+    if (
+      (group === "pr" &&
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/u.test(arg)) ||
+      (group === "issue" &&
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/?$/u.test(arg))
+    )
+      continue;
+    const repository =
+      arg === "-R" || arg === "--repo"
+        ? args[++index]
+        : arg.startsWith("--repo=")
+          ? arg.slice("--repo=".length)
+          : arg.startsWith("-R")
+            ? arg.slice(2).replace(/^=/u, "")
+            : undefined;
+    if (repository !== undefined) {
+      if (!/^[\w.-]+\/[\w.-]+$/u.test(repository))
+        return refuse("GitHub CLI may only use the configured forge");
+      continue;
+    }
+    if (
+      /^-[A-Za-z]+R/u.test(arg) ||
+      arg.includes("://") ||
+      arg.startsWith("//") ||
+      arg === "--hostname" ||
+      arg.startsWith("--hostname=")
+    )
+      return refuse("GitHub CLI may only use the configured forge");
+  }
   if (args.some((arg) => arg === "--watch" || arg.startsWith("--watch=")))
     return refuse("`gh --watch` never exits on its own");
   return READ_ONLY;
@@ -1334,13 +1407,22 @@ function classifyGhApi(args: ReadonlyArray<string>): ReadOnlyShellClassification
     }
     if (GH_API_VALUE_FLAGS.has(arg)) {
       if (index + 1 >= args.length) return refuse(`\`gh api ${arg}\` needs a value`);
+      if ((arg === "-q" || arg === "--jq") && readsJqEnvironmentOrModules(args[index + 1]!))
+        return refuse("GitHub CLI jq filters may not read the environment or load modules");
       index += 1;
       continue;
     }
-    if (arg.startsWith("--jq=") || arg.startsWith("--template=")) continue;
+    if (arg.startsWith("--jq=")) {
+      if (readsJqEnvironmentOrModules(arg.slice(5)))
+        return refuse("GitHub CLI jq filters may not read the environment or load modules");
+      continue;
+    }
+    if (arg.startsWith("--template=")) continue;
     return refuse(`\`gh api ${arg}\` is not allowed`);
   }
   if (endpoint === undefined) return refuse("`gh api` needs an endpoint");
+  if (endpoint.includes("://") || /^[\\/]{2}/u.test(endpoint))
+    return refuse("GitHub CLI API requests must be relative to the configured forge");
   if (endpoint === "graphql") return refuse("`gh api graphql` is not allowed");
   return READ_ONLY;
 }

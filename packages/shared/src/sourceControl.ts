@@ -489,3 +489,27 @@ export function parseSourceControlPullRequestUrl(
     return null;
   }
 }
+/** Private media endpoints that may receive a forge credential. */
+export function isGitHubAttachmentUrl(url: URL, accountHost: string): boolean {
+  const host = accountHost.toLowerCase();
+  return (
+    url.origin === "https://" + host &&
+    !url.username &&
+    !url.password &&
+    !/%(?:2f|5c|25)/iu.test(url.pathname) &&
+    (url.pathname.startsWith("/user-attachments/") ||
+      (host !== "github.com" && url.pathname.startsWith("/uploads/")))
+  );
+}
+
+const GITHUB_PUBLIC_MEDIA_ORIGINS = new Set([
+  "https://avatars.githubusercontent.com",
+  "https://github.githubassets.com",
+  "https://private-user-images.githubusercontent.com",
+  "https://raw.githubusercontent.com",
+  "https://user-images.githubusercontent.com",
+]);
+
+export function isGitHubPublicMediaUrl(url: URL): boolean {
+  return !url.username && !url.password && GITHUB_PUBLIC_MEDIA_ORIGINS.has(url.origin);
+}

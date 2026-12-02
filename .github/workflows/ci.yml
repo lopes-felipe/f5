@@ -17,6 +17,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   static:
+    # The quarantine check reads its linked ci-flaky issues.
+    permissions:
+      contents: read
+      issues: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -49,6 +53,11 @@ jobs:
       - name: Validate release intent on the merge result
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node scripts/check-release-intent.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check CI quarantine
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node scripts/ci-quarantine.ts --check
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Boot server under Bun
@@ -285,6 +294,12 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
+    # One job ran 13-15 minutes against its 15-minute watchdog; two shards keep
+    # headroom as the suite grows.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # Match the locked Playwright version; browsers and OS libraries are bundled.
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
@@ -319,7 +334,8 @@ jobs:
       - name: Browser tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          F5_CI_SUITE_ID: "web-browser"
+          F5_CI_SUITE_ID: "web-browser-${{ matrix.shard }}"
+          SHARD: ${{ matrix.shard }}
         run: |
           # Leave headroom for the growing suite on shared runners; individual
           # tests still have Vitest's 30-second timeout.
@@ -339,10 +355,10 @@ jobs:
             --env CI=true \
             "$PLAYWRIGHT_IMAGE" \
             timeout --signal=TERM --kill-after=20s 15m \
-            node node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts
+            node node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts --shard="$SHARD/2"
       - name: Summarize test reports
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: node scripts/ci-test-summary.ts browser
+        run: node scripts/ci-test-summary.ts browser-${{ matrix.shard }}
       - name: Upload test reports
         if: always() && steps.changes.outputs.heavy == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -365,7 +381,7 @@ jobs:
         if: always() && steps.changes.outputs.heavy == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
+          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-upload/browser
           retention-days: 7
           if-no-files-found: ignore
@@ -862,11 +878,124 @@ jobs:
           if-no-files-found: ignore
       - uses: ./.github/actions/assert-clean-worktree
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  # Pull requests repeat the test files they add or modify with retries off, so a new
+  # flaky test fails its own PR instead of main. See docs/ci.md#flaky-tests.
+  burn-in:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Plan burn-in
+        id: plan
+        run: node scripts/ci-burn-in.ts plan --base "$BASE_SHA"
+      - uses: ./.github/actions/setup
+        id: install
+        if: steps.plan.outputs.unit_files != '0'
+      - name: Set diagnostic paths
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          printf 'F5_CI_ARTIFACT_DIR=%s/ci-artifacts/%s\n' "$RUNNER_TEMP" "$GITHUB_JOB" >> "$GITHUB_ENV"
+      - name: Repeat changed tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node scripts/ci-burn-in.ts unit --base "$BASE_SHA"
+      - name: Upload diagnostics
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
+          path: ${{ env.F5_CI_ARTIFACT_DIR || format('{0}/ci-artifacts/{1}', runner.temp, github.job) }}
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: ./.github/actions/assert-clean-worktree
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  burn-in-browser:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # Same image as the browser job; a policy test keeps them equal.
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
+    # Setup and the image pull can take seven minutes before the 22-minute watchdog.
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Plan burn-in
+        id: plan
+        run: node scripts/ci-burn-in.ts plan --base "$BASE_SHA"
+      - uses: ./.github/actions/setup
+        id: install
+        if: steps.plan.outputs.browser_files != ''
+      - name: Set diagnostic paths
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          printf 'F5_CI_ARTIFACT_DIR=%s/ci-artifacts/%s\n' "$RUNNER_TEMP" "$GITHUB_JOB" >> "$GITHUB_ENV"
+      - name: Repeat changed browser tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          BROWSER_FILES: ${{ steps.plan.outputs.browser_files }}
+          BROWSER_REPEATS: ${{ steps.plan.outputs.browser_repeats }}
+          BROWSER_BUDGET_MINUTES: ${{ steps.plan.outputs.browser_budget_minutes }}
+          # Quarantined tests keep their extra attempts; everything else has none.
+          F5_CI_QUARANTINE: "1"
+        run: |
+          read -ra files <<< "$BROWSER_FILES"
+          # The browser job's container, repeating only this PR's files with retries off.
+          docker run --rm --init --shm-size=1gb \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
+            --mount "type=bind,source=$RUNNER_TEMP,target=$RUNNER_TEMP" \
+            --mount "type=bind,source=$(command -v node),target=/usr/local/bin/node,readonly" \
+            --workdir "$GITHUB_WORKSPACE/apps/web" \
+            --env VITEST_MAX_WORKERS \
+            --env F5_CI_ARTIFACT_DIR \
+            --env F5_CI_QUARANTINE \
+            --env GITHUB_STEP_SUMMARY \
+            --env CI=true \
+            "$PLAYWRIGHT_IMAGE" \
+            timeout --signal=TERM --kill-after=20s 22m \
+            node ../../scripts/ci-repeat.ts --times "$BROWSER_REPEATS" --budget-minutes "$BROWSER_BUDGET_MINUTES" -- \
+            node node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts "${files[@]}"
+      - name: Upload diagnostics
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
+          path: ${{ env.F5_CI_ARTIFACT_DIR || format('{0}/ci-artifacts/{1}', runner.temp, github.job) }}
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: ./.github/actions/assert-clean-worktree
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
   ci-result:
     name: CI result
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
+    # The flake gate reads this run's report artifacts and the PR's file list.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     needs:
       [
         static,
@@ -881,6 +1010,8 @@ jobs:
         macos-server-unit,
         macos-integration,
         macos-desktop,
+        burn-in,
+        burn-in-browser,
       ]
     steps:
       - name: Require every job verdict
@@ -890,3 +1021,25 @@ jobs:
         run: |
           printf '%s\n' "$NEEDS" | jq -e '
             length > 0 and all(.[]; .result == "success" or .result == "skipped")'
+      # A test that passed only on retry in a file this PR adds or modifies fails the
+      # PR, unless it is quarantined. Each job counts at its latest attempt: rerunning
+      # the job that flaked and passing without a retry clears it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .node-version
+            .github
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        with:
+          node-version-file: .node-version
+      - name: Check flaky tests in changed files
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/ci-touched-flake-gate.ts "$RUNNER_TEMP/ci-reports"

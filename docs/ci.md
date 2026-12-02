@@ -13,7 +13,7 @@ matrices finish every shard, and all jobs have timeouts.
 | static              | Every run               | Formatting, lint, workflow lint, types, server boot, SDK/protocol audits, release smoke, tier/port drift | 15 min  |
 | test                | Every run               | Seven workspace suites, server Git smoke, integration, extended Git matrix                               | 20 min  |
 | server-unit         | Code outside web        | Two Linux unit shards, four workers each                                                                 | 15 min  |
-| browser             | Code outside server     | Discovered browser tests in Chromium                                                                     | 15 min  |
+| browser             | Code outside server     | Two shards of the discovered browser tests in Chromium (15-minute test watchdog)                         | 25 min  |
 | desktop             | Code changes            | Sandboxed Electron smoke, profile lifecycle, marketing build                                             | 20 min  |
 | windows-build       | Code changes            | Strict Rust checks, workspace/Git/integration suites, desktop build and smoke, profiles                  | 30 min  |
 | windows-server-unit | Code outside web        | Three Windows unit shards, two workers each                                                              | 20 min  |
@@ -22,9 +22,11 @@ matrices finish every shard, and all jobs have timeouts.
 | macos-server-unit   | Main, nightly, dispatch | Two duration-balanced server-unit shards                                                                 | 30 min  |
 | macos-integration   | Main, nightly, dispatch | Git smoke, server integration and the extended real-Git suites                                           | 30 min  |
 | macos-desktop       | Main, nightly, dispatch | Desktop build, smoke and profile lifecycle                                                               | 30 min  |
-| CI result           | Every run               | Aggregate verdict                                                                                        | 5 min   |
+| burn-in             | Pull requests           | Changed unit and integration test files repeated with retries off                                        | 30 min  |
+| burn-in-browser     | Pull requests           | Changed browser test files repeated with retries off                                                     | 35 min  |
+| CI result           | Every run               | Aggregate verdict; on PRs, fails flaky tests in changed files                                            | 5 min   |
 | main-status         | Current main only       | Reconcile the `ci-main-red` issue                                                                        | 5 min   |
-| runner retry        | Current main only       | Rerun jobs GitHub never assigned to a runner (`ci-runner-retry.yml`)                                     | 5 min   |
+| runner retry        | Current main only       | Rerun unassigned jobs, or failed test jobs once (`ci-runner-retry.yml`)                                  | 5 min   |
 | Windows unit opt-in | Dispatch only           | The three Windows unit shards alone, on any branch (`windows-server-unit.yml`)                           | 20 min  |
 
 A docs-only PR (only Markdown or `docs/**`) skips the heavy checks. Static checks
@@ -115,8 +117,14 @@ topology before claiming a scheduling gain. The docs exclusions are unchanged.
 GitHub cancels a job it cannot assign to a hosted runner before any step runs,
 most often on scarce macOS arm64 capacity. `ci-runner-retry.yml` reruns the failed
 jobs of the current main HEAD's CI run when every failure is such an unassigned
-cancellation, up to three total attempts. A job that ran and failed is never
-retried this way, and neither is an older commit, since a newer run replaces it.
+cancellation, up to three total attempts. It also reruns a first attempt's failed
+jobs once when each failed job failed only in test steps (`TEST_STEPS` in
+`scripts/rerun-unassigned-ci.ts`, such as `Server unit shard`, `Browser tests` or
+`Desktop smoke`): a flake turns green, and the flake ledger still files it from
+attempt 1, while a real regression fails again and stays red. A failed format, lint,
+type, build or setup step is never retried, nor is a step that is not listed, a
+second attempt's failure or an older commit, since a newer run replaces it. A
+policy test keeps every listed name in `ci.yml`.
 Commits that may carry release intent are left to the release publisher, which
 retries a pending stable source's CI itself. Reruns made with `GITHUB_TOKEN` may not
 raise another completion event, so the workflow also sweeps every 15 minutes, and
@@ -379,19 +387,81 @@ and runner frames). The ledger writes those as "Test or hook timed out" with the
 test's duration. Comments filed before that change still show the placeholder:
 read it as a timeout.
 
+### Catching flakes in pull requests
+
+Two checks keep new flakes out of main. Both are `CI result` requirements on pull
+requests only.
+
+- **Burn-in.** The `burn-in` job repeats every test file the PR adds or modifies
+  (`git diff --diff-filter=AM` against the PR base) 10 times with retries off.
+  Integration and Git fixture files (`apps/server/integration/**`) repeat 3 times,
+  and live provider tests are skipped. `burn-in-browser` does the same for
+  `apps/web/src/**/*.browser.{ts,tsx}` inside the browser job's Playwright
+  container. Quarantined tests keep their three attempts (`F5_CI_QUARANTINE=1`), so
+  a known flake in a touched file does not block the PR. Each job takes at most 15
+  files, most recently committed first, and lists the rest in a notice; a time
+  budget stops starting iterations before the job's timeout. Any failed iteration
+  fails the job; `scripts/ci-burn-in.ts` holds the rules.
+- **Touched-file gate.** `CI result` lists the run's `reports-*` artifacts and
+  fails when an unquarantined test passed only on retry in a file the PR adds or
+  modifies (`scripts/ci-touched-flake-gate.ts`). Each job counts at its latest
+  attempt. There is no override label: rerun the job that flaked; once it passes
+  without a retry, rerun `CI result`. The ledger still files the earlier flake.
+  Reports expire after 7 days; a gate that finds a job's latest reports expired
+  fails and asks for that job to be rerun.
+
+### Quarantine
+
+`.github/ci-quarantine.json` gives known flakes more attempts while their fix lands.
+A quarantined test still runs and still fails CI if all three attempts fail
+(`retry: 2` instead of 1); it is never skipped. Each entry is
+`{ "file", "test", "issue", "expires" }`:
+
+- `file`: repository-relative path; `test`: the Vitest full name as the issue title
+  shows it after the file (`describe > test`), or `null` for every test in the file.
+- `issue`: the open `ci-flaky` issue that tracks the fix.
+- `expires`: a `YYYY-MM-DD` UTC date at most 14 days ahead.
+
+The static job's `node scripts/ci-quarantine.ts --check` always rejects schema
+errors and an expiry more than 14 days ahead. For unexpired entries it also checks
+that the test file exists and the issue is open and labelled `ci-flaky`; those live
+checks fail only on a pull request that changes the quarantine file and warn
+everywhere else, so closing an issue or a GitHub API error never turns main red.
+An expired entry only warns, and CI stops giving it extra attempts. The fix PR
+removes the test's entry. Repro runs set `F5_CI_TEST_RETRY=0`, which turns the
+quarantine off; burn-in keeps it on.
+
 Rules:
 
 - Do not merge on a manual rerun. If you rerun anyway, the ledger still files the
   failure.
-- Fix each `ci-flaky` issue in its own PR, never inside a feature PR, then close it.
-- Prove the fix with `.github/workflows/ci-flake-repro.yml` (manual dispatch: OS,
-  suite, test file, repeats). It repeats the target with retries off; 30/30 green
-  on the OS where it flaked is the bar, linked from the PR.
-- A timeout increase needs the repro run's duration table showing healthy runs near
-  the limit. Raising timeouts did not fix the Windows quit or VACUUM flakes.
+- Fix flakes in dedicated PRs, never inside a feature PR. One PR may fix several
+  `ci-flaky` issues across several files when they share a cause or an area; it
+  links each with `Fixes #N`.
+- Prove each fix with `.github/workflows/ci-flake-repro.yml` (manual dispatch: OS,
+  suite, test file, repeats) on the PR branch. It repeats the target with retries
+  off. The bar is a green run for every (file, OS) pair where a linked issue
+  flaked: 30/30, or 10/10 for integration and Git fixture suites. Link the runs
+  from the PR.
+- The PR removes the fixed tests' `.github/ci-quarantine.json` entries (the
+  retry-only quarantine, described above).
+- Never skip or delete a test, add retries, or widen an assertion until it cannot
+  fail. A timeout increase needs the repro run's duration table showing healthy runs
+  near the limit; raising timeouts did not fix the Windows quit or VACUUM flakes.
+- When the cause is a product race rather than the test, fix the product, keep the
+  assertion, and add a `changes/` fragment instead of the `no-changelog` label.
+- A weekly sweep (`ci-flakes.yml`, `--sweep-stale`) closes ledger-filed issues with
+  no activity in 30 days (no occurrence, comment, reopen or cross-reference) as
+  completed; a default-branch recurrence reopens them. It leaves alone issues without
+  the ledger's marker, issues an unexpired quarantine entry links, and issues with a
+  linked fix PR, and it re-reads each issue right before closing it.
+- A green rerun's earlier failures are filed when the ledger sees the green attempt.
+  Reruns made with `GITHUB_TOKEN` may not raise that event, so `ci-flakes.yml` also
+  replays green main reruns from the last 6 hours every 2 hours (`--reconcile`);
+  occurrence markers keep the replay idempotent.
 
-[Flake burn-down](flake-burndown.md) applies these rules one issue at a time, as a
-runbook an F5 scheduled task can follow.
+[Flake burn-down](flake-burndown.md) applies these rules as a runbook an agent or an
+F5 scheduled task can follow, one pull request per file or cause.
 
 ## Maintainer rollout
 

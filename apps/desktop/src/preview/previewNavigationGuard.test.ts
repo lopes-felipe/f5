@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 
-import { createDeferredNavigationStopper, gateMainFrameRequests } from "./previewNavigationGuard";
+import { createDeferredNavigationStopper, gatePreviewRequests } from "./previewNavigationGuard";
 
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -23,9 +23,12 @@ function fakeContents(id: number, session: unknown = fakeSession()) {
 function fakeSession() {
   let gate: any;
   const onBeforeRequest = vi.fn((_filter, listener) => (gate = listener));
-  const cancelled = (url: string, webContentsId?: number) => {
+  const cancelled = (url: string, webContentsId?: number, resourceType = "mainFrame") => {
     let cancel: boolean | undefined;
-    gate({ url, webContentsId }, (response: { cancel: boolean }) => (cancel = response.cancel));
+    gate(
+      { url, webContentsId, resourceType },
+      (response: { cancel: boolean }) => (cancel = response.cancel),
+    );
     return cancel;
   };
   return { webRequest: { onBeforeRequest }, cancelled };
@@ -61,21 +64,29 @@ it("drops the stop when the contents was destroyed first", async () => {
   expect(contents.stop).not.toHaveBeenCalled();
 });
 
-it("cancels only refused main-frame requests from gated contents", () => {
+it("blocks agent subresources without blocking user tabs in the same partition", () => {
   const session = fakeSession();
   const gated = fakeContents(10, session);
   const other = fakeContents(11, session);
-  gateMainFrameRequests(gated as never, (url) => url.startsWith("https://blocked.test"));
-  gateMainFrameRequests(other as never, () => false);
+  let agentControlled = true;
+  const blocked = "https://blocked.test/";
+  gatePreviewRequests(
+    gated as never,
+    (url, type) => url === blocked && (agentControlled || type === "mainFrame"),
+  );
+  gatePreviewRequests(other as never, (url, type) => url === blocked && type === "mainFrame");
 
   expect(session.webRequest.onBeforeRequest).toHaveBeenCalledTimes(1);
   expect(session.webRequest.onBeforeRequest.mock.calls[0]![0]).toEqual({
     urls: ["<all_urls>"],
-    types: ["mainFrame"],
   });
   expect(session.cancelled("https://blocked.test/", 10)).toBe(true);
   expect(session.cancelled("https://allowed.test/", 10)).toBe(false);
-  expect(session.cancelled("https://blocked.test/", 11)).toBe(false);
+  expect(session.cancelled(blocked, 10, "xhr")).toBe(true);
+  expect(session.cancelled(blocked, 11, "xhr")).toBe(false);
+  agentControlled = false;
+  expect(session.cancelled(blocked, 10, "xhr")).toBe(false);
+  expect(session.cancelled(blocked, 10)).toBe(true);
   expect(session.cancelled("https://blocked.test/", 12)).toBe(false);
   expect(session.cancelled("https://blocked.test/")).toBe(false);
 });
@@ -84,8 +95,8 @@ it("removes the gate when asked or when the contents is destroyed", () => {
   const session = fakeSession();
   const removed = fakeContents(20, session);
   const destroyed = fakeContents(21, session);
-  const remove = gateMainFrameRequests(removed as never, () => true);
-  gateMainFrameRequests(destroyed as never, () => true);
+  const remove = gatePreviewRequests(removed as never, () => true);
+  gatePreviewRequests(destroyed as never, () => true);
 
   remove();
   destroyed.emit("destroyed");

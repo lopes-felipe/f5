@@ -1,0 +1,1 @@
+- Limit checked-in runtime permissions and submodule initialization to the global settings, and keep agent browser access, automatic resume, and text generation model selection under user control.

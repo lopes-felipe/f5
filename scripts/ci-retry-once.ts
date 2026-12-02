@@ -36,11 +36,13 @@ export function runCommand(
   command: readonly string[],
   env: NodeJS.ProcessEnv,
   write: (text: string) => void,
+  cwd?: string,
 ): Promise<AttemptResult> {
   return new Promise((resolvePromise) => {
     let tail = "";
     const child = spawn(command[0]!, command.slice(1), {
       env,
+      cwd,
       stdio: ["inherit", "pipe", "pipe"],
     });
     const collect = (chunk: Buffer) => {

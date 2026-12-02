@@ -382,13 +382,28 @@ describe("GitCore unit", () => {
             "# branch.head feature/parser\x00# branch.upstream origin/feature/parser\x00# branch.ab +2 -3\x001 .M N... 100644 100644 100644 a b src/a.ts\x00? notes.txt\x00",
         };
       }
-      if (argsEqual(input, ["diff-files", "-M", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"])
+      ) {
         return { stdout: "4\t1\tsrc/a.ts\x002\t0\tnotes.txt\x00" };
       }
-      if (argsEqual(input, ["diff", "--cached", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])
+      ) {
         return { stdout: "3\t2\tsrc/a.ts\x00" };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return { stdout: "3\t1\tsrc/a.ts\x002\t0\tnotes.txt\x00" };
       }
       return {};
@@ -663,7 +678,18 @@ describe("GitCore unit", () => {
           stdout: "# branch.oid (initial)\x00# branch.head main\x00? README.md\x00",
         };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return { code: 128, stderr: "fatal: ambiguous argument 'HEAD'" };
       }
       return {};
@@ -688,13 +714,28 @@ describe("GitCore unit", () => {
             "# branch.head main\x002 R. N... 100644 100644 100644 a b R100 dir/new name.txt\x00dir/old name.txt\x001 .M N... 100644 100644 100644 a b café.txt\x00",
         };
       }
-      if (argsEqual(input, ["diff", "--cached", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])
+      ) {
         return { stdout: "0\t0\t\x00dir/old name.txt\x00dir/new name.txt\x00" };
       }
-      if (argsEqual(input, ["diff-files", "-M", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"])
+      ) {
         return { stdout: "1\t0\tcafé.txt\x00" };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return {
           stdout: "0\t0\t\x00dir/old name.txt\x00dir/new name.txt\x001\t0\tcafé.txt\x00",
         };

@@ -1,0 +1,2 @@
+- Tighten read-only shell validation for Git help, ripgrep helpers, GitHub CLI endpoints and jq filters, network redirections, and common credential directories.
+- Require reported sandbox isolation for unattended read-only workflows at session start, recovery, and task dispatch.

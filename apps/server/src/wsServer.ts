@@ -1,5 +1,6 @@
 import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { activeHtmlGrantProof } from "@t3tools/shared/activeHtmlGrant";
 import {
   BROWSER_SESSION_PROTOCOL,
   BROWSER_SESSION_TOKEN_PREFIX,
@@ -1251,12 +1252,11 @@ export const createServer = Effect.fn(function* (
       .enabled;
 
   function logOutgoingPush(push: WsPushEnvelopeBase, recipients: number) {
-    if (!logWebSocketEvents || push.channel === WS_CHANNELS.providerAccountEvent) return;
+    if (!logWebSocketEvents) return;
     logger.event("outgoing push", {
       channel: push.channel,
       sequence: push.sequence,
       recipients,
-      payload: push.data,
     });
   }
 
@@ -2483,7 +2483,7 @@ export const createServer = Effect.fn(function* (
     }
   }).pipe(Effect.forkScoped);
 
-  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer);
+  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer, authToken);
   yield* Effect.addFinalizer(() => Effect.promise(previewFileServer.close));
   const subscriptionsScope = yield* Scope.make("sequential");
   const reconcileWorktreeBranch = (
@@ -3120,6 +3120,8 @@ export const createServer = Effect.fn(function* (
       yield* Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) =>
         Effect.gen(function* () {
           mobileAccess.event(event);
+          if (event.type === "project.deleted")
+            previewFileServer.revokeProject(event.payload.projectId);
           if (event.type.startsWith("project.")) profileReadCache = undefined;
           if (
             event.type === "project.deleted" &&
@@ -5864,11 +5866,24 @@ export const createServer = Effect.fn(function* (
         return {};
       }
       case WS_METHODS.projectsOpenHtmlPreview: {
-        if (mode !== "desktop")
+        if (mode !== "desktop" || !authToken)
           return yield* new RouteRequestError({
             message: "Active file previews require the desktop app.",
           });
         const body = stripRequestTag(request.body);
+        const identity = body.identity;
+        const projectId =
+          identity.kind === "project"
+            ? identity.projectId
+            : identity.kind === "thread"
+              ? yield* awaitOrchestrationRuntimeForRoute.pipe(
+                  Effect.flatMap(({ orchestrationEngine }) => orchestrationEngine.getReadModel()),
+                  Effect.map(
+                    (model) =>
+                      model.threads.find((thread) => thread.id === identity.threadId)?.projectId,
+                  ),
+                )
+              : undefined;
         const url = yield* Effect.tryPromise({
           try: () => {
             const stored =
@@ -5881,11 +5896,17 @@ export const createServer = Effect.fn(function* (
             return previewFileServer.issue(
               body.identity,
               stored ? path.basename(stored) : body.relativePath,
+              body.includeFolder,
+              projectId,
             );
           },
           catch: () => new RouteRequestError({ message: "Unable to open HTML preview." }),
         });
-        return { url };
+        return {
+          url,
+          proof: activeHtmlGrantProof(authToken, "open", url, projectId),
+          ...(projectId ? { projectId } : {}),
+        };
       }
       case WS_METHODS.projectsIssueAssetUrl: {
         const body = stripRequestTag(request.body);
