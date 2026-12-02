@@ -444,7 +444,9 @@ describe("live activities", () => {
     expect(limiter.allow("other")).toBe(true);
     now += 10 * 60_000 + 1;
     expect(limiter.allow("d")).toBe(true);
-    expect(Buffer.byteLength(truncateUtf8("é".repeat(100), 51))).toBeLessThanOrEqual(51);
+    expect(truncateUtf8("é".repeat(100), 51)).toBe("é".repeat(25));
+    expect(truncateUtf8("a😀b", 4)).toBe("a");
+    expect(truncateUtf8("a😀b", 5)).toBe("a😀");
     expect(truncateUtf8("short", 100)).toBe("short");
   });
 });
