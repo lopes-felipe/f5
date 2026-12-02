@@ -94,6 +94,33 @@ it("keeps a build directory that holds a nested Git repository", async () => {
   }
 });
 
+it("keeps installed packages that are Git clones without reading node_modules in full", async () => {
+  const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "f5-node-modules-repo-"));
+  try {
+    const policy = { kind: "rebuildable" } as const;
+    const entries = ["node_modules/", "dist/", "packages/app/node_modules/"];
+    await FS.mkdir(Path.join(root, "node_modules", "registry-pkg", "lib"), { recursive: true });
+    await FS.writeFile(Path.join(root, "node_modules", "registry-pkg", ".env"), "EXAMPLE=1");
+    await FS.mkdir(Path.join(root, "dist", "node_modules", "@scope", "linked", ".git"), {
+      recursive: true,
+    });
+    await FS.mkdir(Path.join(root, "packages", "app", "node_modules", "cloned", ".git"), {
+      recursive: true,
+    });
+    // Deeper than a package folder is not read: transitive contents are the registry's.
+    await FS.mkdir(Path.join(root, "node_modules", "registry-pkg", "lib", "vendor", ".git"), {
+      recursive: true,
+    });
+
+    expect((await blockingIgnoredEntriesOnDisk(root, entries, policy)).toSorted()).toEqual([
+      "dist/",
+      "packages/app/node_modules/",
+    ]);
+  } finally {
+    await FS.rm(root, { recursive: true, force: true });
+  }
+});
+
 it("keeps the conservative default node_modules exception without approving other ignored paths", () => {
   expect(
     blockingIgnoredEntries(["node_modules/", "apps/web/node_modules/", ".env", "dist/"]),

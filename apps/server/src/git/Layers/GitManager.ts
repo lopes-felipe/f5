@@ -1123,7 +1123,7 @@ export const makeGitManager = Effect.gen(function* () {
     branch: string,
     upstreamRef: string | null,
     headContext: Pick<BranchHeadContext, "isCrossRepository">,
-    provider: SourceControlProvider,
+    provider: SourceControlProvider | null,
   ) =>
     Effect.gen(function* () {
       const configured = yield* gitCore.readConfigValue(cwd, `branch.${branch}.gh-merge-base`);
@@ -1140,14 +1140,18 @@ export const makeGitManager = Effect.gen(function* () {
         }
       }
 
-      const defaultFromGh = yield* provider
-        .getDefaultBranch({ cwd })
-        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const defaultFromGh = provider
+        ? yield* provider.getDefaultBranch({ cwd }).pipe(Effect.catch(() => Effect.succeed(null)))
+        : null;
       if (defaultFromGh) {
         return defaultFromGh;
       }
 
-      const remoteDefault = yield* gitCore.readDefaultBranch(cwd);
+      // Without a local origin/HEAD, ask the remote which branch it advertises before guessing
+      // a conventional name: a guess of `main` would miss a `develop` default branch.
+      const remoteDefault =
+        (yield* gitCore.readDefaultBranch(cwd)) ??
+        (yield* gitCore.readAdvertisedDefaultBranch(cwd));
       if (remoteDefault) return remoteDefault;
       const { branches } = yield* gitCore.listBranches({ cwd });
       return (
@@ -1285,13 +1289,24 @@ export const makeGitManager = Effect.gen(function* () {
   // server before anything is committed or pushed to the branch a PR would merge into.
   const ensurePrHeadIsNotBase = (
     cwd: string,
-    status: { branch: string; upstreamRef: string | null },
+    status: { branch: string; upstreamRef: string | null; hasUpstream: boolean },
   ) =>
     Effect.gen(function* () {
-      const headContext = yield* resolveBranchHeadContext(cwd, status);
-      if (headContext.isCrossRepository || headContext.localTracking) return;
-      const sourceControlProvider = yield* sourceControlProviderForIdentity(
-        yield* resolveSourceControlProviderIdentity(cwd),
+      // Judge the destination the push will really use (pushRemote, pushDefault, upstream),
+      // not the remote a published branch happens to be found on.
+      const target = yield* gitCore.resolvePushTarget(cwd, status);
+      if (!target) return;
+      const headContext = yield* resolveBranchHeadContext(cwd, {
+        branch: status.branch,
+        upstreamRef: `${target.remoteName}/${target.branchName}`,
+        remoteName: target.remoteName,
+      });
+      if (headContext.isCrossRepository) return;
+      // An unsupported host keeps failing at the PR step as before; only the base check here
+      // falls back to the repository's own default-branch metadata.
+      const sourceControlProvider = yield* resolveSourceControlProviderIdentity(cwd).pipe(
+        Effect.flatMap(sourceControlProviderForIdentity),
+        Effect.orElseSucceed(() => null),
       );
       const baseBranch = yield* resolveBaseBranch(
         cwd,
@@ -1300,8 +1315,14 @@ export const makeGitManager = Effect.gen(function* () {
         headContext,
         sourceControlProvider,
       );
-      if (baseBranch !== headContext.headBranch) return;
-      if (yield* findOpenPr(cwd, headContext, sourceControlProvider)) return;
+      if (baseBranch !== target.branchName) return;
+      if (
+        sourceControlProvider &&
+        (yield* findOpenPr(cwd, headContext, sourceControlProvider).pipe(
+          Effect.orElseSucceed(() => null),
+        ))
+      )
+        return;
       return yield* gitManagerError(
         "runStackedAction",
         `${baseBranch} is the base branch. Check out a feature branch to create a pull request.`,
@@ -2000,6 +2021,7 @@ export const makeGitManager = Effect.gen(function* () {
         yield* ensurePrHeadIsNotBase(input.cwd, {
           branch: initialStatus.branch,
           upstreamRef: initialStatus.upstreamRef ?? null,
+          hasUpstream: initialStatus.hasUpstream,
         });
       }
 

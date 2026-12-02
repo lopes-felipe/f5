@@ -1,7 +1,7 @@
 import "../index.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -117,6 +117,7 @@ async function renderControl(children?: (control: ReactNode) => ReactNode) {
     </QueryClientProvider>,
   );
   return {
+    client,
     async cleanup() {
       await screen.unmount();
       client.clear();
@@ -151,29 +152,61 @@ describe("commit context changed", () => {
 });
 
 describe("Push on the default branch", () => {
-  it("pushes without committing files that changed while the dialog was open", async () => {
+  // Opens the confirmation on a clean main, then lets an agent edit a file while it is open.
+  // The status is refetched so the control actually sees the new changes.
+  async function openPushConfirmationThenEdit() {
     fixture.run.mockClear();
     fixture.hasWorkingTreeChanges = false;
     fixture.branchOverride = { name: "main", aheadCount: 1 };
     const screen = await renderControl();
+    const push = page.getByRole("button", { name: "Push", exact: true });
+    await expect.element(push).toBeEnabled();
+    await push.click();
+    await expect
+      .element(page.getByRole("button", { name: "Push to main", exact: true }))
+      .toBeVisible();
+    fixture.hasWorkingTreeChanges = true;
+    await screen.client.invalidateQueries();
+    const featureBranch = page.getByRole("button", {
+      name: "Checkout feature branch & continue",
+      exact: true,
+    });
+    await expect.element(featureBranch).toBeEnabled();
+    return { screen, featureBranch };
+  }
+
+  afterEach(() => {
+    fixture.hasWorkingTreeChanges = true;
+    fixture.branchOverride = null;
+  });
+
+  it("pushes without committing files that changed while the dialog was open", async () => {
+    const { screen } = await openPushConfirmationThenEdit();
     try {
-      const push = page.getByRole("button", { name: "Push", exact: true });
-      await expect.element(push).toBeEnabled();
-      await push.click();
-      await expect
-        .element(page.getByRole("button", { name: "Push to main", exact: true }))
-        .toBeVisible();
-      // An agent edits a file while the confirmation is open.
-      fixture.hasWorkingTreeChanges = true;
+      // Keep the action running so its progress toast stays visible.
+      fixture.run.mockImplementationOnce(() => new Promise<never>(() => {}));
       await page.getByRole("button", { name: "Push to main", exact: true }).click();
       await vi.waitFor(() => expect(fixture.run).toHaveBeenCalledTimes(1));
       expect(fixture.run).toHaveBeenCalledWith(
         expect.objectContaining({ action: "commit_push", filePaths: [] }),
       );
+      await expect.element(page.getByText("Pushing...", { exact: true })).toBeVisible();
+      expect(page.getByText("Generating commit message...").elements()).toHaveLength(0);
     } finally {
       await screen.cleanup();
-      fixture.hasWorkingTreeChanges = true;
-      fixture.branchOverride = null;
+    }
+  });
+
+  it("commits the new changes on a feature branch when that is chosen instead", async () => {
+    const { screen, featureBranch } = await openPushConfirmationThenEdit();
+    try {
+      await featureBranch.click();
+      await vi.waitFor(() => expect(fixture.run).toHaveBeenCalledTimes(1));
+      const [request] = fixture.run.mock.calls[0] as unknown as [Record<string, unknown>];
+      expect(request).toMatchObject({ action: "commit_push", featureBranch: true });
+      expect(request).not.toHaveProperty("filePaths");
+    } finally {
+      await screen.cleanup();
     }
   });
 });

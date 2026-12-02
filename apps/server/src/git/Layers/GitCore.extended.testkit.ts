@@ -16,6 +16,7 @@ import {
   Scope,
   ServiceMap,
 } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, vi } from "vitest";
 
 import { GitServiceLive } from "./GitService.ts";
@@ -2354,6 +2355,70 @@ it.layer(TestLayer)("git integration", (it) => {
 
         expect(yield* git(source, ["branch", "--show-current"])).toBe("upstream/feature");
       }),
+    );
+
+    it.effect.skipIf(process.platform === "win32")(
+      "stops a checkout that prints nothing for five minutes",
+      () =>
+        Effect.gen(function* () {
+          const source = yield* makeTmpDir();
+          yield* initRepoWithCommit(source);
+          yield* git(source, ["branch", "stalled"]);
+          const marker = path.join(source, ".git", "hook-started");
+          writeFileSync(
+            path.join(source, ".git", "hooks", "post-checkout"),
+            `#!/bin/sh\ntouch '${marker}'\nexec sleep 60\n`,
+            { mode: 0o755 },
+          );
+          const fiber = yield* checkoutGitBranch({ cwd: source, branch: "stalled" }).pipe(
+            Effect.result,
+            Effect.forkChild,
+          );
+          // Real time: wait for the hook, which then prints nothing.
+          yield* Effect.promise(async () => {
+            for (let attempt = 0; attempt < 300 && !existsSync(marker); attempt++)
+              await new Promise((resolve) => setTimeout(resolve, 50));
+          });
+          expect(existsSync(marker)).toBe(true);
+          yield* TestClock.adjust("6 minutes");
+          const result = yield* Fiber.join(fiber);
+          expect(result._tag === "Failure" && result.failure.message).toContain("Checkout stalled");
+        }),
+      { timeout: 30_000 },
+    );
+
+    it.effect(
+      "removes the tracking branch it created when a remote branch checkout conflicts",
+      () =>
+        Effect.gen(function* () {
+          const remote = yield* makeTmpDir();
+          const source = yield* makeTmpDir();
+          yield* git(remote, ["init", "--bare"]);
+          const { initialBranch } = yield* initRepoWithCommit(source);
+          yield* git(source, ["remote", "add", "origin", remote]);
+          yield* git(source, ["push", "-u", "origin", initialBranch]);
+          yield* git(source, ["checkout", "-b", "feature/conflict"]);
+          yield* writeTextFile(path.join(source, "README.md"), "# feature\n");
+          yield* git(source, ["commit", "-am", "feature edit"]);
+          yield* git(source, ["push", "-u", "origin", "feature/conflict"]);
+          yield* git(source, ["checkout", initialBranch]);
+          yield* git(source, ["branch", "-D", "feature/conflict"]);
+          // Local work on the same file blocks the checkout before HEAD moves.
+          yield* writeTextFile(path.join(source, "README.md"), "# local work\n");
+
+          const result = yield* Effect.result(
+            checkoutGitBranch({ cwd: source, branch: "origin/feature/conflict" }),
+          );
+
+          expect(result._tag).toBe("Failure");
+          expect(yield* git(source, ["branch", "--show-current"])).toBe(initialBranch);
+          expect(yield* git(source, ["branch", "--list", "feature/conflict"])).toBe("");
+          expect(
+            yield* git(source, ["config", "--get", "branch.feature/conflict.remote"]).pipe(
+              Effect.orElseSucceed(() => ""),
+            ),
+          ).toBe("");
+        }),
     );
 
     // Killing a slow checkout (large or LFS repositories) midway left a half-updated tree.
