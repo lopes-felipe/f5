@@ -66,6 +66,75 @@ describe("mobile API v1 fixtures", () => {
     }
   });
 
+  it("decodes the flag-gated additions and caps client reports", () => {
+    const thread = { threadId: "thread-1" };
+    const requests: Partial<Record<keyof typeof mobileMethods, unknown>> = {
+      getThreadControls: thread,
+      setThreadControls: { ...thread, revision: "r", runtimeMode: "full-access" },
+      listThreads: {
+        filter: "archived",
+        cursor: { latestActivityAt: "2026-12-01T00:00:00Z", threadId: "t" },
+        limit: 50,
+      },
+      unarchive: thread,
+      reportClientError: { report: "TypeError at Inbox" },
+      getAppearance: {},
+      registerLiveActivity: { pushToStartToken: null, environment: "sandbox", bundleId: "app" },
+      registerLiveActivityToken: { ...thread, activityId: "a", token: "ab".repeat(32) },
+      endLiveActivity: { ...thread, activityId: "a" },
+    };
+    for (const [name, request] of Object.entries(requests))
+      expect(
+        Schema.decodeUnknownSync(mobileMethods[name as keyof typeof mobileMethods])(request),
+        name,
+      ).toEqual(request);
+    expect(() =>
+      Schema.decodeUnknownSync(mobileMethods.reportClientError)({
+        report: "x".repeat(16 * 1024 + 1),
+      }),
+    ).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(mobileMethods.listThreads)({ filter: "archived", limit: 51 }),
+    ).toThrow();
+    const tail = {
+      ...fixtures.methods.getThreadTail.response,
+      activity: [
+        {
+          id: "a",
+          createdAt: "2026-12-01T00:00:00Z",
+          kind: "tool.completed",
+          summary: "Ran tests",
+          turnId: "turn-1",
+          status: "completed",
+          toolName: "command_execution",
+        },
+      ],
+      turns: [
+        {
+          turnId: "turn-1",
+          state: "completed",
+          startedAt: null,
+          completedAt: "2026-12-01T00:01:00Z",
+          diffStats: { files: 2, additions: 5, deletions: 1 },
+        },
+      ],
+    };
+    expect(Schema.decodeUnknownSync(mobileResults.getThreadTail)(tail)).toEqual(tail);
+    expect(
+      Schema.is(MobileBootstrap)({
+        ...fixtures.bootstrap,
+        timeline: true,
+        threadControls: true,
+        archive: true,
+        appearance: true,
+        appearanceRevision: "rev",
+        clientReports: true,
+        liveActivities: false,
+        startAttachments: false,
+      }),
+    ).toBe(true);
+  });
+
   it("retains the pairing, bootstrap and live envelope shapes", () => {
     expect(Schema.is(MobilePairRequest)(fixtures.pair.request)).toBe(true);
     expect(Schema.is(MobilePairResponse)(fixtures.pair.response)).toBe(true);

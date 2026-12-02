@@ -123,6 +123,8 @@ export function makeMobileNewConversations(options: {
     },
     async start(body: Start, model: OrchestrationReadModel, authorized: () => boolean) {
       if (!authorized()) throw new MobileRouteError("forbidden");
+      // This host doesn't advertise `startAttachments`; refuse photos rather than drop them.
+      if (body.attachments?.length) throw new MobileRouteError("invalid-request");
       const submissionId = CommandId.makeUnsafe(body.submissionId);
       const threadId = ThreadId.makeUnsafe(body.threadId);
       const messageId = MessageId.makeUnsafe(body.messageId);

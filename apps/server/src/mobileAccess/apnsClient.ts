@@ -55,9 +55,11 @@ export function makeApnsClient(options: { key: KeyObject; teamId: string; keyId:
       environment: PushEnvironment;
       token: string;
       bundleId: string;
-      collapseId: string;
+      collapseId?: string;
       priority: 5 | 10;
       payload: string;
+      /** Live Activity updates go to the `.push-type.liveactivity` topic with their own type. */
+      pushType?: "alert" | "liveactivity";
     }): Promise<{ status: number; reason?: string }> {
       return new Promise((resolve, reject) => {
         if (stopped) throw new Error("APNs client is closed.");
@@ -69,10 +71,13 @@ export function makeApnsClient(options: { key: KeyObject; teamId: string; keyId:
           ":method": "POST",
           authorization: "bearer " + cached.jwt,
           "content-type": "application/json",
-          "apns-topic": input.bundleId,
-          "apns-push-type": "alert",
+          "apns-topic":
+            input.pushType === "liveactivity"
+              ? input.bundleId + ".push-type.liveactivity"
+              : input.bundleId,
+          "apns-push-type": input.pushType ?? "alert",
           "apns-priority": input.priority,
-          "apns-collapse-id": input.collapseId,
+          ...(input.collapseId !== undefined && { "apns-collapse-id": input.collapseId }),
           "apns-expiration": String(Math.floor(Date.now() / 1000) + 60),
         });
         let status = 0;

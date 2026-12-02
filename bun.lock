@@ -251,6 +251,7 @@
         "@t3tools/contracts": "workspace:*",
         "croner": "10.0.1",
         "cronstrue": "3.37.0",
+        "culori": "^4.0.2",
         "effect": "catalog:",
         "mdast-util-from-markdown": "2.0.3",
         "mdast-util-gfm": "3.1.0",
@@ -260,6 +261,7 @@
       "devDependencies": {
         "@effect/language-service": "catalog:",
         "@effect/vitest": "catalog:",
+        "@types/culori": "^4.0.1",
         "@types/node": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:",

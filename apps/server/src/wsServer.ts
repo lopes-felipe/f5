@@ -6,6 +6,7 @@ import {
 } from "@t3tools/shared/backendPaths";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { mobileAppearance } from "./mobileAccess/mobileAppearance.ts";
 import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
 import {
   makeMobileNewConversations,
@@ -2689,7 +2690,17 @@ export const createServer = Effect.fn(function* (
       WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
+  // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  // Subscribed before the first read: a write in between is in the read or on the stream.
+  const mobileSettingsChanges = yield* serverSettings.subscribeChanges;
+  let mobileTheme = mobileAppearance(
+    yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
+    ),
+  );
   const mobileApi = makeMobileApi({
+    providers: () => runPromise(providerRegistry.getProviders),
+    appearance: async () => mobileTheme,
     retryWorkflow: async (body, authorized) => {
       if (!authorized()) throw new MobileRouteError("forbidden");
       const runtime = await runPromise(Deferred.await(orchestrationRuntime));
@@ -2920,6 +2931,7 @@ export const createServer = Effect.fn(function* (
         runPromise(routes(request, response, url, deviceId, authorizationStatus));
     })(),
     update: (mobileAccess) => runPromise(serverSettings.updateSettings({ mobileAccess })),
+    appearanceRevision: () => mobileTheme.revision,
     onStatus: (status) => {
       Effect.runFork(pushBus.publishAll(WS_CHANNELS.mobileAccessStatusUpdated, status));
     },
@@ -2932,8 +2944,11 @@ export const createServer = Effect.fn(function* (
     Effect.tap((settings) => Effect.sync(() => void mobileAccess.apply(settings.mobileAccess))),
     Effect.ignore,
   );
-  yield* Stream.runForEach(serverSettings.streamChanges, (settings) =>
-    Effect.sync(() => void mobileAccess.apply(settings.mobileAccess)),
+  yield* Stream.runForEach(mobileSettingsChanges, (settings) =>
+    Effect.sync(() => {
+      mobileTheme = mobileAppearance(settings);
+      void mobileAccess.apply(settings.mobileAccess);
+    }),
   ).pipe(Effect.forkIn(subscriptionsScope, { startImmediately: true }));
   const orchestrationRuntimeLayer = makeServerOrchestrationRuntimeLayer().pipe(
     Layer.provide(Layer.succeedServices(runtimeServices)),
