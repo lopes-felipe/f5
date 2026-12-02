@@ -304,6 +304,9 @@ if ! verified "$archive" "$size" "$sha"; then
   rm -rf -- "$upload"
   fail "Archive integrity verification failed."
 fi
+# A verified archive whose contents are refused can never install, so its upload goes too
+# instead of waiting a week for the sweep.
+refuse() { rm -rf -- "$upload"; fail "$*"; }
 
 stem=f5-$version-$target
 app=0
@@ -311,7 +314,7 @@ app=0
 "$tar_bin" --quoting-style=escape -tzf "$archive" > "$stage/paths"
 "$tar_bin" --quoting-style=escape -tvzf "$archive" > "$stage/types"
 [ "$(wc -l < "$stage/paths")" -eq "$(wc -l < "$stage/types")" ] ||
-  fail "Invalid archive listing."
+  refuse "Invalid archive listing."
 # An app layer may not carry the files its base layer provides.
 awk -v stem="$stem" -v app="$app" '
   NR > 100000 || /[[:cntrl:]\\:]/ || /(^|\/)(\.|\.\.)(\/|$)/ ||
@@ -319,13 +322,13 @@ awk -v stem="$stem" -v app="$app" '
     (app && ($0 == stem "/runtime" || index($0, stem "/runtime/") == 1 ||
       $0 == stem "/node_modules" || index($0, stem "/node_modules/") == 1)) { exit 1 }
   END { if (NR == 0) exit 1 }
-' "$stage/paths" || fail "Unsafe archive path."
+' "$stage/paths" || refuse "Unsafe archive path."
 expanded=$(awk '
   (substr($0, 1, 1) != "-" && substr($0, 1, 1) != "d") ||
     $3 !~ /^[0-9]+$/ || $3 > 805306368 { exit 1 }
   { total += $3; if (total > 2147483648) exit 1 }
   END { printf "%.0f\n", total }
-' "$stage/types") || fail "Runtime archive entry type or expanded size is invalid."
+' "$stage/types") || refuse "Runtime archive entry type or expanded size is invalid."
 need_space "$expanded"
 
 "$tar_bin" --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage"

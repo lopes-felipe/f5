@@ -207,6 +207,8 @@ for (const shell of [["dash"], ["busybox", "sh"]] as const) {
         "stage",
       ]);
       expect(refusedApp.stderr).toContain("Unsafe archive path.");
+      // A verified upload that can never install does not wait a week for the sweep.
+      expect(await readdir(join(remote, "run"))).toEqual([]);
       const app = await pack("1.0.1", { base: false });
       expect(
         run([script, "app", "1.0.1", app.sha, app.size, "f".repeat(64), app.sha, "stage"]).stderr,
