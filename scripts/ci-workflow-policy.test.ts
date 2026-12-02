@@ -170,6 +170,51 @@ describe("CI workflow policy", () => {
           expect(step.env?.F5_CI_SUITE_ID, id).toBeUndefined();
   });
   it("gates every job and bounds all jobs and matrices", () => assertWorkflowPolicy(workflow.jobs));
+  it("burns in changed tests on pull requests only, with retries off", () => {
+    for (const id of ["burn-in", "burn-in-browser"]) {
+      const job = workflow.jobs[id]!;
+      expect(job.if, id).toBe("github.event_name == 'pull_request'");
+      expect(job.permissions, id).toBeUndefined();
+      expect(workflow.jobs["ci-result"]!.needs, id).toContain(id);
+      const steps = job.steps!;
+      expect(steps.find((step) => step.id === "plan")!.run, id).toBe(
+        'node scripts/ci-burn-in.ts plan --base "$BASE_SHA"',
+      );
+      // Untrusted PR fields reach scripts only through the environment.
+      expect(steps.map((step) => step.run ?? "").join("\n"), id).not.toContain("${{");
+    }
+    expect(
+      workflow.jobs["burn-in"]!.steps!.some((step) => step.run?.includes("ci-burn-in.ts unit")),
+    ).toBe(true);
+    const browser = workflow.jobs["burn-in-browser"]!;
+    expect(browser.env?.PLAYWRIGHT_IMAGE).toBe(workflow.jobs.browser!.env?.PLAYWRIGHT_IMAGE);
+    const command = browser.steps!.find(
+      (step) => step.name === "Repeat changed browser tests",
+    )!.run!;
+    // ci-repeat forces F5_CI_TEST_RETRY=0, so the quarantine never applies here.
+    expect(command).toContain("node ../../scripts/ci-repeat.ts --times 10");
+    const watchdog = Number(command.match(/--kill-after=20s (\d+)m\b/)![1]);
+    expect(browser["timeout-minutes"]).toBeGreaterThanOrEqual(watchdog + 10);
+  });
+  it("fails pull requests whose changed test files flaked, and checks the quarantine", () => {
+    const result = workflow.jobs["ci-result"]!;
+    expect(result.permissions).toEqual({
+      contents: "read",
+      actions: "read",
+      "pull-requests": "read",
+    });
+    const gate = result.steps!.find((step) => step.name === "Check flaky tests in changed files")!;
+    expect(gate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
+    expect(gate.run).toContain("--pattern 'reports-*'");
+    expect(gate.run).toContain("node scripts/ci-touched-flake-gate.ts");
+    // The verdict step stays first, so a failed job is reported before the gate runs.
+    expect(result.steps![0]!.name).toBe("Require every job verdict");
+    const staticJob = workflow.jobs.static!;
+    expect(staticJob.permissions).toEqual({ contents: "read", issues: "read" });
+    expect(staticJob.steps!.find((step) => step.name === "Check CI quarantine")!.run).toBe(
+      "node scripts/ci-quarantine.ts --check",
+    );
+  });
   it("has a report inventory for every configured server unit shard", () => {
     expect(workflow.jobs["server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2] });
     expect(workflow.jobs["windows-server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2, 3] });

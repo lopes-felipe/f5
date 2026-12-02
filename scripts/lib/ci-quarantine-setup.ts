@@ -1,0 +1,37 @@
+// CI-only setup file added by `ciTestReports()`. Gives quarantined tests extra attempts.
+// Vitest reads each test's `retry` when the test starts, after the file's `beforeAll`
+// hooks, so raising it here works in Node and browser runs alike (browser mode does
+// not support a custom runner).
+import { beforeAll, inject } from "vitest";
+import { activeQuarantine, isQuarantined, QUARANTINE_RETRY, utcDay } from "./ci-quarantine.ts";
+
+declare module "vitest" {
+  export interface ProvidedContext {
+    f5Quarantine: unknown;
+  }
+}
+
+interface Task {
+  type: string;
+  name: string;
+  retry?: number;
+  tasks?: Task[];
+}
+
+const entries = activeQuarantine(inject("f5Quarantine"), utcDay(new Date()));
+
+if (entries.length)
+  // Vitest 4 passes fixtures first (they must be destructured) and the file suite last.
+  // oxlint-disable-next-line no-empty-pattern
+  beforeAll(({}, file) => {
+    const filepath = (file as unknown as { filepath: string }).filepath;
+    const visit = (tasks: readonly Task[], prefix: string) => {
+      for (const task of tasks) {
+        const fullName = prefix ? `${prefix} > ${task.name}` : task.name;
+        if (task.tasks) visit(task.tasks, fullName);
+        else if (task.type === "test" && isQuarantined(entries, filepath, fullName))
+          task.retry = Math.max(task.retry ?? 0, QUARANTINE_RETRY);
+      }
+    };
+    visit((file as unknown as { tasks: Task[] }).tasks, "");
+  });

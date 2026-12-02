@@ -1,5 +1,6 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { InlineConfig, Reporter, TestModule } from "vitest/node";
 
 // No relative imports: Node runs this file directly through CI scripts, and the
@@ -23,7 +24,10 @@ export function reportPath(identity: SuiteIdentity): string {
   return join(encode(identity.packageName), encode(identity.event), "results.json");
 }
 
-export function ciTestReports(env: NodeJS.ProcessEnv = process.env): InlineConfig {
+export function ciTestReports(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { quarantineFile?: string } = {},
+): InlineConfig {
   if (!env.F5_CI_REPORT_DIR) return {};
   const packageName = env.F5_CI_SUITE_ID ? "suites" : env.npm_package_name;
   const event = env.F5_CI_SUITE_ID || env.npm_lifecycle_event;
@@ -33,10 +37,19 @@ export function ciTestReports(env: NodeJS.ProcessEnv = process.env): InlineConfi
     );
   }
   const json = resolve(env.F5_CI_REPORT_DIR, reportPath({ packageName, event }));
+  const retry = ciTestRetry(env);
   return {
     // One CI retry absorbs a transient failure; CiFlakyReporter records it so the
     // flake ledger can file it. Local runs never retry.
-    retry: ciTestRetry(env),
+    retry,
+    // Quarantined tests get extra attempts, except where retries are off on purpose
+    // (repro and burn-in runs must see each test's own outcome).
+    ...(retry > 0
+      ? {
+          setupFiles: [fileURLToPath(new URL("./ci-quarantine-setup.ts", import.meta.url))],
+          provide: { f5Quarantine: readQuarantineFile(options.quarantineFile) },
+        }
+      : {}),
     reporters: [
       "default",
       "junit",
@@ -45,6 +58,21 @@ export function ciTestReports(env: NodeJS.ProcessEnv = process.env): InlineConfi
     ],
     outputFile: { json, junit: json.replace(/\.json$/, ".xml") },
   };
+}
+
+export const QUARANTINE_FILE = fileURLToPath(
+  new URL("../../.github/ci-quarantine.json", import.meta.url),
+);
+
+/** Raw entries; the setup file keeps only valid, unexpired ones. */
+export function readQuarantineFile(file: string = QUARANTINE_FILE): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    // The static check rejects a malformed file; tests keep the default retry meanwhile.
+    console.warn(`Ignoring the CI quarantine file: ${(error as Error).message}`);
+    return [];
+  }
 }
 
 /** CI attempts after the first; `F5_CI_TEST_RETRY=0` restores single-attempt runs. */

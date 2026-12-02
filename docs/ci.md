@@ -22,7 +22,9 @@ matrices finish every shard, and all jobs have timeouts.
 | macos-server-unit   | Main, nightly, dispatch | Two duration-balanced server-unit shards                                                                 | 30 min  |
 | macos-integration   | Main, nightly, dispatch | Git smoke, server integration and the extended real-Git suites                                           | 30 min  |
 | macos-desktop       | Main, nightly, dispatch | Desktop build, smoke and profile lifecycle                                                               | 30 min  |
-| CI result           | Every run               | Aggregate verdict                                                                                        | 5 min   |
+| burn-in             | Pull requests           | Changed unit and integration test files repeated with retries off                                        | 30 min  |
+| burn-in-browser     | Pull requests           | Changed browser test files repeated with retries off                                                     | 35 min  |
+| CI result           | Every run               | Aggregate verdict; on PRs, fails flaky tests in changed files                                            | 5 min   |
 | main-status         | Current main only       | Reconcile the `ci-main-red` issue                                                                        | 5 min   |
 | runner retry        | Current main only       | Rerun jobs GitHub never assigned to a runner (`ci-runner-retry.yml`)                                     | 5 min   |
 | Windows unit opt-in | Dispatch only           | The three Windows unit shards alone, on any branch (`windows-server-unit.yml`)                           | 20 min  |
@@ -378,6 +380,44 @@ report, which stores a timeout as a placeholder stack (`Error: STACK_TRACE_ERROR
 and runner frames). The ledger writes those as "Test or hook timed out" with the
 test's duration. Comments filed before that change still show the placeholder:
 read it as a timeout.
+
+### Catching flakes in pull requests
+
+Two checks keep new flakes out of main. Both are `CI result` requirements on pull
+requests only.
+
+- **Burn-in.** The `burn-in` job repeats every test file the PR adds or modifies
+  (`git diff --diff-filter=AM` against the PR base) 10 times with retries off.
+  Integration and Git fixture files (`apps/server/integration/**`) repeat 3 times,
+  and live provider tests are skipped. `burn-in-browser` does the same for
+  `apps/web/src/**/*.browser.tsx` inside the browser job's Playwright container.
+  Each job takes at most 15 files, most recently committed first, and lists the
+  rest in a notice; a time budget stops starting iterations before the job's
+  timeout. Any failed iteration fails the job; `scripts/ci-burn-in.ts` holds the
+  rules.
+- **Touched-file gate.** `CI result` downloads the run's `reports-*` artifacts and
+  fails when a test passed only on retry in a file the PR adds or modifies
+  (`scripts/ci-touched-flake-gate.ts`). Each job counts at its latest attempt.
+  There is no override label: rerun the job that flaked; once it passes without a
+  retry, rerun `CI result`. The ledger still files the earlier flake.
+
+### Quarantine
+
+`.github/ci-quarantine.json` gives known flakes more attempts while their fix lands.
+A quarantined test still runs and still fails CI if all three attempts fail
+(`retry: 2` instead of 1); it is never skipped. Each entry is
+`{ "file", "test", "issue", "expires" }`:
+
+- `file`: repository-relative path; `test`: the Vitest full name as the issue title
+  shows it after the file (`describe > test`), or `null` for every test in the file.
+- `issue`: the open `ci-flaky` issue that tracks the fix.
+- `expires`: a `YYYY-MM-DD` UTC date at most 14 days ahead.
+
+The static job's `node scripts/ci-quarantine.ts --check` rejects schema errors, a
+missing file, a later expiry, and an issue that is closed or lacks the label. An
+expired entry only warns: CI stops giving it extra attempts, so a date passing
+never turns main red. The fix PR removes the test's entry. Repro and burn-in runs
+set `F5_CI_TEST_RETRY=0`, which also turns the quarantine off.
 
 Rules:
 
