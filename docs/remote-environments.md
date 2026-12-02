@@ -34,11 +34,26 @@ offline thread shows when F5 last synced it and a **Connect** button. The comman
 palette lists **Connect to** and **Disconnect from** each remote, **Add remote** and
 **Open Environments settings**.
 
-Remote projects support the terminal, files, Git, provider CLIs and the preview
-browser. Workflows, provider sign-in and computer use stay local for now, and their
+Remote projects support the terminal, files, Git, provider CLIs, provider sign-in
+and the preview browser. Workflows and computer use stay local for now, and their
 controls are hidden on remote projects. Remote projects are listed but cannot be
 chosen when creating a scheduled task; a task already on one cannot be saved, and
 the dialog says why.
+
+### Provider sign-in on a remote
+
+Open **Settings → Environments**, expand a connected remote's **Details** and find
+**Providers on <remote>**. It lists the provider CLIs enabled on that host with their
+sign-in state. **Sign in**, **Sign out** and **Recheck** run the CLI's own commands on
+the host as the remote user. When a turn in a remote thread fails because the login
+expired, its **Sign in** button signs in on that host and resends the message.
+
+- Device-code sign-in (Codex) works as on this computer.
+- A browser sign-in whose CLI listens on a fixed callback port (Codex uses 1455) forwards
+  that port from this computer to the host while the login runs. The browser's redirect to
+  `localhost:1455` then reaches the CLI. If the port is busy here, F5 cancels the login
+  and says so; free the port or use device code.
+- F5 never handles the provider's credentials. They stay in the CLI's own store on the host.
 
 ### Preview servers on a remote
 

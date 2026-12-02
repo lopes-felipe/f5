@@ -45,7 +45,9 @@ function fakeConnection(environmentId = ENVIRONMENT) {
     stopServer: vi.fn(async () => {}),
     installLatest: vi.fn(async () => "1.0.1"),
     stageUpdate: vi.fn(async () => undefined),
-    forwardPort: vi.fn(async (remotePort: number) => 40_000 + (remotePort % 1000)),
+    forwardPort: vi.fn(
+      async (remotePort: number, localPort?: number) => localPort ?? 40_000 + (remotePort % 1000),
+    ),
     cancelForward: vi.fn(async () => {}),
     uninstall: vi.fn(async () => {}),
     close: vi.fn(async () => {
@@ -589,7 +591,26 @@ it("drops forwards with the connection", async () => {
   await service.connect(id);
   expect(service.list()[0]?.forwards).toBeUndefined();
   await service.forwardPort(id, 5173);
-  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173);
+  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173, undefined);
+});
+
+it("binds a fixed local port for sign-in callbacks, replacing a free-port forward", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  expect((await service.forwardPort(id, 1455)).localPort).toBe(40_455);
+  const callback = await service.forwardPort(id, 1455, 1455);
+  expect(callback).toMatchObject({ localPort: 1455, localUrl: "http://127.0.0.1:1455" });
+  expect(connection.cancelForward).toHaveBeenCalledWith(40_455, 1455);
+  expect(connection.forwardPort).toHaveBeenLastCalledWith(1455, 1455);
+  // The same request again reuses it.
+  await service.forwardPort(id, 1455, 1455);
+  expect(connection.forwardPort).toHaveBeenCalledTimes(2);
+  expect(service.list()[0]?.forwards).toEqual([callback]);
 });
 
 it("restores forwards on their old local ports after an automatic reconnect", async () => {

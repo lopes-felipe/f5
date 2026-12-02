@@ -119,6 +119,23 @@ describe("environment routing", () => {
     );
   });
 
+  it("runs provider sign-in on the remote named by the caller", async () => {
+    const { api } = await setup();
+    const profiles = api.profiles!;
+    await profiles.loginStart({ instanceId: "codex" as never, environmentId: REMOTE });
+    expect(remoteRequest).toHaveBeenCalledWith(
+      WS_METHODS.providerAccountLoginStart,
+      { instanceId: "codex" },
+      undefined,
+    );
+    await profiles.loginStart({ instanceId: "codex" as never });
+    expect(localRequest).toHaveBeenCalledWith(
+      WS_METHODS.providerAccountLoginStart,
+      { instanceId: "codex" },
+      undefined,
+    );
+  });
+
   it("refuses mutations on offline rows and actions remotes cannot run", async () => {
     const { api } = await setup({
       threads: [

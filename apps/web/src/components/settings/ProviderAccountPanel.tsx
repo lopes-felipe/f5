@@ -1,7 +1,12 @@
 import { accountLoginOutput } from "./accountLoginOutput";
 import { ChevronDownIcon, CopyIcon, ExternalLinkIcon, RotateCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ProfileSummary, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  LOCAL_ENVIRONMENT_ID,
+  type ProfileSummary,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
+import { closeRemoteForward, forwardCallbackPort } from "../../remotePreview";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
@@ -26,8 +31,11 @@ export function ProviderAccountPanel({
   cancelOnUnmount = false,
   onLoginFinished,
   authType,
+  environmentId,
 }: {
   readonly instanceId: ProviderInstanceId;
+  /** A remote environment runs the sign-in on that host, under the remote user. */
+  readonly environmentId?: string | undefined;
   readonly driver?: string;
   /** The instance's sign-in method from its provider snapshot, when the caller has it. */
   readonly authType?: string | undefined;
@@ -56,6 +64,23 @@ export function ProviderAccountPanel({
   const ownLoginHandles = useRef(new Set<string>());
   const onLoginFinishedRef = useRef(onLoginFinished);
   onLoginFinishedRef.current = onLoginFinished;
+  const remoteId =
+    environmentId && environmentId !== LOCAL_ENVIRONMENT_ID ? environmentId : undefined;
+  const remoteIdRef = useRef(remoteId);
+  remoteIdRef.current = remoteId;
+  const withEnvironment = <T extends object>(input: T) =>
+    remoteId ? { ...input, environmentId: remoteId } : input;
+  // The OAuth callback forward a remote browser sign-in holds open, by login handle.
+  const callbackForward = useRef<{ handle: string; port: number } | null>(null);
+  const closeCallbackForward = (handle?: string) => {
+    const forward = callbackForward.current;
+    const id = remoteIdRef.current;
+    if (!forward || !id || (handle !== undefined && forward.handle !== handle)) return;
+    callbackForward.current = null;
+    void closeRemoteForward(id, forward.port).catch(() => undefined);
+  };
+  const closeCallbackForwardRef = useRef(closeCallbackForward);
+  closeCallbackForwardRef.current = closeCallbackForward;
   const [pending, setPending] = useState(false);
   const [handle, setHandle] = useState<string | null>(null);
   const [output, setOutput] = useState("");
@@ -76,6 +101,7 @@ export function ProviderAccountPanel({
         if (event.instanceId !== instanceId) return;
         if (event.type === "output") setOutput((value) => (value + event.data).slice(-100000));
         else {
+          closeCallbackForwardRef.current(event.handle);
           if (event.type === "exited") {
             finishedHandles.current.add(event.handle);
             exitCodes.current.set(event.handle, event.data);
@@ -90,8 +116,8 @@ export function ProviderAccountPanel({
           if (event.type === "error") setError(event.data);
           else setOutput((value) => value + `\nAccount setup exited: ${event.data}`);
         }
-      }),
-    [instanceId],
+      }, remoteId),
+    [instanceId, remoteId],
   );
 
   // The setup log is the main event while a login is running, and irrelevant
@@ -104,10 +130,14 @@ export function ProviderAccountPanel({
   cancelOnUnmountRef.current = cancelOnUnmount;
   useEffect(
     () => () => {
+      closeCallbackForwardRef.current();
       if (!cancelOnUnmountRef.current) return;
       const profiles = readNativeApi()?.profiles;
+      const id = remoteIdRef.current;
       for (const running of ownLoginHandles.current)
-        void profiles?.cancel({ handle: running }).catch(() => undefined);
+        void profiles
+          ?.cancel(id ? { handle: running, environmentId: id } : { handle: running })
+          .catch(() => undefined);
       ownLoginHandles.current.clear();
     },
     [],
@@ -146,11 +176,25 @@ export function ProviderAccountPanel({
 
   const startLogin = (method?: "device-code") =>
     run(async () => {
-      if (method && handle) await api.cancel({ handle });
+      if (method && handle) await api.cancel(withEnvironment({ handle }));
       if (method) setHandle(null);
       setOutput("");
       setDetails("");
-      const result = await api.loginStart({ instanceId, ...(method ? { method } : {}) });
+      const result = await api.loginStart(
+        withEnvironment({ instanceId, ...(method ? { method } : {}) }),
+      );
+      if (remoteId && result.callbackPort && !finishedHandles.current.has(result.handle)) {
+        // The browser redirects to localhost:<port> on this computer; carry it to the host.
+        try {
+          await forwardCallbackPort(remoteId, result.callbackPort);
+          callbackForward.current = { handle: result.handle, port: result.callbackPort };
+        } catch (cause) {
+          await api.cancel(withEnvironment({ handle: result.handle })).catch(() => undefined);
+          throw new Error(
+            `${cause instanceof Error ? cause.message : "The sign-in callback could not be forwarded."} Free port ${result.callbackPort} on this computer${driver === "codex" ? " or use device code sign-in" : ""}, then try again.`,
+          );
+        }
+      }
       const exitCode = exitCodes.current.get(result.handle);
       if (finishedHandles.current.has(result.handle)) {
         // The CLI finished before the start call returned.
@@ -175,7 +219,9 @@ export function ProviderAccountPanel({
               void run(async () => {
                 setOutput("");
                 setDetails("");
-                const result = await api.loginStart({ instanceId, method: "install" });
+                const result = await api.loginStart(
+                  withEnvironment({ instanceId, method: "install" as const }),
+                );
                 setHandle(finishedHandles.current.has(result.handle) ? null : result.handle);
               })
             }
@@ -207,7 +253,7 @@ export function ProviderAccountPanel({
               void run(async () => {
                 setOutput("");
                 setDetails("");
-                const result = await api.logout({ instanceId });
+                const result = await api.logout(withEnvironment({ instanceId }));
                 setHandle(finishedHandles.current.has(result.handle) ? null : result.handle);
               })
             }
@@ -221,7 +267,7 @@ export function ProviderAccountPanel({
           disabled={pending || isRunning}
           onClick={() =>
             void run(async () => {
-              const result = await api.accountStatus({ instanceId });
+              const result = await api.accountStatus(withEnvironment({ instanceId }));
               setDetails(JSON.stringify(result, null, 2));
               // Refresh so the *structured* status badge updates; the raw
               // payload stays behind "Technical details".
@@ -237,7 +283,7 @@ export function ProviderAccountPanel({
           <Button
             size="xs"
             variant="destructive-outline"
-            onClick={() => void run(() => api.cancel({ handle }))}
+            onClick={() => void run(() => api.cancel(withEnvironment({ handle })))}
           >
             Cancel
           </Button>
@@ -321,7 +367,7 @@ export function ProviderAccountPanel({
           onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
-              await api.input({ handle, data: input + "\r" });
+              await api.input(withEnvironment({ handle, data: input + "\r" }));
               setInput("");
             });
           }}

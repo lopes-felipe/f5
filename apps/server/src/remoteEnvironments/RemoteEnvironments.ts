@@ -765,17 +765,27 @@ export class RemoteEnvironments {
    * Forwards loopback traffic from this computer to `remotePort` on a connected remote, reusing
    * an open forward for the same port. Forwards end when the connection does.
    */
-  forwardPort(id: string, remotePort: number): Promise<RemoteEnvironmentForward> {
+  forwardPort(
+    id: string,
+    remotePort: number,
+    /** A fixed local port, for OAuth callbacks that redirect to the CLI's own port. */
+    requestedLocalPort?: number,
+  ): Promise<RemoteEnvironmentForward> {
     return this.queue(id, async () => {
       const active = this.active.get(id);
       if (!active) throw new Error(`Connect to ${this.get(id).name} before opening its servers.`);
       const existing = active.forwards.get(remotePort);
-      if (existing !== undefined) return forwardView(remotePort, existing);
+      if (existing !== undefined) {
+        if (requestedLocalPort === undefined || existing === requestedLocalPort)
+          return forwardView(remotePort, existing);
+        active.forwards.delete(remotePort);
+        await active.connection.cancelForward(existing, remotePort);
+      }
       if (active.forwards.size >= MAX_REMOTE_FORWARDS)
         throw new Error(
           `At most ${MAX_REMOTE_FORWARDS} ports can be forwarded from ${this.get(id).name}. Close one under "Forwarded to this computer" in the preview panel first.`,
         );
-      const localPort = await active.connection.forwardPort(remotePort);
+      const localPort = await active.connection.forwardPort(remotePort, requestedLocalPort);
       if (this.active.get(id) !== active) throw new Error("The remote disconnected.");
       active.forwards.set(remotePort, localPort);
       clearTimeout(active.idle);

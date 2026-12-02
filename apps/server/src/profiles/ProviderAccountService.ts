@@ -350,7 +350,7 @@ export class ProviderAccountService {
     logout = false,
     owner: object = this,
     method: "browser" | "device-code" | "install" = "browser",
-  ): Promise<{ handle: string }> {
+  ): Promise<{ handle: string; callbackPort?: number }> {
     if (logout && (await this.anyPeerBusy(instanceId)))
       throw new Error(
         "Stop the active turns of every provider using this account before signing out.",
@@ -566,7 +566,11 @@ export class ProviderAccountService {
         await this.cancel(handle, owner);
         throw new Error("Account connection closed.");
       }
-      return { handle };
+      // A remote client forwards this port from its own loopback while the login runs, so the
+      // browser's redirect reaches the CLI on this host.
+      return !logout && method === "browser" && callbackPort
+        ? { handle, callbackPort }
+        : { handle };
     } catch (error) {
       releaseAccountChange();
       lease.release();

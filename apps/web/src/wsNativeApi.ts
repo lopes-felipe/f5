@@ -115,9 +115,17 @@ export function onProfilesUpdated(listener: (payload: typeof ProfileListResult.T
     profilesListeners.delete(listener);
   };
 }
+/**
+ * Account sign-in events. With a remote `environmentId` they come from that host. The
+ * subscription also holds the remote connection open, and a sign-in belongs to the socket
+ * that started it, so subscribe before starting one.
+ */
 export function onProviderAccountEvent(
   listener: (payload: typeof ProviderAccountEvent.Type) => void,
+  environmentId?: string,
 ) {
+  if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+    return subscribeRemotePush(environmentId, WS_CHANNELS.providerAccountEvent, listener);
   accountListeners.add(listener);
   return () => {
     accountListeners.delete(listener);
@@ -356,7 +364,10 @@ function canRouteRemotely(method: string, command: Record<string, unknown> | und
     return typeof command?.type === "string" && /^(thread|project)\./u.test(command.type);
   if (!remoteFamilies.test(method))
     return (
-      method === WS_METHODS.mcpGetThreadServers || method === WS_METHODS.mcpSetThreadServerEnabled
+      method === WS_METHODS.mcpGetThreadServers ||
+      method === WS_METHODS.mcpSetThreadServerEnabled ||
+      // Provider sign-in on a remote runs that host's CLI login under the remote user.
+      method.startsWith("providerAccount.")
     );
   return !/Workflow|Scratch|Import|AgentSession|Preview|findByRepository|PullRequest/u.test(method);
 }
@@ -1102,8 +1113,13 @@ export function createWsNativeApi(): NativeApi {
         transport.request(WS_METHODS.serverRepairClaudeTranscript, input),
       undoClaudeTranscriptRepair: (input) =>
         transport.request(WS_METHODS.serverUndoClaudeTranscriptRepair, input),
-      getConfig: async () =>
-        decodeServerConfig(await transport.request(WS_METHODS.serverGetConfig)),
+      getConfig: async (environmentId) =>
+        decodeServerConfig(
+          await transport.request(
+            WS_METHODS.serverGetConfig,
+            environmentId && environmentId !== LOCAL_ENVIRONMENT_ID ? { environmentId } : undefined,
+          ),
+        ),
       getHealth: async () =>
         decodeServerHealth(await transport.request(WS_METHODS.serverGetHealth)),
       getResourceUsage: async (input, context) =>
