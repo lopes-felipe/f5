@@ -30,7 +30,14 @@ describe("ci-burn-in", () => {
     expect(classify("apps/server/integration/git/extended/GitCore.extended.test.ts")).toMatchObject(
       { repeats: INTEGRATION_REPEATS, args: ["--sequence.concurrent", "--maxConcurrency=4"] },
     );
+    // Vitest's default include also covers plain JavaScript test files.
+    expect(classify("scripts/browser-open.test.mjs")).toMatchObject({ cwd: "scripts" });
+    expect(classify("apps/desktop/scripts/electron-launcher.test.mjs")).toMatchObject({
+      cwd: "apps/desktop",
+    });
+    expect(classify("apps/web/src/editorDrafts.browser.ts")).toEqual({ kind: "browser" });
     for (const skipped of [
+      "apps/server/integration/x.live.test.mjs",
       "apps/server/integration/claudeRuntime.live.test.ts",
       "apps/server/src/a.ts",
       "docs/a.test.ts",

@@ -20,8 +20,21 @@ export interface QuarantineEntry {
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-const validDate = (value: string) =>
-  DATE.test(value) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
+const validDate = (value: string) => {
+  if (!DATE.test(value)) return false;
+  // `2026-13-01` is an Invalid Date, whose toISOString() throws; `2026-02-30` rolls over.
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
+};
+
+/** Vitest's `retry` is a count or `{ count, delay, condition }`; keep the other fields. */
+export type TestRetry = number | { count?: number; [key: string]: unknown } | undefined;
+
+export function raiseRetry(retry: TestRetry, minimum: number = QUARANTINE_RETRY): TestRetry {
+  if (retry && typeof retry === "object")
+    return { ...retry, count: Math.max(retry.count ?? 0, minimum) };
+  return Math.max(retry ?? 0, minimum);
+}
 
 /** UTC calendar day, the unit `expires` is written in. */
 export const utcDay = (now: Date) => now.toISOString().slice(0, 10);

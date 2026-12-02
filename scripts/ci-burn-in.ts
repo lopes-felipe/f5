@@ -8,12 +8,15 @@
 // `browser_files` to `ci-repeat.ts` there.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { renderSummary, repeat } from "./ci-repeat.ts";
+import { annotation } from "./lib/workflow-commands.ts";
 
 export const UNIT_REPEATS = 10;
 export const BROWSER_REPEATS = 10;
+/** Test time for the browser job, inside its watchdog; the workflow reads the plan's output. */
+export const BROWSER_BUDGET_MINUTES = 18;
 /** Process-heavy integration and Git fixture files repeat fewer times. */
 export const INTEGRATION_REPEATS = 3;
 export const MAX_FILES_PER_JOB = 15;
@@ -50,7 +53,8 @@ export function classify(
 ): { kind: "browser" } | { kind: "unit"; cwd: string; repeats: number; args: string[] } | null {
   if (!SAFE_PATH.test(file)) return null;
   if (/^apps\/web\/src\/.+\.browser\.tsx?$/.test(file)) return { kind: "browser" };
-  if (!/\.test\.tsx?$/.test(file) || /\.live\.test\.tsx?$/.test(file)) return null;
+  // Vitest's default include: *.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}.
+  if (!/\.test\.[cm]?[jt]sx?$/.test(file) || /\.live\.test\.[cm]?[jt]sx?$/.test(file)) return null;
   const parts = file.split("/");
   const cwd =
     (parts[0] === "apps" || parts[0] === "packages") && parts.length > 2
@@ -141,7 +145,7 @@ function reportOverCap(plan: BurnInPlan) {
   const text =
     `Burn-in runs at most ${MAX_FILES_PER_JOB} test files per job, newest first; ` +
     `not repeated: ${plan.overCap.join(", ")}`;
-  console.log(`::notice title=Burn-in cap::${text}`);
+  console.log(annotation("notice", text, { title: "Burn-in cap" }));
   write(process.env.GITHUB_STEP_SUMMARY, `\n${text}\n`);
 }
 
@@ -152,11 +156,19 @@ async function runUnit(plan: BurnInPlan): Promise<boolean> {
   for (const [index, group] of plan.unit.entries()) {
     const command = unitCommand(group);
     console.log(`\n## ${group.cwd}: ${group.files.join(" ")} x${group.repeats}`);
+    const artifacts = process.env.F5_CI_ARTIFACT_DIR;
     const result = await repeat({
       times: group.repeats,
       failFast: false,
       command,
       cwd: resolve(root, group.cwd),
+      env: {
+        ...process.env,
+        // Quarantined tests keep their extra attempts; everything else has none.
+        F5_CI_QUARANTINE: "1",
+        // Each group keeps its own iteration-N diagnostics.
+        ...(artifacts ? { F5_CI_ARTIFACT_DIR: join(artifacts, `group-${index + 1}`) } : {}),
+      },
       // Later groups keep a fair share of the time left.
       budgetMs: Math.max(0, deadline - Date.now()) / (plan.unit.length - index),
     });
@@ -178,7 +190,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(`Unit files: ${unitFiles}; browser files: ${plan.browser.length}`);
     write(
       process.env.GITHUB_OUTPUT,
-      `unit_files=${unitFiles}\nbrowser_files=${plan.browser.join(" ")}\n`,
+      `unit_files=${unitFiles}\nbrowser_files=${plan.browser.join(" ")}\n` +
+        `browser_repeats=${BROWSER_REPEATS}\nbrowser_budget_minutes=${BROWSER_BUDGET_MINUTES}\n`,
     );
     reportOverCap(plan);
   } else if (!(await runUnit(plan))) process.exitCode = 1;

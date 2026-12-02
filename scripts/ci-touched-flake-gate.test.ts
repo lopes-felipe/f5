@@ -1,15 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FILES_PER_PAGE,
-  latestReportDirs,
+  latestReports,
   listChangedFiles,
+  type RunArtifact,
   runGate,
   touchedFlakes,
 } from "./ci-touched-flake-gate.ts";
-import { appendFlakyRecords, flakyRecord, FLAKY_RECORD_FILE } from "./lib/ci-flaky-records.ts";
+import {
+  appendFlakyRecords,
+  type FlakyRecord,
+  flakyRecord,
+  FLAKY_RECORD_FILE,
+} from "./lib/ci-flaky-records.ts";
+import type { Gh } from "./lib/github-cli.ts";
 
 const record = (kind: "test" | "step" | "unhandled", file: string, name = "group > test") =>
   flakyRecord(
@@ -23,20 +30,70 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
+/** A run whose artifacts hold the given flaky records, and a PR changing `changed`. */
+function harness(artifacts: (RunArtifact & { records?: FlakyRecord[] })[], changed: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "f5-flake-gate-"));
+  directories.push(root);
+  const downloaded: string[] = [];
+  const gh: Gh = async (args) => {
+    const path = args.at(-1)!;
+    if (path.includes("/artifacts"))
+      return JSON.stringify([
+        { artifacts: artifacts.map(({ name, expired }) => ({ name, expired })) },
+      ]);
+    if (path.includes("/files?"))
+      return JSON.stringify(changed.map((filename) => ({ filename, status: "modified" })));
+    throw new Error(`unexpected gh ${args.join(" ")}`);
+  };
+  const download = async (name: string, dir: string) => {
+    downloaded.push(name);
+    appendFlakyRecords(
+      join(dir, "suites", FLAKY_RECORD_FILE),
+      artifacts.find((artifact) => artifact.name === name)?.records ?? [],
+    );
+  };
+  const lines: string[] = [];
+  const run = (quarantine = []) =>
+    runGate({
+      root,
+      repository: "o/r",
+      runId: "9",
+      pullRequest: 1,
+      quarantine,
+      gh,
+      download,
+      write: (line) => lines.push(line),
+    });
+  return { run, lines, downloaded };
+}
+
 describe("touched-file flake gate", () => {
-  it("matches only test records in files the PR changes", () => {
+  it("matches only unquarantined test records in files the PR changes", () => {
     const records = [
       record("test", "/home/runner/work/f5/f5/apps/server/src/a.test.ts"),
       record("test", "D:\\a\\f5\\f5\\apps\\server\\src\\b.test.ts"),
       record("test", "/home/runner/work/f5/f5/apps/server/src/untouched.test.ts"),
+      record("test", "/home/runner/work/f5/f5/apps/server/src/q.test.ts", "known > flake"),
       record("step", "apps/server/src/a.test.ts"),
       record("unhandled", "/home/runner/work/f5/f5/apps/server/src/a.test.ts"),
     ];
-    const matches = touchedFlakes(records, [
-      "apps/server/src/a.test.ts",
-      "apps/server/src/b.test.ts",
-      "src/untouched.test.tsx",
-    ]);
+    const matches = touchedFlakes(
+      records,
+      [
+        "apps/server/src/a.test.ts",
+        "apps/server/src/b.test.ts",
+        "apps/server/src/q.test.ts",
+        "src/untouched.test.tsx",
+      ],
+      [
+        {
+          file: "apps/server/src/q.test.ts",
+          test: "known > flake",
+          issue: 1,
+          expires: "2099-01-01",
+        },
+      ],
+    );
     expect(matches.map((match) => match.file)).toEqual([
       "apps/server/src/a.test.ts",
       "apps/server/src/b.test.ts",
@@ -62,51 +119,99 @@ describe("touched-file flake gate", () => {
 
   it("keeps each job's latest attempt only", () => {
     expect(
-      latestReportDirs([
-        "reports-browser-Linux-0-1",
-        "reports-browser-Linux-0-2",
-        "reports-server-unit-Linux-1-1",
-        "diagnostics-browser-Linux-1",
-      ]),
+      latestReports([
+        { name: "reports-browser-Linux-0-1" },
+        { name: "reports-browser-Linux-0-2" },
+        { name: "reports-server-unit-Linux-1-1" },
+        { name: "diagnostics-browser-Linux-1" },
+      ]).map((artifact) => artifact.name),
     ).toEqual(["reports-browser-Linux-0-2", "reports-server-unit-Linux-1-1"]);
   });
 
   it("fails on a touched flake in the latest attempt and passes once a rerun is clean", async () => {
-    const root = mkdtempSync(join(tmpdir(), "f5-flake-gate-"));
-    directories.push(root);
     const flaky = record("test", "/w/f5/apps/server/src/a.test.ts");
-    appendFlakyRecords(join(root, "reports-server-unit-Linux-0-1", "suites", FLAKY_RECORD_FILE), [
-      flaky,
-    ]);
-    const gh = async () =>
-      JSON.stringify([{ filename: "apps/server/src/a.test.ts", status: "modified" }]);
-    const lines: string[] = [];
-    const run = () =>
-      runGate({
-        reports: root,
-        repository: "o/r",
-        pullRequest: 1,
-        gh,
-        write: (l) => lines.push(l),
-      });
-    expect(await run()).toBe(false);
-    expect(lines.at(-1)).toMatch(
+    const first = harness(
+      [{ name: "reports-server-unit-Linux-0-1", expired: false, records: [flaky] }],
+      ["apps/server/src/a.test.ts"],
+    );
+    expect(await first.run()).toBe(false);
+    expect(first.lines.at(-1)).toMatch(
       /^::error file=apps\/server\/src\/a\.test\.ts,title=Flaky test in a changed file::"group > test" passed only on retry/,
     );
     // A rerun of the job uploads attempt 2 with no flaky records; attempt 1 stays.
-    mkdirSync(join(root, "reports-server-unit-Linux-0-2", "suites"), { recursive: true });
-    expect(await run()).toBe(true);
+    const rerun = harness(
+      [
+        { name: "reports-server-unit-Linux-0-1", expired: false, records: [flaky] },
+        { name: "reports-server-unit-Linux-0-2", expired: false, records: [] },
+      ],
+      ["apps/server/src/a.test.ts"],
+    );
+    expect(await rerun.run()).toBe(true);
+    expect(rerun.downloaded).toEqual(["reports-server-unit-Linux-0-2"]);
   });
 
-  it("passes when flakes are only in files the PR leaves alone", async () => {
-    const root = mkdtempSync(join(tmpdir(), "f5-flake-gate-"));
-    directories.push(root);
-    appendFlakyRecords(join(root, "reports-browser-Linux-0-1", FLAKY_RECORD_FILE), [
-      record("test", "/w/f5/apps/web/src/Other.browser.tsx"),
-    ]);
-    const gh = async () => JSON.stringify([{ filename: "docs/ci.md", status: "modified" }]);
-    expect(
-      await runGate({ reports: root, repository: "o/r", pullRequest: 1, gh, write: () => {} }),
-    ).toBe(true);
+  it("exempts quarantined tests, including in files the PR changes", async () => {
+    const gate = harness(
+      [
+        {
+          name: "reports-browser-Linux-0-1",
+          expired: false,
+          records: [record("test", "/w/f5/apps/web/src/S.browser.tsx", "sidebar > flake")],
+        },
+      ],
+      ["apps/web/src/S.browser.tsx"],
+    );
+    const quarantine = [
+      {
+        file: "apps/web/src/S.browser.tsx",
+        test: "sidebar > flake",
+        issue: 1,
+        expires: "2099-01-01",
+      },
+    ];
+    expect(await gate.run(quarantine as never)).toBe(true);
+  });
+
+  it("fails with a rerun hint when a job's latest reports expired, never passing silently", async () => {
+    const gate = harness(
+      [
+        { name: "reports-test-Linux-0-1", expired: true },
+        { name: "reports-browser-Linux-0-1", expired: false },
+      ],
+      [],
+    );
+    expect(await gate.run()).toBe(false);
+    expect(gate.lines.join("\n")).toContain("Test reports expired for reports-test-Linux-0-1");
+    expect(gate.downloaded).toEqual([]);
+  });
+
+  it("passes a run with no reports and flakes only in untouched files", async () => {
+    expect(await harness([], ["docs/ci.md"]).run()).toBe(true);
+    const gate = harness(
+      [
+        {
+          name: "reports-browser-Linux-0-1",
+          expired: false,
+          records: [record("test", "/w/f5/apps/web/src/Other.browser.tsx")],
+        },
+      ],
+      ["docs/ci.md"],
+    );
+    expect(await gate.run()).toBe(true);
+  });
+
+  it("escapes test names in annotations", async () => {
+    const gate = harness(
+      [
+        {
+          name: "reports-test-Linux-0-1",
+          expired: false,
+          records: [record("test", "/w/f5/scripts/a.test.ts", "line\nbreak 100%")],
+        },
+      ],
+      ["scripts/a.test.ts"],
+    );
+    expect(await gate.run()).toBe(false);
+    expect(gate.lines.at(-1)).toContain('"line%0Abreak 100%25" passed only on retry');
   });
 });

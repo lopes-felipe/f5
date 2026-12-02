@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { issueErrors, runCheck } from "./ci-quarantine.ts";
+import { issueErrors, liveChecksStrict, runCheck } from "./ci-quarantine.ts";
 import {
   activeQuarantine,
   checkQuarantine,
   isQuarantined,
   type QuarantineEntry,
+  raiseRetry,
 } from "./lib/ci-quarantine.ts";
 import { ciTestReports, QUARANTINE_FILE } from "./lib/ci-test-reports.ts";
 
@@ -105,11 +106,7 @@ describe("CI quarantine rules", () => {
       if (!issue) throw new Error("HTTP 404");
       return JSON.stringify(issue);
     };
-    const errors = await issueErrors(
-      [1, 1, 2, 3, 4, 5].map((issue) => entry({ issue, test: String(issue) })),
-      "owner/repo",
-      gh,
-    );
+    const errors = await issueErrors([1, 1, 2, 3, 4, 5], "owner/repo", gh);
     expect(calls).toHaveLength(5);
     expect(errors).toEqual([
       "#2 is closed; remove its entries.",
@@ -119,23 +116,92 @@ describe("CI quarantine rules", () => {
     ]);
   });
 
-  it("fails the check for missing files and passes the committed file's shape", async () => {
+  it("rejects out-of-range dates instead of throwing", () => {
+    for (const expires of ["2026-13-01", "2026-01-32", "2026-00-10"]) {
+      expect(checkQuarantine([entry({ expires })], "2026-12-02").errors, expires).toEqual([
+        'Entry 0: "expires" must be a YYYY-MM-DD date.',
+      ]);
+      expect(activeQuarantine([entry({ expires })], "2026-12-02"), expires).toEqual([]);
+    }
+  });
+
+  it("raises a count or object retry without dropping its other options", () => {
+    expect(raiseRetry(undefined)).toBe(2);
+    expect(raiseRetry(1)).toBe(2);
+    expect(raiseRetry(3)).toBe(3);
+    expect(raiseRetry({ count: 1, delay: 100 })).toEqual({ count: 2, delay: 100 });
+    expect(raiseRetry({ delay: 5 })).toEqual({ count: 2, delay: 5 });
+  });
+
+  const runFixtureCheck = async (entries: unknown[], strict: boolean, issue: object) => {
     const directory = mkdtempSync(join(tmpdir(), "f5-quarantine-"));
     directories.push(directory);
     const file = join(directory, "q.json");
-    writeFileSync(file, JSON.stringify([entry({ file: "missing.test.ts" })]));
+    writeFileSync(join(directory, "present.test.ts"), "");
+    writeFileSync(file, JSON.stringify(entries));
     const lines: string[] = [];
-    const gh = async () => JSON.stringify({ state: "open", labels: [{ name: "ci-flaky" }] });
+    const calls: string[] = [];
     const ok = await runCheck({
       file,
       root: directory,
       repository: "owner/repo",
       today: "2026-12-02",
-      gh,
+      strict,
+      gh: async (args) => {
+        calls.push(args[1]!);
+        return JSON.stringify(issue);
+      },
       write: (line) => lines.push(line),
     });
-    expect(ok).toBe(false);
-    expect(lines.join("\n")).toContain("missing.test.ts does not exist");
+    return { ok, output: lines.join("\n"), calls };
+  };
+  const openIssue = { state: "open", labels: [{ name: "ci-flaky" }] };
+
+  it("fails live problems only on a PR that edits the file, and warns elsewhere", async () => {
+    const missing = [entry({ file: "missing.test.ts" })];
+    const strict = await runFixtureCheck(missing, true, openIssue);
+    expect(strict.ok).toBe(false);
+    expect(strict.output).toContain("::error file=.github/ci-quarantine.json");
+    expect(strict.output).toContain("missing.test.ts does not exist");
+    // A merged fix closes the issue on main: the next run must not go red.
+    const closed = [entry({ file: "present.test.ts" })];
+    const push = await runFixtureCheck(closed, false, { ...openIssue, state: "closed" });
+    expect(push.ok).toBe(true);
+    expect(push.output).toContain("::warning file=.github/ci-quarantine.json");
+    expect(push.output).toContain("#893 is closed");
+    const pr = await runFixtureCheck(closed, true, { ...openIssue, state: "closed" });
+    expect(pr.ok).toBe(false);
+  });
+
+  it("skips live checks for expired entries and still fails schema errors everywhere", async () => {
+    const expired = await runFixtureCheck(
+      [entry({ file: "missing.test.ts", expires: "2026-11-01" })],
+      true,
+      { state: "closed" },
+    );
+    expect(expired.ok).toBe(true);
+    expect(expired.calls).toEqual([]);
+    expect(expired.output).toContain("expired on 2026-11-01");
+    expect((await runFixtureCheck([entry({ expires: "2027-01-01" })], false, openIssue)).ok).toBe(
+      false,
+    );
+  });
+
+  it("is strict only on pull requests that change the quarantine file", () => {
+    const pr = { GITHUB_EVENT_NAME: "pull_request" };
+    expect(liveChecksStrict(pr, () => [".github/ci-quarantine.json", "a.ts"])).toBe(true);
+    expect(liveChecksStrict(pr, () => ["a.ts"])).toBe(false);
+    expect(
+      liveChecksStrict({ GITHUB_EVENT_NAME: "push" }, () => [".github/ci-quarantine.json"]),
+    ).toBe(false);
+    expect(
+      liveChecksStrict(pr, () => {
+        throw new Error("no merge base");
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the committed file schema-valid", () => {
     // The committed file stays schema-valid; dates and issues are checked in CI.
     const committed = JSON.parse(readFileSync(QUARANTINE_FILE, "utf8"));
     expect(
@@ -150,12 +216,21 @@ const vitestCli = join(
 );
 
 describe("CI quarantine at runtime", () => {
-  it("adds the setup file only when CI retries are on", () => {
+  it("adds the setup file when CI retries are on or burn-in asks for it", () => {
     const env = { F5_CI_REPORT_DIR: "reports", F5_CI_SUITE_ID: "server-unit-1" };
-    expect(ciTestReports(env).setupFiles).toEqual([
-      expect.stringMatching(/ci-quarantine-setup\.ts$/),
-    ]);
+    const setup = [expect.stringMatching(/ci-quarantine-setup\.ts$/)];
+    expect(ciTestReports(env).setupFiles).toEqual(setup);
+    // Repro runs turn retries off and must see every test's own outcome.
     expect(ciTestReports({ ...env, F5_CI_TEST_RETRY: "0" }).setupFiles).toBeUndefined();
+    expect(ciTestReports({}).setupFiles).toBeUndefined();
+    // Burn-in: no reports and no global retry, but quarantined tests keep extra attempts.
+    expect(ciTestReports({ F5_CI_QUARANTINE: "1" })).toEqual({
+      setupFiles: setup,
+      provide: { f5Quarantine: expect.any(Array) },
+    });
+    expect(
+      ciTestReports({ ...env, F5_CI_TEST_RETRY: "0", F5_CI_QUARANTINE: "1" }).setupFiles,
+    ).toEqual(setup);
   });
 
   it("gives a quarantined test three attempts and others the default two", () => {
@@ -186,25 +261,36 @@ describe("group", () => {
   test("not quarantined", flaky("not quarantined"));
 });`,
     );
-    const result = spawnSync(
-      process.execPath,
-      [vitestCli, "run", "--root", directory, "--config", join(directory, "vitest.config.mjs")],
-      {
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          SystemRoot: process.env.SystemRoot,
-          F5_CI_REPORT_DIR: join(directory, "reports"),
-          F5_CI_SUITE_ID: "fixture",
-          F5_CI_TEST_RETRY: "1",
-          NO_COLOR: "1",
+    const run = (env: NodeJS.ProcessEnv) => {
+      const result = spawnSync(
+        process.execPath,
+        [vitestCli, "run", "--root", directory, "--config", join(directory, "vitest.config.mjs")],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            SystemRoot: process.env.SystemRoot,
+            NO_COLOR: "1",
+            ...env,
+          },
         },
-      },
-    );
-    const output = `${result.stdout}\n${result.stderr}`;
-    expect(result.status, output).not.toBe(0);
-    expect(output).toMatch(/✓ quarantined .*\(retry x2\)/);
-    expect(output).toMatch(/× not quarantined .*\(retry x1\)/);
+      );
+      return { status: result.status, output: `${result.stdout}\n${result.stderr}` };
+    };
+    const ci = run({
+      F5_CI_REPORT_DIR: join(directory, "reports"),
+      F5_CI_SUITE_ID: "fixture",
+      F5_CI_TEST_RETRY: "1",
+    });
+    expect(ci.status, ci.output).not.toBe(0);
+    expect(ci.output).toMatch(/✓ quarantined .*\(retry x2\)/);
+    expect(ci.output).toMatch(/× not quarantined .*\(retry x1\)/);
+    // Burn-in (as ci-repeat runs it): retries off, but the quarantine still applies.
+    const burnIn = run({ F5_CI_TEST_RETRY: "0", F5_CI_QUARANTINE: "1" });
+    expect(burnIn.status, burnIn.output).not.toBe(0);
+    expect(burnIn.output).toMatch(/✓ quarantined .*\(retry x2\)/);
+    expect(burnIn.output).toMatch(/× not quarantined/);
+    expect(burnIn.output).not.toMatch(/× not quarantined .*\(retry/);
   });
 });

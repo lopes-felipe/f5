@@ -28,7 +28,14 @@ export function ciTestReports(
   env: NodeJS.ProcessEnv = process.env,
   options: { quarantineFile?: string } = {},
 ): InlineConfig {
-  if (!env.F5_CI_REPORT_DIR) return {};
+  // Burn-in repeats with retries off but keeps quarantined tests on their extra attempts,
+  // so a PR touching a file with a known flake is not blocked by that flake.
+  const forceQuarantine = env.F5_CI_QUARANTINE === "1";
+  const quarantine = {
+    setupFiles: [fileURLToPath(new URL("./ci-quarantine-setup.ts", import.meta.url))],
+    provide: { f5Quarantine: readQuarantineFile(options.quarantineFile) },
+  };
+  if (!env.F5_CI_REPORT_DIR) return forceQuarantine ? quarantine : {};
   const packageName = env.F5_CI_SUITE_ID ? "suites" : env.npm_package_name;
   const event = env.F5_CI_SUITE_ID || env.npm_lifecycle_event;
   if (!packageName || !event) {
@@ -42,14 +49,9 @@ export function ciTestReports(
     // One CI retry absorbs a transient failure; CiFlakyReporter records it so the
     // flake ledger can file it. Local runs never retry.
     retry,
-    // Quarantined tests get extra attempts, except where retries are off on purpose
-    // (repro and burn-in runs must see each test's own outcome).
-    ...(retry > 0
-      ? {
-          setupFiles: [fileURLToPath(new URL("./ci-quarantine-setup.ts", import.meta.url))],
-          provide: { f5Quarantine: readQuarantineFile(options.quarantineFile) },
-        }
-      : {}),
+    // Quarantined tests get extra attempts, except where retries are off on purpose:
+    // repro runs must see each test's own outcome.
+    ...(retry > 0 || forceQuarantine ? quarantine : {}),
     reporters: [
       "default",
       "junit",

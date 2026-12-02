@@ -192,7 +192,17 @@ describe("CI workflow policy", () => {
       (step) => step.name === "Repeat changed browser tests",
     )!.run!;
     // ci-repeat forces F5_CI_TEST_RETRY=0, so the quarantine never applies here.
-    expect(command).toContain("node ../../scripts/ci-repeat.ts --times 10");
+    expect(command).toContain(
+      'node ../../scripts/ci-repeat.ts --times "$BROWSER_REPEATS" --budget-minutes "$BROWSER_BUDGET_MINUTES"',
+    );
+    // Quarantined tests keep their extra attempts in burn-in, inside the container too.
+    const step = browser.steps!.find((step) => step.name === "Repeat changed browser tests")!;
+    expect(step.env).toMatchObject({
+      BROWSER_REPEATS: "${{ steps.plan.outputs.browser_repeats }}",
+      BROWSER_BUDGET_MINUTES: "${{ steps.plan.outputs.browser_budget_minutes }}",
+      F5_CI_QUARANTINE: "1",
+    });
+    expect(command).toContain("--env F5_CI_QUARANTINE");
     const watchdog = Number(command.match(/--kill-after=20s (\d+)m\b/)![1]);
     expect(browser["timeout-minutes"]).toBeGreaterThanOrEqual(watchdog + 10);
   });
@@ -205,8 +215,11 @@ describe("CI workflow policy", () => {
     });
     const gate = result.steps!.find((step) => step.name === "Check flaky tests in changed files")!;
     expect(gate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
-    expect(gate.run).toContain("--pattern 'reports-*'");
-    expect(gate.run).toContain("node scripts/ci-touched-flake-gate.ts");
+    // The script lists artifacts through the API; no stderr parsing in the workflow.
+    expect(gate.run).toBe('node scripts/ci-touched-flake-gate.ts "$RUNNER_TEMP/ci-reports"');
+    const checkout = result.steps!.find((step) => step.uses?.startsWith("actions/checkout@"))!;
+    // The gate reads the quarantine file to exempt known flakes.
+    expect(checkout.with?.["sparse-checkout"]).toContain(".github");
     // The verdict step stays first, so a failed job is reported before the gate runs.
     expect(result.steps![0]!.name).toBe("Require every job verdict");
     const staticJob = workflow.jobs.static!;

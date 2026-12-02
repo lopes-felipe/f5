@@ -390,16 +390,19 @@ requests only.
   (`git diff --diff-filter=AM` against the PR base) 10 times with retries off.
   Integration and Git fixture files (`apps/server/integration/**`) repeat 3 times,
   and live provider tests are skipped. `burn-in-browser` does the same for
-  `apps/web/src/**/*.browser.tsx` inside the browser job's Playwright container.
-  Each job takes at most 15 files, most recently committed first, and lists the
-  rest in a notice; a time budget stops starting iterations before the job's
-  timeout. Any failed iteration fails the job; `scripts/ci-burn-in.ts` holds the
-  rules.
-- **Touched-file gate.** `CI result` downloads the run's `reports-*` artifacts and
-  fails when a test passed only on retry in a file the PR adds or modifies
-  (`scripts/ci-touched-flake-gate.ts`). Each job counts at its latest attempt.
-  There is no override label: rerun the job that flaked; once it passes without a
-  retry, rerun `CI result`. The ledger still files the earlier flake.
+  `apps/web/src/**/*.browser.{ts,tsx}` inside the browser job's Playwright
+  container. Quarantined tests keep their three attempts (`F5_CI_QUARANTINE=1`), so
+  a known flake in a touched file does not block the PR. Each job takes at most 15
+  files, most recently committed first, and lists the rest in a notice; a time
+  budget stops starting iterations before the job's timeout. Any failed iteration
+  fails the job; `scripts/ci-burn-in.ts` holds the rules.
+- **Touched-file gate.** `CI result` lists the run's `reports-*` artifacts and
+  fails when an unquarantined test passed only on retry in a file the PR adds or
+  modifies (`scripts/ci-touched-flake-gate.ts`). Each job counts at its latest
+  attempt. There is no override label: rerun the job that flaked; once it passes
+  without a retry, rerun `CI result`. The ledger still files the earlier flake.
+  Reports expire after 7 days; a gate that finds a job's latest reports expired
+  fails and asks for that job to be rerun.
 
 ### Quarantine
 
@@ -413,11 +416,14 @@ A quarantined test still runs and still fails CI if all three attempts fail
 - `issue`: the open `ci-flaky` issue that tracks the fix.
 - `expires`: a `YYYY-MM-DD` UTC date at most 14 days ahead.
 
-The static job's `node scripts/ci-quarantine.ts --check` rejects schema errors, a
-missing file, a later expiry, and an issue that is closed or lacks the label. An
-expired entry only warns: CI stops giving it extra attempts, so a date passing
-never turns main red. The fix PR removes the test's entry. Repro and burn-in runs
-set `F5_CI_TEST_RETRY=0`, which also turns the quarantine off.
+The static job's `node scripts/ci-quarantine.ts --check` always rejects schema
+errors and an expiry more than 14 days ahead. For unexpired entries it also checks
+that the test file exists and the issue is open and labelled `ci-flaky`; those live
+checks fail only on a pull request that changes the quarantine file and warn
+everywhere else, so closing an issue or a GitHub API error never turns main red.
+An expired entry only warns, and CI stops giving it extra attempts. The fix PR
+removes the test's entry. Repro runs set `F5_CI_TEST_RETRY=0`, which turns the
+quarantine off; burn-in keeps it on.
 
 Rules:
 

@@ -1,9 +1,16 @@
-// CI-only setup file added by `ciTestReports()`. Gives quarantined tests extra attempts.
+// Setup file added by `ciTestReports()` in CI and burn-in runs. Gives quarantined tests
+// extra attempts.
 // Vitest reads each test's `retry` when the test starts, after the file's `beforeAll`
 // hooks, so raising it here works in Node and browser runs alike (browser mode does
 // not support a custom runner).
 import { beforeAll, inject } from "vitest";
-import { activeQuarantine, isQuarantined, QUARANTINE_RETRY, utcDay } from "./ci-quarantine.ts";
+import {
+  activeQuarantine,
+  isQuarantined,
+  raiseRetry,
+  type TestRetry,
+  utcDay,
+} from "./ci-quarantine.ts";
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -14,7 +21,7 @@ declare module "vitest" {
 interface Task {
   type: string;
   name: string;
-  retry?: number;
+  retry?: TestRetry;
   tasks?: Task[];
 }
 
@@ -30,7 +37,7 @@ if (entries.length)
         const fullName = prefix ? `${prefix} > ${task.name}` : task.name;
         if (task.tasks) visit(task.tasks, fullName);
         else if (task.type === "test" && isQuarantined(entries, filepath, fullName))
-          task.retry = Math.max(task.retry ?? 0, QUARANTINE_RETRY);
+          task.retry = raiseRetry(task.retry);
       }
     };
     visit((file as unknown as { tasks: Task[] }).tasks, "");

@@ -45,11 +45,6 @@ const browserConfig = mergeConfig(
   }),
 );
 
-// Vite merges reporter arrays; replace them here to avoid writing each report twice.
-// Setup files are the exception: keep the suite's own and add the CI quarantine's.
-const ci = ciTestReports();
-const setupFiles = [browserConfig.test?.setupFiles ?? [], ci.setupFiles ?? []].flat();
-export default {
-  ...browserConfig,
-  test: { ...browserConfig.test, ...ci, ...(setupFiles.length ? { setupFiles } : {}) },
-};
+// Vite merges reporter and setup-file arrays, and vite.config.ts already applies
+// ciTestReports(); replace them here so each report and the quarantine hook appear once.
+export default { ...browserConfig, test: { ...browserConfig.test, ...ciTestReports() } };
