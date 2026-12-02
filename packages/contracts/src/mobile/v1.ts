@@ -163,6 +163,11 @@ export const MobileTurnSummary = Schema.Struct({
   diffStats: Schema.optionalKey(
     Schema.Struct({ files: Sequence, additions: Sequence, deletions: Sequence }),
   ),
+  /**
+   * The turn's checkpoint, for `getCheckpointReview` with `scope: "turn"`. Absent while the turn has none.
+   * `canReviewTurn` is false when the previous checkpoint is missing.
+   */
+  review: Schema.optionalKey(Schema.Struct({ turnCount: Sequence, canReviewTurn: Schema.Boolean })),
 });
 export const MobileThreadTail = Schema.Struct({
   snapshotSequence: Sequence,
@@ -392,6 +397,7 @@ export const mobileMethods = {
   }),
   getAppearance: Schema.Struct({}),
   registerLiveActivity: Schema.Struct({
+    /** Stored for remote starts (iOS 17.2+); the host doesn't start activities remotely yet. */
     pushToStartToken: Schema.NullOr(PushToken),
     environment: PushEnvironment,
     bundleId: Id,
@@ -437,7 +443,10 @@ export const MobileThreadControls = Schema.Struct({
   models: Schema.Array(ControlOption),
   /** Least to most access; choosing a later entry raises the thread's access. */
   runtimeModes: Schema.Array(ControlOption),
-  /** False while a turn runs or for providers whose model is fixed for the session. */
+  /**
+   * False while a turn runs or when the provider offers one model. The change applies from the
+   * next turn (as a deferred switch), so it doesn't depend on the live session switching models.
+   */
   canChangeModel: Schema.Boolean,
 });
 const HexColor = Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}([0-9a-f]{2})?$/));
