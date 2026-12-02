@@ -252,14 +252,17 @@ Repository security and credentials are maintained by a human. These settings
 must be completed before enabling publication:
 
 1. Install a dedicated GitHub App on **this repository only**, with Contents,
-   Pull requests and Actions write permissions. Create a `release-publish`
+   Pull requests, Actions and Workflows write permissions. Create a `release-publish`
    environment restricted to `main`, without per-run approval. Set environment
    variable `F5_RELEASE_APP_ID` and environment secret `F5_RELEASE_APP_PRIVATE_KEY`
    there. Never keep a repository- or organization-scoped copy of the key.
    Both preparation and publication jobs declare this environment.
    Preparation requests Contents/Pull requests write; publication requests
-   Contents/Actions write. App-authored preparation PRs start normal CI without
-   the extra approval needed by token-authored PRs.
+   Contents/Actions/Workflows write. Workflows write is needed because a stable
+   source is pinned to its merge commit: once main changes a workflow file after
+   it, GitHub answers "Resource not accessible by integration" (403) when the App
+   creates the draft or tag at that commit. App-authored preparation PRs start
+   normal CI without the extra approval needed by token-authored PRs.
 2. Permit that App to **create** `v*` tags. Keep independent rules forbidding tag
    updates/deletion, and retain release immutability. Do not give the App a blanket
    bypass of update/delete restrictions. Publishing never needs main write access.

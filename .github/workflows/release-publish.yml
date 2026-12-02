@@ -53,6 +53,9 @@ jobs:
           private-key: ${{ secrets.F5_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-actions: write
+          # A stable source is pinned to its merge commit. Once main changes workflow files
+          # after it, GitHub refuses to create the release or tag there without this (403).
+          permission-workflows: write
       - id: reconcile
         if: steps.lease.outputs.candidate_run != ''
         run: node scripts/reconcile-releases.ts --lease release-publication-lease.json

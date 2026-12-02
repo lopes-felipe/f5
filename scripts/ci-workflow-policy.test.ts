@@ -164,6 +164,19 @@ describe("CI workflow policy", () => {
     expect(prepare.env?.GIT_CONFIG_VALUE_0).toBe("!gh auth git-credential");
     expect(prepare.env?.GH_TOKEN).toBe("${{ steps.app.outputs.token }}");
   });
+  it("lets the publication App token create releases at stable sources behind main's workflows", () => {
+    const publication = readWorkflow("release-publish.yml");
+    const token = Object.values(publication.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((s) => s.uses?.startsWith("actions/create-github-app-token@")) as {
+      with: Record<string, unknown>;
+    };
+    expect(token.with).toMatchObject({
+      "permission-contents": "write",
+      "permission-actions": "write",
+      "permission-workflows": "write",
+    });
+  });
   it("lets each workspace preserve its package report identity without overwriting sibling reports", () => {
     for (const [id, job] of Object.entries(workflow.jobs))
       for (const step of job.steps ?? [])
