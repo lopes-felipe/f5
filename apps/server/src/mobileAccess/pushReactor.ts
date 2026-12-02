@@ -397,20 +397,20 @@ export function makeMobilePushReactor(options: {
         }
       const before = lastCounts;
       lastCounts = pushCounts(previous.values());
-      let alerted = false;
       for (const { thread, was } of changed) {
         if (seeded) options.onThread?.(thread);
         if (!seeded || !visible(thread) || was?.archivedAt) continue;
         const known = new Set(was ? notifications(was).map((push) => JSON.stringify(push)) : []);
         for (const push of notifications(thread)) {
           if (known.has(JSON.stringify(push))) continue;
-          alerted = true;
           for (const device of options.store.devices())
             void deliver(device, push, thread).catch(() => {});
         }
       }
-      // Alerts carry the counts up; a request resolved elsewhere has to bring the badge down.
-      if (seeded && !alerted && before && lastCounts.needsYou < before.needsYou)
+      // A lower count goes out even alongside alerts: a device may suppress every alert (its
+      // preferences, or it's viewing the thread), and only this push brings its badge down. A
+      // device that did get an alert just receives the same counts twice.
+      if (seeded && before && lastCounts.needsYou < before.needsYou)
         for (const device of options.store.devices())
           void deliverBadge(device, lastCounts).catch(() => {});
       seeded = true;
