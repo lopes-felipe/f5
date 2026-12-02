@@ -47,7 +47,7 @@ native web view.
 ## Widgets, Live Activities, and sharing
 
 - **Widgets:** add the F5 widget to the Home Screen or Lock Screen to see how many conversations need you. The medium size lists the top three. Names appear only when **Show project and conversation names** is on. Notifications keep the count fresh while F5 is closed.
-- **Live Activities:** choose **Follow on Lock Screen** from a conversation's **⋯** menu to watch its state, elapsed time, and tool count on the Lock Screen and in the Dynamic Island. Turn on **Settings → Notifications → Follow turns I start on the Lock Screen** to follow every turn you send from the phone. The host updates the activity at most every 10 seconds, alerts you when the turn needs an approval or answer, and ends it when the turn completes.
+- **Live Activities:** choose **Follow on Lock Screen** from a conversation's **⋯** menu to watch its state and elapsed time on the Lock Screen and in the Dynamic Island. Turn on **Settings → Notifications → Follow turns I start on the Lock Screen** to follow every turn you send from the phone. The host updates the activity at most every 10 seconds, alerts you when the turn needs an approval or answer, and ends it when the turn completes.
 - **Share to F5:** share text, a link, or photos from another app and pick a recent conversation or project. F5 adds it to that conversation's draft, or the first message of a new one, and never sends it on its own. Photos can only go to an existing conversation. Unused shares expire after 24 hours.
 
 These need push, so Personal Team builds leave them out.
