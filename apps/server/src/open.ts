@@ -303,7 +303,9 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
   if (!path || path.startsWith("-") || path.includes("\0")) {
     return yield* new OpenError({ message: "Invalid editor target." });
   }
-  const pathFormat = platform === "win32" ? NodePath.win32 : NodePath;
+  // Resolve with the target platform's rules, not the host's: bare `node:path` on a Windows host
+  // would turn a POSIX target like `/tmp/workspace` into `D:\tmp\workspace`.
+  const pathFormat = platform === "win32" ? NodePath.win32 : NodePath.posix;
   const absolutePath = pathFormat.resolve(path);
   const target = parsed
     ? absolutePath + ":" + parsed.line + (parsed.column ? ":" + parsed.column : "")
