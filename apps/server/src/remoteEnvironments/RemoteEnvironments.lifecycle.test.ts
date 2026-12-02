@@ -679,10 +679,15 @@ it("drops callback forwards with the connection and does not restore them", asyn
   await service.connect(id);
   await service.openCallbackForward(id, 1455);
   first.lose();
-  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("connected"));
+  // The status still reads connected until the loss is handled, so wait for the reconnect.
+  await vi.waitFor(() => {
+    expect(connector).toHaveBeenCalledTimes(2);
+    expect(service.list()[0]?.status).toBe("connected");
+  });
   expect(second.connection.forwardPort).not.toHaveBeenCalled();
   await service.closeCallbackForward(id, 1455);
   expect(second.connection.cancelForward).not.toHaveBeenCalled();
+  expect(first.connection.cancelForward).not.toHaveBeenCalled();
 });
 
 it("restores forwards on their old local ports after an automatic reconnect", async () => {
