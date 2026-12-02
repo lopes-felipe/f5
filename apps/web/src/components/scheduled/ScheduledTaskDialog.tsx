@@ -63,6 +63,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { NativeSelect } from "../ui/select";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { environmentUnavailableReason } from "../../environmentCapabilities";
 import {
@@ -380,6 +381,10 @@ export function ScheduledTaskDialog(props: {
     !effectiveConfig ||
     !candidate;
   const save = async () => {
+    if (remoteUnavailable) {
+      setError(remoteUnavailable);
+      return;
+    }
     if (!effectiveConfig || effective.kind !== "valid" || !key) return;
     // Recheck at save time: a one-shot can expire while the dialog is open.
     const confirmed = confirmedSchedule(preview, key);
@@ -843,20 +848,32 @@ export function ScheduledTaskDialog(props: {
                 </div>
               )}
             </div>
-            {error && <p role="alert">{error}</p>}
+            {remoteUnavailable && (
+              // Shown inline too: the project selector is hidden when editing or in thread mode.
+              <p data-testid="scheduled-remote-unavailable" className="text-muted-foreground">
+                {remoteUnavailable}
+              </p>
+            )}
+            {error && error !== remoteUnavailable && <p role="alert">{error}</p>}
           </fieldset>
         </DialogPanel>
         <DialogFooter className="shrink-0">
           <Button variant="ghost" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={saveDisabled || Boolean(remoteUnavailable)}
-            title={remoteUnavailable}
-            onClick={() => void save()}
-          >
-            {saving ? "Saving…" : "Save task"}
-          </Button>
+          {remoteUnavailable ? (
+            // A disabled button gets no hover events, so the tooltip sits on a wrapper.
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                <Button disabled>Save task</Button>
+              </TooltipTrigger>
+              <TooltipPopup side="top">{remoteUnavailable}</TooltipPopup>
+            </Tooltip>
+          ) : (
+            <Button disabled={saveDisabled} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save task"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

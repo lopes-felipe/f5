@@ -6,8 +6,8 @@ import type { ThreadId } from "@t3tools/contracts";
 
 /**
  * Surfaces that act on a project or thread. Remote projects support only the ones in
- * `remoteSurfaces`; Phase 3 adds preview, provider sign-in, workflows, PR hub, scheduled tasks
- * and search as they learn to route by environment.
+ * `remoteSurfaces`. A surface joins this list when a control is gated on it, and joins
+ * `remoteSurfaces` when it learns to route by environment.
  */
 export type EnvironmentSurface =
   | "localPath"
@@ -15,16 +15,10 @@ export type EnvironmentSurface =
   | "workflows"
   | "computer"
   | "providers"
-  | "providerSignIn"
   | "terminal"
   | "files"
   | "git"
-  | "prHub"
-  | "scheduledTasks"
-  | "search"
-  | "storage"
-  | "sessionImport"
-  | "phone";
+  | "scheduledTasks";
 const remoteSurfaces = new Set<EnvironmentSurface>(["providers", "terminal", "files", "git"]);
 export function environmentAllows(id: string | undefined, surface: EnvironmentSurface) {
   return id === undefined || id === LOCAL_ENVIRONMENT_ID || remoteSurfaces.has(surface);

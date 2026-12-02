@@ -25,6 +25,9 @@ import {
   SelectValue,
 } from "../ui/select";
 
+/** How long a remote saved from Add remote may stay selected before its row arrives. */
+export const AWAIT_REMOTE_MS = 10_000;
+
 /**
  * Add-project flow. Electron opens the folder picker immediately; the web
  * build shows an inline path field. An existing path focuses that project's
@@ -56,14 +59,24 @@ export function useAddProject(input: {
     },
     [],
   );
-  // A remote saved from Add remote is selected before its row arrives in the next push.
-  const awaitingRemote = useRef<string | null>(null);
+  // A remote saved from Add remote is selected before its row arrives in the next push. The
+  // wait expires, so a remote deleted (or a feature turned off) before that push falls back
+  // to this computer instead of leaving a selection that no longer exists.
+  const [awaitingRemote, setAwaitingRemote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!awaitingRemote) return;
+    const timer = setTimeout(
+      () => setAwaitingRemote((id) => (id === awaitingRemote ? null : id)),
+      AWAIT_REMOTE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [awaitingRemote]);
   useEffect(() => {
     if (environmentId === "local" || environments.some((row) => row.id === environmentId)) {
-      if (awaitingRemote.current === environmentId) awaitingRemote.current = null;
+      if (awaitingRemote === environmentId) setAwaitingRemote(null);
       return;
     }
-    if (awaitingRemote.current === environmentId) return;
+    if (awaitingRemote === environmentId) return;
     browse.current?.abort();
     clone.current?.abort();
     setEnvironmentId("local");
@@ -71,7 +84,7 @@ export function useAddProject(input: {
     setNewCwd("");
     setIsAddingProject(false);
     setIsPickingFolder(false);
-  }, [environmentId, environments]);
+  }, [environmentId, environments, awaitingRemote]);
   const shouldBrowseForProjectImmediately = isElectron && !remoteEnabled;
   const showPathEntry = addingProject && !shouldBrowseForProjectImmediately;
 
@@ -281,7 +294,7 @@ export function useAddProject(input: {
       if (id === "add") {
         // Add the remote in place and select it, without leaving the sidebar flow.
         openAddRemoteDialog((row) => {
-          awaitingRemote.current = row.id;
+          setAwaitingRemote(row.id);
           select(row.id);
         });
         return;

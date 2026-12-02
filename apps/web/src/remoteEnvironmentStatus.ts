@@ -146,9 +146,39 @@ export function environmentActions(
   return { primary, menu };
 }
 
+/** A sync time: hour and minute today, with the date on any other day. */
+export function formatSyncedAt(value: string, now: Date): string {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return "unknown";
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === now.toDateString()
+    ? time
+    : `${at.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+/**
+ * `environments.connect` resolves even when the connection fails: the failure is row state.
+ * Returns the reason to show, or undefined for success or a cancellation.
+ */
+export function connectFailure(
+  rows: readonly Pick<RemoteEnvironmentView, "id" | "status" | "reason">[],
+  id: string,
+): string | undefined {
+  const row = rows.find((entry) => entry.id === id);
+  if (!row) return "The remote is no longer configured.";
+  if (
+    row.status === "error" ||
+    row.status === "refused" ||
+    row.status === "update-required" ||
+    row.status === "client-outdated"
+  )
+    return row.reason ?? "The remote could not connect.";
+  return undefined;
+}
+
 export type RemoteEnvironmentPaletteAction =
   | {
-      readonly kind: "connect" | "disconnect";
+      readonly kind: "connect" | "disconnect" | "cancel" | "update";
       readonly id: string;
       readonly name: string;
       readonly value: string;
@@ -166,17 +196,34 @@ export type RemoteEnvironmentPaletteAction =
 export function remoteEnvironmentPaletteActions(
   rows: readonly Pick<RemoteEnvironmentView, "id" | "name" | "status">[],
 ): RemoteEnvironmentPaletteAction[] {
-  const actions: RemoteEnvironmentPaletteAction[] = rows.map((row) => {
-    const connected =
-      row.status === "connected" || row.status === "connecting" || row.status === "installing";
-    return {
-      kind: connected ? "disconnect" : "connect",
-      id: row.id,
-      name: row.name,
-      value: `action:remote-${connected ? "disconnect" : "connect"}:${row.id}`,
-      title: `${connected ? "Disconnect from" : "Connect to"} ${row.name}`,
-      searchTerms: ["remote", "ssh", "environment", connected ? "disconnect" : "connect", row.name],
-    };
+  const actions: RemoteEnvironmentPaletteAction[] = rows.flatMap((row) => {
+    // F5 on this computer must update first; connecting again cannot help.
+    if (row.status === "client-outdated") return [];
+    const kind: "connect" | "disconnect" | "cancel" | "update" =
+      row.status === "connected"
+        ? "disconnect"
+        : row.status === "connecting" || row.status === "installing"
+          ? "cancel"
+          : row.status === "update-required"
+            ? "update"
+            : "connect";
+    const title = {
+      connect: `Connect to ${row.name}`,
+      disconnect: `Disconnect from ${row.name}`,
+      cancel: `Cancel connecting to ${row.name}`,
+      // An update restarts the remote, so it goes through Settings and its confirmation.
+      update: `Update the runtime on ${row.name}`,
+    }[kind];
+    return [
+      {
+        kind,
+        id: row.id,
+        name: row.name,
+        value: `action:remote-${kind}:${row.id}`,
+        title,
+        searchTerms: ["remote", "ssh", "environment", kind, row.name],
+      },
+    ];
   });
   actions.push(
     {
@@ -193,4 +240,49 @@ export function remoteEnvironmentPaletteActions(
     },
   );
   return actions;
+}
+
+export interface RemoteEnvironmentPaletteDeps {
+  readonly connect: (
+    id: string,
+  ) => Promise<readonly Pick<RemoteEnvironmentView, "id" | "status" | "reason">[]>;
+  /** Disconnect also cancels a connect in progress. */
+  readonly disconnect: (id: string) => Promise<unknown>;
+  readonly openSettings: () => Promise<unknown>;
+  readonly openAddRemote: () => void;
+  readonly toastError: (title: string, description: string | undefined) => void;
+}
+
+/** Runs a palette entry; failures become an error toast instead of a rejected promise. */
+export async function runRemoteEnvironmentPaletteAction(
+  action: RemoteEnvironmentPaletteAction,
+  deps: RemoteEnvironmentPaletteDeps,
+): Promise<void> {
+  if (!("id" in action)) {
+    if (action.kind === "add") deps.openAddRemote();
+    else await deps.openSettings();
+    return;
+  }
+  // An update restarts the remote, so it goes through Settings and its confirmation.
+  if (action.kind === "update") {
+    await deps.openSettings();
+    return;
+  }
+  const kind = action.kind;
+  const { id, name } = action;
+  const verb = { connect: "connect to", disconnect: "disconnect from", cancel: "cancel" }[kind];
+  try {
+    if (kind !== "connect") {
+      await deps.disconnect(id);
+      return;
+    }
+    // A failed connect resolves with the row in a failed state.
+    const reason = connectFailure(await deps.connect(id), id);
+    if (reason) deps.toastError(`Could not connect to ${name}`, reason);
+  } catch (error) {
+    deps.toastError(
+      kind === "cancel" ? `Could not cancel connecting to ${name}` : `Could not ${verb} ${name}`,
+      error instanceof Error ? error.message : undefined,
+    );
+  }
 }

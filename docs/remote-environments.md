@@ -26,8 +26,10 @@ palette lists **Connect to** and **Disconnect from** each remote, **Add remote**
 **Open Environments settings**.
 
 Remote projects support the terminal, files, Git and provider CLIs. Preview,
-workflows, scheduled tasks, provider sign-in and computer use stay local for now.
-Their controls show "Not available for projects on remote hosts yet".
+workflows, provider sign-in and computer use stay local for now, and their
+controls are hidden on remote projects. Remote projects are listed but cannot be
+chosen when creating a scheduled task; a task already on one cannot be saved, and
+the dialog says why.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route; the dialog shows that switch only when the

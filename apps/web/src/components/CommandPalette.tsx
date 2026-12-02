@@ -22,6 +22,7 @@ import {
   type ProjectId,
   type ProjectEntry,
   WS_METHODS,
+  type RemoteEnvironmentView,
 } from "@t3tools/contracts";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -151,7 +152,10 @@ import { Kbd, KbdGroup } from "./ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toastManager } from "./ui/toast";
 import { remoteEnvironmentRequest, useRemoteEnvironments } from "../remoteEnvironments";
-import { remoteEnvironmentPaletteActions } from "../remoteEnvironmentStatus";
+import {
+  remoteEnvironmentPaletteActions,
+  runRemoteEnvironmentPaletteAction,
+} from "../remoteEnvironmentStatus";
 import { openAddRemoteDialog } from "./RemoteEnvironmentDialogHost";
 import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { HighlightedText } from "./HighlightedText";
@@ -1162,27 +1166,23 @@ function OpenCommandPaletteDialog(props: {
           ) : (
             <ServerIcon className={ITEM_ICON_CLASS} />
           ),
-        run: async () => {
-          if (action.kind === "add") {
-            openAddRemoteDialog();
-            return;
-          }
-          if (!("id" in action)) {
-            await navigate({ to: "/settings", search: { category: "environments" } });
-            return;
-          }
-          const { kind, id, name } = action;
-          await remoteEnvironmentRequest(
-            kind === "connect" ? WS_METHODS.environmentsConnect : WS_METHODS.environmentsDisconnect,
-            { id },
-          ).catch((error: unknown) =>
-            toastManager.add({
-              type: "error",
-              title: `Could not ${kind} ${name}`,
-              description: error instanceof Error ? error.message : undefined,
-            }),
-          );
-        },
+        run: () =>
+          runRemoteEnvironmentPaletteAction(action, {
+            connect: (id) =>
+              remoteEnvironmentRequest<readonly RemoteEnvironmentView[]>(
+                WS_METHODS.environmentsConnect,
+                { id },
+              ),
+            disconnect: (id) => remoteEnvironmentRequest(WS_METHODS.environmentsDisconnect, { id }),
+            openSettings: () => navigate({ to: "/settings", search: { category: "environments" } }),
+            openAddRemote: () => openAddRemoteDialog(),
+            toastError: (title, description) =>
+              toastManager.add({
+                type: "error",
+                title,
+                ...(description ? { description } : {}),
+              }),
+          }),
       });
 
   if (activeThread && activeQueueSnapshot && activeQueueSnapshot.items.length > 0) {

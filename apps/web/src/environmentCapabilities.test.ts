@@ -14,16 +14,10 @@ const REMOTE_MATRIX: Record<EnvironmentSurface, boolean> = {
   workflows: false,
   computer: false,
   providers: true,
-  providerSignIn: false,
   terminal: true,
   files: true,
   git: true,
-  prHub: false,
   scheduledTasks: false,
-  search: false,
-  storage: false,
-  sessionImport: false,
-  phone: false,
 };
 const SURFACES = Object.keys(REMOTE_MATRIX) as EnvironmentSurface[];
 

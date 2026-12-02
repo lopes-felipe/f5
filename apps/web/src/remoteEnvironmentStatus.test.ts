@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   remoteEnvironmentPaletteActions,
+  runRemoteEnvironmentPaletteAction,
+  connectFailure,
   environmentActions,
+  formatSyncedAt,
   environmentStatusPill,
   environmentVersionLine,
   formatDuration,
@@ -134,13 +137,105 @@ describe("remoteEnvironmentPaletteActions", () => {
     const actions = remoteEnvironmentPaletteActions([
       { id: "a", name: "devbox", status: "connected" },
       { id: "b", name: "arm-vm", status: "refused" },
+      { id: "c", name: "slow", status: "installing" },
+      { id: "d", name: "old", status: "update-required" },
+      { id: "e", name: "newer", status: "client-outdated" },
     ]);
     expect(actions.map((action) => action.title)).toEqual([
       "Disconnect from devbox",
       "Connect to arm-vm",
+      "Cancel connecting to slow",
+      "Update the runtime on old",
       "Add remote",
       "Open Environments settings",
     ]);
     expect(new Set(actions.map((action) => action.value)).size).toBe(actions.length);
+  });
+});
+
+describe("formatSyncedAt", () => {
+  it("adds the date when the sync was not today", () => {
+    const now = new Date(2026, 11, 2, 15, 0);
+    const today = formatSyncedAt(new Date(2026, 11, 2, 14, 2).toISOString(), now);
+    expect(today).not.toMatch(/Dec/u);
+    expect(formatSyncedAt(new Date(2026, 10, 28, 14, 2).toISOString(), now)).toMatch(/28/u);
+    expect(formatSyncedAt("garbage", now)).toBe("unknown");
+  });
+});
+
+describe("runRemoteEnvironmentPaletteAction", () => {
+  const setup = () => {
+    const deps = {
+      connect: vi.fn(async (id: string) => [{ id, status: "connected" as const }]),
+      disconnect: vi.fn(async () => []),
+      openSettings: vi.fn(async () => undefined),
+      openAddRemote: vi.fn(),
+      toastError: vi.fn(),
+    };
+    const actions = remoteEnvironmentPaletteActions([
+      { id: "a", name: "devbox", status: "disconnected" },
+      { id: "b", name: "live", status: "connected" },
+      { id: "c", name: "slow", status: "connecting" },
+      { id: "d", name: "old", status: "update-required" },
+    ]);
+    const find = (value: string) => actions.find((action) => action.value === value)!;
+    return { deps, find };
+  };
+
+  it("toasts a connect that resolves with a failed row", async () => {
+    const { deps, find } = setup();
+    deps.connect.mockResolvedValueOnce([
+      { id: "a", status: "refused" as never, reason: "Host key changed." } as never,
+    ]);
+    await runRemoteEnvironmentPaletteAction(find("action:remote-connect:a"), deps);
+    expect(deps.toastError).toHaveBeenCalledWith(
+      "Could not connect to devbox",
+      "Host key changed.",
+    );
+    deps.toastError.mockClear();
+    await runRemoteEnvironmentPaletteAction(find("action:remote-connect:a"), deps);
+    expect(deps.toastError).not.toHaveBeenCalled();
+  });
+
+  it("toasts a rejected request with the right verb", async () => {
+    const { deps, find } = setup();
+    deps.disconnect.mockRejectedValue(new Error("Socket closed."));
+    await runRemoteEnvironmentPaletteAction(find("action:remote-disconnect:b"), deps);
+    expect(deps.toastError).toHaveBeenCalledWith(
+      "Could not disconnect from live",
+      "Socket closed.",
+    );
+    await runRemoteEnvironmentPaletteAction(find("action:remote-cancel:c"), deps);
+    expect(deps.toastError).toHaveBeenLastCalledWith(
+      "Could not cancel connecting to slow",
+      "Socket closed.",
+    );
+  });
+
+  it("opens Settings for updates and settings, and the dialog for add", async () => {
+    const { deps, find } = setup();
+    await runRemoteEnvironmentPaletteAction(find("action:remote-update:d"), deps);
+    await runRemoteEnvironmentPaletteAction(find("action:remote-settings"), deps);
+    await runRemoteEnvironmentPaletteAction(find("action:remote-add"), deps);
+    expect(deps.openSettings).toHaveBeenCalledTimes(2);
+    expect(deps.openAddRemote).toHaveBeenCalledTimes(1);
+    expect(deps.connect).not.toHaveBeenCalled();
+    expect(deps.disconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("connectFailure", () => {
+  it("reads failures from the returned rows and ignores success and cancellation", () => {
+    const rows = [
+      { id: "a", status: "connected" as const },
+      { id: "b", status: "refused" as const, reason: "Host key changed." },
+      { id: "c", status: "update-required" as const },
+      { id: "d", status: "disconnected" as const },
+    ];
+    expect(connectFailure(rows, "a")).toBeUndefined();
+    expect(connectFailure(rows, "b")).toBe("Host key changed.");
+    expect(connectFailure(rows, "c")).toBe("The remote could not connect.");
+    expect(connectFailure(rows, "d")).toBeUndefined();
+    expect(connectFailure(rows, "z")).toBe("The remote is no longer configured.");
   });
 });
