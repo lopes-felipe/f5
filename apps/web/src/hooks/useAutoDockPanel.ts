@@ -1,5 +1,5 @@
 import type { ThreadId, TurnId } from "@t3tools/contracts";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { useMediaQuery } from "./useMediaQuery";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
@@ -89,52 +89,61 @@ export function useAutoDockPanel(input: {
 }) {
   const wide = useMediaQuery(AUTO_DOCK_OPEN_MEDIA_QUERY);
   const keepWide = useMediaQuery(AUTO_DOCK_KEEP_MEDIA_QUERY);
-  const panelOpen = useRightPanelStore((store) =>
-    input.threadId ? selectThreadRightPanelState(store.byThreadId, input.threadId).isOpen : false,
-  );
-  const userRevision = useRightPanelStore((store) =>
-    input.threadId ? store.userActionRevisionByThreadId[input.threadId] : undefined,
-  );
-  const autoDock = useRightPanelStore((store) =>
-    input.threadId ? store.autoDockByThreadId[input.threadId] : undefined,
-  );
-  const { openTurnDiff, clearDiffSearch } = input;
+  const callbacksRef = useRef({
+    openTurnDiff: input.openTurnDiff,
+    clearDiffSearch: input.clearDiffSearch,
+  });
+  callbacksRef.current = {
+    openTurnDiff: input.openTurnDiff,
+    clearDiffSearch: input.clearDiffSearch,
+  };
+  const { threadId, enabled, inlineLayout, routeRequestsPanel, planAvailable, diffTurnId } = input;
+  // Panel state is read through a store subscription, not a selector: the
+  // host is ChatView, which must not re-render when a panel opens or closes.
   useEffect(() => {
-    const { threadId, diffTurnId } = input;
     if (!threadId) return;
-    const action = autoDockAction({
-      enabled: input.enabled,
-      wide,
-      keepWide,
-      inlineLayout: input.inlineLayout,
-      panelOpen,
-      userTouchedPanels: (userRevision ?? 0) > 0,
-      autoDocked: autoDock !== undefined && autoDock.revision === (userRevision ?? 0),
-      routeRequestsPanel: input.routeRequestsPanel,
-      planAvailable: input.planAvailable,
-      diffAvailable: diffTurnId !== null,
-    });
-    const store = useRightPanelStore.getState();
-    if (action === "open-plan") store.autoDock(threadId, "plan");
-    else if (action === "open-diff" && diffTurnId !== null) {
-      // The URL must ask for this Diff, or route reconciliation closes it.
-      if (store.autoDock(threadId, "diff")) openTurnDiff(diffTurnId);
-    } else if (action === "close") {
-      if (store.autoUndock(threadId) === "diff") clearDiffSearch();
-    }
+    let evaluating = false;
+    const evaluate = () => {
+      // Docking notifies subscribers synchronously; one pass at a time.
+      if (evaluating) return;
+      evaluating = true;
+      try {
+        const store = useRightPanelStore.getState();
+        const userRevision = store.userActionRevisionByThreadId[threadId] ?? 0;
+        const dock = store.autoDockByThreadId[threadId];
+        const action = autoDockAction({
+          enabled,
+          wide,
+          keepWide,
+          inlineLayout,
+          panelOpen: selectThreadRightPanelState(store.byThreadId, threadId).isOpen,
+          userTouchedPanels: userRevision > 0,
+          autoDocked: dock !== undefined && dock.revision === userRevision,
+          routeRequestsPanel,
+          planAvailable,
+          diffAvailable: diffTurnId !== null,
+        });
+        if (action === "open-plan") store.autoDock(threadId, "plan");
+        else if (action === "open-diff" && diffTurnId !== null) {
+          // The URL must ask for this Diff, or route reconciliation closes it.
+          if (store.autoDock(threadId, "diff")) callbacksRef.current.openTurnDiff(diffTurnId);
+        } else if (action === "close") {
+          if (store.autoUndock(threadId) === "diff") callbacksRef.current.clearDiffSearch();
+        }
+      } finally {
+        evaluating = false;
+      }
+    };
+    evaluate();
+    return useRightPanelStore.subscribe(evaluate);
   }, [
-    autoDock,
-    clearDiffSearch,
-    input.diffTurnId,
-    input.enabled,
-    input.inlineLayout,
-    input.planAvailable,
-    input.routeRequestsPanel,
-    input.threadId,
+    diffTurnId,
+    enabled,
+    inlineLayout,
     keepWide,
-    openTurnDiff,
-    panelOpen,
-    userRevision,
+    planAvailable,
+    routeRequestsPanel,
+    threadId,
     wide,
   ]);
 }
