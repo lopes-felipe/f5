@@ -45,5 +45,6 @@ const browserConfig = mergeConfig(
   }),
 );
 
-// Vite merges reporter arrays; replace them here to avoid writing each report twice.
+// Vite merges reporter and setup-file arrays, and vite.config.ts already applies
+// ciTestReports(); replace them here so each report and the quarantine hook appear once.
 export default { ...browserConfig, test: { ...browserConfig.test, ...ciTestReports() } };

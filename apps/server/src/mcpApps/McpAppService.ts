@@ -4,7 +4,6 @@ import {
   livePageFilter,
   MAX_MCP_APP_CONTEXT_BYTES,
 } from "./McpAppContext.ts";
-import { createHash } from "node:crypto";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import {
   HTML_RENDER_MAX_STATE_BYTES,
@@ -23,7 +22,6 @@ import {
   mcpAppReferenceProvider,
   readMcpAppReference,
   readMcpAppToolResult,
-  findMcpAppToolPolicy,
 } from "@t3tools/shared/mcpApp";
 import { Data, Effect, Exit, Layer, Option, ServiceMap } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -33,6 +31,7 @@ import type { ProviderServiceError } from "../provider/Errors.ts";
 import type { ProviderMcpApps } from "../provider/Services/ProviderAdapter.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { hashMcpAppJson, inspectMcpAppTool } from "./toolDigest.ts";
 
 const APPROVAL_TOKEN_TTL_MS = 60_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -51,23 +50,10 @@ interface ApprovalGrant {
   readonly tool: string;
   readonly sessionIdentity: string;
   readonly argumentsHash: string;
+  readonly toolDigest: string;
   readonly expiresAt: number;
 }
-/** Canonical JSON (sorted keys), so the same arguments hash the same however they were built. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object")
-    return `{${Object.keys(value)
-      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
-      .toSorted()
-      .map(
-        (key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`,
-      )
-      .join(",")}}`;
-  return JSON.stringify(value) ?? "null";
-}
-const hashArguments = (value: unknown) =>
-  createHash("sha256").update(canonicalJson(value)).digest("hex");
+const hashArguments = hashMcpAppJson;
 
 export class McpAppError extends Data.TaggedError("McpAppError")<{ readonly message: string }> {}
 const failure = () =>
@@ -96,11 +82,11 @@ const hubMcpApps = (
   identity: (threadId) =>
     apps.identity(threadId).pipe(Effect.map((identity) => `${identity}|hub:${server.binding}`)),
   listTools: () => Effect.tryPromise({ try: () => server.appListTools(), catch: failure }),
-  callTool: ({ tool, arguments: args, sessionIdentity }) =>
+  callTool: ({ tool, arguments: args, sessionIdentity, toolDigest }) =>
     // Re-checked at dispatch: nothing may re-bind between the identity check and the call.
     sessionIdentity.endsWith(`|hub:${server.binding}`)
       ? Effect.tryPromise({
-          try: (signal) => server.appCallTool(tool, args, signal),
+          try: (signal) => server.appCallTool(tool, args, signal, toolDigest),
           catch: failure,
         })
       : Effect.fail(
@@ -171,10 +157,17 @@ export const makeMcpAppService = Effect.gen(function* () {
       const sessionIdentity = yield* apps.identity(input.threadId);
       const tools = yield* apps.listTools({ threadId: input.threadId, server: reference.server });
       if ((yield* apps.identity(input.threadId)) !== sessionIdentity) return yield* failure();
-      const policy = findMcpAppToolPolicy(tools, input.name);
-      if (!policy)
+      const tool = inspectMcpAppTool(tools, input.name);
+      if (!tool)
         return yield* new McpAppError({ message: "This tool is not available to the MCP app." });
-      return { reference, apps, info: { ...policy, sessionIdentity } satisfies McpAppToolInfo };
+      yield* encode(tool.definition, 65536);
+      const toolDigest = hashMcpAppJson(tool.definition);
+      return {
+        reference,
+        apps,
+        toolDigest,
+        info: { ...tool.policy, sessionIdentity, toolDigest } satisfies McpAppToolInfo,
+      };
     });
   // Approvals the user gave, held in memory: a restart or a new session asks again.
   const approvals = new Map<string, ApprovalGrant>();
@@ -187,6 +180,7 @@ export const makeMcpAppService = Effect.gen(function* () {
   const mintApproval = (
     input: { threadId: string; attachmentId: string; name: string; arguments: unknown },
     sessionIdentity: string,
+    toolDigest: string,
   ) =>
     Effect.suspend(() => {
       const now = Date.now();
@@ -207,6 +201,7 @@ export const makeMcpAppService = Effect.gen(function* () {
         tool: input.name,
         sessionIdentity,
         argumentsHash: hashArguments(input.arguments),
+        toolDigest,
         expiresAt: now + APPROVAL_TOKEN_TTL_MS,
       });
       return Effect.succeed(approvalToken);
@@ -217,18 +212,19 @@ export const makeMcpAppService = Effect.gen(function* () {
    */
   const toolInfo = (input: McpAppToolInfoInput) =>
     Effect.gen(function* () {
-      const { info } = yield* inspectTool(input);
-      if (info.readOnlyHint || input.arguments === undefined) return info;
+      const { info, toolDigest } = yield* inspectTool(input);
+      if (input.arguments === undefined) return info;
       const key = allowanceKey(input);
       const allowedFor = allowances.get(key);
       if (allowedFor === undefined) return info;
-      if (allowedFor !== info.sessionIdentity) {
+      if (allowedFor !== JSON.stringify([info.sessionIdentity, toolDigest])) {
         allowances.delete(key);
         return info;
       }
       const approvalToken = yield* mintApproval(
         { ...input, arguments: input.arguments },
         info.sessionIdentity,
+        toolDigest,
       );
       return { ...info, approvalToken, preapproved: true } satisfies McpAppToolInfo;
     }).pipe(Effect.mapError((error) => (error instanceof McpAppError ? error : failure())));
@@ -239,23 +235,25 @@ export const makeMcpAppService = Effect.gen(function* () {
   const approveToolCall = (input: McpAppApproveToolCallInput) =>
     Effect.gen(function* () {
       yield* encode(input.arguments, 65536);
-      const { info } = yield* inspectTool(input);
+      const { info, toolDigest } = yield* inspectTool(input);
       if (info.sessionIdentity !== input.sessionIdentity)
         return yield* new McpAppError({
           message: "The app session changed. Review the tool call again.",
         });
-      if (info.readOnlyHint)
-        return yield* new McpAppError({ message: "This tool is read-only and needs no approval." });
+      if (input.toolDigest !== toolDigest)
+        return yield* new McpAppError({
+          message: "The tool definition changed. Review the tool call again.",
+        });
       if (input.forSession) {
         const key = allowanceKey(input);
         if (allowances.size >= MAX_ALLOWANCES && !allowances.has(key))
           allowances.delete(allowances.keys().next().value!);
-        allowances.set(key, info.sessionIdentity);
+        allowances.set(key, JSON.stringify([info.sessionIdentity, toolDigest]));
       }
-      return { approvalToken: yield* mintApproval(input, info.sessionIdentity) };
+      return { approvalToken: yield* mintApproval(input, info.sessionIdentity, toolDigest) };
     }).pipe(Effect.mapError((error) => (error instanceof McpAppError ? error : failure())));
   /** Takes the token out first, so a reused or raced token never authorizes a second call. */
-  const consumeApproval = (input: McpAppCallToolInput) => {
+  const consumeApproval = (input: McpAppCallToolInput, toolDigest: string) => {
     const grant = input.approvalToken ? approvals.get(input.approvalToken) : undefined;
     if (input.approvalToken) approvals.delete(input.approvalToken);
     return (
@@ -265,6 +263,7 @@ export const makeMcpAppService = Effect.gen(function* () {
       grant.attachmentId === input.attachmentId &&
       grant.tool === input.name &&
       grant.sessionIdentity === input.sessionIdentity &&
+      grant.toolDigest === toolDigest &&
       grant.argumentsHash === hashArguments(input.arguments)
     );
   };
@@ -325,12 +324,12 @@ export const makeMcpAppService = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* encode(input.arguments, 65536);
       // Authorized before any replay: an archived thread or a replaced session gets nothing back.
-      const { apps, reference, info } = yield* inspectTool(input);
+      const { apps, reference, info, toolDigest } = yield* inspectTool(input);
       if (info.sessionIdentity !== input.sessionIdentity)
         return yield* new McpAppError({
           message: "The app session changed. Review the tool call again.",
         });
-      const send = (approved: boolean) =>
+      const send = () =>
         apps
           .callTool({
             threadId: input.threadId,
@@ -338,7 +337,7 @@ export const makeMcpAppService = Effect.gen(function* () {
             tool: input.name,
             arguments: input.arguments,
             sessionIdentity: input.sessionIdentity,
-            approved,
+            toolDigest,
           })
           .pipe(
             Effect.flatMap((response) =>
@@ -350,8 +349,6 @@ export const makeMcpAppService = Effect.gen(function* () {
               }),
             ),
           );
-      // Read-only tools, which apps poll, keep no receipt.
-      if (info.readOnlyHint) return yield* send(false);
       const argumentsHash = hashArguments(input.arguments);
       const earlier = yield* readReceipt(input.operationId);
       if (earlier) return yield* replay(earlier, input, argumentsHash);
@@ -366,13 +363,13 @@ export const makeMcpAppService = Effect.gen(function* () {
       }
       // Consumed after the claim, so a concurrent retry with the same token replays the
       // running receipt instead of failing for want of approval.
-      if (!consumeApproval(input)) {
+      if (!consumeApproval(input, toolDigest)) {
         yield* sql`DELETE FROM mcp_app_tool_call_receipts WHERE operation_id=${input.operationId}`;
         return yield* new McpAppError({ message: "User approval is required for this tool call." });
       }
       // The mutation is sent once. A timeout or session change never triggers a replay. Any end
       // other than success, interruption included, marks the receipt failed.
-      return yield* send(true).pipe(
+      return yield* send().pipe(
         // The tool ran: a failed bookkeeping write must not turn its result into an error.
         Effect.tap(() =>
           sql`UPDATE mcp_app_tool_call_receipts SET status='done' WHERE operation_id=${input.operationId}`.pipe(

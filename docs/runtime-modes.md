@@ -47,7 +47,8 @@ Muse Code approves in-workspace edits in every mode, so F5 never offers Supervis
 > **Auto** can approve risky commands without asking. Use it only where that is acceptable.
 
 - The mode is saved with the thread, so reconnects and resumes keep it.
-- A repository's `f5.json` can set the default mode. Your project override wins over it.
+- A repository's `f5.json` can set the default mode at or below your global level of autonomy.
+  Your project override takes precedence.
 - If F5 can't load the settings for a new draft, it falls back to **Supervised**.
 
 <details>

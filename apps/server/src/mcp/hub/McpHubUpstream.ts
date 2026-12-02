@@ -571,8 +571,8 @@ export class McpHubUpstream {
   // ── Tools ─────────────────────────────────────────────────────────────
 
   /** All pages of the upstream tool list, cached until `tools/list_changed`. */
-  async listTools(): Promise<Tool[]> {
-    if (this.tools) return this.tools;
+  async listTools(refresh = false): Promise<Tool[]> {
+    if (!refresh && this.tools) return this.tools;
     if (this.toolsLoading) return this.toolsLoading;
     const loading = (async () => {
       const client = await this.ensureConnected();
@@ -655,13 +655,14 @@ export class McpHubUpstream {
     const authProvider = this.options.authProvider;
     const options = {
       requestInit: { headers },
-      ...(authProvider
-        ? {
-            authProvider,
-            // OAuth calls can reach other hosts; the server's own headers stay on its origin.
-            fetch: mcpOAuthFetch(definition.url, Object.keys(resourceHeaders)),
-          }
-        : {}),
+      fetch: mcpOAuthFetch(
+        definition.url,
+        Object.keys(resourceHeaders),
+        undefined,
+        undefined,
+        definition.allowPrivateNetwork,
+      ),
+      ...(authProvider ? { authProvider } : {}),
     };
     return definition.type === "sse"
       ? (new SSEClientTransport(new URL(definition.url), options) as Transport)

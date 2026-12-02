@@ -106,6 +106,7 @@ const PREVIEW_RECORDING_MAX_DURATION_MS = 5 * 60 * 1000;
 const MAX_PREVIEW_RECENT_LOCATIONS = 20;
 
 interface ActivePreviewRecording {
+  readonly agent: boolean;
   readonly recordingId: string;
   readonly tabId: string;
   readonly bridge: NonNullable<DesktopPreviewBridge["recording"]>;
@@ -1147,9 +1148,9 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   );
 
   const captureScreenshot = useCallback(
-    async (tabId: string): Promise<PreviewArtifact> => {
+    async (tabId: string, agent = false): Promise<PreviewArtifact> => {
       if (!desktopPreview) throw new Error("Preview screenshots are unavailable.");
-      const artifact = await desktopPreview.captureScreenshot(tabId);
+      const artifact = await desktopPreview.captureScreenshot(tabId, agent);
       toastManager.add({
         type: "success",
         title: "Preview screenshot saved",
@@ -1206,12 +1207,12 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   );
 
   const startPreviewRecording = useCallback(
-    async (tabId: string) => {
+    async (tabId: string, agent = false) => {
       const bridge = desktopPreview?.recording;
       if (!bridge) throw new Error("Preview recording is unavailable.");
       const current = activeRecordingRef.current;
       if (current) {
-        if (current.tabId === tabId && current.phase !== "stopping") {
+        if (current.tabId === tabId && current.phase !== "stopping" && (!agent || current.agent)) {
           return { recordingId: current.recordingId, tabId, startedAt: new Date().toISOString() };
         }
         throw new Error(`Preview tab ${current.tabId} is already recording.`);
@@ -1257,10 +1258,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       });
 
       try {
-        const started = await bridge.start(tabId);
+        const started = await bridge.start(tabId, agent);
         recordingId = started.recordingId;
         recording = {
           recordingId,
+          agent,
           tabId,
           bridge,
           recorder,
@@ -1468,6 +1470,8 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       }
 
       if (request.operation === "recordingStop") {
+        if (activeRecordingRef.current && !activeRecordingRef.current.agent)
+          throw new Error("Only the user can stop this preview recording.");
         return stopPreviewRecording(request.tabId ?? activeRecordingRef.current?.tabId);
       }
       const targetTabId = requireTabId();
@@ -1484,6 +1488,10 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 "Preview navigation target is missing.",
               );
             }
+            if (!(await statusForTab(tabId)).available)
+              throw new Error(
+                "Attach the preview and enable agent access for this browser profile before navigating.",
+              );
             const snapshot = await api.preview.navigate({ threadId, tabId, url });
             setSessions((current) =>
               applyPreviewEvent(current, {
@@ -1568,9 +1576,9 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
             return dimensions;
           }
           case "screenshot":
-            return await captureScreenshot(requireTabId());
+            return await captureScreenshot(requireTabId(), true);
           case "recordingStart":
-            return await startPreviewRecording(requireTabId());
+            return await startPreviewRecording(requireTabId(), true);
         }
       } catch (cause) {
         // A transport or attachment failure only invalidates the tab if the server

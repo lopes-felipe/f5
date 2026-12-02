@@ -995,6 +995,7 @@ describe("TerminalManager", () => {
         filePath: historyLogPath(logsDir),
         contents: "before\nfinal🙂",
         durable: false,
+        maxMode: 0o600,
       });
       expect(fs.readFileSync(historyLogPath(logsDir), "utf8")).toBe("before\nfinal🙂");
       const reopened = await manager.open(openInput());

@@ -504,10 +504,8 @@ describe("computer broker safety boundaries", () => {
     async (mode) => {
       const h = await harness();
       try {
-        if (mode === "conservative") {
-          const ctx = await h.broker.context("t", "s");
-          h.set({ policy: { ...ctx.policy, computerUsePasswordMasking: mode } });
-        }
+        const ctx = await h.broker.context("t", "s");
+        h.set({ policy: { ...ctx.policy, computerUsePasswordMasking: mode } });
         for (const input of [
           { op: "screenshot", displayId: "d" },
           { op: "zoom", displayId: "d", rect: { x: 0, y: 0, width: 10, height: 10 } },

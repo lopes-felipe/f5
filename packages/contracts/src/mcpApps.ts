@@ -23,11 +23,10 @@ export const McpAppCallToolInput = Schema.Struct({
   ...AppFields,
   name: Name,
   arguments: ToolArguments,
-  /** Single use, valid for 60 seconds; required for tools that are not read-only. */
+  /** Single use and valid for 60 seconds. */
   approvalToken: Schema.optionalKey(Name),
   /**
-   * The client's id for this call. A request that repeats the id for the same call never calls
-   * a tool that is not read-only again; one that repeats it for a different call is refused.
+   * The client's id for this call. Repeating an id cannot dispatch the tool again.
    */
   operationId: Name,
   sessionIdentity: Name,
@@ -53,6 +52,7 @@ export const McpAppApproveToolCallInput = Schema.Struct({
   ...AppFields,
   name: Name,
   sessionIdentity: Name,
+  toolDigest: Schema.optionalKey(Name),
   arguments: ToolArguments,
   forSession: Schema.optionalKey(Schema.Boolean),
 });
@@ -70,6 +70,7 @@ export const McpAppToolInfo = Schema.Struct({
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
   readOnlyHint: Schema.Boolean,
   sessionIdentity: Name,
+  toolDigest: Schema.optionalKey(Name),
   /**
    * Only when the user allowed this tool for the session and it was asked about with its
    * arguments: the call needs no review.

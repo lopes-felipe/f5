@@ -52,14 +52,16 @@ it("derives matrix jobs and release-platform skips from the workflow and release
   expect(all).toContain("macos-workspaces");
   expect(all).toContain("macos-server-unit (2)");
   expect(all).toContain("macos-integration");
+  // The browser job is sharded; the release gate requires every shard.
+  expect(all).toEqual(expect.arrayContaining(["browser (1)", "browser (2)"]));
   const successful = all.map((name) => ({ name, conclusion: "success" }));
   expect(() => assertReleaseCiJobs(successful, all)).not.toThrow();
   expect(() =>
     assertReleaseCiJobs(
-      successful.filter((job) => job.name !== "browser"),
+      successful.filter((job) => job.name !== "browser (2)"),
       all,
     ),
-  ).toThrow("browser");
+  ).toThrow("browser (2)");
   const skipped = successful.map((job) =>
     job.name.startsWith("macos") ? { ...job, conclusion: "skipped" } : job,
   );

@@ -1104,6 +1104,42 @@ for (const driver of ["grok", "antigravity"] as const)
     },
   );
 
+it.effect.each([false, true])(
+  "refuses unattended read-only dispatch when isolation is unavailable or unconfirmed (sandbox available: %s)",
+  (nestedSandboxAvailable) => {
+    const codex = makeFakeCodexAdapter();
+    const layer = makeProviderServiceLayerForAdapters(
+      new Map([
+        [
+          "codex",
+          {
+            ...codex.adapter,
+            capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+          },
+        ],
+      ]),
+      {},
+      {},
+      makeProjectMcpConfigServiceTestLayer({}),
+      { nestedSandboxAvailable: () => nestedSandboxAvailable },
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("unattended-isolation");
+      const rejected = yield* provider
+        .startSession(threadId, {
+          threadId,
+          provider: "codex",
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.flip);
+      assert.match(rejected.message, /sandbox isolation/);
+      assert.lengthOf(codex.startSession.mock.calls, nestedSandboxAvailable ? 1 : 0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect.each([
   {
     nestedSandbox: true,

@@ -189,13 +189,12 @@ describe("ServerSettings computer defaults", () => {
 });
 
 describe("ServerSettings.computerUsePasswordMasking", () => {
-  it("defaults new and legacy settings to fast and preserves conservative settings", () => {
-    expect(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking).toBe("fast");
-    expect(decodeServerSettings({}).computerUsePasswordMasking).toBe("fast");
+  it("defaults new and legacy settings to conservative and preserves explicit fast settings", () => {
+    expect(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking).toBe("conservative");
+    expect(decodeServerSettings({}).computerUsePasswordMasking).toBe("conservative");
     expect(
-      decodeServerSettings({ computerUsePasswordMasking: "conservative" })
-        .computerUsePasswordMasking,
-    ).toBe("conservative");
+      decodeServerSettings({ computerUsePasswordMasking: "fast" }).computerUsePasswordMasking,
+    ).toBe("fast");
     expect(decodeServerSettingsPatch({ computerUsePasswordMasking: "conservative" })).toEqual({
       computerUsePasswordMasking: "conservative",
     });

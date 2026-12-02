@@ -386,22 +386,28 @@ describe("server-owned computer grants", () => {
       "No",
     );
     expect(requests).toHaveLength(0);
-    const pending = service.requestAccess(
+    await service.requestAccess(
       "t",
       "turn",
       [{ ...app, appId: "com.1password.1password", tier: "view" }],
+      "No",
+    );
+    expect(requests).toHaveLength(0);
+    const viewAppId = "test.example.view";
+    const pending = service.requestAccess(
+      "t",
+      "turn",
+      [{ ...app, appId: viewAppId, tier: "view" }],
       "View",
     );
     await service.answerFromHost({
       requestId: requests[0]!.requestId,
       backendIncarnation: "backend",
-      decisions: [
-        { appId: "com.1password.1password", allow: true, allowTyping: true, remember: true },
-      ],
+      decisions: [{ appId: viewAppId, allow: true, allowTyping: true, remember: true }],
     });
     await pending;
     expect(service.grants("t")[0]?.allowTyping).toBe(false);
-    expect(() => service.require("t", "com.1password.1password", "click")).toThrow();
+    expect(() => service.require("t", viewAppId, "click")).toThrow();
     service.close();
   });
   it("expires as deny and does not prompt again within the turn", async () => {
