@@ -17,6 +17,10 @@ import {
   occurrenceComment,
   occurrenceMarker,
   type RunContext,
+  type CompletedRun,
+  quarantinedIssues,
+  reconcileReruns,
+  rerunsToReconcile,
   STALE_COMMENT,
   staleIssues,
   sweepStale,
@@ -587,37 +591,74 @@ describe("rendering", () => {
 
 describe("stale issue sweep", () => {
   const now = new Date("2026-12-31T12:00:00Z");
-  it("closes only issues idle for more than 30 days, by last occurrence or creation", () => {
+  const ledgerBody = "<!-- ci-flaky:abc -->\n**Flaky in CI:** x";
+  it("closes only ledger issues idle for more than 30 days and not quarantined", () => {
     expect(
       staleIssues(
         [
-          { number: 1, createdAt: "2026-10-01T00:00:00Z", lastOccurrence: "2026-12-01T11:59:59Z" },
-          { number: 2, createdAt: "2026-10-01T00:00:00Z", lastOccurrence: "2026-12-01T12:00:01Z" },
-          { number: 3, createdAt: "2026-11-30T00:00:00Z" },
-          { number: 4, createdAt: "2026-12-20T00:00:00Z" },
+          { number: 1, updatedAt: "2026-12-01T11:59:59Z", body: ledgerBody },
+          { number: 2, updatedAt: "2026-12-01T12:00:01Z", body: ledgerBody },
+          // A tracking issue someone labelled by hand: the ledger never comments on it.
+          { number: 3, updatedAt: "2026-10-01T00:00:00Z", body: "Umbrella for flakes" },
+          { number: 4, updatedAt: "2026-10-01T00:00:00Z", body: ledgerBody },
         ],
         now,
+        new Set([4]),
       ),
-    ).toEqual([1, 3]);
+    ).toEqual([1]);
   });
 
-  it("reads ledger occurrence comments and closes stale issues as completed", async () => {
+  it("links only unexpired quarantine entries and tolerates bad data", () => {
+    expect([
+      ...quarantinedIssues(
+        [
+          { issue: 1, expires: "2026-12-31" },
+          { issue: 2, expires: "2026-12-30" },
+          { issue: "3", expires: "2027-01-01" },
+          null,
+        ],
+        "2026-12-31",
+      ),
+    ]).toEqual([1]);
+    expect(quarantinedIssues({}, "2026-12-31").size).toBe(0);
+  });
+
+  it("re-reads each issue before closing and skips new activity or a linked fix PR", async () => {
     const calls: (readonly string[])[] = [];
+    const current: Record<string, object> = {
+      "10": {
+        state: "OPEN",
+        updatedAt: "2026-10-01T00:00:00Z",
+        closedByPullRequestsReferences: [],
+      },
+      // A recurrence landed between the list and the close.
+      "11": {
+        state: "OPEN",
+        updatedAt: "2026-12-31T11:00:00Z",
+        closedByPullRequestsReferences: [],
+      },
+      "12": {
+        state: "OPEN",
+        updatedAt: "2026-10-01T00:00:00Z",
+        closedByPullRequestsReferences: [{ number: 99 }],
+      },
+      "13": { state: "CLOSED", updatedAt: "2026-10-01T00:00:00Z" },
+    };
     const gh: Gh = async (args) => {
       calls.push(args);
-      if (args[0] === "issue" && args[1] === "list")
-        return JSON.stringify([
-          { number: 10, createdAt: "2026-09-01T00:00:00Z" },
-          { number: 11, createdAt: "2026-09-01T00:00:00Z" },
-        ]);
-      if (args[0] === "api")
-        return args[2]!.includes("/10/")
-          ? "2026-10-01T00:00:00Z\n2026-11-01T00:00:00Z\n"
-          : "2026-12-30T00:00:00Z\n";
+      if (args[1] === "list")
+        return JSON.stringify(
+          ["10", "11", "12", "13"].map((number) => ({
+            number: Number(number),
+            updatedAt: "2026-10-01T00:00:00Z",
+            body: ledgerBody,
+          })),
+        );
+      if (args[1] === "view") return JSON.stringify(current[args[2]!]);
       return "";
     };
-    expect(await sweepStale(gh, now, () => {})).toEqual([10]);
-    expect(calls.find((args) => args[0] === "api")!.at(-1)).toContain("<!-- ci-flaky-run:");
+    expect(await sweepStale(gh, { now, log: () => {} })).toEqual([10]);
+    expect(calls.find((args) => args[1] === "list")).toContain("number,updatedAt,body");
     expect(calls.filter((args) => args[1] === "close")).toEqual([
       ["issue", "close", "10", "--reason", "completed", "--comment", STALE_COMMENT],
     ]);
@@ -628,5 +669,91 @@ describe("stale issue sweep", () => {
     expect(unshardedSuite("suites/web-browser-2")).toBe("suites/web-browser");
     expect(unshardedSuite("suites/server-unit-3")).toBe("suites/server-unit");
     expect(unshardedSuite("suites/server-git-smoke")).toBe("suites/server-git-smoke");
+  });
+});
+
+describe("rerun reconciliation", () => {
+  const now = new Date("2026-12-31T12:00:00Z");
+  const run = (overrides: Partial<CompletedRun>): CompletedRun => ({
+    id: 1,
+    run_attempt: 2,
+    conclusion: "success",
+    head_branch: "main",
+    head_sha: "a".repeat(40),
+    html_url: "https://github.com/o/r/actions/runs/1",
+    updated_at: "2026-12-31T10:00:00Z",
+    event: "push",
+    repository: { full_name: "o/r", name: "r" },
+    head_repository: { full_name: "o/r" },
+    ...overrides,
+  });
+
+  it("replays only recent green main runs that needed a rerun", () => {
+    expect(
+      rerunsToReconcile(
+        [
+          run({ id: 1 }),
+          run({ id: 2, run_attempt: 1 }),
+          run({ id: 3, conclusion: "failure" }),
+          run({ id: 4, updated_at: "2026-12-31T05:59:00Z" }),
+          run({ id: 5, head_repository: { full_name: "fork/r" } }),
+          run({ id: 6, event: "pull_request" }),
+        ],
+        now,
+      ).map((candidate) => candidate.id),
+    ).toEqual([1]);
+  });
+
+  it("files a green rerun's recovered failures even when no workflow_run event fired", async () => {
+    const calls: (readonly string[])[] = [];
+    const gh: Gh = async (args, input) => {
+      calls.push(input ? [...args, input] : args);
+      const path = args.at(-1)!;
+      if (path === "repos/{owner}/{repo}") return JSON.stringify({ default_branch: "main" });
+      if (path.includes("/actions/workflows/ci.yml/runs"))
+        return JSON.stringify({ workflow_runs: [run({ id: 77 })] });
+      if (args[0] === "issue" && args[1] === "list") return "[]";
+      if (args[0] === "issue" && args[1] === "create") return "https://github.com/o/r/issues/500\n";
+      return "";
+    };
+    // Attempt 1 failed a test, attempt 2 passed: the earlier attempt's report has it.
+    const download = async (_runId: number, dir: string) => {
+      const report = join(
+        dir,
+        "reports-test-Linux-0-1",
+        reportPath({ packageName: "suites", event: "server-unit-1" }),
+      );
+      mkdirSync(join(report, ".."), { recursive: true });
+      writeFileSync(
+        report,
+        JSON.stringify({
+          testResults: [
+            {
+              name: "/home/runner/work/r/r/apps/server/src/a.test.ts",
+              status: "failed",
+              assertionResults: [
+                {
+                  ancestorTitles: ["group"],
+                  title: "flakes",
+                  status: "failed",
+                  failureMessages: ["boom"],
+                  duration: 5,
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const later = join(
+        dir,
+        "reports-test-Linux-0-2",
+        reportPath({ packageName: "suites", event: "server-unit-1" }),
+      );
+      mkdirSync(join(later, ".."), { recursive: true });
+      writeFileSync(later, JSON.stringify({ testResults: [] }));
+    };
+    expect(await reconcileReruns(gh, { now, download, log: () => {} })).toEqual([77]);
+    const created = calls.find((args) => args[0] === "issue" && args[1] === "create");
+    expect(created?.join(" ")).toContain("apps/server/src/a.test.ts > group > flakes");
   });
 });

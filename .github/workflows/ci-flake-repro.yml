@@ -88,12 +88,13 @@ jobs:
             # Any other package's Vitest suite: apps/desktop, apps/web unit tests,
             # packages/* and scripts. The filter names the package by its path.
             workspace)
-              case "$FILTER" in
-                apps/*/*|packages/*/*) package="$(cut -d/ -f1-2 <<< "$FILTER")" ;;
-                scripts/*) package=scripts ;;
-                *) echo "::error::A workspace filter starts with apps/<name>/, packages/<name>/ or scripts/."; exit 1 ;;
-              esac
-              command=(bash -c 'cd "$1" && exec node node_modules/vitest/vitest.mjs run "$2"' repro "$package" "${FILTER#"$package"/}")
+              # Prints the package and the file inside it, or an error annotation.
+              if ! split="$(node scripts/ci-repro-target.ts "$FILTER")"; then
+                echo "$split"
+                exit 1
+              fi
+              { read -r package; read -r target; } <<< "$split"
+              command=(bun run --cwd "$package" test "$target")
               ;;
             desktop-smoke)
               if [[ "$RUNNER_OS" == Linux ]]; then

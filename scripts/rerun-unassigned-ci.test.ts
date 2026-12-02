@@ -29,7 +29,15 @@ const ciRun = (overrides: Partial<WorkflowRun> = {}): WorkflowRun => ({
   ...overrides,
 });
 const unassigned = { name: "macos-workspaces", conclusion: "cancelled", steps: [] };
-const ranAndFailed = { name: "test", conclusion: "failure", steps: [{ name: "Run" }] };
+const ranAndFailed = {
+  name: "test",
+  conclusion: "failure",
+  steps: [
+    { name: "Set up job", conclusion: "success" },
+    { name: "Server integration", conclusion: "failure" },
+    { name: "Summarize test reports", conclusion: "failure" },
+  ],
+};
 
 function harness(state: {
   run?: WorkflowRun;
@@ -80,26 +88,60 @@ describe("onlyUnassignedJobsFailed", () => {
   });
   it("rejects real failures, started cancellations and runs with nothing failed", () => {
     expect(onlyUnassignedJobsFailed([unassigned, ranAndFailed])).toBe(false);
-    expect(onlyUnassignedJobsFailed([{ ...unassigned, steps: [{ name: "Set up job" }] }])).toBe(
-      false,
-    );
+    expect(
+      onlyUnassignedJobsFailed([
+        { ...unassigned, steps: [{ name: "Set up job", conclusion: null }] },
+      ]),
+    ).toBe(false);
     expect(onlyUnassignedJobsFailed([{ name: "CI result", conclusion: "failure" }])).toBe(false);
   });
 });
 
 describe("retryableTestFailure", () => {
-  const failed = (name: string) => ({ name, conclusion: "failure", steps: [{}] });
-  it("retries a first attempt whose failed jobs all ran tests", () => {
-    expect(
-      retryableTestFailure([failed("browser (2)"), failed("windows-server-unit (1)")], 1),
-    ).toBe(true);
-    expect(retryableTestFailure([{ ...failed("test"), conclusion: "cancelled" }], 1)).toBe(true);
+  const job = (name: string, failedSteps: string[], conclusion = "failure") => ({
+    name,
+    conclusion,
+    steps: [
+      { name: "Set up job", conclusion: "success" },
+      ...failedSteps.map((step) => ({ name: step, conclusion: "failure" })),
+    ],
   });
-  it("never retries a later attempt, a build or type failure, or a run with nothing failed", () => {
-    expect(retryableTestFailure([failed("browser (1)")], 2)).toBe(false);
-    for (const name of ["static", "desktop", "windows-build"])
-      expect(retryableTestFailure([failed("test"), failed(name)], 1), name).toBe(false);
-    expect(retryableTestFailure([{ name: "CI result", conclusion: "failure" }], 1)).toBe(false);
+  it("retries a first attempt whose failed jobs each failed only in test steps", () => {
+    expect(
+      retryableTestFailure(
+        [
+          job("browser (2)", ["Browser tests"]),
+          job("windows-server-unit (1)", ["Server unit shard"]),
+        ],
+        1,
+      ),
+    ).toBe(true);
+    // Desktop smoke is a test even in a job that also builds.
+    expect(retryableTestFailure([job("macos-desktop", ["Desktop smoke"])], 1)).toBe(true);
+    expect(
+      retryableTestFailure(
+        [
+          {
+            name: "browser (1)",
+            conclusion: "failure",
+            steps: [{ name: "Browser tests", conclusion: "timed_out" }],
+          },
+        ],
+        1,
+      ),
+    ).toBe(true);
+  });
+  it.each([
+    ["a second attempt", [job("browser (1)", ["Browser tests"])], 2],
+    ["a static failure", [job("test", ["Workspace suites"]), job("static", ["Typecheck"])], 1],
+    ["a macOS desktop build failure", [job("macos-desktop", ["Build desktop"])], 1],
+    ["a Windows build failure", [job("windows-build", ["Build desktop", "Desktop smoke"])], 1],
+    ["a setup failure", [job("macos-workspaces", ["Run ./.github/actions/setup"])], 1],
+    ["a summary-only failure", [job("test", ["Summarize test reports"])], 1],
+    ["an unknown step", [job("server-unit (1)", ["Some new step"])], 1],
+    ["only CI result", [{ name: "CI result", conclusion: "failure", steps: [] }], 1],
+  ])("never retries %s", (_label, jobs, attempt) => {
+    expect(retryableTestFailure(jobs, attempt)).toBe(false);
   });
 });
 

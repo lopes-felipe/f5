@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { inventories } from "./ci-test-summary.ts";
+import { TEST_STEPS } from "./rerun-unassigned-ci.ts";
 
 interface Job {
   name?: string;
@@ -170,6 +171,14 @@ describe("CI workflow policy", () => {
           expect(step.env?.F5_CI_SUITE_ID, id).toBeUndefined();
   });
   it("gates every job and bounds all jobs and matrices", () => assertWorkflowPolicy(workflow.jobs));
+  it("names every retryable test step after a real ci.yml step", () => {
+    // ci-runner-retry reruns a failed main attempt only when test steps failed; a renamed
+    // step would silently stop being retried.
+    const names = new Set(
+      Object.values(workflow.jobs).flatMap((job) => (job.steps ?? []).map((step) => step.name)),
+    );
+    for (const step of TEST_STEPS) expect(names.has(step), step).toBe(true);
+  });
   it("shards the browser suite with one report identity per shard", () => {
     const job = workflow.jobs.browser!;
     expect(job.strategy).toEqual({ "fail-fast": false, matrix: { shard: [1, 2] } });
@@ -570,18 +579,49 @@ describe("flake workflows", () => {
     const ledger = readWorkflow("ci-flakes.yml");
     expect(ledger.on).toEqual({
       workflow_run: { workflows: ["CI"], types: ["completed"] },
-      schedule: [{ cron: "41 5 * * 1" }],
-      workflow_dispatch: null,
+      schedule: [{ cron: "23 */2 * * *" }, { cron: "41 5 * * 1" }],
+      workflow_dispatch: {
+        inputs: {
+          task: {
+            description: "Which scheduled task to run",
+            type: "choice",
+            options: ["reconcile", "sweep"],
+            default: "reconcile",
+          },
+        },
+      },
     });
     expect(ledger.permissions).toEqual({ contents: "read" });
     // A pending run must not cancel the previous one and lose its occurrences.
     expect(ledger.concurrency).toBeUndefined();
-    expect(Object.keys(ledger.jobs)).toEqual(["ledger", "sweep"]);
-    // The weekly sweep reads and closes issues only; it never sees CI artifacts.
-    const sweep = ledger.jobs.sweep!;
-    expect(sweep.if).toContain("github.event_name != 'workflow_run'");
-    expect(sweep.permissions).toEqual({ contents: "read", issues: "write" });
-    expect(sweep.steps!.at(-1)!.run).toBe("node scripts/ci-flake-ledger.ts --sweep-stale");
+    expect(Object.keys(ledger.jobs)).toEqual(["ledger", "reconcile", "sweep"]);
+    const scheduled = {
+      // Replays recent green reruns whose workflow_run event may never have fired.
+      reconcile: {
+        cron: "23 */2 * * *",
+        permissions: { contents: "read", actions: "read", issues: "write" },
+        run: "node scripts/ci-flake-ledger.ts --reconcile",
+      },
+      // Reads and closes issues only; it never sees CI artifacts.
+      sweep: {
+        cron: "41 5 * * 1",
+        permissions: { contents: "read", issues: "write" },
+        run: "node scripts/ci-flake-ledger.ts --sweep-stale",
+      },
+    };
+    for (const [id, expected] of Object.entries(scheduled)) {
+      const task = ledger.jobs[id]!;
+      expect(task.if, id).toContain("github.repository == 'lopes-felipe/f5'");
+      expect(task.if, id).toContain(`github.event.schedule == '${expected.cron}'`);
+      expect(task.if, id).toContain(`inputs.task == '${id}'`);
+      expect(task.permissions, id).toEqual(expected.permissions);
+      expect(task["timeout-minutes"], id).toBeGreaterThan(0);
+      expect(task.steps!.at(-1)!.run, id).toBe(expected.run);
+      const checkout = task.steps!.find((step) => step.uses?.startsWith("actions/checkout@"))!;
+      // Schedule payloads carry no default branch; pin it like the sibling workflows.
+      expect(checkout.with, id).toMatchObject({ "persist-credentials": false, ref: "main" });
+    }
+    expect(ledger.jobs.sweep!.steps![0]!.with?.["sparse-checkout"]).toContain(".github");
     const job = ledger.jobs.ledger!;
     expect(job.if).toContain("github.event_name == 'workflow_run'");
     expect(job.permissions).toEqual({ contents: "read", actions: "read", issues: "write" });
@@ -628,6 +668,10 @@ describe("flake workflows", () => {
       "desktop-smoke",
     ]);
     expect(runs).toContain("workspace)");
+    // The workspace target is validated by a tested script, not inline shell.
+    expect(runs).toContain('node scripts/ci-repro-target.ts "$FILTER"');
+    expect(runs).toContain('command=(bun run --cwd "$package" test "$target")');
+    expect(runs).not.toContain("bash -c");
     expect(job.env).toMatchObject({ FILTER: "${{ inputs.filter }}" });
   });
 });

@@ -13,7 +13,7 @@ matrices finish every shard, and all jobs have timeouts.
 | static              | Every run               | Formatting, lint, workflow lint, types, server boot, SDK/protocol audits, release smoke, tier/port drift | 15 min  |
 | test                | Every run               | Seven workspace suites, server Git smoke, integration, extended Git matrix                               | 20 min  |
 | server-unit         | Code outside web        | Two Linux unit shards, four workers each                                                                 | 15 min  |
-| browser             | Code outside server     | Two shards of the discovered browser tests in Chromium                                                   | 15 min  |
+| browser             | Code outside server     | Two shards of the discovered browser tests in Chromium (15-minute test watchdog)                         | 25 min  |
 | desktop             | Code changes            | Sandboxed Electron smoke, profile lifecycle, marketing build                                             | 20 min  |
 | windows-build       | Code changes            | Strict Rust checks, workspace/Git/integration suites, desktop build and smoke, profiles                  | 30 min  |
 | windows-server-unit | Code outside web        | Three Windows unit shards, two workers each                                                              | 20 min  |
@@ -116,11 +116,13 @@ GitHub cancels a job it cannot assign to a hosted runner before any step runs,
 most often on scarce macOS arm64 capacity. `ci-runner-retry.yml` reruns the failed
 jobs of the current main HEAD's CI run when every failure is such an unassigned
 cancellation, up to three total attempts. It also reruns a first attempt's failed
-jobs once when every failure is a test job: a flake turns green, and the flake
-ledger still files it from attempt 1, while a real regression fails again and stays
-red. A failure in `static`, `desktop` or `windows-build` (format, lint, types,
-builds) is never retried, nor is a second attempt's failure or an older commit,
-since a newer run replaces it.
+jobs once when each failed job failed only in test steps (`TEST_STEPS` in
+`scripts/rerun-unassigned-ci.ts`, such as `Server unit shard`, `Browser tests` or
+`Desktop smoke`): a flake turns green, and the flake ledger still files it from
+attempt 1, while a real regression fails again and stays red. A failed format, lint,
+type, build or setup step is never retried, nor is a step that is not listed, a
+second attempt's failure or an older commit, since a newer run replaces it. A
+policy test keeps every listed name in `ci.yml`.
 Commits that may carry release intent are left to the release publisher, which
 retries a pending stable source's CI itself. Reruns made with `GITHUB_TOKEN` may not
 raise another completion event, so the workflow also sweeps every 15 minutes, and
@@ -395,17 +397,25 @@ Rules:
   off. The bar is a green run for every (file, OS) pair where a linked issue
   flaked: 30/30, or 10/10 for integration and Git fixture suites. Link the runs
   from the PR.
-- The PR removes the fixed tests' `.github/ci-quarantine.json` entries.
+- The PR removes the fixed tests' `.github/ci-quarantine.json` entries (the
+  retry-only quarantine, described above).
 - Never skip or delete a test, add retries, or widen an assertion until it cannot
   fail. A timeout increase needs the repro run's duration table showing healthy runs
   near the limit; raising timeouts did not fix the Windows quit or VACUUM flakes.
 - When the cause is a product race rather than the test, fix the product, keep the
   assertion, and add a `changes/` fragment instead of the `no-changelog` label.
-- A weekly sweep (`ci-flakes.yml`, `--sweep-stale`) closes open issues with no
-  occurrence in 30 days as completed; a default-branch recurrence reopens them.
+- A weekly sweep (`ci-flakes.yml`, `--sweep-stale`) closes ledger-filed issues with
+  no activity in 30 days (no occurrence, comment, reopen or cross-reference) as
+  completed; a default-branch recurrence reopens them. It leaves alone issues without
+  the ledger's marker, issues an unexpired quarantine entry links, and issues with a
+  linked fix PR, and it re-reads each issue right before closing it.
+- A green rerun's earlier failures are filed when the ledger sees the green attempt.
+  Reruns made with `GITHUB_TOKEN` may not raise that event, so `ci-flakes.yml` also
+  replays green main reruns from the last 6 hours every 2 hours (`--reconcile`);
+  occurrence markers keep the replay idempotent.
 
-[Flake burn-down](flake-burndown.md) applies these rules one issue at a time, as a
-runbook an F5 scheduled task can follow.
+[Flake burn-down](flake-burndown.md) applies these rules as a runbook an agent or an
+F5 scheduled task can follow, one pull request per file or cause.
 
 ## Maintainer rollout
 

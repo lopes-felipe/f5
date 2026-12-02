@@ -44,8 +44,8 @@ failure. Map them to the repro workflow's inputs:
 | ---------------------------------------------- | -------------------- | ----------------------------- |
 | `apps/server/src/...`                          | `server-unit`        | the path after `apps/server/` |
 | `apps/server/integration/git/...`              | `server-git`         | the path after `apps/server/` |
-| `apps/server/integration/...`, anything else   | `server-integration` | the path after `apps/server/` |
-| `apps/web/....browser.tsx`                     | `web-browser`        | the path after `apps/web/`    |
+| other `apps/server/integration/...`            | `server-integration` | the path after `apps/server/` |
+| `apps/web/src/....browser.ts` or `.tsx`        | `web-browser`        | the path after `apps/web/`    |
 | other `apps/*`, `packages/*`, `scripts/` tests | `workspace`          | the full repository path      |
 | `Flaky step: desktop-smoke`                    | `desktop-smoke`      | none                          |
 

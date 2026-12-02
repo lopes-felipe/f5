@@ -5,10 +5,15 @@ import type { WorkflowRun } from "./release/release-github.ts";
 
 export const MAX_CI_ATTEMPTS = 3;
 
+interface Step {
+  name: string;
+  conclusion: string | null;
+}
+
 interface Job {
   name: string;
   conclusion: string | null;
-  steps?: unknown[];
+  steps?: Step[];
 }
 
 const PASSING = new Set(["success", "skipped", "neutral"]);
@@ -28,16 +33,33 @@ export function onlyUnassignedJobsFailed(jobs: readonly Job[]): boolean {
 }
 
 /**
- * Jobs whose failures are deterministic: formatting, lint, types, builds. A rerun only
- * delays the red signal, so a run where any of them failed is never retried.
+ * CI steps that run tests, by name. Only their failures are worth one rerun: a failed
+ * format, lint, type, build or setup step is deterministic, and a rerun only delays the
+ * red signal. Any other step, including one added later, is not retryable until it is
+ * listed here; a policy test keeps every name in sync with ci.yml.
  */
-export const DETERMINISTIC_JOBS = ["static", "windows-build", "desktop"];
-
-const jobId = (name: string) => name.replace(/ \(.*\)$/, "");
+export const TEST_STEPS = [
+  "Workspace suites",
+  "Server Git smoke",
+  "Server integration",
+  "Server Git extended",
+  "Server unit shard",
+  "Browser tests",
+  "Desktop smoke",
+  "Profile lifecycle",
+  "Profile checks",
+  "Git smoke",
+  "Integration",
+  "Real Git extended",
+];
+/** Fails only because a test step failed before it. */
+const COLLATERAL_STEPS = ["Summarize test reports"];
+const FAILED_STEP = new Set(["failure", "timed_out", "cancelled"]);
 
 /**
- * A first attempt whose failed jobs all ran tests. One rerun turns a flake green (the
- * ledger still files it from the first attempt) and leaves a real regression red.
+ * A first attempt whose failed jobs each failed in a test step and nowhere else. One
+ * rerun turns a flake green (the ledger still files it from the first attempt) and
+ * leaves a real regression red.
  */
 export function retryableTestFailure(jobs: readonly Job[], attempt: number): boolean {
   const failed = jobs.filter(
@@ -46,7 +68,15 @@ export function retryableTestFailure(jobs: readonly Job[], attempt: number): boo
   return (
     attempt === 1 &&
     failed.length > 0 &&
-    failed.every((job) => !DETERMINISTIC_JOBS.includes(jobId(job.name)))
+    failed.every((job) => {
+      const steps = (job.steps ?? []).filter((step) => FAILED_STEP.has(step.conclusion ?? ""));
+      return (
+        steps.some((step) => TEST_STEPS.includes(step.name)) &&
+        steps.every(
+          (step) => TEST_STEPS.includes(step.name) || COLLATERAL_STEPS.includes(step.name),
+        )
+      );
+    })
   );
 }
 
@@ -96,9 +126,9 @@ export async function rerunUnassignedCi(
     )
   ).flatMap((page) => page.jobs);
   const reason = onlyUnassignedJobsFailed(jobs)
-    ? "unassigned jobs"
+    ? "the unassigned jobs"
     : retryableTestFailure(jobs, run.run_attempt)
-      ? "failed test jobs once, in case they flaked,"
+      ? "the failed test jobs once, in case they flaked,"
       : null;
   if (!reason) return `CI run ${run.id} has failures that ran; leaving them for review`;
   // Re-read immediately before the POST so a manual rerun is not doubled.
@@ -106,7 +136,7 @@ export async function rerunUnassignedCi(
   if (current.run_attempt !== run.run_attempt || current.status !== "completed")
     return `CI run ${run.id} changed since it was read`;
   await gh(["api", "--method", "POST", root + "actions/runs/" + run.id + "/rerun-failed-jobs"]);
-  return `Re-running ${reason} of CI run ${run.id} (attempt ${run.run_attempt + 1} of ${MAX_CI_ATTEMPTS})`;
+  return `CI run ${run.id}: re-running ${reason} (attempt ${run.run_attempt + 1} of ${MAX_CI_ATTEMPTS})`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
