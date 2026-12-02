@@ -1,6 +1,7 @@
 import { File } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
+import { keepPhotoFile } from "./core/photoFiles";
 
 /** A photo to attach: taken, chosen, or already on disk (shared from another app). */
 export type ReplyImageSource = "camera" | "library" | { readonly uri: string };
@@ -24,8 +25,8 @@ async function pickedAsset(source: ReplyImageSource) {
 }
 
 /**
- * Prepares a photo for upload: at most 2048px, JPEG. Also saves a small thumbnail in the cache
- * for the composer; iOS may purge it, and the composer then shows an icon.
+ * Prepares a photo for upload: at most 2048px, JPEG. Also keeps a small thumbnail in protected
+ * storage for the composer; it is deleted with the photo, or after a week.
  */
 export async function prepareReplyImage(source: ReplyImageSource, maxBytes: number) {
   const asset = await pickedAsset(source);
@@ -45,8 +46,9 @@ export async function prepareReplyImage(source: ReplyImageSource, maxBytes: numb
           thumbnail.resize(asset.width >= asset.height ? { height: 160 } : { width: 160 });
           const rendered = await thumbnail.renderAsync();
           try {
-            thumbnailUri = (await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.6 }))
-              .uri;
+            thumbnailUri = await keepPhotoFile(
+              (await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.6 })).uri,
+            );
           } finally {
             rendered.release();
           }

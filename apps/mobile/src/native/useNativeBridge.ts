@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { useMobileModel } from "../core/model";
 import { usePreviewsPreference } from "../core/previewsPreference";
 import { mobileSync } from "../core/sync";
+import { useContentHidden } from "../features/security/AppLock";
 import { f5Native, readShareOutbox } from "./f5Native";
 import {
   canFollowThreads,
@@ -24,8 +25,15 @@ function useWidgetSnapshot() {
   const live = useMobileModel((state) => state.status === "ready");
   const previews = usePreviewsPreference((state) => state.previews);
   const written = useRef("");
+  const writtenFor = useRef(serverId);
   useEffect(() => {
     if (!f5Native) return;
+    // Switching hosts clears the widgets until the new host's data arrives.
+    if (writtenFor.current !== serverId && written.current !== "") {
+      written.current = "";
+      f5Native.writeAppGroupSnapshot("null");
+    }
+    writtenFor.current = serverId;
     if (!serverId) {
       if (written.current !== "") {
         written.current = "";
@@ -125,13 +133,15 @@ function useShareOutbox() {
   const router = useRouter();
   const active = useMobileModel((state) => state.active);
   const paired = useMobileModel((state) => !!state.server);
+  // Shared items wait until F5 is unlocked.
+  const hidden = useContentHidden();
   useEffect(() => {
-    if (!f5Native || !active || !paired) return;
+    if (!f5Native || !active || !paired || hidden) return;
     const newest = readShareOutbox()
       .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
       .at(0);
     if (newest) router.push({ pathname: "/share/[id]", params: { id: newest.id } });
-  }, [active, paired, router]);
+  }, [active, hidden, paired, router]);
 }
 
 /**

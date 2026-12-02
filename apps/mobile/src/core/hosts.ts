@@ -16,3 +16,10 @@ export function withoutHost(hosts: readonly PairedServer[], serverId: string) {
 export function hostsFull(hosts: readonly PairedServer[], serverId: string) {
   return hosts.length >= MAX_HOSTS && !hosts.some((host) => host.serverId === serverId);
 }
+
+/** Pairing stopped because the phone already has `MAX_HOSTS` other hosts. */
+export class HostsFullError extends Error {
+  constructor() {
+    super(`This phone has ${MAX_HOSTS} hosts. Forget one in Settings to add another.`);
+  }
+}

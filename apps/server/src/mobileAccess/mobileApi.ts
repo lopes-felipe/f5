@@ -318,14 +318,21 @@ export const MOBILE_TURN_SUMMARIES = 12;
 export function mobileTurnSummaries(
   thread: Pick<OrchestrationThread, "checkpoints" | "latestTurn">,
 ): (typeof MobileTurnSummary.Type)[] {
-  const turns: (typeof MobileTurnSummary.Type)[] = thread.checkpoints
-    .filter((checkpoint) => checkpoint.status === "ready")
+  const ready = thread.checkpoints.filter((checkpoint) => checkpoint.status === "ready");
+  const readyCounts = new Set(ready.map((checkpoint) => checkpoint.checkpointTurnCount));
+  const turns: (typeof MobileTurnSummary.Type)[] = ready
     .toSorted((left, right) => left.checkpointTurnCount - right.checkpointTurnCount)
     .map((checkpoint) => ({
       turnId: checkpoint.turnId,
       state: "completed",
       startedAt: null,
       completedAt: checkpoint.completedAt,
+      review: {
+        turnCount: checkpoint.checkpointTurnCount,
+        canReviewTurn:
+          checkpoint.checkpointTurnCount === 1 ||
+          readyCounts.has(checkpoint.checkpointTurnCount - 1),
+      },
       ...(checkpoint.files.length > 0 && {
         diffStats: {
           files: checkpoint.files.length,
@@ -431,6 +438,27 @@ type ApiCall = Exclude<
 
 export const MOBILE_THREAD_LIST_MAX = 50;
 
+/** Threads that belong to a workflow, and those archived with their workflow. */
+export function workflowThreads(
+  model: Pick<
+    OrchestrationReadModel,
+    "planningWorkflows" | "codeReviewWorkflows" | "investigationWorkflows"
+  >,
+) {
+  return {
+    archived: archivedWorkflowThreadIds(
+      model.planningWorkflows,
+      model.codeReviewWorkflows,
+      model.investigationWorkflows,
+    ),
+    workflow: new Set<string>([
+      ...model.planningWorkflows.flatMap(threadIdsForPlanningWorkflow),
+      ...model.codeReviewWorkflows.flatMap(threadIdsForCodeReviewWorkflow),
+      ...model.investigationWorkflows.flatMap(threadIdsForInvestigationWorkflow),
+    ]),
+  };
+}
+
 /** Archived threads, most recently active first, after `cursor` in that order. */
 export function archivedThreadPage(
   threads: readonly OrchestrationThread[],
@@ -500,16 +528,7 @@ export function makeMobileApi(options: {
   async function shell(ids?: readonly string[]): Promise<typeof MobileShell.Type> {
     const selected = ids ? new Set(ids) : null;
     const model = await readModel();
-    const archived = archivedWorkflowThreadIds(
-      model.planningWorkflows,
-      model.codeReviewWorkflows,
-      model.investigationWorkflows,
-    );
-    const workflow = new Set([
-      ...model.planningWorkflows.flatMap(threadIdsForPlanningWorkflow),
-      ...model.codeReviewWorkflows.flatMap(threadIdsForCodeReviewWorkflow),
-      ...model.investigationWorkflows.flatMap(threadIdsForInvestigationWorkflow),
-    ]);
+    const { archived, workflow } = workflowThreads(model);
     const pending = await Effect.runPromise(options.pendingApprovals(ids));
     return {
       snapshotSequence: model.snapshotSequence,
@@ -586,13 +605,20 @@ export function makeMobileApi(options: {
       }
       if (call.method === "listThreads") {
         const model = await readModel();
-        const page = archivedThreadPage(model.threads, call.body.cursor, call.body.limit);
+        const { archived, workflow } = workflowThreads(model);
+        // Threads archived with their workflow come back with it, on the desktop; the phone
+        // lists only what it can unarchive.
+        const page = archivedThreadPage(
+          model.threads.filter((thread) => !archived.has(thread.id)),
+          call.body.cursor,
+          call.body.limit,
+        );
         const pending = await Effect.runPromise(
           options.pendingApprovals(page.threads.map((thread) => thread.id)),
         );
         return {
           threads: page.threads.map((thread) =>
-            mobileThreadShell(thread, pending.get(thread.id) ?? []),
+            mobileThreadShell(thread, pending.get(thread.id) ?? [], workflow.has(thread.id)),
           ),
           cursor: page.cursor,
         };
@@ -834,32 +860,28 @@ export function makeMobileApi(options: {
       if (call.method === "getThreadControls")
         return mobileThreadControls(thread, (await options.providers?.()) ?? []);
       if (call.method === "setThreadControls") {
-        const commands = threadControlCommands(
-          thread,
-          (await options.providers?.()) ?? [],
-          call.body,
-        );
-        if (raisesThreadAccess(thread, call.body.runtimeMode))
-          await Effect.runPromise(
-            Effect.logInfo("phone raised a thread's access", {
-              threadId,
-              deviceId,
-              from: thread.runtimeMode,
-              to: call.body.runtimeMode,
-            }),
-          );
-        for (const [index, command] of commands.entries())
+        const steps = threadControlCommands(thread, (await options.providers?.()) ?? [], call.body);
+        for (const { command, admits } of steps) {
           await options.dispatch(engine, command, (snapshot) => {
             if (!authorized()) return false;
             const currentThread = snapshot.threads.find(
               (item) => item.id === threadId && item.deletedAt === null,
             );
-            // The first change proves the phone saw the current settings; the rest follow it.
-            return Boolean(
-              currentThread &&
-              (index > 0 || threadControlsRevision(currentThread) === call.body.revision),
-            );
+            return Boolean(currentThread && admits(currentThread));
           });
+          if (
+            command.type === "thread.runtime-mode.set" &&
+            raisesThreadAccess(thread, command.runtimeMode)
+          )
+            await Effect.runPromise(
+              Effect.logInfo("phone raised a thread's access", {
+                threadId,
+                deviceId,
+                from: thread.runtimeMode,
+                to: command.runtimeMode,
+              }),
+            );
+        }
         const updated = (await readModel()).threads.find((item) => item.id === threadId);
         return { revision: updated ? threadControlsRevision(updated) : call.body.revision };
       }
@@ -952,6 +974,9 @@ export function makeMobileApi(options: {
           return dispatch({ ...base, type: "thread.archive" });
         case "unarchive":
           if (thread.archivedAt === null) throw new MobileRouteError("stale-action");
+          // It would stay hidden with its workflow; that comes back on the desktop.
+          if (workflowThreads(current).archived.has(thread.id))
+            throw new MobileRouteError("host-only");
           return dispatch(
             { ...base, type: "thread.unarchive" },
             (currentThread) => currentThread.archivedAt !== null,

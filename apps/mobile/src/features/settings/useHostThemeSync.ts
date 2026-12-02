@@ -34,6 +34,8 @@ export function useHostThemeSync() {
       return;
     }
     if (useHostTheme.getState().serverId === serverId) return;
+    // Another host's theme never shows while this one's loads.
+    useHostTheme.setState({ serverId: null, revision: null, tokens: null });
     let active = true;
     void readCacheFile(serverId, FILE).then((stored) => {
       const appearance = decodeAppearance(stored);
