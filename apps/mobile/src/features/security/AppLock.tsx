@@ -109,6 +109,9 @@ export function useAppLock() {
         lock();
       backgroundedAt.current = null;
     });
+    // The launch can turn F5 active before this listener exists, which would leave the cover up.
+    const current = AppState.currentState as AppStateStatus | null;
+    if (current) useLockState.setState({ appState: current });
     return () => subscription.remove();
   }, [afterMinutes, enabled]);
 }
