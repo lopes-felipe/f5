@@ -1,0 +1,62 @@
+[
+  {
+    "file": "apps/web/src/components/ThreadSidebar.browser.tsx",
+    "test": "Thread sidebar > hides running-terminal indicators on settled rows",
+    "issue": 893,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ChatView.browser.tsx",
+    "test": "ChatView timeline (full app) > composer redesign > scroll-collapses without remounting the editor or moving the reading anchor; blur does nothing",
+    "issue": 847,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/server/src/provider/Layers/PiAdapter.test.ts",
+    "test": "keeps keyed extension status in the session and publishes replacements and clears",
+    "issue": 768,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ChatView.browser.tsx",
+    "test": "ChatView timeline (full app) > Quote in reply > shows the limit error and inserts nothing when the quote would exceed the limit",
+    "issue": 808,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ThreadSidebar.browser.tsx",
+    "test": "Thread sidebar > reorders pins by dragging the yellow pin without unpinning",
+    "issue": 470,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/chat/MessagesTimeline.browser.tsx",
+    "test": "MessagesTimeline working ribbon > drops the ribbon when the timeline gets too short",
+    "issue": 514,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ThreadRecencyController.browser.tsx",
+    "test": "ThreadRecencyController > shows the picker on Ctrl+Tab and navigates only after the modifier is released",
+    "issue": 930,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "scripts/codexRequestShapeAudit.test.ts",
+    "test": "Codex request shape audit > accepts the positive request and rejects a renamed required field",
+    "issue": 758,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ChatView.browser.tsx",
+    "test": "ChatView timeline (full app) > creates a new thread from the global chat.new shortcut",
+    "issue": 835,
+    "expires": "2026-12-16"
+  },
+  {
+    "file": "apps/web/src/components/ChatView.browser.tsx",
+    "test": "ChatView timeline (full app) > keeps only the card margin around a sent quote card (rich text false)",
+    "issue": 968,
+    "expires": "2026-12-16"
+  }
+]

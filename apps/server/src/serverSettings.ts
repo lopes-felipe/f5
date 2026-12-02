@@ -808,6 +808,7 @@ const makeServerSettings = Effect.gen(function* () {
       return yield* writeFileStringAtomically({
         filePath: settingsPath,
         followSymlinks: true,
+        maxMode: 0o600,
         contents: `${JSON.stringify({ ...unknownFields, ...sparseSettings }, null, 2)}\n`,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),

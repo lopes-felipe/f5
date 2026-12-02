@@ -2,33 +2,35 @@ import { raceWithAbort } from "@t3tools/shared/abortSignal";
 
 const WORKER_PATH = "/f5-browser-auth.js";
 const WORKER_URL = WORKER_PATH + "?v=2";
-let workerRegistration: Promise<ServiceWorker> | undefined;
-
-function getAuthWorker(): Promise<ServiceWorker> {
+async function getAuthWorker(signal: AbortSignal): Promise<ServiceWorker> {
   const serviceWorker = navigator.serviceWorker;
-  if (!serviceWorker)
-    return Promise.reject(new Error("This browser cannot store a session for this F5 origin."));
+  if (!serviceWorker) throw new Error("This browser cannot store a session for this F5 origin.");
   const controller = () =>
     serviceWorker.controller?.scriptURL === new URL(WORKER_URL, window.location.href).href
       ? serviceWorker.controller
       : null;
   const existing = controller();
-  if (existing) return Promise.resolve(existing);
-  return (workerRegistration ??= new Promise<ServiceWorker>((resolve, reject) => {
-    const changed = () => {
-      const active = controller();
-      if (!active) return;
-      serviceWorker.removeEventListener("controllerchange", changed);
-      resolve(active);
-    };
-    serviceWorker.addEventListener("controllerchange", changed);
-    void serviceWorker.register(WORKER_URL).then(changed, (error) => {
-      serviceWorker.removeEventListener("controllerchange", changed);
-      reject(error);
-    });
-  }).finally(() => {
-    workerRegistration = undefined;
-  }));
+  if (existing) return existing;
+  const expected = new URL(WORKER_URL, window.location.href).href;
+  const registered = await raceWithAbort(serviceWorker.getRegistration(), signal);
+  if (registered?.active?.scriptURL === expected && !serviceWorker.controller)
+    throw new Error("Reload this page normally to reconnect the F5 browser session.");
+  let changed: () => void = () => {};
+  try {
+    return await raceWithAbort(
+      new Promise<ServiceWorker>((resolve, reject) => {
+        changed = () => {
+          const active = controller();
+          if (active) resolve(active);
+        };
+        serviceWorker.addEventListener("controllerchange", changed);
+        void serviceWorker.register(WORKER_URL).then(changed, reject);
+      }),
+      signal,
+    );
+  } finally {
+    serviceWorker.removeEventListener("controllerchange", changed);
+  }
 }
 
 export function originBrowserSession(
@@ -51,7 +53,13 @@ export async function clearOriginBrowserSession(backend: string, signal: AbortSi
       )
     )?.active;
   if (active && new URL(active.scriptURL).pathname === WORKER_PATH)
-    await sendSessionMessage(backend, signal, "clear");
+    await sendSessionMessage(
+      backend,
+      signal,
+      "clear",
+      undefined,
+      active.scriptURL === new URL(WORKER_URL, window.location.href).href ? active : undefined,
+    );
 }
 
 async function sendSessionMessage(
@@ -59,8 +67,9 @@ async function sendSessionMessage(
   signal: AbortSignal,
   action: "get" | "put" | "clear",
   session?: string,
+  activeWorker?: ServiceWorker,
 ): Promise<string | undefined> {
-  const worker = await raceWithAbort(getAuthWorker(), signal);
+  const worker = activeWorker ?? (await getAuthWorker(signal));
   const channel = new MessageChannel();
   try {
     return await raceWithAbort(

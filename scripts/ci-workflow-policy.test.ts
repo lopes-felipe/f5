@@ -164,6 +164,31 @@ describe("CI workflow policy", () => {
     expect(prepare.env?.GIT_CONFIG_VALUE_0).toBe("!gh auth git-credential");
     expect(prepare.env?.GH_TOKEN).toBe("${{ steps.app.outputs.token }}");
   });
+  it("pins the exact permissions of every release App token", () => {
+    // With no permission-* inputs the action requests everything the installation holds,
+    // so each token lists its own set and nothing can be added unnoticed.
+    const permissions = (file: string, job: string) => {
+      const tokens = readWorkflow(file).jobs[job]!.steps!.filter((s) =>
+        s.uses?.startsWith("actions/create-github-app-token@"),
+      );
+      expect(tokens, file).toHaveLength(1);
+      return Object.fromEntries(
+        Object.entries(tokens[0]!.with ?? {}).filter(([key]) => key.startsWith("permission-")),
+      );
+    };
+    expect(permissions("release-prepare.yml", "prepare")).toEqual({
+      "permission-contents": "write",
+      "permission-pull-requests": "write",
+    });
+    // Workflows write is requested for stable candidates only; for betas the expression
+    // yields an empty input, which the action ignores.
+    expect(permissions("release-publish.yml", "reconcile")).toEqual({
+      "permission-contents": "write",
+      "permission-actions": "write",
+      "permission-workflows":
+        "${{ steps.lease.outputs.candidate_kind == 'stable' && 'write' || '' }}",
+    });
+  });
   it("lets each workspace preserve its package report identity without overwriting sibling reports", () => {
     for (const [id, job] of Object.entries(workflow.jobs))
       for (const step of job.steps ?? [])
@@ -171,6 +196,64 @@ describe("CI workflow policy", () => {
           expect(step.env?.F5_CI_SUITE_ID, id).toBeUndefined();
   });
   it("gates every job and bounds all jobs and matrices", () => assertWorkflowPolicy(workflow.jobs));
+  it("burns in changed tests on pull requests only, with retries off", () => {
+    for (const id of ["burn-in", "burn-in-browser"]) {
+      const job = workflow.jobs[id]!;
+      expect(job.if, id).toBe("github.event_name == 'pull_request'");
+      expect(job.permissions, id).toBeUndefined();
+      expect(workflow.jobs["ci-result"]!.needs, id).toContain(id);
+      const steps = job.steps!;
+      expect(steps.find((step) => step.id === "plan")!.run, id).toBe(
+        'node scripts/ci-burn-in.ts plan --base "$BASE_SHA"',
+      );
+      // Untrusted PR fields reach scripts only through the environment.
+      expect(steps.map((step) => step.run ?? "").join("\n"), id).not.toContain("${{");
+    }
+    expect(
+      workflow.jobs["burn-in"]!.steps!.some((step) => step.run?.includes("ci-burn-in.ts unit")),
+    ).toBe(true);
+    const browser = workflow.jobs["burn-in-browser"]!;
+    expect(browser.env?.PLAYWRIGHT_IMAGE).toBe(workflow.jobs.browser!.env?.PLAYWRIGHT_IMAGE);
+    const command = browser.steps!.find(
+      (step) => step.name === "Repeat changed browser tests",
+    )!.run!;
+    // ci-repeat forces F5_CI_TEST_RETRY=0, so the quarantine never applies here.
+    expect(command).toContain(
+      'node ../../scripts/ci-repeat.ts --times "$BROWSER_REPEATS" --budget-minutes "$BROWSER_BUDGET_MINUTES"',
+    );
+    // Quarantined tests keep their extra attempts in burn-in, inside the container too.
+    const step = browser.steps!.find((step) => step.name === "Repeat changed browser tests")!;
+    expect(step.env).toMatchObject({
+      BROWSER_REPEATS: "${{ steps.plan.outputs.browser_repeats }}",
+      BROWSER_BUDGET_MINUTES: "${{ steps.plan.outputs.browser_budget_minutes }}",
+      F5_CI_QUARANTINE: "1",
+    });
+    expect(command).toContain("--env F5_CI_QUARANTINE");
+    const watchdog = Number(command.match(/--kill-after=20s (\d+)m\b/)![1]);
+    expect(browser["timeout-minutes"]).toBeGreaterThanOrEqual(watchdog + 10);
+  });
+  it("fails pull requests whose changed test files flaked, and checks the quarantine", () => {
+    const result = workflow.jobs["ci-result"]!;
+    expect(result.permissions).toEqual({
+      contents: "read",
+      actions: "read",
+      "pull-requests": "read",
+    });
+    const gate = result.steps!.find((step) => step.name === "Check flaky tests in changed files")!;
+    expect(gate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
+    // The script lists artifacts through the API; no stderr parsing in the workflow.
+    expect(gate.run).toBe('node scripts/ci-touched-flake-gate.ts "$RUNNER_TEMP/ci-reports"');
+    const checkout = result.steps!.find((step) => step.uses?.startsWith("actions/checkout@"))!;
+    // The gate reads the quarantine file to exempt known flakes.
+    expect(checkout.with?.["sparse-checkout"]).toContain(".github");
+    // The verdict step stays first, so a failed job is reported before the gate runs.
+    expect(result.steps![0]!.name).toBe("Require every job verdict");
+    const staticJob = workflow.jobs.static!;
+    expect(staticJob.permissions).toEqual({ contents: "read", issues: "read" });
+    expect(staticJob.steps!.find((step) => step.name === "Check CI quarantine")!.run).toBe(
+      "node scripts/ci-quarantine.ts --check",
+    );
+  });
   it("names every retryable test step after a real ci.yml step", () => {
     // ci-runner-retry reruns a failed main attempt only when test steps failed; a renamed
     // step would silently stop being retried.

@@ -252,14 +252,35 @@ Repository security and credentials are maintained by a human. These settings
 must be completed before enabling publication:
 
 1. Install a dedicated GitHub App on **this repository only**, with Contents,
-   Pull requests and Actions write permissions. Create a `release-publish`
+   Pull requests, Actions and Workflows write permissions. Create a `release-publish`
    environment restricted to `main`, without per-run approval. Set environment
    variable `F5_RELEASE_APP_ID` and environment secret `F5_RELEASE_APP_PRIVATE_KEY`
    there. Never keep a repository- or organization-scoped copy of the key.
    Both preparation and publication jobs declare this environment.
    Preparation requests Contents/Pull requests write; publication requests
-   Contents/Actions write. App-authored preparation PRs start normal CI without
-   the extra approval needed by token-authored PRs.
+   Contents/Actions write, plus Workflows write only when the leased candidate is
+   stable (`candidate_kind`). Each token lists its permissions explicitly, because a
+   token without `permission-*` inputs receives everything the installation holds.
+   App-authored preparation PRs start normal CI without the extra approval needed
+   by token-authored PRs.
+
+   Why stable runs request Workflows write: a stable source stays pinned to its merge
+   commit while main moves on. Creating the `v0.1.15` draft at its merge commit
+   returned "Resource not accessible by integration" (403) twice after main had
+   changed workflow files; every draft that succeeded was created at main's tip.
+   Creating a `v*` tag at an older commit does not need it (`v0.1.15-beta.60` was
+   tagged behind workflow changes), so this is a working hypothesis, not a documented
+   GitHub rule. A refused draft logs `Draft creation response:` with
+   `X-Accepted-GitHub-Permissions`. If that header does not list workflows, remove the
+   permission from the workflow and the App and follow the header instead.
+
+   Change App permissions in this order: grant the permission in the App settings,
+   accept it on the repository installation, then merge the workflow that requests it.
+   `create-github-app-token` fails when a requested permission is not accepted, and
+   that stops every publisher run with a candidate, betas included. Removing a
+   permission works the other way round: merge first, then revoke it in the App,
+   because reverting the workflow leaves the installation's grant in place.
+
 2. Permit that App to **create** `v*` tags. Keep independent rules forbidding tag
    updates/deletion, and retain release immutability. Do not give the App a blanket
    bypass of update/delete restrictions. Publishing never needs main write access.
@@ -269,12 +290,11 @@ must be completed before enabling publication:
 4. Keep Apple secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (p8
    contents), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Missing values fail signed
    Mac packaging. The temporary p8 file is removed after packaging.
-5. Optional Windows signing uses `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
+5. Windows candidates require `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
    `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`,
    `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
-   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Set
-   `F5_WINDOWS_SIGNING_REQUIRED=true` when available. Otherwise the installer is
-   explicitly unsigned, retaining the existing published-client policy.
+   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` in the release environment. The
+   packaging job checks the installer’s Authenticode signature and publisher.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 

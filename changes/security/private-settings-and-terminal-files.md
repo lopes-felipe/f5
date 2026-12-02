@@ -1,0 +1,1 @@
+- Limit settings and terminal history writes to owner-only file permissions on POSIX.

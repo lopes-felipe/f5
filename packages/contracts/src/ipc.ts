@@ -657,6 +657,7 @@ export interface DesktopPreviewTabState {
 }
 
 export interface DesktopBrowserProfile {
+  agentsAllowed?: boolean;
   selected?: boolean;
   id: string;
   name: string;
@@ -900,6 +901,12 @@ export interface DesktopBridge {
   readonly notifications?: DesktopNotificationsBridge;
   readonly appIcon?: DesktopAppIconBridge;
   htmlPreview?: (input: HtmlPreviewRequest) => Promise<HtmlPreviewResult>;
+  openActiveHtmlFilePreview?: (grant: {
+    url: string;
+    proof: string;
+    projectId?: string;
+  }) => Promise<void>;
+  closeActiveHtmlFilePreviewForProject?: (projectId: string) => Promise<void>;
   /** Consent for terminals and agents opening login URLs; requests arrive only on macOS. */
   browserOpen?: DesktopBrowserOpenBridge;
   cliCommand?: {
@@ -977,6 +984,7 @@ export interface DesktopPreviewBridge {
     list: () => Promise<DesktopBrowserProfile[]>;
     create: (name: string, persistent: boolean) => Promise<DesktopBrowserProfile>;
     select: (id: string) => Promise<void>;
+    setAgentsAllowed?: (id: string, allowed: boolean) => Promise<void>;
     delete: (id: string) => Promise<void>;
   };
   browserImport?: {
@@ -1007,11 +1015,11 @@ export interface DesktopPreviewBridge {
   cancelPickElement: (tabId: string) => Promise<void>;
   setViewport: (tabId: string, viewport: PreviewViewportSize | null) => Promise<boolean>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<boolean>;
-  captureScreenshot: (tabId: string) => Promise<PreviewArtifact>;
+  captureScreenshot: (tabId: string, agent?: boolean) => Promise<PreviewArtifact>;
   /** Screenshot and recording retention in days; null restores the default. */
   setArtifactRetention?: (days: number | null) => Promise<void>;
   recording?: {
-    start: (tabId: string) => Promise<DesktopPreviewRecordingStartResult>;
+    start: (tabId: string, agent?: boolean) => Promise<DesktopPreviewRecordingStartResult>;
     appendChunk: (recordingId: string, chunk: ArrayBuffer) => Promise<void>;
     stop: (recordingId: string) => Promise<PreviewArtifact>;
     discard: (recordingId: string) => Promise<void>;
@@ -1268,7 +1276,9 @@ export interface NativeApi {
     writeFile: (
       input: EnvironmentPathInput<ProjectWriteFileInput>,
     ) => Promise<ProjectWriteFileResult>;
-    openHtmlPreview: (input: ProjectOpenHtmlPreviewInput) => Promise<{ url: string }>;
+    openHtmlPreview: (
+      input: ProjectOpenHtmlPreviewInput,
+    ) => Promise<{ url: string; proof: string; projectId?: string }>;
     issueAssetUrl: (input: ProjectIssueAssetUrlInput) => Promise<ProjectIssueAssetUrlResult>;
     readFile: (input: EnvironmentPathInput<ProjectReadFileInput>) => Promise<ProjectReadFileResult>;
     /** Replaces this client's watched files and directories for `cwd`. */

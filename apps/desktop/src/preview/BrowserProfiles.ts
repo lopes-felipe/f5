@@ -3,6 +3,11 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DesktopBrowserProfile } from "@t3tools/contracts";
 
+export function browserProfileAllowsAgents(profile: DesktopBrowserProfile): boolean {
+  // Older imported profiles have no provenance field. Treat all older named profiles as private.
+  return profile.agentsAllowed ?? profile.id === "default";
+}
+
 export function browserPartition(
   scope: string,
   profile: Pick<DesktopBrowserProfile, "id" | "persistent">,
@@ -53,7 +58,12 @@ export class BrowserProfiles {
         )
           throw new Error("Invalid browser profiles.");
         browserPartition(this.#scope, v);
-        return { id: v.id, name: v.name, persistent: true };
+        return {
+          id: v.id,
+          name: v.name,
+          persistent: true,
+          ...(typeof v.agentsAllowed === "boolean" ? { agentsAllowed: v.agentsAllowed } : {}),
+        };
       });
       if (new Set(this.#profiles.map((v) => v.id)).size !== this.#profiles.length)
         throw new Error("Duplicate browser profile.");
@@ -88,7 +98,7 @@ export class BrowserProfiles {
   async list(): Promise<DesktopBrowserProfile[]> {
     await this.initialize();
     await this.#queue;
-    return this.#profiles.map((v) => ({ ...v }));
+    return this.#profiles.map((v) => ({ ...v, agentsAllowed: browserProfileAllowsAgents(v) }));
   }
   async config(id?: string): Promise<DesktopBrowserProfile & { partition: string }> {
     await this.initialize();
@@ -103,6 +113,17 @@ export class BrowserProfiles {
       await writeFile(temp, value.persistent ? id : "default", { mode: 0o600 });
       await rename(temp, this.#file + ".selected");
       this.#selected = id;
+    });
+  }
+  setAgentsAllowed(id: string, allowed: boolean): Promise<string> {
+    return this.#serial(async () => {
+      const { partition } = await this.config(id);
+      const next = this.#profiles.map((profile) =>
+        profile.id === id ? { ...profile, agentsAllowed: allowed } : profile,
+      );
+      await this.#persist(next);
+      this.#profiles = next;
+      return partition;
     });
   }
   #partition(profile: DesktopBrowserProfile): string {

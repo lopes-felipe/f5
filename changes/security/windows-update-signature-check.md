@@ -1,0 +1,2 @@
+- Fail Windows update verification if the signature check is skipped on either attempt.
+- Require Windows signing credentials when packaging a release candidate.

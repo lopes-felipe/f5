@@ -169,7 +169,7 @@ export const DISABLED_AGENT_BROWSER_POLICY: AgentBrowserPolicy = {
   codexChrome: false,
   computerUse: false,
   computerUseExecutionMode: "foreground",
-  computerUsePasswordMasking: "fast",
+  computerUsePasswordMasking: DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking,
 };
 
 /** User overrides for the project win over global settings; checked-in files never apply. */
@@ -194,7 +194,8 @@ export function agentBrowserPolicyFromSettings(
     // No project override: the execution mode is a machine-wide choice.
     computerUseExecutionMode:
       settings.computerUseExecutionMode ?? DEFAULT_SERVER_SETTINGS.computerUseExecutionMode,
-    computerUsePasswordMasking: settings.computerUsePasswordMasking ?? "fast",
+    computerUsePasswordMasking:
+      settings.computerUsePasswordMasking ?? DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking,
   };
 }
 
