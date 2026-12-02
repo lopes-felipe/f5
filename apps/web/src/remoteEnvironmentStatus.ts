@@ -141,6 +141,7 @@ export function environmentActions(
   if (row.pinnedEnvironmentId && (row.outcomeClass === "identity" || row.status === "refused"))
     menu.push("forget");
   menu.push("remove");
-  if (installed) menu.push("uninstall");
+  // Without a runtime, uninstall still clears staged uploads and layers under ~/.f5/remote.
+  menu.push("uninstall");
   return { primary, menu };
 }

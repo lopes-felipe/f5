@@ -100,9 +100,11 @@ describe("environmentActions", () => {
   });
 
   it("lists only applicable menu entries", () => {
+    // A host without a runtime can still be cleaned of staged uploads and layers.
     expect(environmentActions({ status: "disconnected", installed: false }).menu).toEqual([
       "edit",
       "remove",
+      "uninstall",
     ]);
     expect(environmentActions({ status: "connected" }).menu).toEqual([
       "edit",
