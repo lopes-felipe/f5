@@ -207,7 +207,9 @@ describe("EventNdjsonLogger", () => {
         filePath,
         '[2026-10-19T00:00:00.000Z] NTIVE: {"type":"assistant"}\n[partial completion',
       );
-      const logPath = fs.realpathSync(filePath);
+      // Match the logger's `fs.promises.realpath`: the native resolver expands
+      // Windows 8.3 short names (RUNNER~1) that the JS `realpathSync` keeps.
+      const logPath = path.join(fs.realpathSync.native(directory), "thread.log");
       const open = fs.promises.open.bind(fs.promises);
       let appendAttempts = 0;
       const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
