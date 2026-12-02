@@ -54,15 +54,17 @@ describe("iOS rebundle", () => {
 
   it("resolves the bundler, hermesc and the entry file from the repository", () => {
     const resolved = resolveInputs("products");
+    // The script only runs on macOS, but the suite also runs on Windows.
+    const posix = (path: string) => path.replaceAll("\\", "/");
     expect(resolved.productsDir).toBe(resolve("products"));
     expect(resolved.mobileDir).toBe(resolve(import.meta.dirname, "../apps/mobile"));
-    expect(resolved.expoCli).toMatch(/@expo\/cli\/build\/src\/index\.js$/);
-    expect(resolved.hermesc).toMatch(/hermes-compiler\/hermesc\/osx-bin\/hermesc$/);
+    expect(posix(resolved.expoCli)).toMatch(/@expo\/cli\/build\/src\/index\.js$/);
+    expect(posix(resolved.hermesc)).toMatch(/hermes-compiler\/hermesc\/osx-bin\/hermesc$/);
     expect(existsSync(resolved.hermesc)).toBe(true);
     expect(existsSync(join(resolved.reactNativeDir, "scripts", "react-native-xcode.sh"))).toBe(
       true,
     );
-    expect(resolved.entryFile).toBe(join(resolved.mobileDir, "index.ts"));
+    expect(posix(resolved.entryFile)).toBe(posix(join(resolved.mobileDir, "index.ts")));
   });
 
   it("compares the Metro bundle and assets, and only notes bytecode differences", () => {
