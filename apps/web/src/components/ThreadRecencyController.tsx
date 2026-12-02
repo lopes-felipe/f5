@@ -7,10 +7,12 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { type NavigateOptions, useRouter, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { availableAppPages, getAppPage, type AppPageId } from "../appPages";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { useUpstreamNav } from "../hooks/useSurfaceCounts";
 import { resolveShortcutBinding, type ShortcutEventLike } from "../keybindings";
 import { isDraftThreadId } from "../lib/draftThreads";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
@@ -21,8 +23,8 @@ import {
   codeReviewWorkflowTabTargetKey,
   investigationWorkflowTabTargetKey,
   parseTabTargetKey,
+  pageTabTargetKey,
   planningWorkflowTabTargetKey,
-  pullRequestsTabTargetKey,
   resolveTabTargetFromRoute,
   settingsTabTargetKey,
   threadTabTargetKey,
@@ -90,8 +92,8 @@ function fallbackTitleForTarget(target: TabTarget | null): string {
       return target.threadId;
     case "settings":
       return "Settings";
-    case "pullRequests":
-      return "Pull Requests";
+    case "page":
+      return getAppPage(target.page).title;
     case "planningWorkflow":
       return "Feature workflow";
     case "codeReviewWorkflow":
@@ -102,7 +104,7 @@ function fallbackTitleForTarget(target: TabTarget | null): string {
 }
 
 export default function ThreadRecencyController() {
-  const navigate = useNavigate();
+  const router = useRouter();
   const routeSnapshot = useRouterState({
     select: (state) => {
       const lastMatch = state.matches.at(-1);
@@ -126,6 +128,9 @@ export default function ThreadRecencyController() {
   const currentTargetKey = currentRouteTarget?.key ?? null;
   const currentRouteThreadId =
     currentRouteTarget?.kind === "thread" ? currentRouteTarget.threadId : null;
+  const currentRoutePage = currentRouteTarget?.kind === "page" ? currentRouteTarget.page : null;
+  const currentRouteSearch = routeSnapshot.search;
+  const { visible: upstreamVisible } = useUpstreamNav();
   const projects = useStore((store) => store.projects);
   const threads = useThreadSummaries();
   const planningWorkflows = useStore((store) => store.planningWorkflows);
@@ -159,11 +164,15 @@ export default function ThreadRecencyController() {
       investigationWorkflowTabTargetKey(workflow.id),
     );
 
+    const pageTargetKeys = availableAppPages({ upstreamVisible }).map((appPage) =>
+      pageTabTargetKey(appPage.id),
+    );
+
     return [
       ...threadTargetKeys,
       ...draftTargetKeys,
       settingsTabTargetKey(),
-      pullRequestsTabTargetKey(),
+      ...pageTargetKeys,
       ...workflowTargetKeys,
       ...codeReviewTargetKeys,
       ...debugTargetKeys,
@@ -174,6 +183,7 @@ export default function ThreadRecencyController() {
     draftThreadsByThreadId,
     planningWorkflows,
     threads,
+    upstreamVisible,
   ]);
 
   const eligibleTargetKeySet = useMemo(() => new Set(eligibleTargetKeys), [eligibleTargetKeys]);
@@ -187,6 +197,8 @@ export default function ThreadRecencyController() {
   const lastVisitedSettingsCategoryRef = useRef(lastVisitedSettingsCategory);
   // Restored with the category so returning to settings keeps the project scope.
   const lastVisitedSettingsProjectRef = useRef<ProjectId | null>(null);
+  // Each page's last search, so returning to it keeps its filters, range or tab.
+  const lastPageSearchRef = useRef(new Map<AppPageId, unknown>());
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -201,22 +213,31 @@ export default function ThreadRecencyController() {
     lastVisitedSettingsCategoryRef.current = lastVisitedSettingsCategory;
   }, [lastVisitedSettingsCategory]);
 
+  useEffect(() => {
+    if (currentRoutePage) lastPageSearchRef.current.set(currentRoutePage, currentRouteSearch);
+  }, [currentRoutePage, currentRouteSearch]);
+
+  /** Navigates to a target, or with `preload` only loads its page so the switch lands fast. */
   const navigateToTarget = useCallback(
-    (targetKey: TabTargetKey) => {
+    (targetKey: TabTargetKey, preload = false) => {
       const target = parseTabTargetKey(targetKey);
       if (!target) {
         return;
       }
+      const navigate = (options: NavigateOptions) => {
+        if (preload) void router.preloadRoute(options).catch(() => undefined);
+        else void router.navigate(options);
+      };
 
       switch (target.kind) {
         case "thread":
-          void navigate({
+          navigate({
             to: "/$threadId",
             params: { threadId: target.threadId },
           });
           return;
         case "settings":
-          void navigate({
+          navigate({
             to: "/settings",
             search: {
               category: lastVisitedSettingsCategoryRef.current,
@@ -226,31 +247,33 @@ export default function ThreadRecencyController() {
             },
           });
           return;
-        case "pullRequests":
-          void navigate({
-            to: "/pull-requests",
+        case "page":
+          navigate({
+            to: getAppPage(target.page).path,
+            // Validated again by the page's route, like any search from the URL.
+            search: (lastPageSearchRef.current.get(target.page) ?? {}) as never,
           });
           return;
         case "planningWorkflow":
-          void navigate({
+          navigate({
             to: "/workflow/$workflowId",
             params: { workflowId: target.workflowId },
           });
           return;
         case "codeReviewWorkflow":
-          void navigate({
+          navigate({
             to: "/code-review/$workflowId",
             params: { workflowId: target.workflowId },
           });
           return;
         case "investigationWorkflow":
-          void navigate({
+          navigate({
             to: "/investigation/$workflowId",
             params: { workflowId: target.workflowId },
           });
       }
     },
-    [navigate],
+    [router],
   );
 
   const commitCycleEnd = useCallback(
@@ -472,6 +495,14 @@ export default function ThreadRecencyController() {
     commitCycleEnd(getCycleTargetKey(recencyStateRef.current));
   }, [commitCycleEnd]);
 
+  // Load the highlighted page while the modifier is still held.
+  const highlightedTargetKey = recencyState.activeCycle ? getCycleTargetKey(recencyState) : null;
+  useEffect(() => {
+    if (highlightedTargetKey && highlightedTargetKey !== currentTargetKeyRef.current) {
+      navigateToTarget(highlightedTargetKey, true);
+    }
+  }, [highlightedTargetKey, navigateToTarget]);
+
   const pickerItems = useMemo(() => {
     if (!recencyState.activeCycle) return [];
 
@@ -521,12 +552,13 @@ export default function ThreadRecencyController() {
         };
       }
 
-      if (target?.kind === "pullRequests") {
+      if (target?.kind === "page") {
+        const appPage = getAppPage(target.page);
         return {
           id: targetKey,
-          title: "Pull Requests",
-          subtitle: "GitHub",
-          badgeLabel: "PRs",
+          title: appPage.title,
+          subtitle: appPage.subtitle ?? null,
+          badgeLabel: appPage.badge,
           threadStatusPill: null,
           isDraft: false,
           isStale,

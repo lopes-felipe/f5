@@ -1063,6 +1063,91 @@ describe("ThreadRecencyController", () => {
     }
   });
 
+  it("lists visited app pages in recency order and restores each page's last search", async () => {
+    const mounted = await mountApp();
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      await mounted.router.navigate({ to: "/" });
+      await waitForPath(mounted.router, "/");
+      await waitForLayout();
+      // A complete search, so the Usage page has nothing to normalize.
+      await mounted.router.navigate({ to: "/usage", search: { tab: "activity", range: "90d" } });
+      await waitForPath(mounted.router, "/usage");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/scheduled" });
+      await waitForPath(mounted.router, "/scheduled");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+
+      const titles = queryPickerOptions().map((option) => option.textContent ?? "");
+      const indexOf = (title: string) => titles.findIndex((text) => text.includes(title));
+      expect(indexOf("Scheduled")).toBe(1);
+      expect(indexOf("Usage")).toBe(2);
+      expect(indexOf("Home")).toBe(3);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await vi.waitFor(
+        () => {
+          expect(queryHighlightedOption()?.textContent).toContain("Usage");
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+
+      dispatchWindowKeyboardEvent("keyup", {
+        key: "Control",
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+      });
+
+      await waitForPickerHidden();
+      await waitForPath(mounted.router, "/usage");
+      expect((mounted.router.state.location.search as { range?: string }).range).toBe("90d");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves Upstream out while no project has an upstream block", async () => {
+    const mounted = await mountApp();
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      // The first thread is opened before threads hydrate, so it is not in the recency list.
+      await mounted.router.navigate({ to: "/" });
+      await waitForPath(mounted.router, "/");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/upstream" });
+      await waitForPath(mounted.router, "/upstream");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+
+      expect(queryHighlightedOption()?.textContent).toContain("Home");
+      expect(queryPickerOptions().some((option) => option.textContent?.includes("Upstream"))).toBe(
+        false,
+      );
+
+      dispatchWindowKeyboardEvent("keydown", { key: "Escape" });
+      await waitForPickerHidden();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("cycles backward with Ctrl+Shift+Tab", async () => {
     const mounted = await mountApp();
 
