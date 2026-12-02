@@ -38,7 +38,7 @@ export default function ShareSheet() {
     () =>
       (shell?.threads ?? [])
         .filter((thread) => isActive(thread, Date.now()))
-        .toSorted((a, b) => b.latestActivityAt.localeCompare(a.latestActivityAt))
+        .sort((a, b) => b.latestActivityAt.localeCompare(a.latestActivityAt))
         .slice(0, 8),
     [shell],
   );
