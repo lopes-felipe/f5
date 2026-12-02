@@ -1252,12 +1252,11 @@ export const createServer = Effect.fn(function* (
       .enabled;
 
   function logOutgoingPush(push: WsPushEnvelopeBase, recipients: number) {
-    if (!logWebSocketEvents || push.channel === WS_CHANNELS.providerAccountEvent) return;
+    if (!logWebSocketEvents) return;
     logger.event("outgoing push", {
       channel: push.channel,
       sequence: push.sequence,
       recipients,
-      payload: push.data,
     });
   }
 

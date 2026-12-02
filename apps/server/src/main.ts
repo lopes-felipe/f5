@@ -430,7 +430,13 @@ const ServerConfigLive = (input: CliInput) => {
       }
       // Same for the secret store key: ServerConfig keeps it, no child inherits it.
       const secretStoreKey = parseSecretStoreKey(process.env[SECRET_STORE_KEY_ENV]);
+      const secretStoreKeyConfigured = !!process.env[SECRET_STORE_KEY_ENV]?.trim();
       delete process.env[SECRET_STORE_KEY_ENV];
+      if (secretStoreKeyConfigured && secretStoreKey === undefined) {
+        return yield* new StartupError({
+          message: "F5_SECRET_STORE_KEY must contain exactly 64 hexadecimal characters.",
+        });
+      }
       const autoBootstrapProjectFromCwd = resolveBooleanFlag(
         input.autoBootstrapProjectFromCwd,
         env.autoBootstrapProjectFromCwd ?? mode === "web",

@@ -298,9 +298,19 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): Effect.fn.Return<EditorLaunch, OpenError> {
+  const parsed = parseTargetPosition(input.cwd);
+  const path = parsed?.path ?? input.cwd;
+  if (!path || path.startsWith("-") || path.includes("\0")) {
+    return yield* new OpenError({ message: "Invalid editor target." });
+  }
+  const pathFormat = platform === "win32" ? NodePath.win32 : NodePath;
+  const absolutePath = pathFormat.resolve(path);
+  const target = parsed
+    ? absolutePath + ":" + parsed.line + (parsed.column ? ":" + parsed.column : "")
+    : absolutePath;
   yield* Effect.annotateCurrentSpan({
     "open.editor": input.editor,
-    "open.cwd": input.cwd,
+    "open.targetKind": parsed ? "file-position" : "path",
     "open.platform": platform,
   });
   const editorDef = EDITORS.find((editor) => editor.id === input.editor);
@@ -313,7 +323,7 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
     if (!command) {
       return yield* new OpenError({ message: `Editor command not found: ${editorDef.command}` });
     }
-    return { command, args: resolveEditorArgs(editorDef.id, input.cwd) };
+    return { command, args: resolveEditorArgs(editorDef.id, target) };
   }
 
   if (editorDef.id !== "file-manager") {
@@ -321,8 +331,7 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
   }
 
   // A file manager has no line to jump to, and `file.ts:12` is not a path.
-  const path = parseTargetPosition(input.cwd)?.path ?? input.cwd;
-  return { command: fileManagerCommandForPlatform(platform), args: [path] };
+  return { command: fileManagerCommandForPlatform(platform), args: [absolutePath] };
 });
 
 /**
@@ -549,11 +558,14 @@ const make = Effect.gen(function* () {
   const revealInFileManager = Effect.fn("open.reveal-in-file-manager")(function* (
     targetPath: string,
   ) {
+    const path = targetPath;
+    if (!path || path.startsWith("-") || path.includes("\0"))
+      return yield* new OpenError({ message: "Invalid file manager target." });
     const env = yield* readGraphicalSessionEnvironment(launchedAppEnvironment());
     const detachedExit = yield* Effect.exit(
       // Explorer can exit 1 after a successful handoff. File-manager launchers
       // retain spawn-only semantics on every platform.
-      launchDetached(resolveFileManagerRevealLaunch(targetPath), false, env),
+      launchDetached(resolveFileManagerRevealLaunch(NodePath.resolve(path)), false, env),
     );
     if (Exit.isFailure(detachedExit)) {
       const error = Cause.squash(detachedExit.cause) as OpenError;
@@ -568,12 +580,20 @@ const make = Effect.gen(function* () {
 
   return {
     openBrowser: (target) => {
-      const launch = resolveBrowserLaunch(target);
+      let url: URL;
+      try {
+        url = new URL(target);
+      } catch {
+        return Effect.fail(new OpenError({ message: "Invalid browser URL." }));
+      }
+      if (!/^https?:\/\//iu.test(target) || /\p{Cc}/u.test(target) || url.username || url.password)
+        return Effect.fail(new OpenError({ message: "Invalid browser URL." }));
+      const launch = resolveBrowserLaunch(url.href);
       return launch
         ? launchDetached(launch, false)
         : Effect.tryPromise({
-            try: () => open.default(target),
-            catch: (cause) => new OpenError({ message: "Browser auto-open failed", cause }),
+            try: () => open.default(url.href),
+            catch: () => new OpenError({ message: "Browser auto-open failed" }),
           }).pipe(Effect.asVoid);
     },
     openInEditor: (input) => openInEditor(input).pipe(Effect.withSpan("open.in-editor")),
