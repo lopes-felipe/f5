@@ -3,6 +3,7 @@ import type { MobileThreadShell } from "@t3tools/contracts/mobile/v1";
 import { mobileResults } from "@t3tools/contracts/mobile/v1";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import { mobileAttachmentScope } from "./attachmentScope.ts";
 import { activityPayload, activityPhase, makeLiveActivities } from "./liveActivities.ts";
 import { makeMobileNewConversations } from "./newConversations.ts";
@@ -481,7 +482,10 @@ describe("new conversation photos", () => {
   const upload = (uploadId: string, sizeBytes: number) =>
     ({ uploadId, kind: "image", sizeBytes }) as never;
 
-  function conversations(uploads: Record<string, unknown>) {
+  function conversations(
+    uploads: Record<string, unknown>,
+    overrides: Partial<Parameters<typeof makeMobileNewConversations>[0]> = {},
+  ) {
     const submit = vi.fn(async () => ({ disposition: "started" }) as never);
     const service = makeMobileNewConversations({
       resolve: async () => defaults,
@@ -490,6 +494,7 @@ describe("new conversation photos", () => {
       imageLimits: async () => limits,
       uploadedImages: async (_scope, ids) => ids.map((id) => (uploads[id] as never) ?? null),
       submit,
+      ...overrides,
     });
     return { service, submit };
   }
@@ -553,5 +558,66 @@ describe("new conversation photos", () => {
     });
     await expect(start(service, ["a"])).resolves.toMatchObject({ reason: "image-limit" });
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("replays a retry whose uploads the first request already used", async () => {
+    let record: unknown = null;
+    const { service, submit } = conversations(
+      {},
+      {
+        // The first request records its start while this retry is checking uploads.
+        ledger: vi.fn(async () => record as never),
+        uploadedImages: async (_scope, ids) => {
+          record = {
+            threadId: "thread-new",
+            messageId: "message-1",
+            requestHash: lastHash,
+            disposition: "started",
+          };
+          return ids.map(() => null);
+        },
+      },
+    );
+    let lastHash = "";
+    const { revision } = await service.defaults("project-1", model);
+    const body = {
+      threadId: "thread-new",
+      submissionId: "submission-1",
+      messageId: "message-1",
+      projectId: "project-1",
+      text: "Look at these",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      defaultsRevision: revision,
+      attachments: [{ type: "upload" as const, uploadId: "a" as never }],
+    };
+    lastHash = canonicalJsonHash({ mobileNewConversation: body });
+    await expect(service.start(body, model, () => true, "device-1")).resolves.toEqual({
+      disposition: "started",
+    });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("doesn't take a projected message as proof that its photos were sent", async () => {
+    const { service } = conversations(
+      { a: upload("a", 60) },
+      { projected: async () => "Look at these" },
+    );
+    await expect(start(service, ["a"], "device-1")).resolves.toMatchObject({
+      reason: "id-conflict",
+    });
+  });
+
+  it("leaves photo limits out when the provider lookup fails", async () => {
+    const { service } = conversations(
+      {},
+      {
+        imageLimits: async () => {
+          throw new Error("registry unavailable");
+        },
+      },
+    );
+    const offered = await service.defaults("project-1", model);
+    expect(offered).not.toHaveProperty("imageLimits");
+    expect(offered.revision).toEqual(expect.any(String));
   });
 });

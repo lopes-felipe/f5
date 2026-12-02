@@ -119,7 +119,10 @@ export function makeMobileNewConversations(options: {
     async defaults(projectId: string, model: OrchestrationReadModel) {
       const current = await resolve(projectId, model);
       if (!current) throw new MobileRouteError("workspace-unavailable");
-      const imageLimits = await options.imageLimits?.(current.defaults.modelSelection);
+      // Without limits the phone offers no photos; a failed lookup mustn't block starting.
+      const imageLimits = await Promise.resolve(
+        options.imageLimits?.(current.defaults.modelSelection),
+      ).catch(() => undefined);
       return {
         revision: current.revision,
         model: current.defaults.modelSelection.model,
@@ -139,8 +142,10 @@ export function makeMobileNewConversations(options: {
       const threadId = ThreadId.makeUnsafe(body.threadId);
       const messageId = MessageId.makeUnsafe(body.messageId);
       const hash = canonicalJsonHash({ mobileNewConversation: body });
-      const record = await options.ledger(submissionId);
-      if (record) {
+      // What the ledger says about this submission, or null before it has a record.
+      async function replay() {
+        const record = await options.ledger(submissionId);
+        if (!record) return null;
         if (
           record.threadId !== threadId ||
           record.messageId !== messageId ||
@@ -151,11 +156,17 @@ export function makeMobileNewConversations(options: {
           ? { disposition: "started" as const }
           : rejected("send-rejected");
       }
+      const known = await replay();
+      if (known) return known;
       const existing = await options.projected(threadId, messageId);
+      // A projected message alone can't vouch for photos it doesn't show.
       if (existing !== undefined)
-        return existing === body.text
-          ? { disposition: "started" as const }
-          : rejected("id-conflict");
+        return (
+          (await replay()) ??
+          (existing === body.text && !body.attachments?.length
+            ? { disposition: "started" as const }
+            : rejected("id-conflict"))
+        );
       if (!body.text.trim() || !Number.isFinite(Date.parse(body.createdAt)))
         return rejected("invalid-reply");
       if (isDesktopInvocation(undefined, body.text)) return rejected("desktop-composer");
@@ -171,6 +182,8 @@ export function makeMobileNewConversations(options: {
           uploadScope,
           options.uploadedImages,
         );
+        // A retry racing the first request finds its uploads already used: that one started.
+        if (problem === "image-unavailable") return (await replay()) ?? rejected(problem);
         if (problem) return rejected(problem);
       }
       const createdAt = new Date(body.createdAt).toISOString();

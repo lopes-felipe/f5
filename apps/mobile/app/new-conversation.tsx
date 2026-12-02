@@ -38,6 +38,8 @@ import {
   draftAttachments,
   keepsPhotosAfterRejection,
   photoBudget,
+  photosFit,
+  waitUntil,
 } from "../src/features/composer/photos";
 import { relativeTime } from "../src/features/connection/connection";
 import { takeSharedImage, usePendingAttachments } from "../src/features/share/pendingAttachments";
@@ -289,9 +291,26 @@ function FirstMessage({
       }
       const prepared = await prepareReplyImage(source, budget);
       if (!prepared || !mounted.current) return;
+      const sameHost = () => useMobileModel.getState().server?.deviceId === deviceId;
+      const connected = await waitUntil(
+        () => sameHost() && useMobileModel.getState().status === "ready",
+        () => mounted.current && sameHost(),
+      );
+      if (!mounted.current || !sameHost()) return;
+      if (!connected) throw new Error("Host connection unavailable");
       // Uploads belong to the new thread, so its id is fixed by the first photo.
       const threadId = current.current.draftThreadId ?? timeOrderedUuid(uuid.v4());
       const upload = await mobileSync.uploadReplyImage(threadId, prepared.bytes, true);
+      const release = () => {
+        if (sameHost())
+          void mobileSync
+            .rpc("releaseReplyImage", { threadId, uploadId: upload.uploadId })
+            .catch(() => {});
+      };
+      if (!mounted.current || !sameHost()) {
+        release();
+        return;
+      }
       const next: ReplyDraft = {
         ...current.current,
         draftThreadId: threadId,
@@ -304,7 +323,13 @@ function FirstMessage({
           },
         ],
       };
-      await saveDraft(next);
+      try {
+        await saveDraft(next);
+      } catch (error) {
+        // The draft doesn't know this upload, so nothing else would release it.
+        release();
+        throw error;
+      }
       current.current = next;
       if (mounted.current) setDraft(next);
       haptic.light();
@@ -323,13 +348,19 @@ function FirstMessage({
 
   async function removePhoto(uploadId: string) {
     if (busy.current || current.current.newConversation) return;
-    const before = current.current;
-    const images = (before.images ?? []).filter((image) => image.uploadId !== uploadId);
-    const next: ReplyDraft = { ...before, images };
+    // One change to the photos at a time; Start and the photo strip wait for it.
+    busy.current = true;
+    setAttaching(true);
     try {
+      const before = current.current;
+      const next: ReplyDraft = {
+        ...before,
+        images: (before.images ?? []).filter((image) => image.uploadId !== uploadId),
+      };
       await saveDraft(next);
-      current.current = next;
-      if (mounted.current) setDraft(next);
+      // Keep text typed while the write ran.
+      current.current = { ...next, text: current.current.text };
+      if (mounted.current) setDraft(current.current);
       void deletePhotoFile(
         before.images?.find((image) => image.uploadId === uploadId)?.thumbnailUri,
       );
@@ -339,18 +370,38 @@ function FirstMessage({
       });
     } catch {
       if (mounted.current) setNotice("Could not remove the photo from the draft.");
+    } finally {
+      busy.current = false;
+      if (mounted.current) setAttaching(false);
     }
   }
 
   // Photos shared from another app attach one at a time once the host can take them.
   const sharedWaiting = usePendingAttachments((state) => state.byThread[draftKey]?.length ?? 0);
   useEffect(() => {
-    if (!sharedWaiting || !ready || !loaded || !imageLimits || attaching || draft.newConversation)
+    if (
+      !sharedWaiting ||
+      !ready ||
+      !loaded ||
+      !imageLimits ||
+      attaching ||
+      working ||
+      draft.newConversation
+    )
       return;
     const uri = takeSharedImage(draftKey);
     // attach reads the latest draft through refs. The shared copy goes once uploaded.
     if (uri) void attach({ uri }).finally(() => void deletePhotoFile(uri));
-  }, [sharedWaiting, ready, loaded, imageLimits, attaching, draft.newConversation, draftKey]);
+  }, [
+    sharedWaiting,
+    ready,
+    loaded,
+    imageLimits,
+    attaching,
+    working,
+    draft.newConversation,
+    draftKey,
+  ]);
 
   async function send(action: "start" | "retry" | "check" | "discard") {
     const before = current.current;
@@ -362,6 +413,11 @@ function FirstMessage({
       const attachments = draftAttachments(before.images);
       if (attachments.length && !imageLimits) {
         setNotice("This host can't start a conversation with photos. Remove them to send.");
+        return;
+      }
+      // New defaults (after stale-defaults) can take fewer or smaller photos.
+      if (attachments.length && imageLimits && !photosFit(before.images ?? [], imageLimits)) {
+        setNotice("These photos exceed this model's limits. Remove some to send.");
         return;
       }
       attempt = {
@@ -413,8 +469,9 @@ function FirstMessage({
           receipt?.disposition === "rejected" && keepsPhotosAfterRejection(receipt.reason);
         const { newConversation: _attempt, ...rest } = saved;
         const next: ReplyDraft = keep ? rest : { text: saved.text };
-        if (!keep) releasePhotos(saved);
         await saveDraft(next);
+        // Released only once the stored draft no longer points at them.
+        if (!keep) releasePhotos(saved);
         current.current = next;
         if (mounted.current) {
           setDraft(next);
@@ -530,7 +587,8 @@ function FirstMessage({
           multiline
           autoFocus
           maxLength={MOBILE_REPLY_MAX_CHARS}
-          editable={loaded && !locked}
+          // Paused while a photo is added or removed, which writes the same draft.
+          editable={loaded && !locked && !attaching}
           style={{ minHeight: 140, textAlignVertical: "top" }}
           onChangeText={(text) => {
             if (busy.current || current.current.newConversation) return;

@@ -2694,7 +2694,11 @@ export const createServer = Effect.fn(function* (
   /** Photo limits for the provider instance (or, without one, the model's provider). */
   const mobileImageLimits = async (instanceId: string | null | undefined, model: string) => {
     const driver = instanceId
-      ? (await runPromise(providerInstanceRegistry.getInstance(instanceId as never)))?.driverKind
+      ? (
+          await runPromise(
+            providerInstanceRegistry.getInstance(ProviderInstanceId.makeUnsafe(instanceId)),
+          )
+        )?.driverKind
       : undefined;
     const provider = isKnownProviderKind(driver) ? driver : inferProviderForModel(model, "codex");
     return {

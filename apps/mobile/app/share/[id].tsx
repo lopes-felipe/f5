@@ -33,7 +33,7 @@ export default function ShareSheet() {
     useShallow((state) => ({
       server: state.server,
       shell: state.shell,
-      startPhotos: !!state.info?.startAttachments,
+      startPhotos: state.info ? state.info.startAttachments === true : null,
     })),
   );
   const [target, setTarget] = useState<Target | null>(item?.target ?? null);
@@ -66,10 +66,13 @@ export default function ShareSheet() {
         showToast("That draft is being sent. Try again when it finishes.", { tone: "warning" });
         return;
       }
-      if (item.imagePaths.length && (choice.kind === "thread" || startPhotos)) {
+      // Before the host's welcome (a cold start from the share sheet) its support is unknown; the
+      // photos wait, and the composer uploads them only once the host takes photos.
+      if (item.imagePaths.length && (choice.kind === "thread" || startPhotos !== false)) {
         // The composer that opens next uploads the photos once the host can take them. Copy
         // them first: the outbox item's files go with it.
-        const limit = useMobileModel.getState().info?.attachmentLimits.maxCount ?? 0;
+        const limit =
+          useMobileModel.getState().info?.attachmentLimits.maxCount ?? item.imagePaths.length;
         const kept = item.imagePaths.slice(0, limit);
         queueSharedImages(key, await Promise.all(kept.map(copyPhotoFile)));
         if (kept.length < item.imagePaths.length)
