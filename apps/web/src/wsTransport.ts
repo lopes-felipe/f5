@@ -423,7 +423,7 @@ export class WsTransport {
           : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.hostname}:${window.location.port}`);
     this.browserSessionAuth = url === undefined && !this.usesDesktopBridge;
     this.browserAuthOrigin =
-      this.browserSessionAuth && envUrl ? new URL(envUrl.replace(/^ws/u, "http")).origin : "";
+      this.browserSessionAuth && envUrl ? new URL(envUrl.replace(/^ws/iu, "http")).origin : "";
 
     if (!this.environmentId)
       this.unregisterReconnectHandler = registerWsTransportReconnectHandler(() => this.reconnect());
