@@ -615,6 +615,19 @@ describe("flake workflows", () => {
     const runs = job.steps!.map((step) => step.run ?? "").join("\n");
     expect(runs).not.toContain("${{");
     expect(runs).toContain('node scripts/ci-repeat.ts "${flags[@]}" -- "${command[@]}"');
+    // Every CI suite has a repro target, including other packages' Vitest suites.
+    expect(
+      (repro.on as { workflow_dispatch: { inputs: { suite: { options: string[] } } } })
+        .workflow_dispatch.inputs.suite.options,
+    ).toEqual([
+      "server-unit",
+      "server-integration",
+      "server-git",
+      "web-browser",
+      "workspace",
+      "desktop-smoke",
+    ]);
+    expect(runs).toContain("workspace)");
     expect(job.env).toMatchObject({ FILTER: "${{ inputs.filter }}" });
   });
 });

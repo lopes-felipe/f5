@@ -40,13 +40,14 @@ occurrence comments all point at the same test file.
 The issue title names the test file, and each occurrence comment gives the OS and the first
 failure. Map them to the repro workflow's inputs:
 
-| From the issue                               | `suite`              | `filter`                      |
-| -------------------------------------------- | -------------------- | ----------------------------- |
-| `apps/server/src/...`                        | `server-unit`        | the path after `apps/server/` |
-| `apps/server/integration/git/...`            | `server-git`         | the path after `apps/server/` |
-| `apps/server/integration/...`, anything else | `server-integration` | the path after `apps/server/` |
-| `apps/web/....browser.tsx`                   | `web-browser`        | the path after `apps/web/`    |
-| `Flaky step: desktop-smoke`                  | `desktop-smoke`      | none                          |
+| From the issue                                 | `suite`              | `filter`                      |
+| ---------------------------------------------- | -------------------- | ----------------------------- |
+| `apps/server/src/...`                          | `server-unit`        | the path after `apps/server/` |
+| `apps/server/integration/git/...`              | `server-git`         | the path after `apps/server/` |
+| `apps/server/integration/...`, anything else   | `server-integration` | the path after `apps/server/` |
+| `apps/web/....browser.tsx`                     | `web-browser`        | the path after `apps/web/`    |
+| other `apps/*`, `packages/*`, `scripts/` tests | `workspace`          | the full repository path      |
+| `Flaky step: desktop-smoke`                    | `desktop-smoke`      | none                          |
 
 For `os`, use the OS with the most occurrences: `linux` is `ubuntu-latest`, `win32` is
 `windows-latest` and `darwin` is `macos-latest`. Dispatch 30 repeats on main and wait for the
