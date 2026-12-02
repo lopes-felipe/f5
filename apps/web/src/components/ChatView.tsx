@@ -8956,56 +8956,42 @@ export default memo(function ChatView({
                   ) : null}
                 </>
 
+                {/* The live cards remount when they move here; their pending
+                Release and error live in keyed state, so nothing is lost. */}
                 {showGutterCards ? (
-                  <ChatRightGutter
-                    top={
-                      <>
-                        <AgentComputerLiveCard
-                          key={`computer:${activeThread.id}`}
-                          threadId={activeThread.id}
-                          placement="gutter"
-                        />
-                        <AgentBrowserLiveCard threadId={activeThread.id} placement="gutter" />
-                        {tasksPanelVisible ? (
-                          <section
-                            className="rounded-xl border border-border bg-card p-3 text-sm shadow-xs"
-                            data-testid="tasks-gutter-card"
-                          >
-                            <ThreadTasksPanel
-                              variant="popover"
-                              tasks={effectiveThreadTasks}
-                              tracking={activeThread.tasksTracking}
-                              summary={taskPanelSummary}
-                            />
-                          </section>
-                        ) : null}
-                      </>
-                    }
-                    bottom={
-                      showFollowingControls ? (
-                        <JumpToLatestButton
-                          tail={timelineTail}
-                          leftEndTail={leftEndTail}
-                          shortcutLabel={scrollToBottomShortcutLabel ?? null}
-                          onJump={jumpToLatest}
-                          isAtEnd={!showScrollToBottom}
-                          jumping={isJumpingToLatest}
-                          placement="gutter"
-                        />
-                      ) : null
-                    }
-                  />
-                ) : (
-                  showFollowingControls && (
-                    <JumpToLatestButton
-                      tail={timelineTail}
-                      leftEndTail={leftEndTail}
-                      shortcutLabel={scrollToBottomShortcutLabel ?? null}
-                      onJump={jumpToLatest}
-                      isAtEnd={!showScrollToBottom}
-                      jumping={isJumpingToLatest}
+                  <ChatRightGutter>
+                    <AgentComputerLiveCard
+                      key={`computer:${activeThread.id}`}
+                      threadId={activeThread.id}
+                      placement="gutter"
                     />
-                  )
+                    <AgentBrowserLiveCard threadId={activeThread.id} placement="gutter" />
+                    {tasksPanelVisible ? (
+                      <div data-testid="tasks-gutter-card">
+                        <ThreadTasksPanel
+                          threadId={activeThread.id}
+                          tasks={effectiveThreadTasks}
+                          tracking={activeThread.tasksTracking}
+                          open={tasksPanelOpen}
+                          summary={taskPanelSummary}
+                          onToggle={onToggleTasksPanel}
+                        />
+                      </div>
+                    ) : null}
+                  </ChatRightGutter>
+                ) : null}
+                {/* One tree position for both placements, so the pill keeps
+                its latched "new messages" state when the gutter appears. */}
+                {showFollowingControls && (
+                  <JumpToLatestButton
+                    tail={timelineTail}
+                    leftEndTail={leftEndTail}
+                    shortcutLabel={scrollToBottomShortcutLabel ?? null}
+                    onJump={jumpToLatest}
+                    isAtEnd={!showScrollToBottom}
+                    jumping={isJumpingToLatest}
+                    placement={showGutterCards ? "gutter" : "overlay"}
+                  />
                 )}
                 <TimelineNavigationStatusBanner
                   status={timelineNavigation.status}

@@ -45,6 +45,24 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
     targetSelector: '[aria-label="Conversation width"]',
   },
   {
+    ...SETTINGS_ITEM_ROUTES["appearance.wide-gutters"],
+    label: "Use the side space",
+    description:
+      "On wide windows, show a turn outline and move status cards beside the conversation.",
+    keywords: [
+      "wide",
+      "ultrawide",
+      "gutter",
+      "side",
+      "outline",
+      "turns",
+      "status",
+      "cards",
+      "tasks",
+    ],
+    targetSelector: '[aria-label="Use the side space"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["appearance.ui-font"],
     label: "Interface font",
     description: "Choose the font used by F5 controls and navigation.",

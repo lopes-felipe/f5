@@ -1232,6 +1232,30 @@ export function deriveTimelineAssistantRailItems(
   return items;
 }
 
+/**
+ * Each turn's answer: the last answer destination at or after the turn's
+ * prompt and before the next one, or null while the turn has none.
+ * Both lists are in row order.
+ */
+export function pairTurnRailAnswers(
+  turns: ReadonlyArray<TimelineTurnRailItem>,
+  answers: ReadonlyArray<TimelineTurnRailItem>,
+): Array<TimelineTurnRailItem | null> {
+  const paired: Array<TimelineTurnRailItem | null> = [];
+  let next = 0;
+  for (let index = 0; index < turns.length; index += 1) {
+    const start = turns[index]!.rowIndex;
+    const end = turns[index + 1]?.rowIndex ?? Number.POSITIVE_INFINITY;
+    let match: TimelineTurnRailItem | null = null;
+    while (next < answers.length && answers[next]!.rowIndex < end) {
+      if (answers[next]!.rowIndex >= start) match = answers[next]!;
+      next += 1;
+    }
+    paired.push(match);
+  }
+  return paired;
+}
+
 export function resolveCodexCollaborationHeading(
   tool: CodexCollaborationTool,
   status: RuntimeItemStatus | undefined,

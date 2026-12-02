@@ -13434,6 +13434,34 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
+    it("does not commit the timeline or composer when the right panel toggles with side space on", async () => {
+      // Wide enough that the gutters stay above both thresholds with the
+      // panel open: every animation frame re-measures them, and none of that
+      // may reach React.
+      persistAppSettings({ wideScreenGutters: true });
+      const { mounted } = await mountIsolatedChatView({
+        viewport: { ...DEFAULT_VIEWPORT, width: 3440 },
+      });
+      try {
+        resetRenderCommits();
+        useRightPanelStore.getState().open(THREAD_ID, "files");
+        await vi.waitFor(() => expect(tabStripRenders.count).toBeGreaterThan(0));
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+
+        useRightPanelStore.getState().close(THREAD_ID);
+        await vi.waitFor(() =>
+          expect(
+            selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID).isOpen,
+          ).toBe(false),
+        );
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
     it("does not re-render the right panel tabs for a token on the open thread", async () => {
       const { mounted, client, nextSequence } = await mountIsolatedChatView();
       try {
@@ -13628,8 +13656,30 @@ describe("ChatView timeline (full app)", () => {
           "The turn outline must replace the left tick rail on a wide pane.",
         );
         expect(document.querySelector('[data-testid="timeline-assistant-rail"]')).toBeNull();
+        // It lists the same prompts as the right rail, which steps aside too.
+        expect(document.querySelector('[data-testid="timeline-turn-rail"]')).toBeNull();
         const rows = Array.from(outline.querySelectorAll<HTMLElement>("[data-turn-outline-row]"));
         expect(rows.length).toBe(22);
+
+        // One Tab stop for the whole list; arrows and Home/End move within it.
+        const tabStops = () =>
+          Array.from(
+            outline.querySelectorAll<HTMLElement>('[data-turn-outline-cell][tabindex="0"]'),
+          );
+        expect(tabStops()).toHaveLength(1);
+        const pressKey = (key: string) =>
+          document.activeElement?.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
+        tabStops()[0]!.focus();
+        pressKey("Home");
+        expect(document.activeElement).toBe(rows[0]);
+        pressKey("ArrowDown");
+        expect(document.activeElement).toBe(rows[1]);
+        pressKey("End");
+        expect(document.activeElement).toBe(rows.at(-1));
+        expect(tabStops()).toEqual([rows.at(-1)]);
+        (document.activeElement as HTMLElement | null)?.blur();
         const outlineRight = outline.getBoundingClientRect().right;
         const columnLeft = document
           .querySelector<HTMLElement>('[data-timeline-root="true"]')!
@@ -13649,6 +13699,15 @@ describe("ChatView timeline (full app)", () => {
           .querySelector<HTMLElement>('[data-timeline-root="true"]')!
           .getBoundingClientRect().right;
         expect(gutter.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        // The gutter card keeps the drawer's collapse control.
+        const tasksToggle = gutter.querySelector<HTMLElement>(
+          '[data-testid="tasks-gutter-card"] button[aria-expanded]',
+        )!;
+        const expanded = tasksToggle.getAttribute("aria-expanded");
+        tasksToggle.click();
+        await vi.waitFor(() =>
+          expect(tasksToggle.getAttribute("aria-expanded")).not.toBe(expanded),
+        );
 
         // Clicking an early turn navigates there and marks it current.
         const first = rows[0]!;
@@ -13658,6 +13717,21 @@ describe("ChatView timeline (full app)", () => {
           timeout: 8_000,
           interval: 50,
         });
+
+        // Away from the end, Jump to latest sits at the bottom of the gutter,
+        // above the composer, not over the transcript.
+        const jump = await waitForElement(
+          () =>
+            document
+              .querySelector<HTMLElement>('[data-slot="jump-to-latest-surface"]')
+              ?.closest<HTMLElement>("[data-placement]") ?? null,
+          "Jump to latest must show after jumping to an early turn.",
+        );
+        expect(jump.dataset.placement).toBe("gutter");
+        expect(jump.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        expect(jump.getBoundingClientRect().top).toBeGreaterThan(
+          gutter.getBoundingClientRect().bottom,
+        );
       } finally {
         await mounted.cleanup();
       }
