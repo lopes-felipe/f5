@@ -8,46 +8,69 @@ type Environment = "sandbox" | "production";
 export type ActivityPhase = "working" | "approval" | "input" | "completed" | "failed";
 export const LIVE_ACTIVITY_UPDATE_MS = 10_000;
 export const LIVE_ACTIVITY_DISMISS_SECONDS = 15 * 60;
+/** Activities one phone may follow at a time. iOS itself caps running activities lower. */
+export const MAX_FOLLOWED_PER_DEVICE = 8;
+/** Waits before resending an end the APNs service didn't accept. */
+export const LIVE_ACTIVITY_END_RETRY_MS = [2_000, 10_000, 30_000];
+const MAX_LIVE_ACTIVITY_PAYLOAD_BYTES = 4096;
+const SUMMARY_CHARS = 120;
 
-/** What a followed thread's Live Activity shows, or null while it has nothing to show. */
-export function activityPhase(thread: Shell): ActivityPhase | null {
+const isEnd = (phase: ActivityPhase) => phase === "completed" || phase === "failed";
+const isRequest = (phase: ActivityPhase) => phase === "approval" || phase === "input";
+
+/**
+ * What a followed thread's Live Activity shows, or null while it has nothing to show. A turn that
+ * had already finished when the phone started following (`baselineTurnId`) doesn't end it.
+ */
+export function activityPhase(thread: Shell, baselineTurnId?: string | null): ActivityPhase | null {
   if (thread.attention.pendingApprovalRequestIds.length) return "approval";
   if (thread.attention.pendingInputRequestIds.length) return "input";
   if (thread.sessionStatus === "running" || thread.sessionStatus === "connecting") return "working";
+  if (baselineTurnId && thread.latestTurn?.turnId === baselineTurnId) return null;
   if (thread.latestTurn?.state === "completed") return "completed";
   if (thread.latestTurn?.state === "error" || thread.latestTurn?.state === "interrupted")
     return "failed";
   return null;
 }
 
-/** The ActivityKit push body. `startedAt` is Unix seconds; the widget renders the elapsed time. */
+/**
+ * The ActivityKit push body. `startedAt` is Unix seconds; the widget renders the elapsed time.
+ * `alert` only rings the phone when its notification settings allow that request kind.
+ */
 export function activityPayload(input: {
   phase: ActivityPhase;
   startedAt: number;
   title: string | null;
+  alert: boolean;
   now: number;
 }) {
-  const ended = input.phase === "completed" || input.phase === "failed";
+  const ended = isEnd(input.phase);
   const seconds = Math.floor(input.now / 1000);
-  return JSON.stringify({
-    aps: {
-      timestamp: seconds,
-      event: ended ? "end" : "update",
-      "content-state": {
-        state: input.phase,
-        startedAt: input.startedAt,
-        toolCount: 0,
-        ...(input.title !== null && { summary: input.title.slice(0, 120) }),
-      },
-      ...(ended && { "dismissal-date": seconds + LIVE_ACTIVITY_DISMISS_SECONDS }),
-      ...((input.phase === "approval" || input.phase === "input") && {
-        alert: {
-          title: input.phase === "approval" ? "Approval needed" : "Answer needed",
-          body: input.title ?? "Open F5 to respond.",
+  const build = (title: string | null) =>
+    JSON.stringify({
+      aps: {
+        timestamp: seconds,
+        event: ended ? "end" : "update",
+        "content-state": {
+          state: input.phase,
+          startedAt: input.startedAt,
+          toolCount: 0,
+          ...(title !== null && { summary: title }),
         },
-      }),
-    },
-  });
+        ...(ended && { "dismissal-date": seconds + LIVE_ACTIVITY_DISMISS_SECONDS }),
+        ...(input.alert &&
+          isRequest(input.phase) && {
+            alert: {
+              title: input.phase === "approval" ? "Approval needed" : "Answer needed",
+              body: title ?? "Open F5 to respond.",
+            },
+          }),
+      },
+    });
+  const title = input.title === null ? null : input.title.slice(0, SUMMARY_CHARS);
+  const payload = build(title);
+  // Long titles in other scripts can still outgrow the limit; drop the text before the update.
+  return Buffer.byteLength(payload) <= MAX_LIVE_ACTIVITY_PAYLOAD_BYTES ? payload : build(null);
 }
 
 interface Followed {
@@ -57,8 +80,12 @@ interface Followed {
   readonly token: string;
   readonly environment: Environment;
   readonly bundleId: string;
+  /** The turn that had already finished when following began, which mustn't end the activity. */
+  readonly baselineTurnId: string | null;
   startedAt: number;
   lastPhase: ActivityPhase | null;
+  /** The phase waiting behind the throttle, if any. */
+  pendingPhase: ActivityPhase | null;
   lastSentAt: number;
   pending: ReturnType<typeof setTimeout> | undefined;
 }
@@ -73,6 +100,10 @@ export function makeLiveActivities(options: {
   /** False once a device is revoked; its activities stop updating. */
   active: (deviceId: string) => boolean;
   previews: (deviceId: string) => boolean;
+  /** Whether the device's notification settings allow alerts for approvals or questions. */
+  alerts: (deviceId: string, phase: "approval" | "input") => boolean;
+  /** The same bundle allowlist regular pushes use. */
+  acceptsBundle: (baseBundleId: string, bundleId: string) => boolean;
   now?: () => number;
 }) {
   const now = options.now ?? Date.now;
@@ -81,26 +112,40 @@ export function makeLiveActivities(options: {
     { pushToStartToken: string | null; environment: Environment; bundleId: string }
   >();
   const followed = new Map<string, Followed>();
+  const byThread = new Map<string, Set<string>>();
   const key = (deviceId: string, activityId: string) => deviceId + "\u0000" + activityId;
 
   function drop(entry: Followed) {
     clearTimeout(entry.pending);
-    followed.delete(key(entry.deviceId, entry.activityId));
+    entry.pending = undefined;
+    const id = key(entry.deviceId, entry.activityId);
+    // An in-flight send for a replaced registration mustn't remove the newer one.
+    if (followed.get(id) !== entry) return;
+    followed.delete(id);
+    const keys = byThread.get(entry.threadId);
+    keys?.delete(id);
+    if (keys?.size === 0) byThread.delete(entry.threadId);
   }
 
-  async function send(entry: Followed, thread: Shell, phase: ActivityPhase) {
+  async function send(entry: Followed, thread: Shell, phase: ActivityPhase, attempt = 0) {
+    if (followed.get(key(entry.deviceId, entry.activityId)) !== entry) return;
     const config = options.client();
     if (!config) return;
-    if (!options.active(entry.deviceId)) {
+    if (
+      !options.active(entry.deviceId) ||
+      !options.acceptsBundle(config.baseBundleId, entry.bundleId)
+    ) {
       drop(entry);
       return;
     }
     entry.lastSentAt = now();
     entry.lastPhase = phase;
+    entry.pendingPhase = null;
     const payload = activityPayload({
       phase,
       startedAt: entry.startedAt,
       title: options.previews(entry.deviceId) ? thread.title : null,
+      alert: isRequest(phase) && options.alerts(entry.deviceId, phase as "approval" | "input"),
       now: now(),
     });
     const response = await config.client
@@ -108,27 +153,54 @@ export function makeLiveActivities(options: {
         environment: entry.environment,
         token: entry.token,
         bundleId: entry.bundleId,
-        priority: phase === "approval" || phase === "input" || phase === "completed" ? 10 : 5,
+        priority: phase === "working" ? 5 : 10,
         payload,
         pushType: "liveactivity",
       })
       .catch(() => ({ status: 0, reason: undefined }));
-    if (response.status === 410 || response.reason === "BadDeviceToken") drop(entry);
-    else if (phase === "completed" || phase === "failed") drop(entry);
+    if (response.status === 410 || response.reason === "BadDeviceToken") {
+      drop(entry);
+      return;
+    }
+    if (!isEnd(phase)) return;
+    const retryable = response.status === 0 || response.status === 429 || response.status >= 500;
+    const wait = LIVE_ACTIVITY_END_RETRY_MS[attempt];
+    // An end that didn't land would leave the activity on "working" until iOS expires it.
+    if (
+      retryable &&
+      wait !== undefined &&
+      followed.get(key(entry.deviceId, entry.activityId)) === entry
+    ) {
+      entry.pending = setTimeout(() => {
+        entry.pending = undefined;
+        void send(entry, thread, phase, attempt + 1);
+      }, wait);
+      return;
+    }
+    drop(entry);
   }
 
   function update(entry: Followed, thread: Shell) {
-    const phase = activityPhase(thread);
-    if (!phase || phase === entry.lastPhase) return;
+    const phase = activityPhase(thread, entry.baselineTurnId);
+    if (!phase) return;
+    if (phase === entry.lastPhase) {
+      // Back to what the phone shows: whatever was queued behind the throttle is now wrong.
+      clearTimeout(entry.pending);
+      entry.pending = undefined;
+      entry.pendingPhase = null;
+      return;
+    }
+    if (phase === entry.pendingPhase) return;
     if (phase === "working" && entry.lastPhase === null) entry.startedAt = Math.floor(now() / 1000);
-    const urgent = phase !== "working";
     const wait = entry.lastSentAt + LIVE_ACTIVITY_UPDATE_MS - now();
     clearTimeout(entry.pending);
     entry.pending = undefined;
-    if (urgent || wait <= 0) {
+    entry.pendingPhase = null;
+    if (phase !== "working" || wait <= 0) {
       void send(entry, thread, phase);
       return;
     }
+    entry.pendingPhase = phase;
     entry.pending = setTimeout(() => {
       entry.pending = undefined;
       void send(entry, thread, phase);
@@ -140,25 +212,48 @@ export function makeLiveActivities(options: {
       deviceId: string,
       body: { pushToStartToken: string | null; environment: Environment; bundleId: string },
     ) {
+      const config = options.client();
+      if (config && !options.acceptsBundle(config.baseBundleId, body.bundleId)) return false;
       devices.set(deviceId, body);
+      return true;
     },
-    follow(deviceId: string, threadId: string, activityId: string, token: string) {
+    /**
+     * Starts updating an activity. `thread` is the thread's current shell; an unknown thread or a
+     * device at its limit is refused.
+     */
+    follow(
+      deviceId: string,
+      thread: Shell | undefined,
+      activityId: string,
+      token: string,
+    ): boolean {
       const device = devices.get(deviceId);
-      if (!device) return false;
-      const existing = followed.get(key(deviceId, activityId));
+      if (!device || !thread) return false;
+      const id = key(deviceId, activityId);
+      const existing = followed.get(id);
       if (existing) drop(existing);
-      followed.set(key(deviceId, activityId), {
+      let count = 0;
+      for (const entry of followed.values()) if (entry.deviceId === deviceId) count++;
+      if (count >= MAX_FOLLOWED_PER_DEVICE) return false;
+      const running = thread.sessionStatus === "running" || thread.sessionStatus === "connecting";
+      const entry: Followed = {
         deviceId,
-        threadId,
+        threadId: thread.id,
         activityId,
         token,
         environment: device.environment,
         bundleId: device.bundleId,
+        baselineTurnId: running ? null : (thread.latestTurn?.turnId ?? null),
         startedAt: Math.floor(now() / 1000),
         lastPhase: null,
+        pendingPhase: null,
         lastSentAt: 0,
         pending: undefined,
-      });
+      };
+      followed.set(id, entry);
+      const keys = byThread.get(thread.id) ?? new Set<string>();
+      keys.add(id);
+      byThread.set(thread.id, keys);
       return true;
     },
     end(deviceId: string, activityId: string) {
@@ -171,8 +266,17 @@ export function makeLiveActivities(options: {
       for (const entry of followed.values()) if (entry.deviceId === deviceId) drop(entry);
     },
     threadChanged(thread: Shell) {
-      for (const entry of followed.values())
-        if (entry.threadId === thread.id) update(entry, thread);
+      for (const id of byThread.get(thread.id) ?? []) {
+        const entry = followed.get(id);
+        if (entry) update(entry, thread);
+      }
+    },
+    /** Drops activities for a thread that no longer exists. */
+    threadRemoved(threadId: string) {
+      for (const id of byThread.get(threadId) ?? []) {
+        const entry = followed.get(id);
+        if (entry) drop(entry);
+      }
     },
     clear() {
       for (const entry of followed.values()) drop(entry);

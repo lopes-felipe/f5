@@ -36,6 +36,7 @@ import {
 } from "../../../../src/features/review/review";
 import { describeRpcError, rpcErrorCode } from "../../../../src/features/shared/hostAction";
 
+import { onActiveHost } from "../../../../src/features/thread/HostGuard";
 export { RouteErrorBoundary as ErrorBoundary } from "../../../../src/features/shared/ErrorBoundary";
 
 type Scope = "turn" | "conversation";
@@ -160,12 +161,26 @@ function FileDiff({ file, wrap }: { file: ParsedDiffFile; wrap: boolean }) {
 }
 
 /** A checkpoint's changes: the file list, then one file's unified diff. Swipe between files. */
-export default function ReviewScreen() {
+function ReviewScreen() {
   const router = useRouter();
   const palette = useTheme();
-  const params = useLocalSearchParams<{ threadId: string; scope?: string }>();
+  const params = useLocalSearchParams<{
+    threadId: string;
+    scope?: string;
+    turnCount?: string;
+    canReviewTurn?: string;
+  }>();
   const threadId = params.threadId;
-  const checkpoint = useMobileModel((state) => state.details.get(threadId)?.reviewCheckpoint);
+  const latest = useMobileModel((state) => state.details.get(threadId)?.reviewCheckpoint);
+  // A turn chip opens its own checkpoint; otherwise the latest one.
+  const pinned = Number(params.turnCount);
+  const checkpoint = useMemo(
+    () =>
+      Number.isInteger(pinned) && pinned > 0
+        ? { turnCount: pinned, canReviewTurn: params.canReviewTurn === "1" }
+        : latest,
+    [latest, params.canReviewTurn, pinned],
+  );
   const status = useMobileModel((state) => state.status);
   const [scope, setScope] = useState<Scope>(
     params.scope === "conversation" || !checkpoint?.canReviewTurn ? "conversation" : "turn",
@@ -323,7 +338,7 @@ export default function ReviewScreen() {
                 <Segmented
                   value={scope}
                   options={[
-                    { value: "turn", label: "Latest turn" },
+                    { value: "turn", label: params.turnCount ? "This turn" : "Latest turn" },
                     { value: "conversation", label: "Conversation" },
                   ]}
                   onChange={setScope}
@@ -412,3 +427,5 @@ export default function ReviewScreen() {
     </Screen>
   );
 }
+
+export default onActiveHost(ReviewScreen);

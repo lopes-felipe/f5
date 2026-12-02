@@ -40,6 +40,37 @@ import {
 type Config = ServerSettings["mobileAccess"];
 type Update = NonNullable<ServerSettingsPatch["mobileAccess"]>;
 const DEFAULT_PORT = 37730;
+/** Client error reports per device per window; the rest are refused until it passes. */
+export const MOBILE_CLIENT_REPORTS_PER_WINDOW = 5;
+export const MOBILE_CLIENT_REPORT_WINDOW_MS = 10 * 60_000;
+export const MOBILE_CLIENT_REPORT_MAX_BYTES = 16 * 1024;
+
+/** Cuts a string to at most `bytes` UTF-8 bytes without splitting a character. */
+export function truncateUtf8(text: string, bytes: number) {
+  if (Buffer.byteLength(text) <= bytes) return text;
+  let end = Math.min(text.length, bytes);
+  while (end > 0 && Buffer.byteLength(text.slice(0, end)) > bytes) end--;
+  if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
+
+/** A sliding window of client report times per device. */
+export function makeReportLimiter(now: () => number = Date.now) {
+  const sent = new Map<string, number[]>();
+  return {
+    allow(deviceId: string) {
+      const since = now() - MOBILE_CLIENT_REPORT_WINDOW_MS;
+      const recent = (sent.get(deviceId) ?? []).filter((time) => time > since);
+      if (recent.length >= MOBILE_CLIENT_REPORTS_PER_WINDOW) {
+        sent.set(deviceId, recent);
+        return false;
+      }
+      recent.push(now());
+      sent.set(deviceId, recent);
+      return true;
+    },
+  };
+}
 
 export const makeMobileAccessService = (options: {
   secrets: ServerSecretStoreShape;
@@ -76,6 +107,7 @@ export const makeMobileAccessService = (options: {
     let loadedApnsConfig = "";
     const activeDevice = (deviceId: string) =>
       [...store.devices()].find((device) => device.device_id === deviceId && store.active(device));
+    const clientReports = makeReportLimiter();
     const liveActivities = makeLiveActivities({
       client: () => apns,
       active: (deviceId) => activeDevice(deviceId) !== undefined,
@@ -83,6 +115,11 @@ export const makeMobileAccessService = (options: {
         const device = activeDevice(deviceId);
         return device ? deviceNotificationPrefs(device).previews : false;
       },
+      alerts: (deviceId, phase) => {
+        const device = activeDevice(deviceId);
+        return device ? deviceNotificationPrefs(device)[phase] : false;
+      },
+      acceptsBundle: acceptsPushBundle,
     });
     const pushes = makeMobilePushReactor({
       serverId: () => serverId,
@@ -93,6 +130,7 @@ export const makeMobileAccessService = (options: {
       isQueueHoldCurrent: (placement) =>
         Effect.runPromise(isCurrentQueueHoldPlacement(sql, placement)),
       onThread: liveActivities.threadChanged,
+      onThreadRemoved: liveActivities.threadRemoved,
     });
 
     const minOverride = process.env.F5_MOBILE_API_MIN_SUPPORTED_OVERRIDE;
@@ -255,28 +293,37 @@ export const makeMobileAccessService = (options: {
             return { updated: true };
           }
           if (call.method === "reportClientError") {
+            // A paired phone can't flood the host log: a few reports per window, capped by bytes.
+            if (!clientReports.allow(peer.device.device_id))
+              throw new MobileRouteError("busy", 60_000);
             await Effect.runPromise(
-              Effect.logWarning("phone app error report", {
+              Effect.logInfo("phone app error report", {
                 deviceId: peer.device.device_id,
-                report: call.body.report,
+                report: truncateUtf8(call.body.report, MOBILE_CLIENT_REPORT_MAX_BYTES),
               }),
             );
             return { recorded: true };
           }
           if (call.method === "registerLiveActivity") {
             const { pushToStartToken, environment, bundleId } = call.body;
-            if (bundleId !== peer.device.bundle_id || peer.device.platform !== "ios")
+            if (
+              bundleId !== peer.device.bundle_id ||
+              peer.device.platform !== "ios" ||
+              !liveActivities.register(peer.device.device_id, {
+                pushToStartToken,
+                environment,
+                bundleId,
+              })
+            )
               throw new MobileRouteError("invalid-request");
-            liveActivities.register(peer.device.device_id, {
-              pushToStartToken,
-              environment,
-              bundleId,
-            });
             return { registered: true };
           }
           if (call.method === "registerLiveActivityToken") {
             const { threadId, activityId, token } = call.body;
-            if (!liveActivities.follow(peer.device.device_id, threadId, activityId, token))
+            const thread = (await options.api.shell([threadId])).threads.find(
+              (entry) => entry.id === threadId,
+            );
+            if (!liveActivities.follow(peer.device.device_id, thread, activityId, token))
               throw new MobileRouteError("invalid-request");
             return { registered: true };
           }
@@ -426,7 +473,11 @@ export const makeMobileAccessService = (options: {
         }));
       },
       renameDevice: store.rename,
-      revokeDevice: (id: string) => store.revoke(id, () => running?.listener.revoke(id)),
+      revokeDevice: (id: string) =>
+        store.revoke(id, () => {
+          liveActivities.clearDevice(id);
+          running?.listener.revoke(id);
+        }),
       async setApnsConfig({ privateKey, ...value }: typeof MobileApnsUpdate.Type) {
         if (
           !/^[A-Z0-9]{10}$/.test(value.teamId) ||

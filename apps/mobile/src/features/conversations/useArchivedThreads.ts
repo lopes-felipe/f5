@@ -49,11 +49,25 @@ export function useArchivedThreads(enabled: boolean) {
     [cursor],
   );
 
+  // Another host's archive never shows, even for a moment.
+  useEffect(() => {
+    generation.current++;
+    setThreads([]);
+    setCursor(null);
+    setError("");
+    setLoading(false);
+  }, [serverId]);
+
   useEffect(() => {
     if (!enabled || !ready) return;
     void load(false);
     // Reload when the tab opens the filter, the host changes or the connection comes back.
   }, [enabled, ready, serverId]);
+
+  const remove = useCallback(
+    (threadId: string) => setThreads((previous) => previous.filter((t) => t.id !== threadId)),
+    [],
+  );
 
   return {
     threads,
@@ -64,7 +78,6 @@ export function useArchivedThreads(enabled: boolean) {
     loadMore: () => {
       if (cursor && !loading) void load(true);
     },
-    remove: (threadId: string) =>
-      setThreads((previous) => previous.filter((t) => t.id !== threadId)),
+    remove,
   };
 }

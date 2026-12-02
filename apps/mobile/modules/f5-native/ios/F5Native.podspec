@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Live Activities, widget snapshots and the share outbox for F5.'
   s.author         = 'F5'
-  s.homepage       = 'https://github.com/lopesfelipe/f5'
+  s.homepage       = 'https://github.com/lopes-felipe/f5'
   s.license        = { :type => 'MIT' }
   s.platforms      = { :ios => '17.0' }
   s.source         = { :git => '' }

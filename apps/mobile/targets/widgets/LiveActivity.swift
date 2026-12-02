@@ -2,7 +2,8 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/// A followed conversation on the Lock Screen and in the Dynamic Island.
+/// A followed conversation on the Lock Screen and in the Dynamic Island. The conversation title
+/// shows only as the state's `summary`, which the app and host send while previews are on.
 struct F5LiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: F5ActivityAttributes.self) { context in
@@ -23,7 +24,7 @@ struct F5LiveActivityWidget: Widget {
             .foregroundStyle(.secondary)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          Text(context.state.summary ?? context.attributes.title)
+          Text(context.state.summary ?? "Conversation")
             .font(.subheadline)
             .lineLimit(2)
         }
@@ -32,7 +33,10 @@ struct F5LiveActivityWidget: Widget {
       } compactTrailing: {
         Elapsed(state: context.state)
           .font(.caption2.monospacedDigit())
-          .frame(maxWidth: 44)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+          .multilineTextAlignment(.trailing)
+          .frame(maxWidth: 48, alignment: .trailing)
       } minimal: {
         Image(systemName: style.symbol).foregroundStyle(style.color)
       }
@@ -52,14 +56,14 @@ private struct LockScreenActivity: View {
         .foregroundStyle(style.color)
         .frame(width: 28)
       VStack(alignment: .leading, spacing: 2) {
-        Text(context.state.summary ?? context.attributes.title)
+        Text(context.state.summary ?? "Conversation")
           .font(.headline)
           .foregroundStyle(Color("f5Foreground"))
           .lineLimit(1)
         HStack(spacing: 6) {
           Text(style.label)
           if context.state.toolCount > 0 {
-            Text("· \(context.state.toolCount) tools")
+            Text(context.state.toolCount == 1 ? "· 1 tool" : "· \(context.state.toolCount) tools")
           }
         }
         .font(.subheadline)
@@ -75,16 +79,20 @@ private struct LockScreenActivity: View {
   }
 }
 
-/// Time since the turn started, counting while it works.
+/// Time since the turn started: counting while it works, "since" while it waits on you, and
+/// nothing once it ended, so a finished activity doesn't keep ticking.
 private struct Elapsed: View {
   let state: F5ActivityAttributes.ContentState
 
   var body: some View {
     let start = Date(timeIntervalSince1970: state.startedAt)
-    if state.state == "working" {
+    switch state.state {
+    case "working":
       Text(timerInterval: start...Date.distantFuture, countsDown: false)
-    } else {
+    case "approval", "input":
       Text(start, style: .relative)
+    default:
+      EmptyView()
     }
   }
 }

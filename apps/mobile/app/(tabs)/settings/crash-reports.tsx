@@ -89,6 +89,7 @@ export default function CrashReports() {
   const canSend = useMobileModel(
     (state) => state.info?.clientReports === true && state.status === "ready",
   );
+  const serverId = useMobileModel((state) => state.server?.serverId);
   return (
     <Screen grouped>
       <FlatList
@@ -102,7 +103,10 @@ export default function CrashReports() {
           </Text>
         }
         ListEmptyComponent={<EmptyState icon="checkmark.shield" title="No crash reports" />}
-        renderItem={({ item }) => <ReportCard report={item} canSend={canSend} />}
+        renderItem={({ item }) => (
+          // A report only goes to the host that was connected when it happened.
+          <ReportCard report={item} canSend={canSend && item.serverId === serverId} />
+        )}
         ListFooterComponent={
           reports.length ? (
             <Button

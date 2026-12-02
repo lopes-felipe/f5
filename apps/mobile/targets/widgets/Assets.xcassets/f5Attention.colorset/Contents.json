@@ -1,5 +1,36 @@
 {
-  "colors": [],
+  "colors": [
+    {
+      "color": {
+        "color-space": "display-p3",
+        "components": {
+          "red": 0.5411764705882353,
+          "green": 0.37254901960784315,
+          "blue": 0.788235294117647,
+          "alpha": 1
+        }
+      },
+      "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "color": {
+        "color-space": "display-p3",
+        "components": {
+          "red": 0.7098039215686275,
+          "green": 0.5450980392156862,
+          "blue": 0.9764705882352941,
+          "alpha": 1
+        }
+      },
+      "idiom": "universal"
+    }
+  ],
   "info": {
     "version": 1,
     "author": "expo"

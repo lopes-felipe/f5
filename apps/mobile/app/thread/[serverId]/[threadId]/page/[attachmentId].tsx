@@ -3,10 +3,11 @@ import { View } from "react-native";
 import { Button, EmptyState, Screen, Spinner } from "../../../../../src/design/primitives";
 import { PageView, useHtmlRender } from "../../../../../src/features/thread/PageView";
 
+import { onActiveHost } from "../../../../../src/features/thread/HostGuard";
 export { RouteErrorBoundary as ErrorBoundary } from "../../../../../src/features/shared/ErrorBoundary";
 
 /** A page an agent showed, full screen: it scrolls and its scripts respond to touch. */
-export default function PageScreen() {
+function PageScreen() {
   const router = useRouter();
   const { attachmentId, title } = useLocalSearchParams<{ attachmentId: string; title?: string }>();
   const { html, failure, retry } = useHtmlRender(attachmentId);
@@ -37,3 +38,5 @@ export default function PageScreen() {
     </Screen>
   );
 }
+
+export default onActiveHost(PageScreen);

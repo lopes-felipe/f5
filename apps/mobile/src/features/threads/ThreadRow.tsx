@@ -9,13 +9,17 @@ import { useTheme } from "../../design/theme";
 import { radius, space, TOUCH_TARGET } from "../../design/tokens";
 import { shortAge } from "../connection/connection";
 import { StatusGlyph } from "./StatusGlyph";
-import {
-  confirmArchive,
-  runThreadAction,
-  showSnoozeSheet,
-  showThreadActions,
-} from "./threadActions";
+import { type Method, showThreadActions, threadActionEntries } from "./threadActions";
 import { threadStateDisplay, type Thread, type ThreadState } from "./status";
+
+const swipeLook: Record<Method, { icon: SFSymbol; label: string; tone: "success" | "attention" | "destructive" | "info" }> = {
+  settle: { icon: "checkmark", label: "Settle", tone: "success" },
+  unsettle: { icon: "arrow.uturn.backward", label: "Active", tone: "info" },
+  snooze: { icon: "moon.zzz", label: "Snooze", tone: "attention" },
+  unsnooze: { icon: "sun.max", label: "Unsnooze", tone: "attention" },
+  archive: { icon: "archivebox", label: "Archive", tone: "destructive" },
+  unarchive: { icon: "tray.and.arrow.up", label: "Unarchive", tone: "info" },
+};
 
 function SwipeAction({
   icon,
@@ -51,8 +55,8 @@ function SwipeAction({
 }
 
 /**
- * A conversation in a list: status glyph and title, then project · branch · age. Swipe left to
- * settle, snooze or archive; long-press or the VoiceOver actions rotor for the same choices.
+ * A conversation in a list: status glyph and title, then project · branch · age. Swipe left for
+ * the actions its state allows; long-press or the VoiceOver actions rotor for the same choices.
  */
 export const ThreadRow = memo(function ThreadRow({
   thread,
@@ -61,6 +65,8 @@ export const ThreadRow = memo(function ThreadRow({
   now,
   onOpen,
   actionsEnabled,
+  canUnarchive = false,
+  onActionDone,
 }: {
   thread: Thread;
   state: ThreadState;
@@ -68,6 +74,10 @@ export const ThreadRow = memo(function ThreadRow({
   now: number;
   onOpen: (thread: Thread) => void;
   actionsEnabled: boolean;
+  /** The host supports `unarchive`. */
+  canUnarchive?: boolean;
+  /** A change the host confirmed, for lists the shell doesn't update (the archive). */
+  onActionDone?: (thread: Thread, method: Method) => void;
 }) {
   const palette = useTheme();
   const swipe = useRef<SwipeableMethods>(null);
@@ -76,27 +86,22 @@ export const ThreadRow = memo(function ThreadRow({
     .filter(Boolean)
     .join(" · ");
   const close = () => swipe.current?.close();
+  const entries = actionsEnabled
+    ? threadActionEntries(thread, {
+        canUnarchive,
+        onDone: (method) => onActionDone?.(thread, method),
+      })
+    : [];
   const row = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${thread.title}. ${display.label === "Idle" ? "" : display.label + ". "}${meta}`}
-      accessibilityActions={
-        actionsEnabled
-          ? [
-              { name: "settle", label: "Settle" },
-              { name: "snooze", label: "Snooze" },
-              { name: "archive", label: "Archive" },
-            ]
-          : []
+      accessibilityActions={entries.map(({ key, label }) => ({ name: key, label }))}
+      onAccessibilityAction={({ nativeEvent }) =>
+        entries.find((entry) => entry.key === nativeEvent.actionName)?.run()
       }
-      onAccessibilityAction={({ nativeEvent }) => {
-        if (!actionsEnabled) return;
-        if (nativeEvent.actionName === "settle") void runThreadAction("settle", thread.id);
-        if (nativeEvent.actionName === "snooze") showSnoozeSheet(thread);
-        if (nativeEvent.actionName === "archive") confirmArchive(thread);
-      }}
       onPress={() => onOpen(thread)}
-      onLongPress={actionsEnabled ? () => showThreadActions(thread) : undefined}
+      onLongPress={entries.length ? () => showThreadActions(thread, entries) : undefined}
       style={({ pressed }) => ({
         minHeight: TOUCH_TARGET + 16,
         flexDirection: "row",
@@ -139,7 +144,7 @@ export const ThreadRow = memo(function ThreadRow({
       )}
     </Pressable>
   );
-  if (!actionsEnabled) return row;
+  if (!entries.length) return row;
   return (
     <ReanimatedSwipeable
       ref={swipe}
@@ -148,33 +153,18 @@ export const ThreadRow = memo(function ThreadRow({
       overshootRight={false}
       renderRightActions={() => (
         <View style={{ flexDirection: "row" }}>
-          <SwipeAction
-            icon="checkmark"
-            label="Settle"
-            color={palette.status.success.fill}
-            onPress={() => {
-              close();
-              void runThreadAction("settle", thread.id);
-            }}
-          />
-          <SwipeAction
-            icon="moon.zzz"
-            label="Snooze"
-            color={palette.status.attention.fill}
-            onPress={() => {
-              close();
-              showSnoozeSheet(thread);
-            }}
-          />
-          <SwipeAction
-            icon="archivebox"
-            label="Archive"
-            color={palette.status.destructive.fill}
-            onPress={() => {
-              close();
-              confirmArchive(thread);
-            }}
-          />
+          {entries.map((entry) => (
+            <SwipeAction
+              key={entry.key}
+              icon={swipeLook[entry.key].icon}
+              label={swipeLook[entry.key].label}
+              color={palette.status[swipeLook[entry.key].tone].fill}
+              onPress={() => {
+                close();
+                entry.run();
+              }}
+            />
+          ))}
         </View>
       )}
     >

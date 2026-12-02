@@ -1,20 +1,21 @@
 import { Stack, usePathname } from "expo-router";
 import * as Network from "expo-network";
 import { useEffect } from "react";
-import { AppState, StyleSheet, View } from "react-native";
+import { AppState } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { loadAppPreferences } from "../src/core/appPreferences";
 import { loadCrashReports } from "../src/core/crashReports";
+import { prunePhotoFiles } from "../src/core/photoFiles";
 import { useMobileModel } from "../src/core/model";
 import { installSnapshotCache, restoreSnapshot } from "../src/core/snapshotCache";
 import { mobileSync } from "../src/core/sync";
 import { useStackOptions } from "../src/design/navigation";
 import { ToastHost } from "../src/design/primitives";
-import { ThemeProvider, useTheme } from "../src/design/theme";
+import { ThemeProvider } from "../src/design/theme";
 import { useNotifications } from "../src/features/notifications/useNotifications";
-import { AppLock } from "../src/features/security/AppLock";
+import { CoveredScreen, ScreenCover, useAppLock } from "../src/features/security/AppLock";
 import {
   installCrashCapture,
   RouteErrorBoundary,
@@ -32,12 +33,15 @@ function useLifecycle() {
   const active = useMobileModel((state) => state.active);
   const selected = useMobileModel((state) => state.selected);
   useEffect(() => {
+    // Only the background pauses sync: Face ID prompts and Control Center make F5 inactive, and an
+    // approval confirmed with Face ID still needs the connection.
     const app = AppState.addEventListener("change", (state) =>
-      mobileSync.active(state === "active"),
+      mobileSync.active(state !== "background"),
     );
-    if (AppState.currentState) mobileSync.active(AppState.currentState === "active");
+    if (AppState.currentState) mobileSync.active(AppState.currentState !== "background");
     void loadAppPreferences();
     void loadCrashReports();
+    void prunePhotoFiles();
     installSnapshotCache();
     void mobileSync.load().then(() => {
       const serverId = useMobileModel.getState().server?.serverId;
@@ -60,18 +64,22 @@ function useLifecycle() {
 }
 
 function Navigator() {
-  const palette = useTheme();
   const options = useStackOptions();
-  const active = useMobileModel((state) => state.active);
   const pathname = usePathname();
   useEffect(() => setCrashRoute(pathname), [pathname]);
   useLifecycle();
+  useAppLock();
   useNotifications();
   useHostThemeSync();
   useNativeBridge();
   return (
     <>
-      <Stack screenOptions={options}>
+      <Stack
+        screenOptions={options}
+        screenLayout={({ children, options: screen }) => (
+          <CoveredScreen presentation={screen.presentation}>{children}</CoveredScreen>
+        )}
+      >
         <Stack.Screen name="index" options={{ headerShown: false, animation: "none" }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false, animation: "none" }} />
         <Stack.Screen name="welcome" options={{ headerShown: false, animation: "fade" }} />
@@ -124,14 +132,7 @@ function Navigator() {
         />
       </Stack>
       <ToastHost />
-      {!active && (
-        // Hides conversations from the app switcher snapshot.
-        <View
-          accessibilityElementsHidden
-          style={[StyleSheet.absoluteFill, { backgroundColor: palette.background }]}
-        />
-      )}
-      <AppLock />
+      <ScreenCover />
     </>
   );
 }

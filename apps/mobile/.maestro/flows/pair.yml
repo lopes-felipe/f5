@@ -2,6 +2,7 @@ appId: io.github.lopesfelipe.f5.mobile
 ---
 # Welcome → scan sheet → manual entry → confirmation.
 - tapOn: "Pair a phone"
+- tapOn: "Enter code manually"
 - tapOn:
     id: "phone-pair-origin"
 - inputText: ${F5_ORIGIN}

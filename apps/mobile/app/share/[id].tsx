@@ -10,6 +10,7 @@ import { Button, Card, EmptyState, Screen, Text } from "../../src/design/primiti
 import { useTheme } from "../../src/design/theme";
 import { space } from "../../src/design/tokens";
 import { showToast } from "../../src/design/toast";
+import { copyPhotoFile } from "../../src/core/photoFiles";
 import { queueSharedImages } from "../../src/features/share/pendingAttachments";
 import { addSharedText, newConversationDraftKey } from "../../src/features/share/shareDraft";
 import { isActive } from "../../src/features/threads/status";
@@ -65,9 +66,18 @@ export default function ShareSheet() {
         showToast("That draft is being sent. Try again when it finishes.", { tone: "warning" });
         return;
       }
-      // The composer that opens next uploads the photos once the host can take them.
-      if (choice.kind === "thread" || startPhotos) queueSharedImages(key, item.imagePaths);
-      else if (item.imagePaths.length)
+      if (item.imagePaths.length && (choice.kind === "thread" || startPhotos)) {
+        // The composer that opens next uploads the photos once the host can take them. Copy
+        // them first: the outbox item's files go with it.
+        const limit = useMobileModel.getState().info?.attachmentLimits.maxCount ?? 0;
+        const kept = item.imagePaths.slice(0, limit);
+        queueSharedImages(key, await Promise.all(kept.map(copyPhotoFile)));
+        if (kept.length < item.imagePaths.length)
+          showToast(
+            `Only ${limit} ${limit === 1 ? "photo fits" : "photos fit"} in one message; the rest were left out.`,
+            { tone: "warning" },
+          );
+      } else if (item.imagePaths.length)
         showToast("Update F5 on the host to start a conversation with photos.", {
           tone: "warning",
         });

@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -13,6 +14,7 @@ final class ShareViewController: UIViewController {
       self?.extensionContext?.completeRequest(returningItems: nil)
     }
     model.cancel = { [weak self] in
+      self?.model.discard()
       self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
     }
     let host = UIHostingController(rootView: ShareView(model: model))
@@ -29,30 +31,45 @@ final class ShareViewController: UIViewController {
 @MainActor
 final class ShareModel: ObservableObject {
   static let maxImages = 10
+  /// Photos are downsampled here, so the extension never holds a full-size image in memory.
+  nonisolated static let maxPixels = 2048
 
   @Published var text = ""
-  @Published var images: [UIImage] = []
+  /// Downsampled JPEGs already written to this item's staging folder.
+  @Published var images: [URL] = []
   @Published var target: WidgetSnapshot.ShareTarget?
+  @Published var loading = true
   @Published var saved = false
   @Published var failed = false
   let snapshot = F5Shared.readSnapshot()
   var finish: () -> Void = {}
   var cancel: () -> Void = {}
 
+  private let id = UUID().uuidString.lowercased()
+  private var outbox: URL? {
+    F5Shared.container?.appendingPathComponent(F5Shared.outboxDirectory, isDirectory: true)
+  }
+  /// Hidden until complete: the app skips folders whose names start with a dot.
+  private var staging: URL? { outbox?.appendingPathComponent(".staging-" + id, isDirectory: true) }
+
   var targets: [WidgetSnapshot.ShareTarget] { snapshot?.shareTargets ?? [] }
 
   func load(_ providers: [NSItemProvider]) async {
+    defer { loading = false }
     var parts: [String] = []
+    let folder = staging
+    if let folder {
+      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
     for provider in providers {
-      if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
-        images.count < Self.maxImages,
-        let image = await loadImage(provider)
-      {
-        images.append(image)
+      if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+        guard images.count < Self.maxImages, let folder else { continue }
+        if let image = await Self.downsampledImage(provider, into: folder) { images.append(image) }
       } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
         let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL
       {
-        parts.append(url.absoluteString)
+        // A shared file arrives as a file URL; its local path means nothing on the host.
+        if !url.isFileURL { parts.append(url.absoluteString) }
       } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
         let string = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier)
           as? String
@@ -60,52 +77,88 @@ final class ShareModel: ObservableObject {
         parts.append(string)
       }
     }
-    text = parts.joined(separator: "\n\n")
-    target = targets.first
+    // Whatever the person typed or picked while this loaded stays.
+    let shared = parts.joined(separator: "\n\n")
+    if text.isEmpty {
+      text = shared
+    } else if !shared.isEmpty {
+      text = shared + "\n\n" + text
+    }
+    if target == nil { target = targets.first }
   }
 
-  private func loadImage(_ provider: NSItemProvider) async -> UIImage? {
-    guard let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier) else {
-      return nil
+  /// Reads the shared photo from disk and writes at most a `maxPixels` JPEG, off the main actor.
+  private nonisolated static func downsampledImage(_ provider: NSItemProvider, into folder: URL)
+    async -> URL?
+  {
+    await withCheckedContinuation { continuation in
+      _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+        // The file is deleted once this returns, so the work happens here.
+        guard let url, url.isFileURL else {
+          continuation.resume(returning: nil)
+          return
+        }
+        continuation.resume(returning: ShareModel.downsample(url, into: folder))
+      }
     }
-    if let image = item as? UIImage { return image }
-    if let url = item as? URL, let data = try? Data(contentsOf: url) { return UIImage(data: data) }
-    if let data = item as? Data { return UIImage(data: data) }
-    return nil
+  }
+
+  private nonisolated static func downsample(_ source: URL, into folder: URL) -> URL? {
+    guard
+      let image = CGImageSourceCreateWithURL(
+        source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+    else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: ShareModel.maxPixels,
+    ]
+    guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary)
+    else { return nil }
+    let target = folder.appendingPathComponent("image-\(UUID().uuidString.lowercased()).jpg")
+    guard
+      let destination = CGImageDestinationCreateWithURL(
+        target as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(
+      destination, thumbnail, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    try? (target as NSURL).setResourceValue(
+      URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
+    return target
   }
 
   func save() {
-    guard let root = F5Shared.container?.appendingPathComponent(F5Shared.outboxDirectory) else {
+    guard let outbox, let staging else {
       failed = true
       return
     }
-    let id = UUID().uuidString.lowercased()
-    let folder = root.appendingPathComponent(id, isDirectory: true)
+    let manager = FileManager.default
     do {
-      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      var paths: [String] = []
-      for (index, image) in images.enumerated() {
-        guard let data = image.jpegData(compressionQuality: 0.85) else { continue }
-        let name = "image-\(index).jpg"
-        try data.write(to: folder.appendingPathComponent(name), options: .completeFileProtectionUntilFirstUserAuthentication)
-        paths.append(id + "/" + name)
-      }
+      try manager.createDirectory(at: staging, withIntermediateDirectories: true)
       let item = ShareItem(
         id: id,
         createdAt: ISO8601DateFormatter().string(from: Date()),
         target: target.map { ShareItem.Target(kind: $0.kind, id: $0.id) },
         text: String(text.prefix(20_000)),
-        imagePaths: paths
+        imagePaths: images.map { id + "/" + $0.lastPathComponent }
       )
       try JSONEncoder().encode(item).write(
-        to: folder.appendingPathComponent("item.json"),
+        to: staging.appendingPathComponent("item.json"),
         options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
       )
+      // The app sees the item only once it is complete.
+      try manager.moveItem(at: staging, to: outbox.appendingPathComponent(id, isDirectory: true))
       saved = true
     } catch {
-      try? FileManager.default.removeItem(at: folder)
       failed = true
     }
+  }
+
+  /// Removes the staged photos when the person cancels.
+  func discard() {
+    if let staging, !saved { try? FileManager.default.removeItem(at: staging) }
   }
 }
 
@@ -139,7 +192,9 @@ struct ShareView: View {
           Section("Message") {
             TextField("Add a note", text: $model.text, axis: .vertical)
               .lineLimit(3...8)
-            if !model.images.isEmpty {
+            if model.loading {
+              ProgressView()
+            } else if !model.images.isEmpty {
               Text(model.images.count == 1 ? "1 photo" : "\(model.images.count) photos")
                 .foregroundStyle(.secondary)
             }
@@ -161,7 +216,7 @@ struct ShareView: View {
           } else {
             Button("Save", action: model.save)
               .disabled(
-                model.snapshot == nil || model.target == nil
+                model.loading || model.snapshot == nil || model.target == nil
                   || (model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && model.images.isEmpty))
           }
