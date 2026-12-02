@@ -107,21 +107,34 @@ are complete.
 ## Release gate
 
 The kit in `scripts/remote-gate/` certifies real hosts. It needs one host on a direct route
-and one behind a `ProxyCommand` or `ProxyJump`. Both phases write tab-separated results to
-`$F5_REMOTE_GATE_DIR` (default `~/.f5-remote-gate`)`/results`.
+and one behind a `ProxyCommand` or `ProxyJump`. Each Terminal run creates
+`$F5_REMOTE_GATE_DIR` (default `~/.f5-remote-gate`)`/results/<run>/` and makes it the
+current run. The agent phase writes to the same directory, and `summarize` reads only that
+run, so results from an earlier build or a retired host never count. Pass `--run RUN` to
+`agent.ts` to pick another run.
 
-1. In Terminal, outside F5, run `scripts/remote-gate/terminal.sh ALIAS...`. It checks
-   OpenSSH, the host-key policy, non-interactive login, platform, glibc, disk and host tools.
-   It measures upload throughput and then walks through a sleep and resume during a turn.
-2. Connect each host from F5. Then, from an F5 agent shell, run
+1. Add each host in F5, connect it, and open a project on it.
+2. In Terminal, outside F5, run `scripts/remote-gate/terminal.sh ALIAS...`. It checks
+   OpenSSH, the host-key policy, non-interactive login, platform, glibc, disk, and the host
+   tools (`flock`, `sha256sum`, and GNU tar at `/usr/bin/tar` or `/bin/tar`). It measures
+   upload throughput, which must complete, and then walks through a sleep and resume during
+   a turn in the project from step 1.
+3. From an F5 agent shell, run
    `node scripts/remote-gate/agent.ts check ALIAS... --idle-minutes 60`. It checks the runtime
-   status, file modes under `~/.f5/remote`, and credentials in process arguments and shell
-   history. It also watches for non-loopback connections from F5 processes while the host is idle.
-3. Record the manual checks with
+   status, that everything under `~/.f5/remote` is private to its owner, and credentials in
+   process arguments and shell history. History is filtered on the host and only a count comes
+   back. It then samples every host in parallel every 30 seconds for an hour, about two short
+   SSH commands per host per minute. Each sample must find an F5 runtime process and no
+   non-loopback connection from one, so keep the hosts connected throughout.
+4. Record the manual checks with
    `node scripts/remote-gate/agent.ts record ALIAS CHECK pass|fail EVIDENCE`. The checks are
-   `provider-turn`, `terminal`, `diff`, `update-path`, `failure-modes` and `workspace-guards`.
-4. Uninstall each host from Settings and run `node scripts/remote-gate/agent.ts uninstalled ALIAS...`.
-5. Run `node scripts/remote-gate/agent.ts summarize` to write
+   `provider-turn`, `terminal`, `diff`, `update-path`, `failure-modes`, `workspace-guards`,
+   `install-egress` (the host's outbound connections during a first install) and
+   `workstation-policy` (endpoint security on the workstation stayed quiet). These stay
+   manual. A manual record cannot replace an automated result.
+5. Uninstall each host from Settings and run `node scripts/remote-gate/agent.ts uninstalled ALIAS...`.
+6. Run `node scripts/remote-gate/agent.ts summarize` to write
    `docs/computer-certification/<date>-remote-environment-gate.json`. The record names hosts
-   `host-1`, `host-2` and so on, never their aliases. The verdict is `pass` only when every
-   required check passed on every host.
+   `host-1`, `host-2` and so on. Aliases, resolved host names, user names and IP addresses are
+   redacted from the evidence. The verdict is `pass` only when every required check passed on
+   every host and all hosts ran the same runtime version.
