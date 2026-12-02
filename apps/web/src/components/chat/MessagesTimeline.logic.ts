@@ -987,6 +987,23 @@ export const TIMELINE_TURN_RAIL_HIT_STRIP_LEFT = 4;
 export const TIMELINE_TURN_RAIL_HIT_STRIP_MAX_WIDTH = 40;
 export const TIMELINE_TURN_RAIL_EXPANDED_HIT_STRIP_WIDTH = "22rem";
 
+/** Left gutter needed before the turn outline replaces the left tick rail. */
+export const TURN_OUTLINE_MIN_GUTTER = 280;
+/** Right gutter needed before status cards leave the transcript for the gutter. */
+export const GUTTER_CARDS_MIN_GUTTER = 320;
+/** Hide a gutter feature this far below its threshold, so a drag across it cannot flicker. */
+export const GUTTER_FEATURE_HYSTERESIS = 24;
+
+export function resolveGutterFeature(
+  gutterPx: number,
+  wasOn: boolean,
+  showAt: number,
+  hysteresis: number = GUTTER_FEATURE_HYSTERESIS,
+): boolean {
+  if (!Number.isFinite(gutterPx)) return false;
+  return gutterPx >= (wasOn ? showAt - hysteresis : showAt);
+}
+
 export function resolveTimelineTurnRailHasPersistentGutter(gutterPx: number): boolean {
   return Number.isFinite(gutterPx) && gutterPx >= TIMELINE_TURN_RAIL_PERSISTENT_GUTTER;
 }

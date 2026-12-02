@@ -53,7 +53,18 @@ const KIND_LABEL: Record<AccessRequest["kind"], string> = {
   "foreground-takeover": "Foreground takeover",
 };
 
-export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
+export function AgentComputerLiveCard({
+  threadId,
+  placement = "inline",
+}: {
+  threadId: ThreadId;
+  /** `gutter` stacks the card for the narrow column beside a wide conversation. */
+  placement?: "inline" | "gutter";
+}) {
+  const gutter = placement === "gutter";
+  const placementClassName = gutter
+    ? "flex w-full flex-wrap"
+    : "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width)";
   const activity = useAgentComputerActivityStore((state) => state.activity[threadId]);
   const capture = useAgentComputerActivityStore((state) => state.lastCapture[threadId]);
   const grants = useAgentComputerActivityStore((state) => state.grants[threadId] ?? EMPTY_GRANTS);
@@ -192,8 +203,12 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     if (!latest && !actions?.length) return null;
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className={cn(
+          placementClassName,
+          "items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
         data-testid="computer-access-summary"
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate" aria-live="polite">
@@ -209,8 +224,12 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   if (idleChrome) {
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className={cn(
+          placementClassName,
+          "flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
         data-testid="computer-idle-strip"
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
         <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate" aria-live="polite">
@@ -247,20 +266,30 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   return (
     <div
       className={cn(
-        "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
+        placementClassName,
+        "flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
         paused && "border-warning/50",
       )}
       data-testid="computer-live-card"
+      data-placement={placement}
     >
       {capture?.thumbnailDataUrl ? (
         <img
           src={capture.thumbnailDataUrl}
           alt="Last captured computer action"
           title={capture.appName ? `Last capture · ${capture.appName}` : "Last capture"}
-          className="h-12 w-20 shrink-0 rounded border border-border object-cover object-top"
+          className={cn(
+            "shrink-0 rounded border border-border object-cover object-top",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
         />
       ) : (
-        <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded border border-border bg-muted">
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded border border-border bg-muted",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
+        >
           <MonitorIcon className="size-4 text-muted-foreground" />
         </div>
       )}

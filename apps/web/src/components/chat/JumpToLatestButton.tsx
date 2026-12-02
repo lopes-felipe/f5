@@ -36,9 +36,17 @@ export function JumpToLatestButton(props: {
   onJump: () => void;
   isAtEnd?: boolean;
   jumping?: boolean;
+  /**
+   * `overlay` centers the pill over the timeline end; `gutter` renders it in
+   * flow, for the status column beside a wide conversation.
+   */
+  placement?: "overlay" | "gutter";
 }) {
+  const gutter = props.placement === "gutter";
   const controlRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    // In the gutter the pill no longer overlaps the Working activity.
+    if (gutter) return;
     const control = controlRef.current;
     const host = control?.closest<HTMLElement>("[data-composer-dock-host]");
     if (!control || !host) return;
@@ -56,7 +64,7 @@ export function JumpToLatestButton(props: {
       observer.disconnect();
       host.style.removeProperty("--timeline-follow-controls-width");
     };
-  }, []);
+  }, [gutter]);
   const [baseline, setBaseline] = useState(props.leftEndTail ?? props.tail);
   const [latched, setLatched] = useState<"new-messages" | "response-updated" | null>(null);
   const change = classifyTimelineTailChange(baseline, props.tail);
@@ -71,9 +79,12 @@ export function JumpToLatestButton(props: {
   return (
     <div
       className={
-        CHAT_CONTENT_COLUMN_CLASS_NAME +
-        " pointer-events-none absolute inset-x-0 bottom-(--composer-dock-height) z-30 flex justify-center py-1 sm:bottom-[calc(var(--composer-dock-height,0px)+0.25rem)]"
+        gutter
+          ? "flex justify-start"
+          : CHAT_CONTENT_COLUMN_CLASS_NAME +
+            " pointer-events-none absolute inset-x-0 bottom-(--composer-dock-height) z-30 flex justify-center py-1 sm:bottom-[calc(var(--composer-dock-height,0px)+0.25rem)]"
       }
+      data-placement={gutter ? "gutter" : "overlay"}
     >
       <div
         ref={controlRef}

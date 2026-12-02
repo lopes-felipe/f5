@@ -294,6 +294,7 @@ import {
   resolveActiveTurnRailIndex,
   resolveCodexCollaborationHeading,
   resolveCodexCollaborationStatusLabel,
+  resolveGutterFeature,
   resolveTimelineTurnRailHasPersistentGutter,
   resolveTimelineTurnRailHeightStyle,
   resolveTimelineTurnRailHitStripWidth,
@@ -597,6 +598,18 @@ describe("timeline turn rail", () => {
       { id: "a0", assistantText: "Earlier turn" },
       { id: "t1", assistantText: "Finished without a reply" },
     ]);
+  });
+
+  it("shows gutter features with hysteresis so a resize across the threshold cannot flicker", () => {
+    // Off: needs the full threshold.
+    expect(resolveGutterFeature(279, false, 280)).toBe(false);
+    expect(resolveGutterFeature(280, false, 280)).toBe(true);
+    // On: stays until 24px below it.
+    expect(resolveGutterFeature(260, true, 280)).toBe(true);
+    expect(resolveGutterFeature(256, true, 280)).toBe(true);
+    expect(resolveGutterFeature(255, true, 280)).toBe(false);
+    expect(resolveGutterFeature(Number.NaN, true, 280)).toBe(false);
+    expect(resolveGutterFeature(Number.POSITIVE_INFINITY, false, 280)).toBe(false);
   });
 
   it("resolves measured gutter geometry", () => {
