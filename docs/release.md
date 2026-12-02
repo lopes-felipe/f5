@@ -290,20 +290,29 @@ must be completed before enabling publication:
 4. Keep Apple secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (p8
    contents), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Missing values fail signed
    Mac packaging. The temporary p8 file is removed after packaging.
-5. Windows candidates require `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
-   `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`,
-   `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
-   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` in the release environment. The
-   packaging job checks the installer’s Authenticode signature and publisher.
-   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME` must equal the certificate's subject CN:
-   it is embedded as the updater's `publisherName`, and a mismatch makes those
-   installs reject every later update. Missing or partial values fail packaging.
-   Until signing is provisioned, the release-environment variable
-   `F5_WINDOWS_ALLOW_UNSIGNED=true` builds the installer unsigned with a warning.
-   It applies only while none of the seven values exists; packaging fails if the
-   variable is still set once any of them is added, so delete it in the same
-   sitting. Signed installs reject unsigned updates, so never re-enable it after
-   a signed Windows release has been published.
+5. Windows candidates are signed when all seven release-environment **secrets**
+   exist: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`, `AZURE_TRUSTED_SIGNING_ENDPOINT`,
+   `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME` and
+   `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Store all seven as secrets; a value saved
+   as a variable is treated as missing. Missing, empty or partial values fail
+   packaging unless the bridge below applies. The packaging job then checks the
+   installer’s Authenticode signature and publisher.
+   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME` is embedded as the updater's
+   `publisherName`, and a mismatch makes those installs reject every later update.
+   Set it to the certificate's full Subject DN, which also pins the O, L, S and C
+   fields; the exact CN alone is accepted, but electron-updater warns on it. Decide
+   before the first signed release: installs keep the embedded value.
+   Until signing is provisioned, the variable `F5_WINDOWS_ALLOW_UNSIGNED=true`
+   builds the installer unsigned with a warning. It applies only while none of the
+   seven secrets exists; packaging fails if the variable is still set once any of
+   them is added. GitHub resolves the variable from the release environment, then
+   the repository, then the organization, so delete it at every scope in the same
+   sitting, and check every scope when disabling the bridge early. Signed installs
+   reject unsigned updates, so never re-enable it after a signed Windows release.
+   Packaging cannot see past releases; only `windows-published-upgrade` from a
+   signed baseline catches that mistake, so keep the latest signed release in its
+   matrix.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 

@@ -794,13 +794,36 @@ describe("desktop release signing", () => {
   it("signs macOS always and verifies Windows only when it was signed", () => {
     expect(step("Package signed macOS desktop").run).toContain(" --signed ");
     expect(windowsPackage.id).toBe("windows-package");
-    expect(Object.keys(windowsPackage.env!)).toEqual(["ALLOW_UNSIGNED", ...AZURE_KEYS]);
-    expect(step("Verify Windows distribution").if).toBe(
+    expect(windowsPackage.env).toEqual(
+      Object.fromEntries(
+        ["ALLOW_UNSIGNED", ...AZURE_KEYS].map((key) => [key, `\${{ env.${key} }}`]),
+      ),
+    );
+    const verify = step("Verify Windows distribution");
+    expect(verify.if).toBe(
       "inputs.platform == 'win' && steps.windows-package.outputs.signed == 'true'",
     );
+    expect(verify.env).toEqual({
+      AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: "${{ env.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}",
+    });
+  });
+
+  it("passes the signing inputs only to the packaging action", () => {
     const desktop = readWorkflow("release-desktop.yml").jobs.package!;
     expect(desktop.environment).toBe("release");
-    expect(desktop.env!.ALLOW_UNSIGNED).toBe("${{ vars.F5_WINDOWS_ALLOW_UNSIGNED }}");
+    const packaging = desktop.steps!.filter(
+      (candidate) => candidate.uses === "./.github/actions/release-desktop",
+    );
+    expect(packaging).toHaveLength(1);
+    expect(packaging[0]!.env).toMatchObject({
+      ...Object.fromEntries(AZURE_KEYS.map((key) => [key, `\${{ secrets.${key} }}`])),
+      ALLOW_UNSIGNED: "${{ vars.F5_WINDOWS_ALLOW_UNSIGNED }}",
+    });
+    const elsewhere = JSON.stringify([
+      desktop.env,
+      desktop.steps!.filter((candidate) => candidate !== packaging[0]),
+    ]);
+    expect(elsewhere).not.toMatch(/AZURE_|F5_WINDOWS_ALLOW_UNSIGNED|ALLOW_UNSIGNED/);
   });
 
   // Runs the step's script with a stub `node` that records the packaging arguments.
@@ -849,6 +872,28 @@ describe("desktop release signing", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "packages with identical arguments apart from --signed",
+    () => {
+      const signed = runPackage(allKeys).args.trim().split(" ");
+      const unsigned = runPackage({ ALLOW_UNSIGNED: "true" }).args.trim().split(" ");
+      expect(unsigned).not.toContain("--signed");
+      expect(signed.filter((arg) => arg !== "--signed")).toEqual(unsigned);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("treats a whitespace-only value as missing", () => {
+    const run = runPackage({ ...allKeys, AZURE_CLIENT_SECRET: " \t" });
+    expect(run.status).toBe(1);
+    expect(run.args).toBe("");
+    expect(run.stdout).toContain(
+      "::error::Missing Windows release signing configuration (AZURE_CLIENT_SECRET)",
+    );
+    const bridged = runPackage({ AZURE_TENANT_ID: "  ", ALLOW_UNSIGNED: "true" });
+    expect(bridged.status).toBe(0);
+    expect(bridged.output).toBe("signed=false\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
     "builds unsigned only when the bridge is set and no Azure value exists",
     () => {
       const run = runPackage({ ALLOW_UNSIGNED: "true" });
@@ -890,7 +935,7 @@ describe("desktop release signing", () => {
       expect(run.status).toBe(1);
       expect(run.args).toBe("");
       expect(run.stdout).toContain(
-        "::error::Windows signing is configured; remove F5_WINDOWS_ALLOW_UNSIGNED from the release environment",
+        "::error::Windows signing is configured; delete F5_WINDOWS_ALLOW_UNSIGNED at every scope (release environment, repository, organization)",
       );
     }
   });

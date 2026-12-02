@@ -22,7 +22,6 @@ jobs:
       VERSION: ${{ inputs.version }}
       CHANNEL: ${{ inputs.channel }}
       T3CODE_DESKTOP_UPDATE_CHANNEL: ${{ inputs.channel }}
-      ALLOW_UNSIGNED: ${{ vars.F5_WINDOWS_ALLOW_UNSIGNED }}
       PLATFORM: ${{ inputs.platform }}
       ARCH: ${{ inputs.arch }}
       TARGET: ${{ inputs.target }}
@@ -86,6 +85,7 @@ jobs:
           AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
           AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
           AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          ALLOW_UNSIGNED: ${{ vars.F5_WINDOWS_ALLOW_UNSIGNED }}
         with:
           platform: ${{ inputs.platform }}
           arch: ${{ inputs.arch }}
