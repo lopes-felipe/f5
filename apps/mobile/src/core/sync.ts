@@ -732,7 +732,7 @@ export const mobileSync = {
       if (draft ? !owns(link) : !owns(link, selection)) throw new MobileRpcError("stale-action");
       return upload;
     } catch (error) {
-      if (owns(link, selection) && error instanceof MobileConnectionError)
+      if ((draft ? owns(link) : owns(link, selection)) && error instanceof MobileConnectionError)
         disconnected(link, error);
       throw error;
     }

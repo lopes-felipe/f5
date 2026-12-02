@@ -35,7 +35,7 @@ import { takeSharedImage, usePendingAttachments } from "../share/pendingAttachme
 import { deletePhotoFile } from "../../core/photoFiles";
 import { useHostAction } from "../shared/hostAction";
 import { DraftPhotos } from "./DraftPhotos";
-import { photoBudget } from "./photos";
+import { photoBudget, waitUntil } from "./photos";
 import { receiptNotice } from "./receiptNotice";
 
 export interface ComposerHandle {
@@ -260,17 +260,12 @@ export function Composer({
       }
       const prepared = await prepareReplyImage(source, budget);
       if (!prepared) return;
-      // A system picker or permission prompt can briefly suspend the socket.
-      const deadline = Date.now() + 10_000;
-      while (
-        mounted.current &&
-        request === generation.current &&
-        !isSelected() &&
-        Date.now() < deadline
-      )
-        await new Promise((resolve) => setTimeout(resolve, 200));
+      const connected = await waitUntil(
+        isSelected,
+        () => mounted.current && request === generation.current,
+      );
       if (!mounted.current || request !== generation.current) return;
-      if (!isSelected()) throw new Error("Host connection unavailable");
+      if (!connected) throw new Error("Host connection unavailable");
       const upload = await mobileSync.uploadReplyImage(threadId, prepared.bytes);
       if (request !== generation.current || !isSelected()) {
         if (useMobileModel.getState().server?.deviceId === deviceId)

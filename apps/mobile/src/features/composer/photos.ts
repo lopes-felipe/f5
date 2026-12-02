@@ -27,3 +27,24 @@ export function draftAttachments(images: readonly DraftImage[] | undefined) {
 export function keepsPhotosAfterRejection(reason: string | undefined) {
   return reason === "stale-defaults" || reason === "desktop-composer";
 }
+
+/** Whether the draft's photos fit the provider's limits, which can shrink with new defaults. */
+export function photosFit(images: readonly DraftImage[], limits: Limits) {
+  const total = images.reduce((sum, image) => sum + image.sizeBytes, 0);
+  return (
+    images.length <= limits.maxCount &&
+    total <= limits.maxImagesBytes &&
+    images.every((image) => image.sizeBytes <= limits.maxImageBytes)
+  );
+}
+
+/**
+ * Waits up to `ms` for `ready`, while `alive` holds. A system picker or permission prompt briefly
+ * suspends the connection, so uploads wait for it to come back.
+ */
+export async function waitUntil(ready: () => boolean, alive: () => boolean, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (alive() && !ready() && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  return alive() && ready();
+}
