@@ -70,33 +70,37 @@ To rerun only those shards on a branch:
 gh workflow run windows-server-unit.yml --ref <branch>
 ```
 
-`iOS companion` (`.github/workflows/mobile-ios.yml`) builds the phone app for an
-iPhone simulator and runs the Maestro pairing and approval smoke. It runs on pull
-requests and main pushes that change the mobile app, the server's mobile access or
-WebSocket code, shared packages, the lockfile or the workflow itself. It is not part
-of `CI result`.
-
-The native app is cached under a key made of Expo's fingerprint of the native inputs
-(app config, config plugins, iOS autolinking and React Native), the Xcode build
-version, and a hash of the workflow and `patches/`. When the key matches, the job
-skips `pod install` and `xcodebuild`. `scripts/ci-ios-rebundle.ts` reruns React
-Native's bundle phase into the restored app with the environment Xcode gives it,
-using the same bundler and `hermesc` from `node_modules`. The app is unsigned, so
-replacing its bundle is safe. Every full build checks this fast path:
-`--verify` rebundles a copy of the fresh app with the generated `ios/` project hidden,
-and fails when the Metro bundle or the bundled assets differ from Xcode's. Hermes
-bytecode is not byte-for-byte reproducible, so a bytecode difference is only logged.
-Main pushes save the cache that pull requests restore; a pull request that changes
-native inputs builds and saves a copy only its own later runs can read. To discard
-every cached app, bump the key's `v1` prefix.
-
-The simulator boots and Maestro downloads in the background while dependencies
-install and the app builds. The pairing fixture starts once the app exists: it gives
-the phone 12 minutes after publishing its pairing code.
-
 That run has no `CI result` job, so it cannot satisfy the required check. Its job
 is a copy of `ci.yml`'s, held identical by the policy test. To run every job,
 including the macOS suites, dispatch `ci.yml` the same way.
+
+`iOS companion` (`.github/workflows/mobile-ios.yml`) builds the phone app for an
+iPhone simulator and runs the Maestro pairing and approval smoke. It runs on pull
+requests and main pushes that change the mobile app or its icon, the server's mobile
+access or WebSocket code, shared packages, the lockfile, dependency patches, the
+rebundle script or the workflow itself, plus weekly and on dispatch. It is not part
+of `CI result`. Only pull request runs cancel each other.
+
+The native app is cached under a key made of Expo's fingerprint of the native inputs
+(app config, config plugins, iOS autolinking and React Native), the Xcode build, the
+ISO week, and a hash of the workflow, the rebundle script and `patches/`. The
+generated project pins no pod versions, so the key rolls weekly; the Monday run
+rebuilds main's app. When the key matches, the job skips `pod install` and
+`xcodebuild`, and `scripts/ci-ios-rebundle.ts` reruns React Native's bundle phase into
+the restored app with the environment Xcode gives it, using the same bundler and
+`hermesc` from `node_modules`. The app is unsigned, so replacing its bundle is safe.
+A full build takes the same path: `--verify` rebundles a copy of the fresh app with
+the generated `ios/` project hidden and fails unless the Metro bundle, the assets and
+the Hermes header (magic number and bytecode version) match Xcode's. Hermes bytecode
+is otherwise not byte-for-byte reproducible, so a difference past the header is only
+logged. The smoke launches that rebundled copy, and only a copy that passed is cached.
+Main runs save the cache that pull requests restore; a pull request that changes
+native inputs saves a copy only its own later runs can read. To discard every cached
+app, bump the key's `v1` prefix or dispatch the workflow after changing it.
+
+The simulator boots and Maestro downloads in the background while dependencies
+install and the app builds. The pairing fixture starts once the simulator is up: it
+gives the phone 15 minutes after publishing its pairing code.
 
 `changelog.yml` reports a separate `Changelog` check on every PR. It requires a new
 changelog fragment, `changes/<category>/<slug>.md`, unless the PR has the

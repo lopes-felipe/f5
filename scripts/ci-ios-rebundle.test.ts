@@ -67,29 +67,62 @@ describe("iOS rebundle", () => {
     expect(posix(resolved.entryFile)).toBe(posix(join(resolved.mobileDir, "index.ts")));
   });
 
-  it("compares the Metro bundle and assets, and only notes bytecode differences", () => {
+  describe("comparison with Xcode's products", () => {
     const write = (root: string, path: string, content: string) => {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), content);
     };
-    const expected = scratch();
-    const actual = scratch();
-    for (const root of [expected, actual]) {
-      write(root, "main.jsbundle", "metro");
-      write(root, "F5.app/assets/icon.png", "png");
-    }
-    write(expected, "F5.app/main.jsbundle", "bytecode-1");
-    write(actual, "F5.app/main.jsbundle", "bytecode-2");
-    expect(compareBundles(expected, actual)).toEqual({
-      errors: [],
-      notes: ["The Hermes bytecode differs (hermesc output is not reproducible)."],
+    // The first 12 bytes stand in for the Hermes magic number and bytecode version.
+    const header = "HERMES-v0099";
+    const products = () => {
+      const expected = scratch();
+      const actual = scratch();
+      for (const root of [expected, actual]) {
+        write(root, "main.jsbundle", "metro");
+        write(root, "F5.app/assets/icon.png", "png");
+      }
+      write(expected, "F5.app/main.jsbundle", `${header}-body-1`);
+      write(actual, "F5.app/main.jsbundle", `${header}-body-2`);
+      return { expected, actual };
+    };
+
+    it("passes matching bundles and only notes bytecode differences past the header", () => {
+      const { expected, actual } = products();
+      expect(compareBundles(expected, actual)).toEqual({
+        errors: [],
+        notes: [
+          "The Hermes bytecode differs past its header (hermesc output is not reproducible).",
+        ],
+      });
     });
-    write(actual, "main.jsbundle", "changed");
-    write(actual, "F5.app/assets/extra.png", "png");
-    expect(compareBundles(expected, actual).errors).toEqual([
-      "The Metro bundle differs from the one Xcode built.",
-      "The bundled assets differ (missing: none; extra: extra.png).",
-    ]);
+
+    it("fails on a different Metro bundle or different, missing or extra assets", () => {
+      const { expected, actual } = products();
+      write(actual, "main.jsbundle", "changed");
+      write(actual, "F5.app/assets/icon.png", "other bytes");
+      write(actual, "F5.app/assets/extra.png", "png");
+      write(expected, "F5.app/assets/gone.png", "png");
+      expect(compareBundles(expected, actual).errors).toEqual([
+        "The Metro bundle differs from the one Xcode built.",
+        "The bundled assets differ (missing: gone.png; extra: extra.png; changed: icon.png).",
+      ]);
+    });
+
+    it("fails when the bytecode is missing, empty or has another header", () => {
+      const { expected, actual } = products();
+      write(actual, "F5.app/main.jsbundle", "HERMES-v0098-body-1");
+      expect(compareBundles(expected, actual).errors).toEqual([
+        "The rebundled Hermes bytecode has a different magic number or version.",
+      ]);
+      write(actual, "F5.app/main.jsbundle", "");
+      expect(compareBundles(expected, actual).errors).toEqual([
+        "The rebundled app has no Hermes bytecode.",
+      ]);
+      rmSync(join(actual, "F5.app", "main.jsbundle"));
+      expect(compareBundles(expected, actual).errors).toEqual([
+        "The rebundled app has no Hermes bytecode.",
+      ]);
+    });
   });
 
   it("refuses a products directory without the app", () => {

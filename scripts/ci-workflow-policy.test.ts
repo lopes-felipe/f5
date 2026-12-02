@@ -292,7 +292,9 @@ describe("CI workflow policy", () => {
     expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
       group: "ios-companion-${{ github.ref }}",
       // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
-      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+      // Main runs never cancel: one may be about to save the native app cache.
+      "cancel-in-progress":
+        "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
     });
   });
   it("runs the iOS companion on main too, so pull requests reuse main's native app", () => {
@@ -300,10 +302,17 @@ describe("CI workflow policy", () => {
     const on = ios.on as {
       pull_request: { paths: string[] };
       push: { branches: string[]; paths: string[] };
+      schedule: { cron: string }[];
+      workflow_dispatch: null;
     };
     expect(on.push.branches).toEqual(["main"]);
     expect(on.push.paths).toEqual(on.pull_request.paths);
-    expect(on.pull_request.paths).toContain("scripts/ci-ios-rebundle.ts");
+    // Everything hashed into the cache key, and the app icon (a native input), triggers.
+    for (const path of ["scripts/ci-ios-rebundle.ts", "patches/**", "assets/icon.png"])
+      expect(on.pull_request.paths, path).toContain(path);
+    // The weekly run reseeds main's cache when the key rolls; dispatch does it by hand.
+    expect(on.schedule).toHaveLength(1);
+    expect(on).toHaveProperty("workflow_dispatch");
     const steps = ios.jobs.simulator!.steps!;
     const named = (name: string) => {
       const index = steps.findIndex((step) => step.name === name);
@@ -313,35 +322,49 @@ describe("CI workflow policy", () => {
     const fingerprint = named("Fingerprint the native app").step;
     expect(fingerprint.run).toContain("fingerprint:generate --platform ios");
     expect(fingerprint.run).toContain("xcodebuild -version");
-    expect(fingerprint.env?.INPUTS_HASH).toContain("hashFiles('.github/workflows/mobile-ios.yml'");
+    expect(fingerprint.run).toContain("date -u +%G-W%V");
+    for (const input of [".github/workflows/mobile-ios.yml", "scripts/ci-ios-rebundle.ts"])
+      expect(fingerprint.env?.INPUTS_HASH).toContain(`'${input}'`);
+    expect(fingerprint.env?.INPUTS_HASH).toContain("'patches/**'");
     const cacheAction = steps.find((step) => step.uses?.startsWith("actions/cache/restore@"))!;
     const pin = cacheAction.uses!.split("@")[1];
     expect(pin).toMatch(/^[0-9a-f]{40}$/);
     const restore = named("Restore the cached native app");
     const build = named("Generate and build the iOS app");
-    const check = named("Check the JavaScript-only rebuild against Xcode");
-    const save = named("Save the native app");
+    const check = named("Rebundle the fresh app and check it against Xcode");
     const rebundle = named("Rebundle JavaScript into the cached app");
+    const smoke = named("Pair and respond to an existing approval");
+    const save = named("Save the native app");
     expect(restore.step.uses).toBe(`actions/cache/restore@${pin}`);
     expect(save.step.uses).toBe(`actions/cache/save@${pin}`);
     expect(save.step.with).toEqual(restore.step.with);
     expect(restore.step.with?.key).toBe("${{ steps.native.outputs.key }}");
-    // A full build proves the cache-hit path before its app is saved.
+    // A full build rebundles its own app as a hit would; the smoke launches that copy,
+    // and only a copy that passed is cached.
     const miss = "steps.native-cache.outputs.cache-hit != 'true'";
     for (const { step } of [build, check, save]) expect(step.if).toBe(miss);
     expect(check.step.run).toContain("node scripts/ci-ios-rebundle.ts --verify");
-    expect(build.index).toBeLessThan(check.index);
-    expect(check.index).toBeLessThan(save.index);
+    expect(check.step.run).toContain('"$RUNNER_TEMP/f5-ios-native"');
     expect(rebundle.step.if).toBe("steps.native-cache.outputs.cache-hit == 'true'");
+    expect(build.index).toBeLessThan(check.index);
+    expect(smoke.index).toBeLessThan(save.index);
+    expect(named("Install the release build on an iPhone simulator").step.run).toContain(
+      '"$RUNNER_TEMP/f5-ios-native/F5.app"',
+    );
     // The simulator boots and Maestro downloads before dependencies install.
     const setup = steps.findIndex((step) => step.uses === "./.github/actions/setup");
     expect(named("Start booting an iPhone simulator").index).toBeLessThan(setup);
+    const maestro = named("Start downloading Maestro").step;
     expect(named("Start downloading Maestro").index).toBeLessThan(setup);
-    // The fixture starts after the app exists: it waits only 12 minutes for the phone.
-    expect(named("Start the approval fixture").index).toBeGreaterThan(rebundle.index);
-    const smoke = named("Pair and respond to an existing approval").step;
-    expect(smoke.run).toContain("f5-phone-fixture.status");
-    expect(smoke.run).toContain("seq 1 300");
+    // Background groups record failures too, despite the step's errexit.
+    expect(maestro.run).toContain("set +e");
+    // The fixture waits a limited time for the phone, so it starts once the simulator is up.
+    const fixture = named("Start the approval fixture");
+    expect(fixture.index).toBe(named("Wait for the simulator to boot").index + 1);
+    expect(fixture.step.run).toContain("|| status=$?");
+    expect(smoke.step.run).toContain("f5-phone-fixture.status");
+    expect(smoke.step.run).toContain("seq 1 300");
+    expect(named("Upload simulator smoke diagnostics").step.if).toBe("failure()");
     const stop = named("Stop the approval fixture");
     expect(stop.step.if).toBe("always()");
     expect(stop.index).toBe(steps.length - 1);

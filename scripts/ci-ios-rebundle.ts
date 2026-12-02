@@ -1,22 +1,22 @@
 // Rebundles the JavaScript of a cached iOS simulator app, for
 // `.github/workflows/mobile-ios.yml`:
 //
-//   node scripts/ci-ios-rebundle.ts <products-dir>           # refresh <products-dir>/F5.app
-//   node scripts/ci-ios-rebundle.ts --verify <products-dir>  # compare with Xcode's bundle
+//   node scripts/ci-ios-rebundle.ts <products-dir>
+//       Refresh <products-dir>/F5.app (a cache hit).
+//   node scripts/ci-ios-rebundle.ts --verify <xcode-products-dir> <target-dir>
+//       Copy Xcode's fresh app to <target-dir>, rebundle it as a cache hit would, and
+//       compare the result with Xcode's (a cache miss). CI then tests and caches the
+//       rebundled copy, so the fast path is what every run launches.
 //
 // The native app depends only on native inputs (the workflow keys its cache on Expo's
 // fingerprint), so when those are unchanged CI skips `pod install` and `xcodebuild` and
 // only reruns React Native's bundle phase with the environment Xcode gives it. The
 // bundler and `hermesc` both come from node_modules, exactly as in the Xcode build.
-//
-// `--verify` runs after a full build: it rebundles a copy of the fresh app with the
-// generated `ios/` project hidden (as on a cache hit) and fails when the Metro output or
-// the bundled assets differ from Xcode's, so the fast path stays honest.
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
-  mkdtempSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -24,12 +24,13 @@ import {
   statSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const APP_NAME = "F5.app";
 const repoRoot = resolve(import.meta.dirname, "..");
+/** Hermes bytecode starts with an 8-byte magic number and a 4-byte bytecode version. */
+export const HERMES_HEADER_BYTES = 12;
 
 export interface RebundleInputs {
   mobileDir: string;
@@ -125,8 +126,12 @@ function files(dir: string): string[] {
     .toSorted();
 }
 
-const same = (a: string, b: string) =>
-  existsSync(a) && existsSync(b) && readFileSync(a).equals(readFileSync(b));
+const read = (path: string) => (existsSync(path) ? readFileSync(path) : undefined);
+const same = (a: string, b: string) => {
+  const left = read(a);
+  const right = read(b);
+  return left !== undefined && right !== undefined && left.equals(right);
+};
 
 /** Differences between Xcode's products (`expected`) and a rebundled copy (`actual`). */
 export function compareBundles(
@@ -141,52 +146,75 @@ export function compareBundles(
   const actualAssets = files(join(actual, APP_NAME, "assets"));
   const missing = expectedAssets.filter((file) => !actualAssets.includes(file));
   const extra = actualAssets.filter((file) => !expectedAssets.includes(file));
-  if (missing.length || extra.length)
+  const changed = expectedAssets.filter(
+    (file) =>
+      actualAssets.includes(file) &&
+      !same(join(expected, APP_NAME, "assets", file), join(actual, APP_NAME, "assets", file)),
+  );
+  if (missing.length || extra.length || changed.length)
     errors.push(
-      `The bundled assets differ (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"}).`,
+      `The bundled assets differ (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"}; changed: ${changed.join(", ") || "none"}).`,
     );
-  if (!same(join(expected, APP_NAME, "main.jsbundle"), join(actual, APP_NAME, "main.jsbundle")))
-    // `hermesc -O` is not byte-for-byte reproducible even for identical input, so the
-    // Metro bundle above is the real comparison.
-    notes.push("The Hermes bytecode differs (hermesc output is not reproducible).");
+  // `hermesc -O` is not byte-for-byte reproducible even for identical input, so only the
+  // header must match: a different magic number or bytecode version would crash the VM.
+  const expectedCode = read(join(expected, APP_NAME, "main.jsbundle"));
+  const actualCode = read(join(actual, APP_NAME, "main.jsbundle"));
+  if (!actualCode?.length) errors.push("The rebundled app has no Hermes bytecode.");
+  else if (
+    !expectedCode ||
+    !actualCode
+      .subarray(0, HERMES_HEADER_BYTES)
+      .equals(expectedCode.subarray(0, HERMES_HEADER_BYTES))
+  )
+    errors.push("The rebundled Hermes bytecode has a different magic number or version.");
+  else if (!actualCode.equals(expectedCode))
+    notes.push("The Hermes bytecode differs past its header (hermesc output is not reproducible).");
   return { errors, notes };
 }
 
-/** Rebundles a copy of a freshly built app as a cache hit would, and compares the two. */
-export function verify(productsDir: string, options: { root?: string } = {}): boolean {
+/**
+ * Copies a freshly built app to `targetDir`, rebundles it as a cache hit would (with the
+ * generated `ios/` project hidden) and compares the result with Xcode's products. The
+ * rebundled copy stays in `targetDir` for CI to test and cache.
+ */
+export function verify(
+  productsDir: string,
+  targetDir: string,
+  options: { root?: string } = {},
+): boolean {
   const mobileDir = join(options.root ?? repoRoot, "apps", "mobile");
-  const scratch = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "f5-ios-verify-"));
   const ios = join(mobileDir, "ios");
   const hidden = join(mobileDir, ".ios-hidden-for-verify");
+  rmSync(join(targetDir, APP_NAME), { recursive: true, force: true });
+  mkdirSync(targetDir, { recursive: true });
+  cpSync(join(productsDir, APP_NAME), join(targetDir, APP_NAME), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  // A cache hit has no generated project; bundle without it.
+  if (existsSync(ios)) renameSync(ios, hidden);
   try {
-    cpSync(join(productsDir, APP_NAME), join(scratch, APP_NAME), {
-      recursive: true,
-      verbatimSymlinks: true,
-    });
-    // A cache hit has no generated project; bundle without it.
-    if (existsSync(ios)) renameSync(ios, hidden);
-    try {
-      rebundle(scratch, options);
-    } finally {
-      if (existsSync(hidden)) renameSync(hidden, ios);
-    }
-    const { errors, notes } = compareBundles(productsDir, scratch);
-    for (const note of notes) console.log(note);
-    for (const error of errors) console.log(`::error title=iOS rebundle::${error}`);
-    return errors.length === 0;
+    rebundle(targetDir, options);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    if (existsSync(hidden)) renameSync(hidden, ios);
   }
+  const { errors, notes } = compareBundles(productsDir, targetDir);
+  for (const note of notes) console.log(note);
+  for (const error of errors) console.log(`::error title=iOS rebundle::${error}`);
+  return errors.length === 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const verifying = args[0] === "--verify";
-  const productsDir = verifying ? args[1] : args[0];
   try {
-    if (!productsDir) throw new Error("Usage: ci-ios-rebundle.ts [--verify] <products-dir>");
-    if (verifying) process.exitCode = verify(resolve(productsDir)) ? 0 : 1;
-    else rebundle(resolve(productsDir));
+    if (args[0] === "--verify") {
+      if (!args[1] || !args[2])
+        throw new Error("Usage: ci-ios-rebundle.ts --verify <xcode-products-dir> <target-dir>");
+      process.exitCode = verify(resolve(args[1]), resolve(args[2])) ? 0 : 1;
+    } else {
+      if (!args[0]) throw new Error("Usage: ci-ios-rebundle.ts <products-dir>");
+      rebundle(resolve(args[0]));
+    }
   } catch (error) {
     console.log(`::error title=iOS rebundle::${(error as Error).message}`);
     process.exitCode = 1;
