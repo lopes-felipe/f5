@@ -60,6 +60,7 @@ import {
 } from "../diffRouteSearch";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useContextDocumentTitle } from "../hooks/useDocumentTitle";
+import { useAutoDockPanel } from "../hooks/useAutoDockPanel";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useAgentsPanelStore } from "../agentsPanelStore";
 import { AgentTranscriptPanel } from "../components/AgentTranscriptPanel";
@@ -95,6 +96,7 @@ function selectThreadRouteSettings(settings: AppSettings) {
   return {
     timestampFormat: settings.timestampFormat,
     workspaceFileTreeEntryLimit: settings.workspaceFileTreeEntryLimit,
+    autoDockPanels: settings.autoDockPanels,
   };
 }
 
@@ -476,6 +478,21 @@ function ChatThreadRouteView() {
       threadTasks,
     ],
   );
+  // Wide windows dock Plan, or the latest turn's changes, instead of leaving
+  // the space beside the conversation empty.
+  const latestTurnDiffAvailable =
+    latestTurnSettled &&
+    latestTurn?.state === "completed" &&
+    (thread?.turnDiffSummaries ?? []).some(
+      (summary) => summary.turnId === latestTurn.turnId && summary.files.length > 0,
+    );
+  useAutoDockPanel({
+    threadId: threadExists ? threadId : null,
+    enabled: settings.autoDockPanels,
+    inlineLayout: !shouldUseRightPanelSheet,
+    planAvailable: activePlan !== null || activeProposedPlan !== null,
+    diffAvailable: latestTurnDiffAvailable,
+  });
   const markdownCwd = threadWorkspaceCwd(thread ?? draftThread, activeProject);
   // A thread without a project treats its own folder as the root; the shared scratch root is
   // never shown.

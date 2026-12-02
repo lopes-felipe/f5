@@ -57,6 +57,15 @@ interface RightPanelStoreState {
   finishProactiveDiffNavigation: (threadId: ThreadId) => void;
   proactiveTurnBaselineByThreadId: Record<string, { turnId: TurnId; revision: number }>;
   captureProactiveTurnRevision: (threadId: ThreadId, turnId: TurnId) => number;
+  /**
+   * Panels docked because a wide window had room, keyed by thread, with the
+   * user-action revision at the time. A later user action outdates the entry.
+   */
+  autoDockByThreadId: Record<string, { surfaceId: string; revision: number }>;
+  /** Wide-window dock: opens the surface as an automatic (non-user) change. */
+  autoDock: (threadId: ThreadId, kind: "plan" | "diff") => void;
+  /** Closes an auto-docked panel the user has not touched since it opened. */
+  autoUndock: (threadId: ThreadId) => void;
   openProactive: (
     threadId: ThreadId,
     request:
@@ -294,6 +303,44 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         return { pendingProactiveDiffNavigationByThreadId: rest };
       }),
     proactiveTurnBaselineByThreadId: {},
+    autoDockByThreadId: {},
+    autoDock: (threadId, kind) =>
+      automaticSet((state) => {
+        const current = selectThreadRightPanelState(state.byThreadId, threadId);
+        if (current.isOpen) return state;
+        const surface = singletonSurface(kind);
+        return {
+          byThreadId: updateThread(state.byThreadId, threadId, (panel) =>
+            upsertSurface(panel, surface),
+          ),
+          autoDockByThreadId: {
+            ...state.autoDockByThreadId,
+            [threadId]: {
+              surfaceId: surface.id,
+              revision: state.userActionRevisionByThreadId[threadId] ?? 0,
+            },
+          },
+        };
+      }),
+    autoUndock: (threadId) =>
+      automaticSet((state) => {
+        const dock = state.autoDockByThreadId[threadId];
+        if (!dock) return state;
+        const { [threadId]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
+        const untouched = (state.userActionRevisionByThreadId[threadId] ?? 0) === dock.revision;
+        if (!untouched) return { autoDockByThreadId };
+        return {
+          autoDockByThreadId,
+          byThreadId: updateThread(state.byThreadId, threadId, (panel) => {
+            const surfaces = panel.surfaces.filter((surface) => surface.id !== dock.surfaceId);
+            return {
+              isOpen: false,
+              surfaces,
+              activeSurfaceId: surfaces[0]?.id ?? null,
+            };
+          }),
+        };
+      }),
     captureProactiveTurnRevision: (threadId, turnId) => {
       const state = get();
       const previous = state.proactiveTurnBaselineByThreadId[threadId];
@@ -575,8 +622,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
           state.proactivePullRequestKeyByThreadId;
         const { [key]: _navigation, ...pendingProactiveDiffNavigationByThreadId } =
           state.pendingProactiveDiffNavigationByThreadId;
+        const { [key]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
         return {
           byThreadId,
+          autoDockByThreadId,
           userActionRevisionByThreadId,
           proactiveDiffTurnIdByThreadId,
           proactiveTurnBaselineByThreadId,

@@ -56,7 +56,42 @@ describe("rightPanelStore", () => {
       proactiveTurnBaselineByThreadId: {},
       proactivePullRequestKeyByThreadId: {},
       pendingProactiveDiffNavigationByThreadId: {},
+      autoDockByThreadId: {},
     });
+  });
+
+  it("auto-docks without counting as a user choice and undocks only an untouched dock", () => {
+    const panels = useRightPanelStore.getState();
+    panels.autoDock(THREAD_A, "plan");
+    let state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]).toMatchObject({ isOpen: true, activeSurfaceId: "plan" });
+    expect(state.userActionRevisionByThreadId[THREAD_A] ?? 0).toBe(0);
+    expect(state.autoDockByThreadId[THREAD_A]).toEqual({ surfaceId: "plan", revision: 0 });
+
+    panels.autoUndock(THREAD_A);
+    state = useRightPanelStore.getState();
+    expect(selectThreadRightPanelState(state.byThreadId, THREAD_A)).toMatchObject({
+      isOpen: false,
+      surfaces: [],
+    });
+    expect(state.autoDockByThreadId[THREAD_A]).toBeUndefined();
+
+    // Once the user touches the docked panel it is theirs: undock keeps it open.
+    panels.autoDock(THREAD_A, "diff");
+    panels.open(THREAD_A, "files");
+    panels.autoUndock(THREAD_A);
+    state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]?.isOpen).toBe(true);
+    expect(state.autoDockByThreadId[THREAD_A]).toBeUndefined();
+  });
+
+  it("never auto-docks over an open panel", () => {
+    const panels = useRightPanelStore.getState();
+    panels.open(THREAD_A, "files");
+    panels.autoDock(THREAD_A, "plan");
+    const state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]?.activeSurfaceId).toBe("files");
+    expect(state.autoDockByThreadId[THREAD_A]).toBeUndefined();
   });
 
   it("keeps a manual choice ahead of an automatic offer, including closing an empty panel", () => {

@@ -13737,6 +13737,49 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
+    it("docks Plan on wide windows until the user closes it", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(
+          () => {
+            expect(panel().isOpen).toBe(true);
+            expect(panel().activeSurfaceId).toBe("plan");
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+        // Auto-docking is not a user choice...
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+        // ...but closing it is, and the dock never comes back for this thread.
+        useRightPanelStore.getState().close(THREAD_ID);
+        await waitForLayout();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(false);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("does not dock a panel on windows narrower than 2400px", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "mbp", width: 1_728, height: 1_000 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(
+          selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID).isOpen,
+        ).toBe(false);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
     it("keeps the status cards inline when the side space setting is off", async () => {
       persistAppSettings({ compactChatLayout: false, wideScreenGutters: false });
       const mounted = await mountChatView({
