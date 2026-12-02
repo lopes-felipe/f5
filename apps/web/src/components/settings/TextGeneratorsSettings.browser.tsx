@@ -54,15 +54,20 @@ it("saves an API endpoint and multiple models from the add dialog", async () => 
     await page.getByRole("combobox", { name: "Text generator preset" }).selectOptions("Ollama");
     await page.getByRole("textbox", { name: "Text generator model IDs" }).fill("llama, qwen");
     await page.getByRole("button", { name: "Add", exact: true }).click();
-    expect(mocks.update).toHaveBeenCalledWith({
-      textGenerators: expect.objectContaining({
-        [Object.keys(mocks.update.mock.calls[0]![0].textGenerators)[0]!]: expect.objectContaining({
-          label: "Ollama",
-          baseUrl: "http://localhost:11434/v1",
-          models: ["llama", "qwen"],
+    expect(mocks.update).toHaveBeenCalledWith(
+      {
+        textGenerators: expect.objectContaining({
+          [Object.keys(mocks.update.mock.calls[0]![0].textGenerators)[0]!]: expect.objectContaining(
+            {
+              label: "Ollama",
+              baseUrl: "http://localhost:11434/v1",
+              models: ["llama", "qwen"],
+            },
+          ),
         }),
-      }),
-    });
+      },
+      { reportErrors: false },
+    );
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
@@ -77,11 +82,14 @@ it("keeps the stored key when a typed replacement is cleared", async () => {
     await page.getByLabelText("Text generator API key", { exact: true }).fill("replacement");
     await page.getByLabelText("Text generator API key", { exact: true }).fill("");
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    expect(mocks.update).toHaveBeenLastCalledWith({
-      textGenerators: {
-        textgen_test: expect.objectContaining({ apiKey: "", apiKeyRedacted: true }),
+    expect(mocks.update).toHaveBeenLastCalledWith(
+      {
+        textGenerators: {
+          textgen_test: expect.objectContaining({ apiKey: "", apiKeyRedacted: true }),
+        },
       },
-    });
+      { reportErrors: false },
+    );
   } finally {
     await screen.unmount();
   }

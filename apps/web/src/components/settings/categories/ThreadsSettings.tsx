@@ -2,6 +2,7 @@ import {
   CLAUDE_SUBAGENT_EFFORT_OPTIONS,
   type ClaudeSubagentEffort,
   DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
+  type ServerConfig,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
 } from "@t3tools/contracts";
 import { useQuery } from "@tanstack/react-query";
@@ -14,10 +15,11 @@ import {
   resolveAuxiliaryAppModelSelection,
 } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions } from "../../../lib/serverReactQuery";
 import { resolveClaudeSubagentModel } from "../../ChatView.logic";
 import { RUNTIME_MODE_PRESENTATION } from "../../chat/runtimeModePresentation";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useClaudeSubagentModels, useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
 import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
@@ -63,8 +65,27 @@ export function ThreadsSettings() {
   );
 }
 
+const selectThreadsPageSettings = pickSettings([
+  "autoResumeUsageLimitedThreads",
+  "codexThreadTitleModel",
+  "customCodexModels",
+  "defaultRuntimeMode",
+  "defaultThreadEnvMode",
+  "endpointSafeCommands",
+  "followUpBehavior",
+  "keepAwakeWhileAgentsWork",
+  "resumeActiveTurnsAfterRestart",
+  "threadTitleInstructions",
+  "usageBackgroundSampling",
+]);
+
+const EMPTY_PROVIDERS: ServerConfig["providers"] = [];
+const selectProviders = (config: ServerConfig) => config.providers;
+
 function NewThreadDefaults() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectThreadsPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const changed =
     settings.defaultRuntimeMode !== defaults.defaultRuntimeMode ||
     settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode ||
@@ -246,9 +267,12 @@ function RuntimeSettings() {
 }
 
 function HelperSettings() {
-  const { settings, updateSettings } = useSettingsRouteContext();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const liveProviders = serverConfigQuery.data?.providers ?? [];
+  const settings = useSettings(selectThreadsPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const { data: liveProviders = EMPTY_PROVIDERS } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectProviders,
+  });
   const threadTitleModelOptions = getAppModelOptions(
     "codex",
     settings.customCodexModels,
@@ -360,7 +384,7 @@ export function ClaudeSubagentControls({
   readonly value: typeof DEFAULT_CLAUDE_PROJECT_SETTINGS;
   readonly onChange: (patch: ClaudeSubagentSettingsPatch) => void;
 }) {
-  const { claudeSubagentModelOptions, claudeSubagentModelLabel } = useSettingsRouteContext();
+  const { claudeSubagentModelOptions, claudeSubagentModelLabel } = useClaudeSubagentModels();
   const effectiveModel = resolveClaudeSubagentModel(
     value.subagentModel,
     claudeSubagentModelOptions,
@@ -461,7 +485,7 @@ const CLAUDE_SUBAGENT_EFFORT_LABELS: Record<ClaudeSubagentEffort, string> = {
 };
 
 function ClaudeSubagentSettings() {
-  const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useSettingsRouteContext();
+  const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useClaudeSubagentSettings();
   const changed =
     claudeSubagentDefaults.subagentsEnabled !== DEFAULT_CLAUDE_PROJECT_SETTINGS.subagentsEnabled ||
     claudeSubagentDefaults.subagentModel !== DEFAULT_CLAUDE_PROJECT_SETTINGS.subagentModel ||

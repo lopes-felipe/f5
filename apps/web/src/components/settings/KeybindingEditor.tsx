@@ -32,6 +32,7 @@ import { groupKeybindingRows } from "./KeybindingEditor.logic";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { useSettingsKeybindings } from "./useSettingsKeybindings";
 
 interface KeybindingRow {
   readonly id: string;
@@ -141,8 +142,8 @@ function applyKeybindingMutationResult(
 }
 
 export function KeybindingEditor() {
-  const { keybindings, customKeybindings, keybindingConflicts, projects } =
-    useSettingsRouteContext();
+  const { projects } = useSettingsRouteContext();
+  const { keybindings, customKeybindings, keybindingConflicts } = useSettingsKeybindings();
   const queryClient = useQueryClient();
   const projectScripts = useMemo(() => projects.flatMap((project) => project.scripts), [projects]);
   const commandOptions = useMemo(() => uniqueCommands(projectScripts), [projectScripts]);

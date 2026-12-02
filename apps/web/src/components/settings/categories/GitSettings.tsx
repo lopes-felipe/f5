@@ -11,18 +11,23 @@ import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Equal } from "effect";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
   GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN,
   GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_MAX,
   buildAppSettingsPatch,
+  getAppModelOptions,
 } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
-import { serverConfigQueryOptions, serverQueryKeys } from "../../../lib/serverReactQuery";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+import {
+  selectServerConfigSettings,
+  serverConfigQueryOptions,
+  serverQueryKeys,
+} from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -69,6 +74,20 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const selectGitPageSettings = pickSettings([
+  "enableGitStatusAutoRefresh",
+  "gitStatusAutoRefreshIntervalSeconds",
+  "prHubStalledAfterHours",
+  "worktreeDisposablePaths",
+  "worktreeSubmodules",
+]);
+
+const selectWritingSettings = pickSettings([
+  "customCodexModels",
+  "sourceControlWriting",
+  "textGenerationModel",
+]);
+
 export function GitSettings() {
   return (
     <>
@@ -83,7 +102,9 @@ export function GitSettings() {
 }
 
 function WorktreeSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   return (
     <SettingsCard
       title="Worktrees"
@@ -164,7 +185,9 @@ function WorktreeSettings() {
 }
 
 function SyncSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const autoPullDefaultBranch = useSettings((unified) => unified.autoPullDefaultBranch);
   const autoLinkShellCreatedMergeRequests = useSettings(
     (unified) => unified.autoLinkShellCreatedMergeRequests,
@@ -230,7 +253,10 @@ function SyncSettings() {
             aria-label="Auto-pull default branches"
             checked={autoPullDefaultBranch}
             onCheckedChange={(value) =>
-              void updateServerSettings({ autoPullDefaultBranch: value }).catch((error: unknown) =>
+              void updateServerSettings(
+                { autoPullDefaultBranch: value },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
                 toastManager.add({
                   type: "error",
                   title: "Could not save auto-pull",
@@ -249,13 +275,15 @@ function SyncSettings() {
             aria-label="Link shell-created GitLab merge requests"
             checked={autoLinkShellCreatedMergeRequests}
             onCheckedChange={(value) => {
-              void updateServerSettings({ autoLinkShellCreatedMergeRequests: value }).catch(
-                (error: unknown) =>
-                  toastManager.add({
-                    type: "error",
-                    title: "Could not save merge request linking",
-                    description: errorMessage(error),
-                  }),
+              void updateServerSettings(
+                { autoLinkShellCreatedMergeRequests: value },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
+                toastManager.add({
+                  type: "error",
+                  title: "Could not save merge request linking",
+                  description: errorMessage(error),
+                }),
               );
             }}
           />
@@ -266,16 +294,20 @@ function SyncSettings() {
 }
 
 function WritingSettings() {
-  const {
-    settings,
-    defaults,
-    updateSettings,
-    gitTextGenerationModelOptions,
-    selectedGitTextGenerationModelLabel,
-  } = useSettingsRouteContext();
-  const unifiedSettings = useSettings();
-  const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
-  const writingPreferences = unifiedSettings.sourceControlWriting;
+  const settings = useSettings(selectWritingSettings);
+  const { updateSettings } = useUpdateSettings();
+  const updateUnifiedSettings = updateSettings;
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
+  const gitTextGenerationModelOptions = useMemo(
+    () => getAppModelOptions("codex", settings.customCodexModels, settings.textGenerationModel),
+    [settings.customCodexModels, settings.textGenerationModel],
+  );
+  const selectedGitTextGenerationModelLabel =
+    gitTextGenerationModelOptions.find(
+      (option) =>
+        option.slug === (settings.textGenerationModel ?? DEFAULT_GIT_TEXT_GENERATION_MODEL),
+    )?.name ?? settings.textGenerationModel;
+  const writingPreferences = settings.sourceControlWriting;
   const writingPreferencesRef = useRef(writingPreferences);
   const writingPreferencesUpdatesRef = useRef(0);
   useEffect(() => {
@@ -470,14 +502,18 @@ function useSavedListDraft(saved: string) {
 }
 
 function PullRequestSettings() {
-  const { settings, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
   const defaultMergeMethod = useSettings((unified) => unified.prHubDefaultMergeMethod);
   const removeAgentCredits = useSettings((unified) => unified.removeAgentCreditsOnMerge);
   const { updateSettings: updateServerSettings } = useUpdateSettings();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerConfigSettings,
+  });
   const queryClient = useQueryClient();
   const prHubSettings: PrHubSettings =
-    serverConfigQuery.data?.settings?.prHub ?? DEFAULT_SERVER_SETTINGS.prHub;
+    serverConfigQuery.data?.prHub ?? DEFAULT_SERVER_SETTINGS.prHub;
   const prHubRefreshEnabled = prHubSettings.pollIntervalSeconds !== 0;
   // Compared as text: every settings save returns new arrays, and resetting on identity
   // would wipe a draft in one field when another field saves.
@@ -486,12 +522,13 @@ function PullRequestSettings() {
   const mergeMethodValue = defaultMergeMethod ?? "last-used";
 
   const setDefaultMergeMethod = (value: "merge" | "squash" | "rebase" | null) => {
-    void updateServerSettings({ prHubDefaultMergeMethod: value }).catch((error: unknown) =>
-      toastManager.add({
-        type: "error",
-        title: "Could not save merge method",
-        description: errorMessage(error),
-      }),
+    void updateServerSettings({ prHubDefaultMergeMethod: value }, { reportErrors: false }).catch(
+      (error: unknown) =>
+        toastManager.add({
+          type: "error",
+          title: "Could not save merge method",
+          description: errorMessage(error),
+        }),
     );
   };
 
@@ -571,13 +608,15 @@ function PullRequestSettings() {
             aria-label="Remove agent credits when merging"
             checked={removeAgentCredits}
             onCheckedChange={(enabled) =>
-              void updateServerSettings({ removeAgentCreditsOnMerge: enabled }).catch(
-                (error: unknown) =>
-                  toastManager.add({
-                    type: "error",
-                    title: "Could not save merge-message setting",
-                    description: errorMessage(error),
-                  }),
+              void updateServerSettings(
+                { removeAgentCreditsOnMerge: enabled },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
+                toastManager.add({
+                  type: "error",
+                  title: "Could not save merge-message setting",
+                  description: errorMessage(error),
+                }),
               )
             }
           />

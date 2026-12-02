@@ -237,10 +237,10 @@ it("adopts late-loading author settings and saves only real changes", async () =
   await expect.element(page.getByText(/Enter both a name and an email/)).toBeVisible();
   await page.getByLabelText("Git author email").fill("new@example.com");
   await save.click();
-  expect(settingsStore.updateSettings).toHaveBeenCalledWith({
-    gitAuthorName: "New Name",
-    gitAuthorEmail: "new@example.com",
-  });
+  expect(settingsStore.updateSettings).toHaveBeenCalledWith(
+    { gitAuthorName: "New Name", gitAuthorEmail: "new@example.com" },
+    { reportErrors: false },
+  );
 });
 
 it("keeps an in-flight account check when saving the Git author", async () => {

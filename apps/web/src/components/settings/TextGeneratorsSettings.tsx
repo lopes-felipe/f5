@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { textGeneratorRequestUrl } from "@t3tools/shared/serverSettings";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -22,6 +23,11 @@ import { Input } from "../ui/input";
 import { NativeSelect } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingsCard } from "./SettingsCard";
+
+const selectTextGeneratorSettings = pickSettings([
+  "textGenerationModelSelection",
+  "textGenerators",
+]);
 
 const presets = {
   OpenAI: ["openaiCompatible", "https://api.openai.com/v1"],
@@ -60,7 +66,7 @@ type DialogTarget =
   | { readonly mode: "edit"; readonly id: ProviderInstanceId };
 
 export function TextGeneratorsSettings() {
-  const settings = useSettings();
+  const settings = useSettings(selectTextGeneratorSettings);
   const { updateSettings } = useUpdateSettings();
   const [dialogOpen, setDialogOpen] = useState(false);
   // Kept after close so the popup keeps its content during the exit animation.
@@ -195,9 +201,10 @@ export function TextGeneratorsSettings() {
             editingId={editingId}
             initial={editing ?? presetDraft("OpenAI")}
             onSave={async (id, config) => {
-              await updateSettings({
-                textGenerators: { ...settings.textGenerators, [id]: config },
-              });
+              await updateSettings(
+                { textGenerators: { ...settings.textGenerators, [id]: config } },
+                { reportErrors: false },
+              );
               setDialogOpen(false);
             }}
             onCancel={() => setDialogOpen(false)}

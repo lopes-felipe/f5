@@ -4,10 +4,18 @@ import type { AlwaysAllowedIntegration, ChromeReadiness } from "@t3tools/contrac
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { INTEGRATION_DISCLOSURES } from "@t3tools/shared/providerIntegrationCertification";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { readNativeApi } from "../../nativeApi";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsCard";
+
+const selectChromeIntegrationSettings = pickSettings([
+  "enableClaudeInChrome",
+  "enableCodexChrome",
+  "providerInstances",
+  "providers",
+]);
 
 const INTEGRATIONS = {
   claude: {
@@ -39,7 +47,7 @@ const ELIGIBILITY_LABEL: Record<ChromeReadiness["eligibility"], string> = {
 
 /** Enabled instances of one driver, default instance included. */
 function useInstanceIds(driver: string): ReadonlyArray<{ id: string; label: string }> {
-  const settings = useSettings();
+  const settings = useSettings(selectChromeIntegrationSettings);
   const instances = Object.entries(settings.providerInstances ?? {})
     .filter(([, instance]) => instance.driver === driver && instance.enabled)
     .map(([id, instance]) => ({ id, label: instance.displayName ?? id }));
@@ -113,7 +121,7 @@ function AlwaysAllowRow({ provider }: { provider: keyof typeof INTEGRATIONS }) {
 
 export function ChromeIntegrationRows({ provider }: { provider: keyof typeof INTEGRATIONS }) {
   const integration = INTEGRATIONS[provider];
-  const settings = useSettings();
+  const settings = useSettings(selectChromeIntegrationSettings);
   const { updateSettings } = useUpdateSettings();
   const enabled = settings[integration.setting] ?? false;
   const instances = useInstanceIds(integration.driver);

@@ -16,7 +16,7 @@ export function WorktreeLocationSettings() {
     setSaving(true);
     setError(null);
     try {
-      await updateSettings({ worktreesDirectory: value });
+      await updateSettings({ worktreesDirectory: value }, { reportErrors: false });
       setDraft(value);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

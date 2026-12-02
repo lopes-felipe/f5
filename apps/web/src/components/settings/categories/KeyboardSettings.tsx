@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { formatShortcutLabel } from "../../../keybindings";
 import { formatKeybindingCommandLabel } from "../../../lib/keybindingConflicts";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useOpenKeybindingsFile, useSettingsKeybindings } from "../useSettingsKeybindings";
 import { KeybindingEditor } from "../KeybindingEditor";
 import { SettingsCard } from "../SettingsCard";
 import { Button } from "../../ui/button";
@@ -10,14 +11,10 @@ import { Button } from "../../ui/button";
 export { KEYBOARD_SETTINGS_DESCRIPTORS } from "./KeyboardSettings.descriptors";
 
 export function KeyboardSettings() {
-  const {
-    projects,
-    keybindingConflicts,
-    keybindingsConfigPath,
-    isOpeningKeybindings,
-    openKeybindingsError,
-    openKeybindingsFile,
-  } = useSettingsRouteContext();
+  const { projects } = useSettingsRouteContext();
+  const { keybindingConflicts } = useSettingsKeybindings();
+  const { keybindingsConfigPath, isOpeningKeybindings, openKeybindingsError, openKeybindingsFile } =
+    useOpenKeybindingsFile();
   const projectScripts = useMemo(() => projects.flatMap((project) => project.scripts), [projects]);
 
   return (

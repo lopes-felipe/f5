@@ -2,15 +2,21 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { type ModelSelection } from "@t3tools/contracts";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { pickSettings } from "../../hooks/settingsSelection";
+import { selectServerProviders, serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
 import { Switch } from "../ui/switch";
 import { GenerationModelPicker } from "./GenerationModelPicker";
 
+const selectReviewGuideSettings = pickSettings([
+  "reviewGuideModelSelection",
+  "textGenerationModelSelection",
+]);
+
 export function ReviewGuideSettings() {
-  const settings = useSettings();
+  const settings = useSettings(selectReviewGuideSettings);
   const { updateSettings } = useUpdateSettings();
-  const config = useQuery(serverConfigQueryOptions());
+  const providers = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders }).data;
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const selection = settings.reviewGuideModelSelection ?? settings.textGenerationModelSelection;
@@ -18,7 +24,7 @@ export function ReviewGuideSettings() {
     setSaving(true);
     setFailed(false);
     try {
-      await updateSettings({ reviewGuideModelSelection: next });
+      await updateSettings({ reviewGuideModelSelection: next }, { reportErrors: false });
     } catch {
       setFailed(true);
     } finally {
@@ -45,7 +51,7 @@ export function ReviewGuideSettings() {
       />
       <GenerationModelPicker
         value={selection}
-        providers={config.data?.providers ?? []}
+        providers={providers ?? []}
         disabled={saving || settings.reviewGuideModelSelection === null}
         onChange={(value) => void save(value)}
       />

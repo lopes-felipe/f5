@@ -26,9 +26,23 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { AppIconPicker } from "../AppIconPicker";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { ThemeSettings } from "../ThemeSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+import { useTheme } from "../../../hooks/useTheme";
 
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
+
+const selectAppearanceSettings = pickSettings([
+  "chatContentWidth",
+  "chatFontFamily",
+  "chatFontSize",
+  "diffColorPalette",
+  "mathRenderingEnabled",
+  "monoFontFamily",
+  "terminalFontSize",
+  "uiFontFamily",
+  "uiFontSize",
+]);
 
 const THEME_OPTIONS = [
   {
@@ -215,8 +229,10 @@ const FONT_SETTING_KEYS = [
 ] as const;
 
 export function AppearanceSettings() {
-  const { theme, setTheme, resolvedTheme, settings, defaults, updateSettings } =
-    useSettingsRouteContext();
+  const { theme, setTheme, resolvedTheme } = useTheme();
+  const settings = useSettings(selectAppearanceSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const fontsDifferFromDefaults = FONT_SETTING_KEYS.some((key) => settings[key] !== defaults[key]);
 
   return (

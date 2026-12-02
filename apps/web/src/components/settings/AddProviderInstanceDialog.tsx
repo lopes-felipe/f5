@@ -1,4 +1,5 @@
-"use client";
+const selectProviderInstanceSettings = pickSettings(["providerInstances"]);
+("use client");
 
 import { decodeDriverConfigField, isDriverConfigFieldVisible } from "./providerConfigFields";
 import { NativeSelect } from "../ui/select";
@@ -12,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { AccentColorPicker } from "./AccentColorPicker";
@@ -97,7 +99,7 @@ interface AddProviderInstanceDialogProps {
 }
 
 export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderInstanceDialogProps) {
-  const settings = useSettings();
+  const settings = useSettings(selectProviderInstanceSettings);
   const { updateSettings } = useUpdateSettings();
 
   const [wizardStep, setWizardStep] = useState(0);
@@ -222,7 +224,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
       [brandedId]: nextInstance,
     };
     try {
-      await updateSettings({ providerInstances: nextMap });
+      await updateSettings({ providerInstances: nextMap }, { reportErrors: false });
       toastManager.add({
         type: "success",
         title: "Provider instance added",
