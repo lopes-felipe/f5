@@ -34,6 +34,8 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { isMacPlatform } from "../../lib/utils";
 import { readNativeApi } from "../../nativeApi";
 import { normalizeLocalPath } from "../../localPathBridge";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { selectThreadById } from "../../threadSelectors";
 import { useStore } from "../../store";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { Project, ThreadListItem } from "../../types";
@@ -442,6 +444,19 @@ export function useSidebarThreadActions(input: {
       const isShiftClick = event.shiftKey;
       const isDraft = options?.isDraft === true;
 
+      // Option/Alt-click opens the thread beside the current one (split view);
+      // Cmd/Ctrl-click stays multi-select.
+      if (!isDraft && event.altKey && !isModClick && !isShiftClick) {
+        const title = threads.find((entry) => entry.id === threadId)?.title;
+        const ownSideChat =
+          selectThreadById(useStore.getState(), threadId)?.sideChatOf === routeThreadId;
+        if (routeThreadId && routeThreadId !== threadId && title !== undefined && !ownSideChat) {
+          event.preventDefault();
+          useRightPanelStore.getState().openThreadBeside(routeThreadId, threadId, title);
+          return;
+        }
+      }
+
       if (!isDraft && isModClick) {
         event.preventDefault();
         toggleThreadSelection(threadId);
@@ -470,7 +485,15 @@ export function useSidebarThreadActions(input: {
         params: { threadId },
       });
     },
-    [clearSelection, navigate, rangeSelectTo, setSelectionAnchor, toggleThreadSelection],
+    [
+      clearSelection,
+      navigate,
+      rangeSelectTo,
+      routeThreadId,
+      setSelectionAnchor,
+      threads,
+      toggleThreadSelection,
+    ],
   );
 
   /** Plain navigation with no selection semantics ("Needs you" rows). */

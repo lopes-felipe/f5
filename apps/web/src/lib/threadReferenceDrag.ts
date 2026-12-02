@@ -15,6 +15,25 @@ export interface ThreadReferenceDragItem {
   readonly title: string;
 }
 
+// Drag payloads are unreadable until drop, so drop targets that decide during
+// dragover (the split-view zone) read the drag this window started from here.
+// The drag source's `dragend` fires after any drop, so clearing there is safe.
+let activeThreadReferenceDrag: readonly ThreadReferenceDragItem[] | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "dragend",
+    () => {
+      activeThreadReferenceDrag = null;
+    },
+    true,
+  );
+}
+
+/** The threads in a drag this window started, or null; for use during dragover. */
+export function readActiveThreadReferenceDrag(): readonly ThreadReferenceDragItem[] | null {
+  return activeThreadReferenceDrag;
+}
+
 export function hasThreadReferenceDrag(types: ArrayLike<string>): boolean {
   return Array.from(types).includes(F5_THREAD_REFERENCE_MIME);
 }
@@ -32,6 +51,7 @@ export function writeThreadReferenceDrag(
       title: thread.title.slice(0, MAX_TITLE_LENGTH),
     }));
   if (items.length === 0) return false;
+  activeThreadReferenceDrag = items;
   transfer.effectAllowed = "copy";
   transfer.setData(F5_THREAD_REFERENCE_MIME, JSON.stringify({ version: 1, threads: items }));
   transfer.setData(

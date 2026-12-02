@@ -2,12 +2,20 @@ import type { ThreadId } from "@t3tools/contracts";
 import { useThreadDetail } from "../lib/orchestrationReactQuery";
 import ChatView from "./ChatView";
 
-export function SideChatPanel({ threadId }: { threadId: ThreadId }) {
+/** An embedded conversation in the right panel: a side chat or a thread opened beside. */
+export function SideChatPanel({
+  threadId,
+  label = "Side chat",
+}: {
+  threadId: ThreadId;
+  /** Names the conversation in the load error. */
+  label?: string;
+}) {
   const detail = useThreadDetail(threadId);
   if (detail.isError)
     return (
       <p role="alert">
-        Side chat could not load. {detail.error instanceof Error ? detail.error.message : ""}{" "}
+        {label} could not load. {detail.error instanceof Error ? detail.error.message : ""}{" "}
         <button onClick={() => void detail.refetch()}>Retry</button>
       </p>
     );

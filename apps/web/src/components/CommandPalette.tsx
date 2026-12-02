@@ -32,6 +32,7 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   ActivityIcon,
+  Columns2Icon,
   CornerLeftUpIcon,
   FileIcon,
   FolderIcon,
@@ -98,6 +99,7 @@ import {
 } from "../lib/projectReactQuery";
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
+import { useRightPanelStore } from "../rightPanelStore";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
@@ -1017,6 +1019,39 @@ function OpenCommandPaletteDialog(props: {
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
     });
+  }
+
+  if (activeThreadId) {
+    // Split view: any other thread except the current one's own side chats.
+    const besideThreads = sortedActiveThreads.filter(
+      (thread) => thread.id !== activeThreadId && thread.sideChatOf !== activeThreadId,
+    );
+    if (besideThreads.length > 0) {
+      actionItems.push({
+        kind: "submenu",
+        value: "action:open-thread-beside",
+        searchTerms: ["open beside", "split", "side by side", "thread", "compare"],
+        title: "Open thread beside...",
+        icon: <Columns2Icon className={ITEM_ICON_CLASS} />,
+        addonIcon: <Columns2Icon className={ADDON_ICON_CLASS} />,
+        groups: [
+          {
+            value: "beside-threads",
+            label: "Threads",
+            items: buildThreadActionItems({
+              threads: besideThreads,
+              projectTitleById,
+              icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+              runThread: async (thread) => {
+                useRightPanelStore
+                  .getState()
+                  .openThreadBeside(activeThreadId, thread.id, thread.title);
+              },
+            }).map((item) => ({ ...item, value: `beside:${item.value}` })),
+          },
+        ],
+      });
+    }
   }
 
   if (!newThreadProjectIsScratch)

@@ -7,6 +7,7 @@ import {
   FileDiffIcon,
   FilesIcon,
   Globe2Icon,
+  MessageSquareIcon,
   PlusIcon,
   XIcon,
 } from "lucide-react";
@@ -24,16 +25,23 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import { shortcutLabelForCommand, useServerKeybindings } from "../keybindings";
 import { isElectron } from "../env";
 import { cn } from "../lib/utils";
+import { endPanelTabDrag, PANEL_TAB_DRAG_MIME, startPanelTabDrag } from "../lib/panelTabDrag";
 import { readNativeApi } from "../nativeApi";
 import type { PreviewPresentation } from "../previewPresentationStore";
-import type { RightPanelSurface } from "../rightPanelStore";
+import { isThreadSurface, type RightPanelSurface } from "../rightPanelStore";
 import { Kbd } from "./ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 import { ScrollArea } from "./ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 type AddableSurface = "preview" | "files" | "diff" | "plan" | "agents";
-type TabContextMenuAction = "copy-path" | "close" | "close-others" | "close-to-right" | "close-all";
+type TabContextMenuAction =
+  | "make-main"
+  | "copy-path"
+  | "close"
+  | "close-others"
+  | "close-to-right"
+  | "close-all";
 
 const SURFACE_DISABLED_REASONS = {
   preview: "Preview is not available in this build.",
@@ -84,6 +92,7 @@ function surfaceTitle(
 ): string {
   switch (surface.kind) {
     case "side-chat":
+    case "thread":
       return surface.title;
     case "agent-transcript":
       return surface.title;
@@ -114,6 +123,8 @@ function SurfaceIcon({
   switch (surface.kind) {
     case "side-chat":
       return <BotIcon className="size-3.5 shrink-0" />;
+    case "thread":
+      return <MessageSquareIcon className="size-3.5 shrink-0" />;
     case "agent-transcript":
       return <BotIcon className="size-3.5 shrink-0" />;
     case "pull-request":
@@ -287,6 +298,8 @@ type RightPanelTabsProps = {
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
   onCopyFilePath: (relativePath: string) => void;
+  /** Swaps a thread or side chat open beside with the main thread. */
+  onMakeMain: (surface: RightPanelSurface) => void;
   onAddPreview: () => void;
   onAddFiles: () => void;
   onAddDiff: () => void;
@@ -328,6 +341,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const onCloseSurfacesToRight = useStableCallback(props.onCloseSurfacesToRight);
   const onCloseAllSurfaces = useStableCallback(props.onCloseAllSurfaces);
   const onCopyFilePath = useStableCallback(props.onCopyFilePath);
+  const onMakeMain = useStableCallback(props.onMakeMain);
   const onAddPreview = useStableCallback(props.onAddPreview);
   const onAddFiles = useStableCallback(props.onAddFiles);
   const onAddDiff = useStableCallback(props.onAddDiff);
@@ -350,6 +364,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         onCloseSurfacesToRight={onCloseSurfacesToRight}
         onCloseAllSurfaces={onCloseAllSurfaces}
         onCopyFilePath={onCopyFilePath}
+        onMakeMain={onMakeMain}
         onAddPreview={onAddPreview}
         onAddFiles={onAddFiles}
         onAddDiff={onAddDiff}
@@ -415,6 +430,9 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
       }
 
       const items: ContextMenuItem<TabContextMenuAction>[] = [];
+      if (isThreadSurface(surface)) {
+        items.push({ id: "make-main", label: "Make main thread" });
+      }
       if (surface.kind === "file") {
         items.push({ id: "copy-path", label: "Copy path" });
       }
@@ -429,6 +447,9 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
 
       const action = await api.contextMenu.show(items, { x: event.clientX, y: event.clientY });
       switch (action) {
+        case "make-main":
+          props.onMakeMain(surface);
+          break;
         case "copy-path":
           if (surface.kind === "file") {
             props.onCopyFilePath(surface.relativePath);
@@ -498,11 +519,11 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
                     draggable={props.canMoveSurfaces}
                     onDragStart={(event) => {
                       draggedSurfaceId.current = surface.id;
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("application/x-f5-panel-tab", surface.id);
+                      startPanelTabDrag(event.dataTransfer, surface.id);
                     }}
                     onDragEnd={() => {
                       draggedSurfaceId.current = null;
+                      endPanelTabDrag();
                     }}
                     onDragOver={(event) => {
                       if (draggedSurfaceId.current && draggedSurfaceId.current !== surface.id) {
@@ -513,8 +534,7 @@ const RightPanelTabStrip = memo(function RightPanelTabStrip(props: RightPanelTab
                     onDrop={(event) => {
                       if (
                         !draggedSurfaceId.current ||
-                        event.dataTransfer.getData("application/x-f5-panel-tab") !==
-                          draggedSurfaceId.current
+                        event.dataTransfer.getData(PANEL_TAB_DRAG_MIME) !== draggedSurfaceId.current
                       )
                         return;
                       event.preventDefault();

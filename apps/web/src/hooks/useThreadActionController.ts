@@ -18,6 +18,7 @@ import {
 import { formatTimeOfDay } from "~/timestampFormat";
 import { newCommandId } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { useStore } from "~/store";
 import { useTerminalStateStore } from "~/terminalStateStore";
 import {
@@ -44,6 +45,7 @@ export function settlementErrorDetail(error: unknown): string {
 }
 
 export type ThreadActionId =
+  | "open-beside"
   | "scheduled-origin"
   | "edit-schedule"
   | "schedule-in-conversation"
@@ -144,6 +146,8 @@ export function buildThreadActionMenuItems(input: {
   readonly schedule?: ScheduledTaskMenuState;
   /** A server thread that a new task can send its runs into. */
   readonly canScheduleInConversation?: boolean;
+  /** Another thread is open: this one can open beside it (split view). */
+  readonly canOpenBeside?: boolean;
 }): ThreadActionMenuItem[] {
   const { thread, pinned, snoozed } = input;
   const schedulable =
@@ -151,6 +155,9 @@ export function buildThreadActionMenuItems(input: {
     thread.archivedAt === null &&
     !thread.scheduledOrigin;
   const items: ThreadActionMenuItem[] = [
+    ...(input.canOpenBeside === true
+      ? [{ id: "open-beside" as const, label: "Open beside current thread" }]
+      : []),
     ...(thread.scheduledOrigin
       ? [
           {
@@ -173,7 +180,7 @@ export function buildThreadActionMenuItems(input: {
     {
       id: "rename",
       label: "Rename thread",
-      ...(thread.scheduledOrigin ? { separatorBefore: true } : {}),
+      ...(thread.scheduledOrigin || input.canOpenBeside === true ? { separatorBefore: true } : {}),
     },
     thread.titleRegeneration
       ? { id: "title-regeneration-pending", label: "Regenerating title…", disabled: true }
@@ -336,18 +343,25 @@ export function useThreadActionController(input: {
 
   // The options the newest menu showed, so a pick keeps the wake time it displayed.
   const shownSnoozePresetsRef = useRef<ReadonlyArray<SnoozePreset>>([]);
+  const activeThreadIdRef = useRef(input.activeThreadId);
+  activeThreadIdRef.current = input.activeThreadId;
   const buildMenu = useCallback((thread: ThreadListItem, schedule: ScheduledTaskMenuState) => {
     const snoozePresets = resolveSnoozeMenuPresets();
     shownSnoozePresetsRef.current = snoozePresets;
+    const activeThreadId = activeThreadIdRef.current;
+    const serverThread = selectThreadById(useStore.getState(), thread.id);
     return buildThreadActionMenuItems({
       thread,
       pinned: orderedPinnedThreadIds(useStore.getState().threads).includes(thread.id),
       snoozed: isSnoozedThread(thread),
       snoozePresets,
       schedule,
-      canScheduleInConversation: canScheduleIntoThread(
-        selectThreadById(useStore.getState(), thread.id),
-      ),
+      canScheduleInConversation: canScheduleIntoThread(serverThread),
+      // A thread's own side chats already open beside it as side chats.
+      canOpenBeside:
+        activeThreadId !== null &&
+        thread.id !== activeThreadId &&
+        serverThread?.sideChatOf !== activeThreadId,
     });
   }, []);
 
@@ -592,6 +606,13 @@ export function useThreadActionController(input: {
       }
       if (actionId === "mark-unread") {
         markThreadUnread(threadId);
+        return;
+      }
+      if (actionId === "open-beside") {
+        const activeThreadId = activeThreadIdRef.current;
+        if (activeThreadId && activeThreadId !== threadId) {
+          useRightPanelStore.getState().openThreadBeside(activeThreadId, threadId, thread.title);
+        }
         return;
       }
       if (actionId === "copy-path") {

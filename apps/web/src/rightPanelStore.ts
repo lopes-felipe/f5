@@ -5,6 +5,8 @@ import { useAgentTranscriptStore, transcriptKey } from "./lib/agentTranscriptSto
 
 export type RightPanelSurface =
   | { id: `side:${string}`; kind: "side-chat"; threadId: ThreadId; title: string }
+  /** Any other thread opened beside the main one (split view). */
+  | { id: `thread:${string}`; kind: "thread"; threadId: ThreadId; title: string }
   | {
       id: `agent:${string}`;
       kind: "agent-transcript";
@@ -50,6 +52,15 @@ export interface OpenFileSurfaceInput {
 
 interface RightPanelStoreState {
   openSideChat: (threadId: ThreadId, childId: ThreadId, title: string) => void;
+  /** Opens `otherId` beside the main thread `threadId` (split view). */
+  openThreadBeside: (threadId: ThreadId, otherId: ThreadId, title: string) => void;
+  /**
+   * Swaps the main thread with a thread or side chat open beside it: the
+   * surface leaves the old main's panel and the old main opens beside the new
+   * one. Returns the new main thread, or null when the surface is not a thread.
+   * The caller navigates.
+   */
+  makeMainThread: (threadId: ThreadId, surfaceId: string, mainTitle: string) => ThreadId | null;
   userActionRevisionByThreadId: Record<string, number>;
   proactiveDiffTurnIdByThreadId: Record<string, TurnId>;
   proactivePullRequestKeyByThreadId: Record<string, string>;
@@ -104,7 +115,7 @@ interface RightPanelStoreState {
     threadId: ThreadId,
     kind: Exclude<
       RightPanelSurfaceKind,
-      "file" | "pull-request" | "agent-transcript" | "side-chat"
+      "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
     >,
   ) => void;
   /**
@@ -115,7 +126,7 @@ interface RightPanelStoreState {
     threadId: ThreadId,
     kind: Exclude<
       RightPanelSurfaceKind,
-      "file" | "pull-request" | "agent-transcript" | "side-chat"
+      "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
     >,
     options?: { readonly activate?: boolean },
   ) => void;
@@ -153,7 +164,10 @@ function threadKey(threadId: ThreadId): string {
 }
 
 function singletonSurface(
-  kind: Exclude<RightPanelSurfaceKind, "file" | "pull-request" | "agent-transcript" | "side-chat">,
+  kind: Exclude<
+    RightPanelSurfaceKind,
+    "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
+  >,
 ): RightPanelSurface {
   switch (kind) {
     case "diff":
@@ -178,6 +192,17 @@ export function createFileRightPanelSurface(input: OpenFileSurfaceInput): RightP
     ...(input.endLine ? { endLine: input.endLine } : {}),
     ...(input.column ? { column: input.column } : {}),
   };
+}
+
+function threadBesideSurface(threadId: ThreadId, title: string): RightPanelSurface {
+  return { id: `thread:${threadId}`, kind: "thread", threadId, title };
+}
+
+/** Thread-like surfaces render a whole embedded conversation and split the window evenly. */
+export function isThreadSurface(
+  surface: RightPanelSurface | null | undefined,
+): surface is Extract<RightPanelSurface, { kind: "thread" | "side-chat" }> {
+  return surface?.kind === "thread" || surface?.kind === "side-chat";
 }
 
 function upsertSurface(
@@ -456,6 +481,39 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
           }),
         ),
       })),
+    openThreadBeside: (threadId, otherId, title) => {
+      if (otherId === threadId) return;
+      set((state) => ({
+        byThreadId: updateThread(state.byThreadId, threadId, (current) =>
+          upsertSurface(current, threadBesideSurface(otherId, title)),
+        ),
+      }));
+    },
+    makeMainThread: (threadId, surfaceId, mainTitle) => {
+      const panel = selectThreadRightPanelState(get().byThreadId, threadId);
+      const surface = panel.surfaces.find((entry) => entry.id === surfaceId);
+      if (!surface || (surface.kind !== "thread" && surface.kind !== "side-chat")) return null;
+      const nextMain = surface.threadId;
+      set((state) => {
+        const withoutSurface = updateThread(state.byThreadId, threadId, (current) => {
+          const surfaces = current.surfaces.filter((entry) => entry.id !== surfaceId);
+          return {
+            isOpen: current.isOpen && surfaces.length > 0,
+            surfaces,
+            activeSurfaceId:
+              current.activeSurfaceId === surfaceId
+                ? (surfaces.at(-1)?.id ?? null)
+                : current.activeSurfaceId,
+          };
+        });
+        return {
+          byThreadId: updateThread(withoutSurface, nextMain, (current) =>
+            upsertSurface(current, threadBesideSurface(threadId, mainTitle)),
+          ),
+        };
+      });
+      return nextMain;
+    },
     byThreadId: {},
     closedHistory: [],
     tabMenuThreadId: null,

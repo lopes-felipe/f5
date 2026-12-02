@@ -1,6 +1,9 @@
 import type { ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 
+import { useStore } from "../store";
+import { selectThreadById } from "../threadSelectors";
 import { usePreviewPresentationStore } from "../previewPresentationStore";
 import type { RightPanelSurface, ThreadRightPanelState } from "../rightPanelStore";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -37,6 +40,7 @@ export function RightPanelHost(props: {
     },
     [props.threadId],
   );
+  const navigate = useNavigate();
   const tabMenuOpen = useRightPanelStore((state) => state.tabMenuThreadId === props.threadId);
   const previewPresentation = usePreviewPresentationStore(
     (state) => state.byThreadId[String(props.threadId)],
@@ -65,6 +69,13 @@ export function RightPanelHost(props: {
       onCloseSurfacesToRight={props.onCloseSurfacesToRight}
       onCloseAllSurfaces={props.onCloseAllSurfaces}
       onCopyFilePath={props.onCopyFilePath}
+      onMakeMain={(surface) => {
+        const mainTitle = selectThreadById(useStore.getState(), props.threadId)?.title ?? "Thread";
+        const nextMain = useRightPanelStore
+          .getState()
+          .makeMainThread(props.threadId, surface.id, mainTitle);
+        if (nextMain) void navigate({ to: "/$threadId", params: { threadId: nextMain } });
+      }}
       onAddPreview={props.onAddPreview}
       onAddFiles={props.onAddFiles}
       onAddDiff={props.onAddDiff}

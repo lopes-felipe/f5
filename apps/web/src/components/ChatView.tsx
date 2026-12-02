@@ -351,11 +351,15 @@ import {
 } from "./RepositoryPicker";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import {
+  isThreadSurface,
   selectSurfaceHeaderState,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { setSearchParamsForSurface } from "../rightPanelNavigation";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { ThreadSplitDropZone } from "./chat/ThreadSplitDropZone";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { canStartImplementation, workflowContainsThread } from "./workflow/workflowUtils";
 import { codeReviewWorkflowContainsThread } from "./workflow/codeReviewWorkflowUtils";
@@ -768,6 +772,11 @@ export default memo(function ChatView({
     wsConnectionState.phase !== "connected" || !wsConnectionState.synchronized;
   const navigate = useNavigate();
   const router = useRouter();
+  // Drag-to-split targets the main conversation only, and only where the
+  // right panel docks inline (the sheet layout has no room beside it).
+  const messagesWrapperRef = useRef<HTMLDivElement>(null);
+  const rightPanelUsesSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const splitDropEnabled = !embedded && !rightPanelUsesSheet;
   const threadActionController = useThreadActionController({ activeThreadId: threadId });
   const { resolvedTheme } = useTheme();
   const { revision: themePaletteRevision } = useResolvedThemePalette(resolvedTheme);
@@ -8878,9 +8887,39 @@ export default memo(function ChatView({
               {/* Messages Wrapper */}
               <div
                 {...CONVERSATION_WORKSPACE_AREA}
+                ref={messagesWrapperRef}
                 className="relative flex min-h-0 flex-1 flex-col"
                 data-composer-dock-host
               >
+                <ThreadSplitDropZone
+                  targetRef={messagesWrapperRef}
+                  enabled={splitDropEnabled}
+                  target={{
+                    canOpenBeside: (otherId) =>
+                      otherId !== threadId &&
+                      selectThreadById(useStore.getState(), otherId as ThreadId)?.sideChatOf !==
+                        threadId,
+                    onOpenBeside: (otherId, title) =>
+                      useRightPanelStore
+                        .getState()
+                        .openThreadBeside(threadId, otherId as ThreadId, title),
+                    canMakeMain: (surfaceId) =>
+                      isThreadSurface(
+                        selectThreadRightPanelState(
+                          useRightPanelStore.getState().byThreadId,
+                          threadId,
+                        ).surfaces.find((surface) => surface.id === surfaceId),
+                      ),
+                    onMakeMain: (surfaceId) => {
+                      const nextMain = useRightPanelStore
+                        .getState()
+                        .makeMainThread(threadId, surfaceId, activeThread.title);
+                      if (nextMain) {
+                        void navigate({ to: "/$threadId", params: { threadId: nextMain } });
+                      }
+                    },
+                  }}
+                />
                 <TurnDetailAnnouncer
                   threadId={activeThread.id}
                   turnId={activeLatestTurn?.turnId ?? null}
