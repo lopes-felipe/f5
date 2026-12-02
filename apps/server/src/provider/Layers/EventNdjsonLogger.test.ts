@@ -207,18 +207,13 @@ describe("EventNdjsonLogger", () => {
         filePath,
         '[2026-10-19T00:00:00.000Z] NTIVE: {"type":"assistant"}\n[partial completion',
       );
-      // The logger opens its own realpath of the directory, which on Windows can spell the temp
-      // directory differently from os.tmpdir() (8.3 short name, drive-letter case). Match on the
-      // unique directory name and the file name instead of the whole path.
-      const marker = path.basename(directory);
-      const isThreadLog = (value: unknown) =>
-        typeof value === "string" &&
-        path.basename(value) === "thread.log" &&
-        path.basename(path.dirname(value)).toLowerCase() === marker.toLowerCase();
+      // The logger resolves its directory with the native realpath, which (unlike the JS
+      // one) expands Windows 8.3 short names such as RUNNER~1 in the temp directory.
+      const logPath = fs.realpathSync.native(filePath);
       const open = fs.promises.open.bind(fs.promises);
       let appendAttempts = 0;
       const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
-        if (isThreadLog(args[0]) && args[1] === "r+") {
+        if (args[0] === logPath && args[1] === "r+") {
           appendAttempts += 1;
           if (appendAttempts === 1) throw new Error("temporary disk failure");
         }
