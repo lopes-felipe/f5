@@ -44,3 +44,19 @@ it("keeps raw design values inside src/design", () => {
   }
   expect(violations).toEqual([]);
 });
+
+// The app's Hermes build lacks the ES2023 change-array-by-copy methods, and the TypeScript lib
+// can't catch them because @types/node brings in newer lib types. Calling one throws "undefined
+// is not a function" on the phone.
+it("avoids array methods Hermes doesn't implement", () => {
+  const violations: string[] = [];
+  for (const file of files) {
+    readFileSync(file, "utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        if (/\.(?:toSorted|toReversed|toSpliced)\(/.test(line))
+          violations.push(`${relative(root, file)}:${index + 1}: ${line.trim()}`);
+      });
+  }
+  expect(violations).toEqual([]);
+});
