@@ -1077,10 +1077,13 @@ access, so F5 controls the session's runtime, not single calls (`identity.admiss
   it (idle while main drains); the broker drops the report when the lease ends. Every
   Chrome holder carries `browser` (`idle`, `working`, or `unknown` for sessions that
   don't report). The banner says "An agent is using Chrome" during a call and for 3 s
-  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker), shows
-  nothing while the runtime is idle (the thread's card still says "Chrome ready · not in
-  use"), says "An agent may be using Chrome" for `unknown`, and never says "controlling
-  this computer";
+  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker). Idle in a
+  running turn, it folds into a quiet "Chrome ready" chip whose title, View, Pause and
+  Stop grow back on hover or focus. It shows nothing while the runtime is idle with no
+  turn (the thread's card still says "Chrome ready · not in use"), shows a quiet "Chrome
+  connected · activity not reported" for `unknown`, and never says "controlling this
+  computer". An `unknown` holder yields the banner to a `working` one on a shared lease;
+
 - a turn waits up to 20 s for that adoption. A runtime still not supervised then is
   stopped for the turn (and swept through main), so the model never reaches an
   unverified, unleased runtime; the next turn starts it again.
