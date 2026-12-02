@@ -47,11 +47,12 @@ export const MOBILE_CLIENT_REPORT_MAX_BYTES = 16 * 1024;
 
 /** Cuts a string to at most `bytes` UTF-8 bytes without splitting a character. */
 export function truncateUtf8(text: string, bytes: number) {
-  if (Buffer.byteLength(text) <= bytes) return text;
-  let end = Math.min(text.length, bytes);
-  while (end > 0 && Buffer.byteLength(text.slice(0, end)) > bytes) end--;
-  if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
-  return text.slice(0, end);
+  const encoded = Buffer.from(text);
+  if (encoded.length <= bytes) return text;
+  // Step back over continuation bytes (10xxxxxx) to the start of the cut character.
+  let end = bytes;
+  while (end > 0 && (encoded[end]! & 0xc0) === 0x80) end--;
+  return encoded.subarray(0, end).toString("utf8");
 }
 
 /** A sliding window of client report times per device. */
