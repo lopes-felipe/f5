@@ -12,7 +12,10 @@ import { StatusGlyph } from "./StatusGlyph";
 import { type Method, showThreadActions, threadActionEntries } from "./threadActions";
 import { threadStateDisplay, type Thread, type ThreadState } from "./status";
 
-const swipeLook: Record<Method, { icon: SFSymbol; label: string; tone: "success" | "attention" | "destructive" | "info" }> = {
+const swipeLook: Record<
+  Method,
+  { icon: SFSymbol; label: string; tone: "success" | "attention" | "destructive" | "info" }
+> = {
   settle: { icon: "checkmark", label: "Settle", tone: "success" },
   unsettle: { icon: "arrow.uturn.backward", label: "Active", tone: "info" },
   snooze: { icon: "moon.zzz", label: "Snooze", tone: "attention" },
