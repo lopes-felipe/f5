@@ -1,11 +1,12 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt } from "node:crypto";
+import { createDecipheriv, createHash, scrypt } from "node:crypto";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
-import { mkdir, open, rm, stat, statfs } from "node:fs/promises";
+import { mkdir, open, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { posix as posixPath, resolve as resolvePath, sep as pathSeparator } from "node:path";
 import { createGunzip, createGzip } from "node:zlib";
 import { once } from "node:events";
 import { finished, pipeline } from "node:stream/promises";
 import { Transform, type Readable, type Writable } from "node:stream";
+import { encryptBackupBody, makeBackupEnvelope, openBackupBody } from "./backupEnvelope.ts";
 
 const MAGIC = Buffer.from("F5BACKUP1\n", "utf8");
 const FILE_RECORD = 0x46;
@@ -123,7 +124,7 @@ export interface BackupManifestFile {
 
 export interface BackupManifest {
   readonly format: "f5-backup";
-  readonly version: 1 | 2;
+  readonly version: 1 | 2 | 3;
   readonly source?: {
     readonly installationId: string;
     readonly profileId: string;
@@ -230,34 +231,6 @@ async function writePlainFile(
   }
 }
 
-async function writeEncryptedFile(
-  output: Writable,
-  sourcePath: string,
-  key: Buffer,
-  hash: ReturnType<typeof createHash>,
-  outputUnavailable: Promise<never>,
-): Promise<void> {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  hash.update(iv);
-  await writeChunk(output, iv, outputUnavailable);
-  for await (const chunk of createReadStream(sourcePath)) {
-    const encrypted = cipher.update(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    if (encrypted.length > 0) {
-      hash.update(encrypted);
-      await writeChunk(output, encrypted, outputUnavailable);
-    }
-  }
-  const final = cipher.final();
-  if (final.length > 0) {
-    hash.update(final);
-    await writeChunk(output, final, outputUnavailable);
-  }
-  const tag = cipher.getAuthTag();
-  hash.update(tag);
-  await writeChunk(output, tag, outputUnavailable);
-}
-
 export async function writeBackupArchive(input: {
   readonly source?: BackupManifest["source"];
   readonly output: Writable;
@@ -276,19 +249,15 @@ export async function writeBackupArchive(input: {
   if (encryptedEntries.length > 0 && !input.password) {
     throw new Error("A password is required to export encrypted secrets.");
   }
-  const salt = encryptedEntries.length > 0 ? randomBytes(16) : null;
-  const key = salt && input.password ? await encryptionKey(input.password, salt) : null;
+  const envelope = input.password ? await makeBackupEnvelope(input.password) : null;
   const gzip = createGzip({ level: 6 });
-  const outputFinished = input.maxArchiveBytes
-    ? pipeline(
-        gzip,
-        new ByteLimitTransform(
-          input.maxArchiveBytes,
-          "Backup archive exceeds the configured export size limit.",
-        ),
-        input.output,
-      )
-    : pipeline(gzip, input.output);
+  const sizeLimit = new ByteLimitTransform(
+    input.maxArchiveBytes ?? Number.MAX_SAFE_INTEGER,
+    "Backup archive exceeds the configured export size limit.",
+  );
+  const outputFinished = envelope
+    ? pipeline(gzip, (source) => encryptBackupBody(source, envelope), sizeLimit, input.output)
+    : pipeline(gzip, sizeLimit, input.output);
   const outputUnavailable = outputFinished.then<never>(
     () => {
       throw new Error("Backup output closed before the archive producer completed.");
@@ -309,42 +278,29 @@ export async function writeBackupArchive(input: {
       const archivePath = normalizeArchivePath(entry.archivePath);
       const info = await stat(entry.sourcePath);
       if (!info.isFile()) continue;
-      const storedSize = info.size + (entry.encrypt ? 28 : 0);
+      const storedSize = info.size;
       const pathBytes = Buffer.from(archivePath, "utf8");
       if (pathBytes.length > MAX_PATH_BYTES)
         throw new Error(`Backup path is too long: ${archivePath}`);
-      await writeChunk(gzip, fileHeader(pathBytes, storedSize, entry.encrypt), outputUnavailable);
+      await writeChunk(gzip, fileHeader(pathBytes, storedSize, false), outputUnavailable);
       await writeChunk(gzip, pathBytes, outputUnavailable);
       const hash = createHash("sha256");
-      if (entry.encrypt) {
-        await writeEncryptedFile(gzip, entry.sourcePath, key!, hash, outputUnavailable);
-      } else {
-        await writePlainFile(gzip, entry.sourcePath, hash, outputUnavailable);
-      }
+      await writePlainFile(gzip, entry.sourcePath, hash, outputUnavailable);
       files.push({
         path: archivePath,
         size: storedSize,
         sha256: hash.digest("hex"),
-        encrypted: entry.encrypt,
+        encrypted: false,
       });
     }
 
     const manifest: BackupManifest = {
       format: "f5-backup",
-      version: input.source ? 2 : 1,
+      version: envelope ? 3 : input.source ? 2 : 1,
       ...(input.source ? { source: input.source } : {}),
       createdAt: new Date().toISOString(),
       appVersion: input.appVersion,
       files,
-      ...(salt
-        ? {
-            encryption: {
-              algorithm: "aes-256-gcm",
-              kdf: "scrypt",
-              salt: salt.toString("base64"),
-            },
-          }
-        : {}),
     };
     const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
     if (manifestBytes.length > MAX_MANIFEST_BYTES)
@@ -364,7 +320,7 @@ export async function writeBackupArchive(input: {
     await outputFinished.catch(() => {});
     throw error;
   } finally {
-    key?.fill(0);
+    envelope?.key.fill(0);
   }
 }
 
@@ -476,8 +432,8 @@ function decodeManifest(bytes: Buffer): BackupManifest {
   const parsed = JSON.parse(bytes.toString("utf8")) as Partial<BackupManifest>;
   if (
     parsed.format !== "f5-backup" ||
-    (parsed.version !== 1 && parsed.version !== 2) ||
-    (parsed.version === 2 &&
+    (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) ||
+    ((parsed.version === 2 || parsed.source !== undefined) &&
       (!parsed.source ||
         typeof parsed.source.installationId !== "string" ||
         !/^[0-9a-f]{32}$/.test(parsed.source.profileId) ||
@@ -505,6 +461,10 @@ async function decryptSecretFile(input: {
     const decipher = createDecipheriv("aes-256-gcm", input.key, iv);
     decipher.setAuthTag(tag);
     await mkdir(resolvePath(input.destination, ".."), { recursive: true });
+    if (input.size === 28) {
+      await writeFile(input.destination, decipher.final(), { flag: "wx", mode: 0o600 });
+      return;
+    }
     await pipeline(
       createReadStream(input.encryptedPath, { start: 12, end: input.size - 17 }),
       decipher,
@@ -520,16 +480,31 @@ async function decryptSecretFile(input: {
   }
 }
 
-export async function parseBackupArchive(input: {
+interface BackupArchiveInput {
   readonly source: Readable;
   readonly stagingDir: string;
   readonly password?: string;
   readonly limits?: BackupRestoreLimits;
-}): Promise<ParsedBackupArchive> {
+}
+
+export async function parseBackupArchive(input: BackupArchiveInput): Promise<ParsedBackupArchive> {
+  try {
+    return await extractBackupArchive(input);
+  } catch (error) {
+    input.source.destroy();
+    await Promise.all([
+      rm(resolvePath(input.stagingDir, "archive.raw"), { force: true }),
+      rm(resolvePath(input.stagingDir, "payload"), { recursive: true, force: true }),
+    ]);
+    throw error;
+  }
+}
+
+async function extractBackupArchive(input: BackupArchiveInput): Promise<ParsedBackupArchive> {
   const limits = input.limits ?? resolveBackupRestoreLimits();
   const rawPath = resolvePath(input.stagingDir, "archive.raw");
   const payloadDir = resolvePath(input.stagingDir, "payload");
-  await mkdir(payloadDir, { recursive: true });
+  await mkdir(input.stagingDir, { recursive: true, mode: 0o700 });
   const maxTemporaryBytes = await backupTemporaryStorageBudget(input.stagingDir, limits);
   if (maxTemporaryBytes <= 0) {
     throw new Error("Not enough free disk space to stage a backup restore safely.");
@@ -538,13 +513,23 @@ export async function parseBackupArchive(input: {
     limits.maxCompressedBytes,
     "Backup upload exceeds the compressed restore size limit.",
   );
-  await pipeline(
-    input.source,
-    compressedLimit,
+  const uploading = pipeline(input.source, compressedLimit);
+  void uploading.catch(() => {});
+  const archive = await openBackupBody(compressedLimit, input.password);
+  const unpacking = pipeline(
+    archive.body,
     createGunzip(),
     new DecompressedLimitTransform(compressedLimit, limits),
     createWriteStream(rawPath, { flags: "wx", mode: 0o600 }),
   );
+  try {
+    await Promise.all([uploading, unpacking]);
+  } catch (error) {
+    compressedLimit.destroy();
+    await Promise.allSettled([uploading, unpacking]);
+    throw error;
+  }
+  await mkdir(payloadDir, { mode: 0o700 });
 
   const handle = await open(rawPath, "r");
   const rawSize = (await handle.stat()).size;
@@ -554,6 +539,7 @@ export async function parseBackupArchive(input: {
     throw new Error("Backup archive exceeds the temporary restore storage limit.");
   }
   const records: ParsedRecord[] = [];
+  const paths = new Set<string>();
   let extractedBytes = 0;
   let manifest: BackupManifest | null = null;
   let position = 0;
@@ -586,9 +572,11 @@ export async function parseBackupArchive(input: {
           (await readExactly(handle, pathLength, position)).toString("utf8"),
         );
         position += pathLength;
-        if (records.some((record) => record.path === archivePath)) {
+        if (paths.has(archivePath)) {
           throw new Error(`Backup contains duplicate path '${archivePath}'.`);
         }
+        paths.add(archivePath);
+        if (archive.encrypted && encrypted) throw new Error("Invalid encrypted backup record.");
         if (encrypted && archivePath !== "settings.json" && !archivePath.startsWith("secrets/")) {
           throw new Error("Only settings and secret files may be encrypted in a backup.");
         }
@@ -620,6 +608,8 @@ export async function parseBackupArchive(input: {
         const expected = createHash("sha256").update(manifestBytes).digest();
         if (!checksum.equals(expected)) throw new Error("Backup manifest checksum does not match.");
         manifest = decodeManifest(manifestBytes);
+        if ((manifest.version === 3) !== archive.encrypted)
+          throw new Error("Backup manifest version does not match the archive envelope.");
         const end = (await readExactly(handle, 1, position)).readUInt8(0);
         position += 1;
         if (end !== END_RECORD) throw new Error("Backup archive has an invalid ending.");

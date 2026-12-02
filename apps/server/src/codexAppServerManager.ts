@@ -797,14 +797,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       }).pipe(this.runPromise);
       this.emitLifecycleEvent(context, "session/ready", `Connected to thread ${providerThreadId}`);
       this.scheduleSkillsRefresh(context, { forceReload: false });
-      return {
-        ...context.session,
-        // What the stage actually runs under, which ProviderService records and shows: Codex's
-        // requirements can leave a requested `policy` stage only the sandbox.
-        ...(context.readOnlyMode
-          ? { readOnlyEnforcement: codexReadOnlyModeEnforcement(context.readOnlyMode) }
-          : {}),
-      };
+      if (context.readOnlyMode)
+        this.updateSession(context, {
+          readOnlyEnforcement: codexReadOnlyModeEnforcement(context.readOnlyMode),
+        });
+      return context.session;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to start Codex session.";
       if (context && this.sessions.get(threadId) === context) {

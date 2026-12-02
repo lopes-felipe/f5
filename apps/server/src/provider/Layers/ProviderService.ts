@@ -817,6 +817,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           osRelease: NodeOs.release(),
           nestedSandbox: (options?.nestedSandboxAvailable ?? nestedSandboxAvailable)(),
         });
+        if (
+          profile === "unattended-readonly" &&
+          enforcement !== "sandbox" &&
+          enforcement !== "f5-sandbox"
+        )
+          return yield* toValidationError(
+            operation,
+            "Unattended read-only workflows require verified sandbox isolation.",
+          );
         if (enforcement !== undefined) return enforcement;
         return yield* toValidationError(
           operation,
@@ -830,6 +839,22 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       profile: string | undefined,
     ) =>
       resolveStageReadOnlyEnforcement(operation, provider, instanceId, profile).pipe(Effect.asVoid);
+
+    const verifyUnattendedIsolation = (
+      operation: string,
+      profile: string | undefined,
+      session: ProviderSession | undefined,
+    ): Effect.Effect<void, ProviderValidationError> =>
+      profile !== "unattended-readonly" ||
+      session?.readOnlyEnforcement === "sandbox" ||
+      session?.readOnlyEnforcement === "f5-sandbox"
+        ? Effect.void
+        : Effect.fail(
+            toValidationError(
+              operation,
+              "The provider did not establish sandbox isolation for this unattended workflow.",
+            ),
+          );
 
     /** Per-instance runtime-mode support from the status snapshot, when it narrows the default. */
     const readAvailableRuntimeModes = (instanceId: ProviderInstanceId) =>
@@ -1489,7 +1514,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const persistedInstructionContext = readPersistedInstructionContext(
           input.binding.runtimePayload,
         );
-        const recoveredInstructionContext = persistedInstructionContext;
+        const unattendedProfile =
+          persistedInstructionContext?.workflowExecutionProfile === "unattended-readonly"
+            ? persistedInstructionContext.workflowExecutionProfile
+            : undefined;
+        const recoveryEnforcement = yield* resolveStageReadOnlyEnforcement(
+          input.operation,
+          input.binding.provider,
+          bindingInstanceId,
+          unattendedProfile,
+        );
+        const recoveredInstructionContext =
+          recoveryEnforcement === undefined
+            ? persistedInstructionContext
+            : { ...persistedInstructionContext, readOnlyEnforcement: recoveryEnforcement };
         const resolvedProjectMcp =
           input.binding.projectId !== undefined && input.binding.projectId !== null
             ? yield* projectMcpConfigService
@@ -1555,6 +1593,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             (session) => session.threadId === input.binding.threadId,
           );
           if (existing) {
+            yield* verifyUnattendedIsolation(input.operation, unattendedProfile, existing);
             yield* upsertSessionBinding(
               { ...existing, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -1668,6 +1707,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 `Adapter/provider mismatch while recovering thread '${input.binding.threadId}'. Expected '${adapter.provider}', received '${resumed.provider}'.`,
               );
             }
+            yield* verifyUnattendedIsolation(input.operation, unattendedProfile, resumed).pipe(
+              Effect.tapError(() =>
+                adapter.stopSession(input.binding.threadId).pipe(Effect.ignore),
+              ),
+            );
             yield* upsertSessionBinding(
               { ...resumed, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -2100,6 +2144,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   `Adapter/provider mismatch: requested '${adapter.provider}', received '${session.provider}'.`,
                 );
               }
+              yield* verifyUnattendedIsolation(
+                "ProviderService.startSession",
+                parsed.workflowExecutionProfile,
+                session,
+              ).pipe(Effect.tapError(() => adapter.stopSession(threadId).pipe(Effect.ignore)));
               yield* upsertSessionBinding(
                 { ...session, providerInstanceId: requestedInstanceId },
                 threadId,
@@ -2530,6 +2579,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           "provider.attachment_count": input.attachments.length,
         });
         const binding = yield* directory.getBinding(input.threadId);
+        if (
+          input.workflowExecutionProfile === "unattended-readonly" &&
+          (Option.isNone(binding) ||
+            readPersistedInstructionContext(binding.value.runtimePayload)
+              ?.workflowExecutionProfile !== "unattended-readonly")
+        )
+          return yield* toValidationError(
+            "ProviderService.sendTurn",
+            "Start an isolated unattended workflow session before sending this turn.",
+          );
         if (Option.isSome(binding)) yield* requireProjectProvider(binding.value);
         const instanceId = Option.isSome(binding) ? resolveBindingInstanceId(binding.value) : "";
         let metricProvider = "unknown";
@@ -2559,6 +2618,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   routed.instanceId,
                   input.workflowExecutionProfile,
                 );
+                if (input.workflowExecutionProfile === "unattended-readonly") {
+                  const live = (yield* routed.adapter.listSessions()).find(
+                    (session) => session.threadId === input.threadId,
+                  );
+                  yield* verifyUnattendedIsolation(
+                    "ProviderService.sendTurn",
+                    input.workflowExecutionProfile,
+                    live,
+                  );
+                }
                 if (
                   input.workflowExecutionProfile?.endsWith("readonly") &&
                   routed.adapter.capabilities.enforcesReadOnlyWorkflow !== true

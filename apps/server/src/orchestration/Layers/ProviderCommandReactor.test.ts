@@ -4798,12 +4798,19 @@ describe("ProviderCommandReactor", () => {
   it.each(["none", "shallow"] as const)(
     "recreates a missing worktree with root submodule policy %s and the selected branch account",
     async (submodules) => {
-      const harness = await createHarness();
+      const harness = await createHarness({
+        settings: {
+          worktreeSubmodules: "recursive",
+          textGenerationModelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-4-5",
+          },
+        },
+      });
       fs.writeFileSync(
         path.join(harness.workspaceRoot, "f5.json"),
         JSON.stringify({
           worktreeSubmodules: submodules,
-          textGenerationModelSelection: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
         }),
       );
       const worktreePath = path.join(harness.workspaceRoot, "missing-worktree");
