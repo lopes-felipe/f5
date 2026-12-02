@@ -441,6 +441,29 @@ describe("live activities", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("falls back to the last accepted phase when overlapping updates both fail", async () => {
+    const answers: Array<(status: number) => void> = [];
+    const send = vi.fn(
+      (_input: { payload: string; priority: number }) =>
+        new Promise<{ status: number }>((resolve) => answers.push((status) => resolve({ status }))),
+    );
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    activities.follow("device", shell(), "activity", "a".repeat(64));
+    const approval = shell({}, { pendingApprovalRequestIds: ["r"] });
+    activities.threadChanged(approval);
+    activities.threadChanged(shell({}, { pendingInputRequestIds: ["q"] }));
+    expect(send).toHaveBeenCalledTimes(2);
+    // The approval fails first, then the input: neither reached the phone.
+    answers[0]!(503);
+    await vi.advanceTimersByTimeAsync(0);
+    answers[1]!(503);
+    await vi.advanceTimersByTimeAsync(0);
+    activities.threadChanged(approval);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(send.mock.calls[2]![0].payload).aps.alert.title).toBe("Approval needed");
+  });
+
   it("checks the bundle allowlist, the device's alert settings and its activity limit", async () => {
     const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 200 }));
     const clock = { now: 1_000_000 };
