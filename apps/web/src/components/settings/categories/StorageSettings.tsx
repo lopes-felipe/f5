@@ -512,6 +512,9 @@ export function StorageSettings() {
   const [lastResult, setLastResult] = useState<StorageCleanupResult | null>(null);
   const [includeSecretsInBackup, setIncludeSecretsInBackup] = useState(false);
   const [backupPassword, setBackupPassword] = useState("");
+  const [backupEncryptionChoice, setBackupEncryptionChoice] = useState<boolean>();
+  const encryptBackup =
+    includeSecretsInBackup || (backupEncryptionChoice ?? backupPassword.length > 0);
   const [backupBusy, setBackupBusy] = useState<"export" | "restore" | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const usageQuery = useQuery({
@@ -957,23 +960,23 @@ export function StorageSettings() {
   };
 
   const exportBackup = async () => {
-    if (includeSecretsInBackup && backupPassword.length < 12) {
+    if (encryptBackup && backupPassword.length < 12) {
       toastManager.add({
         type: "error",
-        title: "Use at least 12 characters to encrypt exported credentials.",
+        title: "Use at least 12 characters to encrypt the backup.",
       });
       return;
     }
     setBackupBusy("export");
     try {
+      const options = new URLSearchParams();
+      if (includeSecretsInBackup) options.set("includeSecrets", "1");
+      if (encryptBackup) options.set("encrypt", "1");
       const response = await fetch(
-        `${getServerHttpOrigin()}/api/storage/backup${includeSecretsInBackup ? "?includeSecrets=1" : ""}`,
+        `${getServerHttpOrigin()}/api/storage/backup${options.size ? "?" + options : ""}`,
         {
           credentials: "include",
-          headers:
-            includeSecretsInBackup && backupPassword
-              ? { "X-F5-Backup-Password": backupPassword }
-              : {},
+          headers: encryptBackup ? { "X-F5-Backup-Password": backupPassword } : {},
         },
       );
       if (!response.ok) throw new Error(await parseHttpError(response));
@@ -1657,6 +1660,19 @@ export function StorageSettings() {
         </div>
         <label className="mt-4 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
           <Checkbox
+            checked={encryptBackup}
+            onCheckedChange={(value) => setBackupEncryptionChoice(value === true)}
+            disabled={includeSecretsInBackup}
+          />
+          <span>
+            <span className="block text-sm font-medium">Encrypt backup</span>
+            <span className="text-xs text-muted-foreground">
+              Protects conversations, attachments and settings with your backup password.
+            </span>
+          </span>
+        </label>
+        <label className="mt-3 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
+          <Checkbox
             checked={includeSecretsInBackup}
             onCheckedChange={(value) => setIncludeSecretsInBackup(value === true)}
             aria-label="Include encrypted credentials"
@@ -1665,14 +1681,14 @@ export function StorageSettings() {
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
               <KeyRoundIcon className="size-3.5" />
-              Include credentials using AES-256-GCM encryption
+              Include credentials
             </span>
             <span className="mt-0.5 block text-xs text-muted-foreground">
-              The password is never stored. It is required to restore encrypted credentials.
+              Credentials require an encrypted backup.
             </span>
           </span>
         </label>
-        {includeSecretsInBackup ? (
+        {encryptBackup ? (
           <div className="mt-3 max-w-md">
             <Input
               type="password"

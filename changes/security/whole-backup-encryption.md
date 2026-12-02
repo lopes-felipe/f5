@@ -1,0 +1,1 @@
+- Encrypt the full archive when a backup password is supplied, including conversations, attachments, settings, and file names. Continue to restore older backups.

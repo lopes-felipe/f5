@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
-import { BrowserProfiles, browserPartition } from "./BrowserProfiles";
+import { BrowserProfiles, browserPartition, browserProfileAllowsAgents } from "./BrowserProfiles";
 const directory = () => mkdtemp(path.join(tmpdir(), "f5-browser-profiles-test-"));
 describe("browser profiles", () => {
   it("persists persistent profiles but isolates incognito across restarts and F5 profiles", async () => {
@@ -46,6 +46,19 @@ describe("browser profiles", () => {
     await fresh.commit();
     await new BrowserProfiles(dir, "f5", clear).initialize();
     expect(clear).not.toHaveBeenCalledWith(fresh.partition);
+  });
+  it("keeps an imported profile private until its own agent grant is saved", async () => {
+    const dir = await directory();
+    const store = new BrowserProfiles(dir, "f5", async () => {});
+    const first = await (await store.stage("First import")).commit();
+    const second = await (await store.stage("Second import")).commit();
+    expect(browserProfileAllowsAgents(await store.config(first.id))).toBe(false);
+    await store.setAgentsAllowed(first.id, true);
+    const restarted = new BrowserProfiles(dir, "f5", async () => {});
+    expect(browserProfileAllowsAgents(await restarted.config(first.id))).toBe(true);
+    expect(browserProfileAllowsAgents(await restarted.config(second.id))).toBe(false);
+    await restarted.setAgentsAllowed(first.id, false);
+    expect(browserProfileAllowsAgents(await restarted.config(first.id))).toBe(false);
   });
   it("rejects unowned partitions and invalid scope IDs", async () => {
     const store = new BrowserProfiles(await directory(), "f5", async () => {});

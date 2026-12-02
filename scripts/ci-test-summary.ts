@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { reportPath, type SuiteIdentity } from "./lib/ci-test-reports.ts";
 import { classifyReport, type SuiteSummary } from "./lib/ci-test-report-validation.ts";
 import { readFlakyRecords, type FlakyRecord } from "./lib/ci-flaky-records.ts";
+import { escapeData, escapeProperty } from "./lib/workflow-commands.ts";
 
 export {
   classifyReport,
@@ -31,7 +32,8 @@ export const inventories: Record<string, SuiteIdentity[]> = {
   "server-unit-1": [suite("server-unit-1")],
   "server-unit-2": [suite("server-unit-2")],
   "server-unit-3": [suite("server-unit-3")],
-  browser: [suite("web-browser")],
+  "browser-1": [suite("web-browser-1")],
+  "browser-2": [suite("web-browser-2")],
   "macos-profiles": [suite("macos-profiles")],
 };
 
@@ -87,11 +89,6 @@ const escapeCell = (text: string) =>
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
-// GitHub workflow-command data and property escapes.
-const escapeData = (text: string) =>
-  text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-const escapeProperty = (text: string) =>
-  escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
 
 /** Records keep absolute test paths; show them relative to the checkout. */
 export const displayPath = (file: string, workspace = process.env.GITHUB_WORKSPACE) => {

@@ -124,7 +124,7 @@ export interface ServerAuth {
 export const AUTH_RATE_LIMITED_MESSAGE = "Too many authentication attempts. Try again later.";
 
 export const REQUEST_HOST_NOT_ALLOWED_MESSAGE =
-  "This request's Host is not an allowed address for the F5 server.";
+  "This request's Host is not an allowed address for the F5 server. Configure --external-origin for remote access and --trusted-proxy when using a reverse proxy.";
 
 function parseCookies(header: string | undefined): ReadonlyMap<string, string> {
   const result = new Map<string, string>();
@@ -822,6 +822,19 @@ export function makeServerAuth(
     // follows the client the proxy reports. Otherwise one client's failures would lock out
     // everyone. Clients of an unlisted proxy share its address and its limit.
     const source = clientAddress(request, isListedProxy);
+    const loginBlock = (timestamp: number) => {
+      pruneExpiredAuthFailures(timestamp);
+      return isDirectLocalRequest(request) && !authFailuresBySource.has(source)
+        ? timestamp
+        : blockedUntilFor(source, timestamp);
+    };
+    const beforeBody = now();
+    const blockedBeforeBody = loginBlock(beforeBody);
+    if (launchCodes.size === 0 && blockedBeforeBody > beforeBody) {
+      request.resume();
+      respondRateLimited(response, blockedBeforeBody, beforeBody);
+      return true;
+    }
     try {
       const body = JSON.parse(await readRequestBody(request)) as {
         token?: unknown;
@@ -831,10 +844,7 @@ export function makeServerAuth(
       const timestamp = now();
       const codeExpiry = launchCodes.get(code) ?? 0;
       const validCode = launchCodes.delete(code) && codeExpiry > timestamp;
-      const existingBlock =
-        isDirectLocalRequest(request) && !authFailuresBySource.has(source)
-          ? timestamp
-          : blockedUntilFor(source, timestamp);
+      const existingBlock = loginBlock(timestamp);
       if (!validCode && existingBlock > timestamp) {
         respondRateLimited(response, existingBlock, timestamp);
         return true;

@@ -1,1 +1,0 @@
-- Expanding stacked composer notices keeps the timeline in place while the agent is working.

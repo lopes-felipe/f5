@@ -1,7 +1,7 @@
 name: Windows server unit (on demand)
-# CI runs the Windows server-unit shards on main pushes, nightly and dispatch, not on
-# pull requests. Dispatch this workflow on a branch to run only those shards before
-# merging a change that is sensitive to Windows process, path or filesystem behaviour:
+# CI runs the Windows server-unit shards on pull requests (except docs-only and
+# web-only ones), main pushes, nightly and dispatch. Dispatch this workflow on a branch
+# to run only those shards, for example to retry them without the rest of CI:
 #
 #   gh workflow run windows-server-unit.yml --ref <branch>
 #
@@ -19,8 +19,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   windows-server-unit:
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +37,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/changes
+        id: changes
+        with:
+          # Server unit sources never import the web or marketing apps.
+          unaffected_by: web
       - uses: ./.github/actions/setup
         id: install
+        if: steps.changes.outputs.heavy == 'true'
       - name: Set diagnostic paths
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -56,7 +65,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node scripts/ci-test-summary.ts server-unit-${{ matrix.shard }}
       - name: Upload test reports
-        if: always()
+        if: always() && steps.changes.outputs.heavy == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reports-${{ github.job }}-${{ runner.os }}-${{ strategy.job-index }}-${{ github.run_attempt }}

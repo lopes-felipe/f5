@@ -35,6 +35,7 @@ import {
   type ChromeSharedRegistration,
   type ChromeProcessAdoption,
   ChromeProcessRegistration,
+  DEFAULT_SERVER_SETTINGS,
 } from "@t3tools/contracts";
 import {
   ComputerControlError,
@@ -1467,7 +1468,8 @@ export class ComputerAutomationBrokerRuntime {
     binding.appliedPolicy ??= JSON.stringify({
       computerEnabled: ctx.policy.computerUse,
       mode: ctx.policy.computerUseExecutionMode ?? "foreground",
-      passwordMasking: ctx.policy.computerUsePasswordMasking ?? "fast",
+      passwordMasking:
+        ctx.policy.computerUsePasswordMasking ?? DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking,
     });
     return ctx;
   }
@@ -1940,7 +1942,11 @@ export class ComputerAutomationBrokerRuntime {
             // Only resolved user policy can select masking. Legacy peers strip unknown envelope
             // fields before checking hashes, so send it only to a helper that advertises support.
             ...(currentStatus.available && currentStatus.passwordMaskingSupported
-              ? { passwordMasking: live.policy.computerUsePasswordMasking ?? "fast" }
+              ? {
+                  passwordMasking:
+                    live.policy.computerUsePasswordMasking ??
+                    DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking,
+                }
               : {}),
             requestId,
             authorization: this.authorization(live, executionGeneration),
@@ -2571,7 +2577,9 @@ export class ComputerAutomationBrokerRuntime {
           (binding.provider === "claude" && context.policy.claudeInChrome) ||
           (binding.provider === "codex" && context.policy.codexChrome);
         mode = context.policy.computerUseExecutionMode ?? "foreground";
-        passwordMasking = context.policy.computerUsePasswordMasking ?? "fast";
+        passwordMasking =
+          context.policy.computerUsePasswordMasking ??
+          DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking;
       } catch {
         /* An unreadable policy removes execution permission. */
       }

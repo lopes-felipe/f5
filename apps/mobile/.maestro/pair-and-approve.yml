@@ -8,7 +8,8 @@ appId: io.github.lopesfelipe.f5.mobile
 - runFlow: flows/diagnostics.yml
 - tapOn: ".*Review test change.*"
 - extendedWaitUntil:
-    visible: "Allow fixture command[?]"
+    # The approval header is one button whose label also holds "Details" and the command.
+    visible: "Allow fixture command[?].*"
     timeout: 25000
 - runFlow: flows/queue.yml
 - runFlow: flows/approval.yml

@@ -4,6 +4,7 @@ import {
   allowsAppPermission,
   createEmbeddedFrameNavigationGuard,
   installAppFramePermissionPolicy,
+  isAppRendererUrl,
 } from "./appFramePolicy";
 
 let guard = createEmbeddedFrameNavigationGuard();
@@ -62,11 +63,51 @@ it("lets a frame load its own document and leaves other frames and the app alone
 });
 
 it("denies embedded frames the camera, microphone and location but keeps the app's own", () => {
+  const origin = "t3://app";
   for (const permission of ["media", "geolocation", "notifications", "clipboard-read"]) {
-    expect(allowsAppPermission(permission, { isMainFrame: false })).toBe(false);
-    expect(allowsAppPermission(permission, { isMainFrame: true })).toBe(true);
+    expect(allowsAppPermission(permission, { isMainFrame: false }, origin, origin)).toBe(false);
+    expect(allowsAppPermission(permission, { isMainFrame: true }, origin, origin)).toBe(true);
+    expect(
+      allowsAppPermission(permission, { isMainFrame: true }, "https://example.test", origin),
+    ).toBe(false);
   }
-  expect(allowsAppPermission("clipboard-sanitized-write", { isMainFrame: false })).toBe(true);
+  expect(
+    allowsAppPermission("clipboard-sanitized-write", { isMainFrame: false }, origin, origin),
+  ).toBe(true);
+  for (const requestingUrl of ["null", "about:srcdoc#document"]) {
+    expect(
+      allowsAppPermission(
+        "clipboard-sanitized-write",
+        { isMainFrame: false, embeddingOrigin: origin },
+        requestingUrl,
+        origin,
+      ),
+    ).toBe(true);
+    expect(
+      allowsAppPermission(
+        "clipboard-read",
+        { isMainFrame: false, embeddingOrigin: origin },
+        requestingUrl,
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      allowsAppPermission(
+        "fullscreen",
+        { isMainFrame: false, embeddingOrigin: "https://untrusted.test" },
+        requestingUrl,
+        origin,
+      ),
+    ).toBe(false);
+  }
+});
+
+it("recognizes only the configured app navigation origin", () => {
+  expect(isAppRendererUrl("t3://app/thread", "t3://app")).toBe(true);
+  expect(isAppRendererUrl("t3://elsewhere/thread", "t3://app")).toBe(false);
+  expect(isAppRendererUrl("invalid url", "t3://app")).toBe(false);
+  expect(isAppRendererUrl("http://localhost:5173/thread", "http://localhost:5173")).toBe(true);
+  expect(isAppRendererUrl("http://localhost:5174/thread", "http://localhost:5173")).toBe(false);
 });
 
 it("installs both handlers once per session", () => {
@@ -78,20 +119,23 @@ it("installs both handlers once per session", () => {
         contents: unknown,
         permission: string,
         callback: (granted: boolean) => void,
-        details: { isMainFrame?: boolean },
+        details: { isMainFrame?: boolean; requestingUrl?: string },
       ) => void,
     ) => {
       calls.push("request");
       request = (permission, isMainFrame) => {
         let granted = true;
-        handler(null, permission, (value) => (granted = value), { isMainFrame });
+        handler(null, permission, (value) => (granted = value), {
+          isMainFrame,
+          requestingUrl: "t3://app",
+        });
         return granted;
       };
     },
     setPermissionCheckHandler: () => calls.push("check"),
   };
-  installAppFramePermissionPolicy(session);
-  installAppFramePermissionPolicy(session);
+  installAppFramePermissionPolicy(session, "t3://app");
+  installAppFramePermissionPolicy(session, "t3://app");
   expect(calls).toEqual(["request", "check"]);
   expect(request?.("media", false)).toBe(false);
   expect(request?.("media", true)).toBe(true);

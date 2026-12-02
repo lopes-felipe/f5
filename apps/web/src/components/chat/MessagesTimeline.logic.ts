@@ -1403,6 +1403,18 @@ export function classifyTimelineTailChange(
   return current.text !== baseline.text ? "response-updated" : null;
 }
 
+/** Inline diffs start open; a row's entry records only the reader's choice. */
+export function isInlineFileChangeDiffExpanded(
+  workEntryId: string,
+  expandedFileChangeDiffs: Record<string, boolean>,
+): boolean {
+  return expandedFileChangeDiffs[workEntryId] ?? true;
+}
+
+export function formatInlineDiffFileCountLabel(fileCount: number): string {
+  return fileCount === 1 ? "1 file" : `${fileCount} files`;
+}
+
 /** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
 const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
 

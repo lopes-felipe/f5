@@ -109,6 +109,7 @@
         "F5_CI_REPORT_DIR",
         "F5_CI_SUITE_ID",
         "F5_CI_TEST_RETRY",
+        "F5_CI_QUARANTINE",
         "GITHUB_JOB",
         "GITHUB_RUN_ID",
         "GITHUB_RUN_ATTEMPT",
