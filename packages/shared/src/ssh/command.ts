@@ -182,7 +182,9 @@ export function sshTcpForwardArgs(
     "-O",
     operation,
     "-L",
-    `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+    // The remote end is `localhost`, so sshd tries each address it resolves: a dev server
+    // bound only to ::1 works as well as one on 127.0.0.1. The local end stays IPv4 loopback.
+    `127.0.0.1:${localPort}:localhost:${remotePort}`,
     "--",
     sshHost(host),
   ];

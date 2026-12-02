@@ -111,6 +111,8 @@ export class RemoteEnvironments {
   private readonly operations = new Map<string, Promise<unknown>>();
   private readonly connecting = new Map<string, AbortController>();
   private readonly retry = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Forwards (remote port → local port) of a connection lost in use, restored on reconnect. */
+  private readonly lostForwards = new Map<string, ReadonlyMap<number, number>>();
   private readonly generations = new Map<string, number>();
   private readonly attempts = new Map<
     string,
@@ -476,6 +478,7 @@ export class RemoteEnvironments {
   }
 
   private cancel(id: string) {
+    this.lostForwards.delete(id);
     this.generations.set(id, this.generation(id) + 1);
     const timer = this.retry.get(id);
     if (timer) clearTimeout(timer);
@@ -591,6 +594,10 @@ export class RemoteEnvironments {
       }
       const active: Active = { connection, users: 0, clients: new Set(), forwards: new Map() };
       this.active.set(id, active);
+      // Open preview tabs point at these local ports, so a reconnect brings them back as they were.
+      const restore = this.lostForwards.get(id);
+      this.lostForwards.delete(id);
+      if (restore) await this.restoreForwards(id, active, restore);
       // A connection means a runtime answered, including right after a first install.
       this.setState(id, {
         status: "connected",
@@ -613,6 +620,7 @@ export class RemoteEnvironments {
               active.users > 0 ||
               active.forwards.size > 0 ||
               Date.now() - (active.lastRelease ?? 0) < 1_000;
+            if (inUse && active.forwards.size) this.lostForwards.set(id, new Map(active.forwards));
             await this.closeConnection(id);
             if (generation !== this.generation(id)) return;
             if (inUse) this.scheduleRetry(id, 0, generation);
@@ -667,6 +675,7 @@ export class RemoteEnvironments {
       return;
     const wait = (this.options.retryDelaysMs ?? RETRY_MS)[attempt];
     if (wait === undefined) {
+      this.lostForwards.delete(id);
       this.setState(id, {
         status: "disconnected",
         reason: "SSH reconnect attempts exhausted.",
@@ -764,7 +773,7 @@ export class RemoteEnvironments {
       if (existing !== undefined) return forwardView(remotePort, existing);
       if (active.forwards.size >= MAX_REMOTE_FORWARDS)
         throw new Error(
-          `At most ${MAX_REMOTE_FORWARDS} ports can be forwarded from ${this.get(id).name}. Close one first.`,
+          `At most ${MAX_REMOTE_FORWARDS} ports can be forwarded from ${this.get(id).name}. Close one under "Forwarded to this computer" in the preview panel first.`,
         );
       const localPort = await active.connection.forwardPort(remotePort);
       if (this.active.get(id) !== active) throw new Error("The remote disconnected.");
@@ -777,13 +786,25 @@ export class RemoteEnvironments {
     });
   }
 
+  /** Reopens lost forwards on their old local ports; a port taken meanwhile is dropped. */
+  private async restoreForwards(id: string, active: Active, forwards: ReadonlyMap<number, number>) {
+    for (const [remotePort, localPort] of forwards) {
+      try {
+        active.forwards.set(remotePort, await active.connection.forwardPort(remotePort, localPort));
+      } catch {
+        // The preview forwards it again, on a new local port, the next time it navigates there.
+      }
+    }
+  }
+
   closeForward(id: string, remotePort: number): Promise<void> {
     return this.queue(id, async () => {
       const active = this.active.get(id);
       const localPort = active?.forwards.get(remotePort);
       if (!active || localPort === undefined) return;
-      active.forwards.delete(remotePort);
+      // Kept until SSH confirms, so a failed cancel stays listed and counted and can be retried.
       await active.connection.cancelForward(localPort, remotePort);
+      active.forwards.delete(remotePort);
       this.observe({ kind: "forward", id, remotePort, open: active.forwards.size });
       this.publish();
       if (this.active.get(id) === active) this.armIdle(id, active);

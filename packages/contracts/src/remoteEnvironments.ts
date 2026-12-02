@@ -98,13 +98,15 @@ const ForwardPort = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1024)).check(
 );
 export const RemoteEnvironmentForward = Schema.Struct({
   remotePort: ForwardPort,
-  localPort: Schema.Int,
+  localPort: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(
+    Schema.isLessThanOrEqualTo(65535),
+  ),
   /** http://127.0.0.1:<localPort> */
   localUrl: Schema.String,
 });
 export type RemoteEnvironmentForward = typeof RemoteEnvironmentForward.Type;
 export const RemoteEnvironmentForwardInput = Schema.Struct({
-  id: Schema.String,
+  id: RemoteEnvironmentId,
   remotePort: ForwardPort,
 });
 export type RemoteEnvironmentForwardInput = typeof RemoteEnvironmentForwardInput.Type;

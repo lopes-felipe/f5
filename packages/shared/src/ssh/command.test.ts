@@ -162,7 +162,7 @@ describe.skipIf(process.platform === "win32")("remote SSH commands", () => {
       "-O",
       "cancel",
       "-L",
-      "127.0.0.1:52000:127.0.0.1:5173",
+      "127.0.0.1:52000:localhost:5173",
       "--",
       "me@host",
     ]);

@@ -951,20 +951,34 @@ export async function connectSshRoute(input: {
           undefined,
           5000,
         );
-        if (result.code !== 0)
+        if (result.code !== 0) {
+          // `-O forward` never reaches the remote port: it fails on a local bind or on the
+          // server's forwarding policy (AllowTcpForwarding, PermitOpen), which stderr names.
+          const reason = result.stderr.trim().split("\n").at(-1)?.slice(0, 300);
           throw new Error(
-            requested
-              ? `Port ${requested} on this computer is in use or could not be forwarded.`
-              : `Port ${remotePort} on the remote host could not be forwarded.`,
+            `${
+              requested
+                ? `Port ${requested} on this computer is in use or could not be forwarded.`
+                : `SSH could not forward port ${remotePort} from the remote host.`
+            }${reason ? ` ssh said: ${reason}` : ""}`,
           );
+        }
         return localPort;
       },
       cancelForward: async (localPort, remotePort) => {
-        await run(
+        const result = await run(
           sshTcpForwardArgs(host, control, "cancel", localPort, remotePort),
           undefined,
           5000,
-        ).catch(() => undefined);
+        );
+        if (result.code !== 0)
+          throw new Error(
+            `SSH could not close the forward of port ${remotePort}.${
+              result.stderr.trim()
+                ? ` ssh said: ${result.stderr.trim().split("\n").at(-1)?.slice(0, 300)}`
+                : ""
+            }`,
+          );
       },
       uninstall,
       close,

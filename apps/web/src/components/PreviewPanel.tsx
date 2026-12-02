@@ -58,10 +58,10 @@ import { flushSync } from "react-dom";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useObservedEnvironmentRow } from "../environmentConnections";
-import { environmentForThreadId } from "../environmentCapabilities";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { cn, randomUUID } from "../lib/utils";
 import { ensureNativeApi } from "../nativeApi";
-import { resolvePreviewUrl } from "../remotePreview";
+import { closeRemoteForward, forwardedPortOf, resolvePreviewUrl } from "../remotePreview";
 import { usePreviewPresentationStore } from "../previewPresentationStore";
 import {
   readReadyWebContentsId,
@@ -589,7 +589,8 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const desktopPreview = window.desktopBridge?.preview;
   const api = useMemo(() => ensureNativeApi(), []);
   // Remote threads list servers on their host; opening one forwards its port over SSH.
-  const environmentId = environmentForThreadId(threadId);
+  // Subscribed, so a thread or draft that hydrates after the first render switches the panel.
+  const environmentId = useThreadEnvironmentId(threadId);
   const remoteId = environmentId === LOCAL_ENVIRONMENT_ID ? undefined : environmentId;
   const remoteEnvironment = useObservedEnvironmentRow(remoteId);
   const automationClientIdRef = useRef(`preview-${randomUUID()}`);
@@ -683,6 +684,32 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const activeSession =
     sessions.find((session) => session.tabId === activeTabId) ?? sessions.at(-1) ?? null;
   const activeUrl = activeSession ? navStatusUrl(activeSession.navStatus) : "";
+  // A forward lives while a preview tab here still shows it: closing or navigating away the
+  // last such tab releases it. Forwards opened in the system browser stay until closed below.
+  const forwardedKey = remoteId
+    ? [
+        ...new Set(
+          sessions.flatMap((session) => {
+            const port = forwardedPortOf(remoteId, navStatusUrl(session.navStatus));
+            return port === undefined ? [] : [port];
+          }),
+        ),
+      ]
+        .toSorted((a, b) => a - b)
+        .join(",")
+    : "";
+  const previousForwards = useRef<{ remoteId: string | undefined; ports: ReadonlySet<number> }>({
+    remoteId,
+    ports: new Set(),
+  });
+  useEffect(() => {
+    const ports = new Set(forwardedKey ? forwardedKey.split(",").map(Number) : []);
+    const previous = previousForwards.current;
+    previousForwards.current = { remoteId, ports };
+    if (!remoteId || previous.remoteId !== remoteId) return;
+    for (const port of previous.ports)
+      if (!ports.has(port)) void closeRemoteForward(remoteId, port).catch(() => undefined);
+  }, [forwardedKey, remoteId]);
   const activeDesktopState = activeSession ? desktopStateByTabId[activeSession.tabId] : undefined;
   const loading = activeSession?.navStatus._tag === "Loading";
   const canGoBack = activeSession?.canGoBack ?? false;
@@ -2247,6 +2274,41 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                   </div>
                 )}
               </div>
+              {remoteId && remoteEnvironment?.forwards?.length ? (
+                <div className="space-y-2" data-testid="remote-forwards">
+                  <p className="text-sm font-medium text-foreground">Forwarded to this computer</p>
+                  {remoteEnvironment.forwards.map((forward) => (
+                    <div
+                      key={forward.remotePort}
+                      className="flex items-center justify-between gap-3 rounded-md border border-border/80 bg-card/40 px-3 py-2 text-sm"
+                    >
+                      <span className="truncate">
+                        localhost:{forward.remotePort} on {remoteEnvironment.name}
+                        <span className="text-muted-foreground">
+                          {" "}
+                          → 127.0.0.1:{forward.localPort}
+                        </span>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() =>
+                          void closeRemoteForward(remoteId, forward.remotePort).catch(
+                            (cause: unknown) =>
+                              setError(
+                                cause instanceof Error
+                                  ? cause.message
+                                  : "The forward could not be closed.",
+                              ),
+                          )
+                        }
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         )}
