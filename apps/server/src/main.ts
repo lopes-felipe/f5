@@ -420,7 +420,6 @@ const ServerConfigLive = (input: CliInput) => {
               "--insecure-no-auth requires a loopback web server and conflicts with configured credentials.",
           });
         }
-        process.stderr.write("Warning: F5 web authentication is disabled on loopback.\n");
       }
       // ServerConfig holds the token from here on. Many spawn sites pass `process.env` straight
       // through (Git and its hooks, setup scripts, maintenance workers), so drop both primary and
@@ -430,7 +429,13 @@ const ServerConfigLive = (input: CliInput) => {
       }
       // Same for the secret store key: ServerConfig keeps it, no child inherits it.
       const secretStoreKey = parseSecretStoreKey(process.env[SECRET_STORE_KEY_ENV]);
+      const secretStoreKeyConfigured = !!process.env[SECRET_STORE_KEY_ENV]?.trim();
       delete process.env[SECRET_STORE_KEY_ENV];
+      if (secretStoreKeyConfigured && secretStoreKey === undefined) {
+        return yield* new StartupError({
+          message: "F5_SECRET_STORE_KEY must contain exactly 64 hexadecimal characters.",
+        });
+      }
       const autoBootstrapProjectFromCwd = resolveBooleanFlag(
         input.autoBootstrapProjectFromCwd,
         env.autoBootstrapProjectFromCwd ?? mode === "web",
@@ -479,6 +484,10 @@ const ServerConfigLive = (input: CliInput) => {
       }
       const externalUrl =
         Option.getOrUndefined(input.externalOrigin ?? Option.none()) ?? env.externalOrigin;
+      if (insecureNoAuth && (trustedProxies.length > 0 || externalUrl))
+        return yield* new StartupError({
+          message: "--insecure-no-auth cannot be used with --trusted-proxy or --external-origin.",
+        });
       if (
         (trustedProxies.length > 0 && externalUrl === undefined) ||
         (externalUrl &&
@@ -486,9 +495,12 @@ const ServerConfigLive = (input: CliInput) => {
             externalUrl.href !== externalUrl.origin + "/"))
       ) {
         return yield* new StartupError({
-          message: "Use an HTTP(S) origin for --external-origin and set it with --trusted-proxy.",
+          message:
+            "Use an HTTP(S) origin for --external-origin. A trusted proxy requires that origin.",
         });
       }
+      if (insecureNoAuth)
+        process.stderr.write("Warning: F5 web authentication is disabled on loopback.\n");
 
       const config: ServerConfigShape = {
         profile: {

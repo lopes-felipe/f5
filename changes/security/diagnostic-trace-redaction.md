@@ -1,0 +1,1 @@
+- Remove SQL statement text and parameters from local traces, and redact recognizable credentials and other sensitive values from trace attributes and errors.

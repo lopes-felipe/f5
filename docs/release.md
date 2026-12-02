@@ -269,12 +269,11 @@ must be completed before enabling publication:
 4. Keep Apple secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (p8
    contents), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Missing values fail signed
    Mac packaging. The temporary p8 file is removed after packaging.
-5. Optional Windows signing uses `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
+5. Windows candidates require `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
    `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`,
    `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
-   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Set
-   `F5_WINDOWS_SIGNING_REQUIRED=true` when available. Otherwise the installer is
-   explicitly unsigned, retaining the existing published-client policy.
+   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` in the release environment. The
+   packaging job checks the installer’s Authenticode signature and publisher.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 

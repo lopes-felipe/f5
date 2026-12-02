@@ -6,6 +6,19 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  schedule:
+    # Every 2 hours: replay recent green reruns. A rerun made with GITHUB_TOKEN may not
+    # raise the workflow_run event above, which would leave its flakes unfiled.
+    - cron: "23 */2 * * *"
+    # Weekly: close idle ledger issues (a default-branch recurrence reopens them).
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Which scheduled task to run
+        type: choice
+        options: [reconcile, sweep]
+        default: reconcile
 permissions:
   contents: read
 # No concurrency group: a pending run would cancel the previous pending one and
@@ -15,7 +28,7 @@ jobs:
   ledger:
     # Fork PRs control their CI workflow and its artifacts; only this repository's
     # runs may publish through the ledger's issue token.
-    if: ${{ github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -57,3 +70,56 @@ jobs:
       - name: Update flake ledger
         run: |
           node scripts/ci-flake-ledger.ts "$RUNNER_TEMP/ci-reports"
+  reconcile:
+    if: ${{ github.repository == 'lopes-felipe/f5' && (github.event.schedule == '23 */2 * * *' || (github.event_name == 'workflow_dispatch' && inputs.task == 'reconcile')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Overlapping replays would only race each other's comments.
+    concurrency:
+      group: ci-flakes-reconcile
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          sparse-checkout: |
+            .node-version
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Replay recent green reruns into the ledger
+        run: node scripts/ci-flake-ledger.ts --reconcile
+  sweep:
+    if: ${{ github.repository == 'lopes-felipe/f5' && (github.event.schedule == '41 5 * * 1' || (github.event_name == 'workflow_dispatch' && inputs.task == 'sweep')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          # .github holds the quarantine file; quarantined issues are never swept.
+          sparse-checkout: |
+            .node-version
+            .github
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Close stale flake issues
+        run: node scripts/ci-flake-ledger.ts --sweep-stale

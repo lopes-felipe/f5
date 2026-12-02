@@ -13,15 +13,14 @@
         "com.apple.CoreServicesUIAgent",
         "com.apple.ActivityMonitor",
         "com.apple.DiskUtility",
-        "com.apple.installer"
-      ],
-      "view": [
+        "com.apple.installer",
         "com.agilebits.onepassword7",
         "com.1password.1password",
         "com.bitwarden.desktop",
         "org.keepassxc.keepassxc",
         "com.apple.keychainaccess"
       ],
+      "view": [],
       "click": [
         "com.apple.Terminal",
         "com.googlecode.iterm2",
@@ -64,9 +63,13 @@
         "windows.immersivecontrolpanel_cw5n1h2txyewy!*",
         "taskmgr.exe",
         "regedit.exe",
-        "mmc.exe"
+        "mmc.exe",
+        "1password.exe",
+        "bitwarden.exe",
+        "keepassxc.exe",
+        "keepass.exe"
       ],
-      "view": ["1password.exe", "bitwarden.exe", "keepassxc.exe", "keepass.exe"],
+      "view": [],
       "click": [
         "windowsterminal.exe",
         "microsoft.windowsterminal_*",

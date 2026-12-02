@@ -1,2 +1,0 @@
-- Group iPhone conversations by project within each Home section and add actions to settle, snooze, or archive them.
-- Rename the paired phone and manage its notification preferences in the iPhone app.

@@ -1,8 +1,0 @@
-- Git status and push use the correct remote tracking branch when a local branch shares its name.
-- Pull request watches recover after forge outages and stop after repeated access or confirmed not-found errors.
-- Turn and review diffs keep blank context lines and the correct line numbers even with Git's blank context suppression enabled.
-- Chat images reload when an agent changes the file at the same path.
-- Editing keyboard shortcuts preserves unreadable rules and reports where they appear in the configuration.
-- A failed plan follow-up preserves any newer draft and leaves the visible composer alone after you switch threads.
-- Background task Stop controls stay disabled while the stopped tasks wind down, with a timeout for retrying.
-- Pull request merge controls stay visible and explain why they're disabled while stack membership is being checked.

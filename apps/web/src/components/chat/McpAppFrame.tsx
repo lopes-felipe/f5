@@ -296,7 +296,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
         const info = await api.mcpApps.toolInfo(call);
         await active();
         let approvalToken = info.approvalToken;
-        if (!info.readOnlyHint && !(info.preapproved && approvalToken)) {
+        if (!(info.preapproved && approvalToken)) {
           const decision = await confirm(
             `Allow ${input.name}?`,
             `${info.description ?? "This app wants to call a tool."}\n\n${JSON.stringify(args, null, 2)}`,
@@ -307,6 +307,7 @@ export function McpAppFrame({ app, threadId }: { app: McpAppView; threadId: Thre
           ({ approvalToken } = await api.mcpApps.approveToolCall({
             ...call,
             sessionIdentity: info.sessionIdentity,
+            ...(info.toolDigest ? { toolDigest: info.toolDigest } : {}),
             ...(decision === "session" ? { forSession: true } : {}),
           }));
           await active();

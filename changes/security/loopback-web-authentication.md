@@ -1,3 +1,0 @@
-- Require authentication by default on local web servers and background services, and create single-use browser sign-in links with f5 web-url.
-- Check Host and browser origin before authentication. Reverse proxies must be configured with a trusted address and external origin.
-- Store the default loopback browser session under its exact origin so services on another port never receive F5's session credential.

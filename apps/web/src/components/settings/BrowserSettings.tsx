@@ -193,6 +193,21 @@ export function BrowserSettings() {
               }
               control={
                 <div className="flex items-center gap-2">
+                  {preview.profiles?.setAgentsAllowed && (
+                    <label className="flex items-center gap-2 text-xs">
+                      Agents may use this profile
+                      <Switch
+                        checked={profile.agentsAllowed === true}
+                        aria-label={`Agents may use ${profile.name}`}
+                        onCheckedChange={(allowed) =>
+                          run(async () => {
+                            await preview.profiles!.setAgentsAllowed!(profile.id, allowed);
+                            await refresh();
+                          })
+                        }
+                      />
+                    </label>
+                  )}
                   {!profile.selected ? (
                     <Button
                       size="xs"

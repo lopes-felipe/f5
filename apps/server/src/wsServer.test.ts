@@ -27,6 +27,7 @@ import { Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
 import { recordSlowRpcRoute, resetServerHealthForTest } from "./observability/serverHealth.ts";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { writeBackupArchive } from "./backupArchive.ts";
 import * as Http from "node:http";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -2081,6 +2082,63 @@ describe("WebSocket Server", () => {
       body: "not a backup",
     });
     expect(current.status).toBe(400);
+  });
+
+  it("returns a structured wrong-password error before an upload finishes", async () => {
+    const stateDir = makeTempDir("f5-slow-restore-");
+    h.server = await createTestServer({ stateDir, authToken: "secret-token" });
+    const port = (h.server.address() as import("node:net").AddressInfo).port;
+    const sourcePath = path.join(stateDir, "backup-fixture");
+    const archivePath = path.join(stateDir, "test.f5backup");
+    fs.writeFileSync(sourcePath, "data");
+    await writeBackupArchive({
+      output: fs.createWriteStream(archivePath),
+      appVersion: "test",
+      password: "backup password",
+      entries: [{ archivePath: "database.sqlite", sourcePath, encrypt: false }],
+      source: {
+        installationId: "test-installation",
+        profileId: "a".repeat(32),
+        providerHomesDir: stateDir,
+      },
+    });
+    const bytes = fs.readFileSync(archivePath);
+    const result = await new Promise<{ status: number | undefined; text: string }>(
+      (resolve, reject) => {
+        const request = Http.request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/api/storage/restore",
+            method: "POST",
+            signal: AbortSignal.timeout(6000),
+            headers: {
+              Authorization: "Bearer secret-token",
+              [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION),
+              "X-F5-Backup-Password": "different password",
+              "Content-Length": bytes.length + 4096,
+            },
+          },
+          (response) => {
+            response.setEncoding("utf8");
+            let body = "";
+            response.on("data", (chunk: string) => {
+              body += chunk;
+            });
+            response.on("error", reject);
+            response.on("end", () => resolve({ status: response.statusCode, text: body }));
+          },
+        );
+        request.on("error", reject);
+        request.write(bytes);
+      },
+    );
+    expect(result.status).toBe(400);
+    expect(JSON.parse(result.text)).toMatchObject({
+      error: expect.stringContaining("Incorrect backup password"),
+    });
+    expect(fs.readdirSync(path.join(stateDir, "restore-staging"))).toEqual([]);
+    expect(fs.existsSync(path.join(stateDir, "restore-pending.json"))).toBe(false);
   });
 
   it("serves capability assets with the real request origin in CSP and renderer CORS", async () => {

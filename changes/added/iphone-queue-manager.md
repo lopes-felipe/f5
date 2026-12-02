@@ -1,1 +1,0 @@
-- Inspect, edit, reorder, cancel, promote, and pause or resume manually held queued turns in F5 for iPhone.

@@ -13,7 +13,11 @@ import {
   supportsResourceProcessTable,
 } from "../../resources/processTableSampler.ts";
 import { githubTerminalStartup } from "../../git/githubShellStartup";
-import { buildAccountExecutionEnvironment } from "../../providerProcessEnv";
+import {
+  buildAccountExecutionEnvironment,
+  isBlockedProviderEnvKey,
+  isServerCredentialEnvKey,
+} from "../../providerProcessEnv";
 import { withBrowserOpenThreadToken } from "../../browser/BrowserOpenThreadToken";
 import type { ServerConfigShape } from "../../config";
 import { EventEmitter } from "node:events";
@@ -246,33 +250,16 @@ function toSessionKey(threadId: string, terminalId: string): string {
   return `${terminalOwnerKey({ kind: "thread", threadId })}\u0000${terminalId}`;
 }
 
-const EXCLUDED_F5_SERVER_ENV_KEYS = new Set<string>([
-  "F5_AUTH_TOKEN",
-  "F5_MODE",
-  "F5_PORT",
-  "F5_HOST",
-  "F5_NO_BROWSER",
-  "F5_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
-  "F5_STATE_DIR",
-  "F5_HOME",
-  "F5_LOG_WS_EVENTS",
-  "F5_LOG_THREAD_OPEN_TIMINGS",
-  "F5_LOG_PROJECTION_TIMINGS",
-]);
-
-function shouldExcludeTerminalEnvKey(key: string): boolean {
+function shouldExcludeTerminalEnvKey(key: string, explicit = false): boolean {
   const normalizedKey = key.toUpperCase();
-  if (
-    /^F5_(?:LAUNCHER_|UPDATE_|STANDALONE(?:_DIR)?$|INSTALL_ROOT$)/.test(normalizedKey) ||
-    EXCLUDED_F5_SERVER_ENV_KEYS.has(normalizedKey) ||
-    normalizedKey.startsWith("T3CODE_")
-  ) {
-    return true;
-  }
-  if (normalizedKey.startsWith("VITE_")) {
-    return true;
-  }
-  return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
+  if (explicit) return isServerCredentialEnvKey(normalizedKey);
+  // User terminals may intentionally run telemetry-enabled tools.
+  if (!normalizedKey.startsWith("OTEL_") && isBlockedProviderEnvKey(key)) return true;
+  return (
+    normalizedKey.startsWith("T3CODE_") ||
+    normalizedKey.startsWith("VITE_") ||
+    TERMINAL_ENV_BLOCKLIST.has(normalizedKey)
+  );
 }
 
 function createTerminalSpawnEnv(
@@ -287,7 +274,7 @@ function createTerminalSpawnEnv(
   }
   if (runtimeEnv) {
     for (const [key, value] of Object.entries(runtimeEnv)) {
-      spawnEnv[key] = value;
+      if (!shouldExcludeTerminalEnvKey(key, true)) spawnEnv[key] = value;
     }
   }
   // Both terminal clients support 24-bit color; preserve explicit overrides.
@@ -404,7 +391,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       ((filePath, contents) =>
         Effect.runPromise(
           // Live scrollback flushes frequently and can use the OS writeback schedule.
-          writeFileStringAtomically({ filePath, contents, durable: false }).pipe(
+          writeFileStringAtomically({ filePath, contents, durable: false, maxMode: 0o600 }).pipe(
             Effect.provide(NodeServices.layer),
           ),
         ));

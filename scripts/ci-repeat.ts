@@ -16,12 +16,21 @@ export interface RepeatOptions {
   env?: NodeJS.ProcessEnv;
   write?: (text: string) => void;
   now?: () => number;
+  /** Working directory for the command (default: this process's). */
+  cwd?: string;
+  /**
+   * Stop starting iterations once the next one, at the slowest duration so far, would
+   * end past this many milliseconds. The first iteration always runs.
+   */
+  budgetMs?: number;
 }
 
 export interface RepeatResult {
   runs: { iteration: number; code: number; durationMs: number }[];
   passed: number;
   failed: number;
+  /** Iterations skipped because the time budget ran out. */
+  skipped?: number;
 }
 
 export async function repeat(options: RepeatOptions): Promise<RepeatResult> {
@@ -30,14 +39,26 @@ export async function repeat(options: RepeatOptions): Promise<RepeatResult> {
   // Every iteration must see the test's own outcome, not a retry's.
   const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), F5_CI_TEST_RETRY: "0" };
   const runs: RepeatResult["runs"] = [];
+  const start = now();
+  let skipped = 0;
   for (let iteration = 1; iteration <= options.times; iteration++) {
+    const slowest = Math.max(0, ...runs.map((run) => run.durationMs));
+    if (
+      runs.length &&
+      options.budgetMs !== undefined &&
+      now() - start + slowest > options.budgetMs
+    ) {
+      skipped = options.times - runs.length;
+      write(`Time budget reached; skipping the remaining ${skipped} iteration(s).\n`);
+      break;
+    }
     write(`::group::Iteration ${iteration}/${options.times}\n`);
     const started = now();
     // A later passing iteration must not overwrite a failure's diagnostics.
     const iterationEnv = env.F5_CI_ARTIFACT_DIR
       ? { ...env, F5_CI_ARTIFACT_DIR: join(env.F5_CI_ARTIFACT_DIR, `iteration-${iteration}`) }
       : env;
-    const { code } = await runCommand(options.command, iterationEnv, write);
+    const { code } = await runCommand(options.command, iterationEnv, write, options.cwd);
     runs.push({ iteration, code, durationMs: now() - started });
     write(
       `::endgroup::\n${code === 0 ? "passed" : `FAILED (exit ${code})`}: iteration ${iteration}\n`,
@@ -45,7 +66,7 @@ export async function repeat(options: RepeatOptions): Promise<RepeatResult> {
     if (code !== 0 && options.failFast) break;
   }
   const failed = runs.filter((run) => run.code !== 0).length;
-  return { runs, passed: runs.length - failed, failed };
+  return { runs, passed: runs.length - failed, failed, ...(skipped ? { skipped } : {}) };
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
@@ -71,6 +92,9 @@ export function renderSummary(result: RepeatResult, command: readonly string[]):
           `Failed iterations: ${failures.map((run) => `${run.iteration} (exit ${run.code})`).join(", ")}`,
         ]
       : []),
+    ...(result.skipped
+      ? ["", `Skipped ${result.skipped} iteration(s): the time budget ran out.`]
+      : []),
     "",
   ].join("\n");
 }
@@ -79,15 +103,31 @@ export function parseArgs(argv: readonly string[]): {
   times: number;
   failFast: boolean;
   command: string[];
+  budgetMs?: number;
 } {
   const separator = argv.indexOf("--");
   const flags = separator === -1 ? argv : argv.slice(0, separator);
   const timesIndex = flags.indexOf("--times");
   const times = Number(timesIndex === -1 ? undefined : flags[timesIndex + 1]);
+  const budgetIndex = flags.indexOf("--budget-minutes");
+  const budget = budgetIndex === -1 ? undefined : Number(flags[budgetIndex + 1]);
   const command = separator === -1 ? [] : argv.slice(separator + 1);
-  if (!Number.isSafeInteger(times) || times < 1 || times > MAX_REPEATS || !command.length)
-    throw new Error(`Usage: ci-repeat.ts --times <1-${MAX_REPEATS}> [--fail-fast] -- <command...>`);
-  return { times, failFast: flags.includes("--fail-fast"), command };
+  if (
+    !Number.isSafeInteger(times) ||
+    times < 1 ||
+    times > MAX_REPEATS ||
+    !command.length ||
+    (budget !== undefined && !(budget > 0))
+  )
+    throw new Error(
+      `Usage: ci-repeat.ts --times <1-${MAX_REPEATS}> [--fail-fast] [--budget-minutes <n>] -- <command...>`,
+    );
+  return {
+    times,
+    failFast: flags.includes("--fail-fast"),
+    command,
+    ...(budget === undefined ? {} : { budgetMs: budget * 60_000 }),
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

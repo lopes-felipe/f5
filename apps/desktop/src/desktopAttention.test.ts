@@ -28,6 +28,18 @@ vi.mock("electron", () => ({
   },
 }));
 import { installDesktopAttention } from "./desktopAttention";
+import { appMainFrameProfile } from "./appRendererCaller";
+
+function install(profile: (id: number) => string | undefined) {
+  installDesktopAttention(profile, (event, purpose) =>
+    appMainFrameProfile(event, {
+      registered: (id) => profile(id) !== undefined,
+      profile,
+      expectedOrigin: "t3://app",
+      purpose,
+    }),
+  );
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -40,13 +52,13 @@ afterEach(() => vi.useRealTimers());
 function contents(id: number) {
   return Object.assign(new EventEmitter(), {
     id,
-    mainFrame: {},
+    mainFrame: { origin: "t3://app" },
     send: vi.fn(),
     isDestroyed: () => false,
   });
 }
 it("intercepts popup shortcuts and uses native hints outside app renderers", async () => {
-  installDesktopAttention((id) => (id === 1 ? "a" : undefined));
+  install((id) => (id === 1 ? "a" : undefined));
   const popup = contents(2);
   electron.listeners.get("web-contents-created")!({}, popup);
   const event = { preventDefault: vi.fn() };
@@ -69,7 +81,7 @@ it("intercepts popup shortcuts and uses native hints outside app renderers", asy
   expect(electron.quit).toHaveBeenCalledOnce();
 });
 it("rejects unowned windows and subframes and aggregates profile badges once", () => {
-  installDesktopAttention((id) => (id < 3 ? "a" : id === 3 ? "b" : undefined));
+  install((id) => (id < 3 ? "a" : id === 3 ? "b" : undefined));
   const one = contents(1),
     two = contents(2),
     three = contents(3),
@@ -85,8 +97,13 @@ it("rejects unowned windows and subframes and aggregates profile badges once", (
   badge(event(two), 3);
   badge(event(three), 2);
   expect(electron.badge).toHaveBeenLastCalledWith(5);
-  expect(() => badge(event(popup), 99)).toThrow("Untrusted");
-  expect(() => badge({ ...event(one), senderFrame: {} }, 99)).toThrow("Untrusted");
+  expect(() => badge(event(popup), 99)).toThrow("require an F5 app main frame");
+  expect(() => badge({ ...event(one), senderFrame: {} }, 99)).toThrow(
+    "require an F5 app main frame",
+  );
+  const offOrigin = contents(1);
+  offOrigin.mainFrame.origin = "https://example.test";
+  expect(() => badge(event(offOrigin), 99)).toThrow("require an F5 app main frame");
   one.emit("destroyed");
   expect(electron.badge).toHaveBeenLastCalledWith(5);
   two.emit("destroyed");
@@ -94,7 +111,7 @@ it("rejects unowned windows and subframes and aggregates profile badges once", (
 });
 
 it("routes preview guest hints to the owning renderer", async () => {
-  installDesktopAttention((id) => (id === 1 ? "a" : undefined));
+  install((id) => (id === 1 ? "a" : undefined));
   const host = contents(1);
   const guest = Object.assign(contents(2), { hostWebContents: host });
   electron.listeners.get("web-contents-created")!({}, guest);

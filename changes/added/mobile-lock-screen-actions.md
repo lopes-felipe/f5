@@ -1,1 +1,0 @@
-- Deny supported approval requests and reply to single free-text questions from iPhone notifications when request details are enabled.

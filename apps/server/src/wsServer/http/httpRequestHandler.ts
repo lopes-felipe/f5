@@ -1,4 +1,5 @@
 import type http from "node:http";
+import { PassThrough } from "node:stream";
 import { proxyEnvironmentHttp } from "../../remoteEnvironments/gateway";
 import type { RemoteEnvironments } from "../../remoteEnvironments/RemoteEnvironments";
 import { promisify } from "node:util";
@@ -456,14 +457,15 @@ export function createHttpRequestListener(
             return;
           }
           const includeSecrets = url.searchParams.get("includeSecrets") === "1";
+          const encrypt = includeSecrets || url.searchParams.get("encrypt") === "1";
           const passwordHeader = req.headers["x-f5-backup-password"];
           const password = Array.isArray(passwordHeader) ? passwordHeader[0] : passwordHeader;
-          if (includeSecrets && (!password || password.length < 12)) {
+          if ((encrypt || password !== undefined) && (!password || password.length < 12)) {
             respond(
               400,
               { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
               JSON.stringify({
-                error: "Encrypted secret export requires a password of at least 12 characters.",
+                error: "Encrypted backup export requires a password of at least 12 characters.",
               }),
             );
             return;
@@ -539,20 +541,47 @@ export function createHttpRequestListener(
             );
             return;
           }
+          // Archive parsing owns its stream. Keep it separate from the HTTP socket so
+          // a rejected header or password can still receive a structured response.
+          const upload = new PassThrough();
+          upload.on("error", () => {});
+          const forwardError = (error: Error) => upload.destroy(error);
+          const forwardClose = () => {
+            if (!req.complete) upload.destroy(new Error("Backup upload disconnected."));
+          };
+          req.on("error", forwardError);
+          req.on("close", forwardClose);
+          req.pipe(upload);
           const exit = yield* Effect.exit(
-            backupService.stageRestore({
-              source: req,
-              ...(password ? { password } : {}),
-              ...(contentLength !== undefined ? { contentLength } : {}),
-            }),
+            backupService
+              .stageRestore({
+                source: upload,
+                ...(password ? { password } : {}),
+                ...(contentLength !== undefined ? { contentLength } : {}),
+              })
+              .pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    req.unpipe(upload);
+                    req.off("error", forwardError);
+                    req.off("close", forwardClose);
+                    upload.destroy();
+                  }),
+                ),
+              ),
           );
           if (Exit.isFailure(exit)) {
+            if (!req.complete) res.once("finish", () => req.destroy());
             const failure = Cause.squash(exit.cause);
             const message =
               failure instanceof Error ? failure.message : "Unable to validate and stage backup.";
             respond(
               400,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+              {
+                "Cache-Control": "no-store",
+                "Content-Type": "application/json; charset=utf-8",
+                ...(!req.complete ? { Connection: "close" } : {}),
+              },
               JSON.stringify({ error: message }),
             );
             return;
