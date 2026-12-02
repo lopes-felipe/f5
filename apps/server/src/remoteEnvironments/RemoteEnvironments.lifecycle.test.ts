@@ -195,6 +195,12 @@ it("keeps a session-bound remote connected while a turn runs, then disconnects",
     keepRunning: false,
   });
   await service.connect(id);
+  // The turn count arrives with the index refresh after connect, not with the connect itself,
+  // so wait for it instead of sleeping a fixed time that a loaded runner can outlast.
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({ status: "connected", activeTurns: 1 }),
+  );
+  // Several idle periods pass with the turn still running, and the remote stays connected.
   await new Promise((resolve) => setTimeout(resolve, 80));
   expect(service.list()[0]).toMatchObject({ status: "connected", activeTurns: 1 });
   expect(live.connection.close).not.toHaveBeenCalled();
