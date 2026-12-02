@@ -9,15 +9,24 @@ import { StorageAutomationSettings } from "./StorageAutomationSettings";
 const mocks = vi.hoisted(() => ({
   audit: vi.fn(),
   updateSettings: vi.fn(),
+  writeOptions: [] as unknown[],
+  toast: vi.fn(),
   settings: null as typeof DEFAULT_SERVER_SETTINGS | null,
 }));
 vi.mock("../../hooks/useSettings", () => ({
   useSettings: (selector: (value: typeof DEFAULT_SERVER_SETTINGS) => unknown) =>
     selector(mocks.settings ?? DEFAULT_SERVER_SETTINGS),
   useUpdateSettings: () => ({
-    updateSettings: (patch: unknown) => mocks.updateSettings(patch),
+    updateServerSettingsWith: (
+      edit: (settings: typeof DEFAULT_SERVER_SETTINGS) => unknown,
+      options?: unknown,
+    ) => {
+      mocks.writeOptions.push(options);
+      return mocks.updateSettings(edit(mocks.settings ?? DEFAULT_SERVER_SETTINGS));
+    },
   }),
 }));
+vi.mock("../ui/toast", () => ({ toastManager: { add: mocks.toast } }));
 vi.mock("../../nativeApi", () => ({
   ensureNativeApi: () => ({
     storage: { automationAudit: mocks.audit },
@@ -31,7 +40,41 @@ vi.mock("@tanstack/react-router", async () => ({
 afterEach(() => {
   vi.restoreAllMocks();
   mocks.updateSettings.mockReset();
+  mocks.toast.mockReset();
+  mocks.writeOptions = [];
   mocks.settings = null;
+});
+
+it("reports a rejected save itself and holds the preview until writes settle", async () => {
+  mocks.audit.mockResolvedValue({ entries: [] });
+  let reject: (error: Error) => void = () => {};
+  mocks.updateSettings.mockImplementation(
+    () =>
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = await render(
+    <QueryClientProvider client={client}>
+      <StorageAutomationSettings />
+    </QueryClientProvider>,
+  );
+  try {
+    const preview = page.getByRole("button", { name: "Preview what would run" });
+    await expect.element(preview).toBeEnabled();
+    await page.getByRole("switch", { name: "Automatic storage cleanup" }).click();
+    await expect.element(preview).toBeDisabled();
+    expect(mocks.writeOptions).toEqual([{ reportErrors: false }]);
+    reject(new Error("Server unavailable."));
+    await expect.element(preview).toBeEnabled();
+    expect(mocks.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "error", description: "Server unavailable." }),
+    );
+  } finally {
+    await view.unmount();
+    client.clear();
+  }
 });
 
 it("turns hourly inactive worktree cleanup on only under automatic storage cleanup", async () => {

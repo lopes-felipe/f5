@@ -9,7 +9,7 @@ import { Loader2Icon } from "lucide-react";
 
 import { Link } from "@tanstack/react-router";
 
-import { type UnifiedWebSettings, useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { ensureNativeApi } from "../../nativeApi";
 import { rpcQueryContext, rpcQueryMeta } from "../../lib/rpcQueryContext";
 import { Button } from "../ui/button";
@@ -58,14 +58,20 @@ export function StorageAutomationSettings() {
   const databaseSnapshotsEnabled = useSettings((settings) => settings.databaseSnapshotsEnabled);
   const storageCleanup = useSettings((settings) => settings.storageCleanup);
   const autoPullDefaultBranch = useSettings((settings) => settings.autoPullDefaultBranch);
-  const { updateSettings } = useUpdateSettings();
+  const { updateServerSettingsWith } = useUpdateSettings();
+  // Writes not yet acknowledged. The preview asks the server, which still has the old
+  // rules until they land, so it waits for them.
+  const [pendingWrites, setPendingWrites] = useState(0);
   // Optimistic: the switch moves at once and rolls back if the server rejects the write.
-  const save = (patch: ServerSettingsPatch, failureTitle: string) =>
-    // Nested fields are partial; the server and the optimistic layer deep-merge them.
-    void updateSettings(patch as Partial<UnifiedWebSettings>, { reportErrors: false }).catch(
-      (error: unknown) =>
+  // Nested fields are partial; the server and the optimistic layer deep-merge them.
+  const save = (patch: ServerSettingsPatch, failureTitle: string) => {
+    setPendingWrites((count) => count + 1);
+    void updateServerSettingsWith(() => patch, { reportErrors: false })
+      .catch((error: unknown) =>
         toastManager.add({ type: "error", title: failureTitle, description: errorMessage(error) }),
-    );
+      )
+      .finally(() => setPendingWrites((count) => count - 1));
+  };
   const saveScheduledBackups = (enabled: boolean) =>
     save({ scheduledBackupsEnabled: enabled }, "Could not save scheduled backups");
   const saveDatabaseSnapshots = (enabled: boolean) =>
@@ -319,7 +325,7 @@ export function StorageAutomationSettings() {
         <Button
           size="sm"
           variant="outline"
-          disabled={dryRun.isPending}
+          disabled={dryRun.isPending || pendingWrites > 0}
           onClick={() => dryRun.mutate()}
         >
           {dryRun.isPending ? <Loader2Icon className="size-3.5 animate-spin" /> : null}

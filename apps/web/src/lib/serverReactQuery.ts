@@ -191,6 +191,13 @@ export function selectServerProvidersAndSettings(
   return { providers: config.providers, settings: config.settings };
 }
 
+/** What file views read: the editors to open in and the keybindings. */
+export function selectEditorsAndKeybindings(
+  config: ServerConfig,
+): Pick<ServerConfig, "availableEditors" | "keybindings"> {
+  return { availableEditors: config.availableEditors, keybindings: config.keybindings };
+}
+
 export function selectServerConfigSettings(config: ServerConfig): ServerConfig["settings"] {
   return config.settings;
 }
