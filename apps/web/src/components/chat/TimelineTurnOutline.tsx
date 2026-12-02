@@ -140,7 +140,7 @@ export const TimelineTurnOutline = memo(function TimelineTurnOutline(props: {
                 {item.createdAt ? (
                   <time
                     dateTime={item.createdAt}
-                    className="shrink-0 text-2xs text-muted-foreground/80 tabular-nums"
+                    className="shrink-0 text-2xs text-faint-foreground tabular-nums"
                   >
                     {formatShortTimestamp(item.createdAt, props.timestampFormat)}
                   </time>
