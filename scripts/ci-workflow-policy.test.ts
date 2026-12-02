@@ -295,6 +295,57 @@ describe("CI workflow policy", () => {
       "cancel-in-progress": "${{ github.run_attempt == '1' }}",
     });
   });
+  it("runs the iOS companion on main too, so pull requests reuse main's native app", () => {
+    const ios = readWorkflow("mobile-ios.yml");
+    const on = ios.on as {
+      pull_request: { paths: string[] };
+      push: { branches: string[]; paths: string[] };
+    };
+    expect(on.push.branches).toEqual(["main"]);
+    expect(on.push.paths).toEqual(on.pull_request.paths);
+    expect(on.pull_request.paths).toContain("scripts/ci-ios-rebundle.ts");
+    const steps = ios.jobs.simulator!.steps!;
+    const named = (name: string) => {
+      const index = steps.findIndex((step) => step.name === name);
+      expect(index, name).toBeGreaterThanOrEqual(0);
+      return { index, step: steps[index]! };
+    };
+    const fingerprint = named("Fingerprint the native app").step;
+    expect(fingerprint.run).toContain("fingerprint:generate --platform ios");
+    expect(fingerprint.run).toContain("xcodebuild -version");
+    expect(fingerprint.env?.INPUTS_HASH).toContain("hashFiles('.github/workflows/mobile-ios.yml'");
+    const cacheAction = steps.find((step) => step.uses?.startsWith("actions/cache/restore@"))!;
+    const pin = cacheAction.uses!.split("@")[1];
+    expect(pin).toMatch(/^[0-9a-f]{40}$/);
+    const restore = named("Restore the cached native app");
+    const build = named("Generate and build the iOS app");
+    const check = named("Check the JavaScript-only rebuild against Xcode");
+    const save = named("Save the native app");
+    const rebundle = named("Rebundle JavaScript into the cached app");
+    expect(restore.step.uses).toBe(`actions/cache/restore@${pin}`);
+    expect(save.step.uses).toBe(`actions/cache/save@${pin}`);
+    expect(save.step.with).toEqual(restore.step.with);
+    expect(restore.step.with?.key).toBe("${{ steps.native.outputs.key }}");
+    // A full build proves the cache-hit path before its app is saved.
+    const miss = "steps.native-cache.outputs.cache-hit != 'true'";
+    for (const { step } of [build, check, save]) expect(step.if).toBe(miss);
+    expect(check.step.run).toContain("node scripts/ci-ios-rebundle.ts --verify");
+    expect(build.index).toBeLessThan(check.index);
+    expect(check.index).toBeLessThan(save.index);
+    expect(rebundle.step.if).toBe("steps.native-cache.outputs.cache-hit == 'true'");
+    // The simulator boots and Maestro downloads before dependencies install.
+    const setup = steps.findIndex((step) => step.uses === "./.github/actions/setup");
+    expect(named("Start booting an iPhone simulator").index).toBeLessThan(setup);
+    expect(named("Start downloading Maestro").index).toBeLessThan(setup);
+    // The fixture starts after the app exists: it waits only 12 minutes for the phone.
+    expect(named("Start the approval fixture").index).toBeGreaterThan(rebundle.index);
+    const smoke = named("Pair and respond to an existing approval").step;
+    expect(smoke.run).toContain("f5-phone-fixture.status");
+    expect(smoke.run).toContain("seq 1 300");
+    const stop = named("Stop the approval fixture");
+    expect(stop.step.if).toBe("always()");
+    expect(stop.index).toBe(steps.length - 1);
+  });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: "read" });
@@ -529,8 +580,10 @@ describe("CI workflow policy", () => {
     expect(action.inputs["cache-layout"].default).toBe("split");
     const steps = action.runs.steps as {
       name?: string;
+      if?: string;
+      uses?: string;
       run?: string;
-      with?: { path: string; key: string };
+      with?: { path: string; key: string; "restore-keys"?: string };
     }[];
     expect(steps.find((step) => step.name === "Install dependencies")!.run).toBe(
       "node scripts/retry-install.ts",
@@ -543,9 +596,17 @@ describe("CI workflow policy", () => {
     expect(electron.key).toContain("runner.os");
     expect(electron.key).toContain("runner.arch");
     expect(electron.path).not.toContain(".bun");
-    expect(steps.find((step) => step.name === "Restore Bun packages")!.with!.path).toBe(
-      "~/.bun/install/cache",
+    const bun = steps.find((step) => step.name === "Restore Bun packages")!;
+    const readOnly = steps.find((step) => step.name === "Restore Bun packages (read-only)")!;
+    expect(bun.with!.path).toBe("~/.bun/install/cache");
+    // Only non-PR runs save the Bun cache; pull requests restore the same key read-only.
+    expect(bun.uses).toMatch(/^actions\/cache@[0-9a-f]{40}$/);
+    expect(bun.if).toContain("github.event_name != 'pull_request'");
+    expect(readOnly.uses).toBe(bun.uses!.replace("actions/cache@", "actions/cache/restore@"));
+    expect(readOnly.if).toBe(
+      bun.if!.replace("github.event_name != 'pull_request'", "github.event_name == 'pull_request'"),
     );
+    expect(readOnly.with).toEqual(bun.with);
   });
   it("rejects a job missing from CI result", () => {
     const jobs = structuredClone(workflow.jobs);

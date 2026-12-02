@@ -1,5 +1,7 @@
 name: iOS companion
 
+# Main pushes run the same job: they catch iOS breakage on main and save the cached
+# native app that pull requests restore.
 on:
   pull_request:
     paths:
@@ -10,6 +12,20 @@ on:
       - "packages/contracts/**"
       - "packages/shared/**"
       - ".github/workflows/mobile-ios.yml"
+      - "scripts/ci-ios-rebundle.ts"
+      - "bun.lock"
+      - "package.json"
+  push:
+    branches: [main]
+    paths:
+      - "apps/mobile/**"
+      - "apps/server/src/mobileAccess/**"
+      - "apps/server/src/wsServer/**"
+      - "apps/server/src/wsServer.ts"
+      - "packages/contracts/**"
+      - "packages/shared/**"
+      - ".github/workflows/mobile-ios.yml"
+      - "scripts/ci-ios-rebundle.ts"
       - "bun.lock"
       - "package.json"
 
@@ -34,9 +50,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The simulator boots and Maestro downloads while dependencies install and the
+      # app builds. Background processes outlive their step until the job ends.
+      - name: Start booting an iPhone simulator
+        run: |
+          udid="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          echo "F5_SIM_UDID=$udid" >> "$GITHUB_ENV"
+          nohup xcrun simctl boot "$udid" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
+      - name: Start downloading Maestro
+        run: |
+          {
+            maestro_zip="$RUNNER_TEMP/maestro.zip"
+            curl --fail --silent --show-error --location --retry 3 -o "$maestro_zip" \
+              https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip &&
+              printf '%s  %s\n' '54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7' "$maestro_zip" | shasum -a 256 -c - &&
+              unzip -q "$maestro_zip" -d "$RUNNER_TEMP" &&
+              test -x "$RUNNER_TEMP/maestro/bin/maestro"
+            echo "$?" > "$RUNNER_TEMP/maestro-download.status.tmp"
+            mv "$RUNNER_TEMP/maestro-download.status.tmp" "$RUNNER_TEMP/maestro-download.status"
+          } > "$RUNNER_TEMP/maestro-download.log" 2>&1 &
       - uses: ./.github/actions/setup
       - run: bun run --cwd apps/mobile check:bundle
+      # The cached app depends only on native inputs: Expo's fingerprint (config,
+      # plugins, autolinking, React Native), the Xcode build, the build flags in this
+      # file and dependency patches. Bump v1 to discard every cached app.
+      - name: Fingerprint the native app
+        id: native
+        env:
+          INPUTS_HASH: ${{ hashFiles('.github/workflows/mobile-ios.yml', 'patches/**') }}
+        run: |
+          fingerprint="$(cd apps/mobile && node_modules/.bin/fingerprint fingerprint:generate --platform ios | jq -er .hash)"
+          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+          test -n "$xcode"
+          echo "key=ios-sim-app-v1-$RUNNER_ARCH-$xcode-$fingerprint-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore the cached native app
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/f5-ios-native/F5.app
+          key: ${{ steps.native.outputs.key }}
       - name: Generate and build the iOS app
+        if: steps.native-cache.outputs.cache-hit != 'true'
         working-directory: apps/mobile
         run: |
           bun run expo prebuild --platform ios --no-install
@@ -45,45 +99,76 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/f5-ios-build" "ARCHS=$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO F5_IOS_SMOKE_STORAGE=1 build
+      # Every full build proves the cache-hit path: rebundling a copy of the fresh app
+      # must reproduce Xcode's Metro bundle and assets exactly.
+      - name: Check the JavaScript-only rebuild against Xcode
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: |
+          products="$RUNNER_TEMP/f5-ios-build/Build/Products/Release-iphonesimulator"
+          node scripts/ci-ios-rebundle.ts --verify "$products"
+          mkdir -p "$RUNNER_TEMP/f5-ios-native"
+          ditto "$products/F5.app" "$RUNNER_TEMP/f5-ios-native/F5.app"
+          echo "F5_IOS_APP=$products/F5.app" >> "$GITHUB_ENV"
+      - name: Save the native app
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/f5-ios-native/F5.app
+          key: ${{ steps.native.outputs.key }}
+      - name: Rebundle JavaScript into the cached app
+        if: steps.native-cache.outputs.cache-hit == 'true'
+        run: |
+          node scripts/ci-ios-rebundle.ts "$RUNNER_TEMP/f5-ios-native"
+          echo "F5_IOS_APP=$RUNNER_TEMP/f5-ios-native/F5.app" >> "$GITHUB_ENV"
+      # The fixture gives the phone 12 minutes after it publishes the pairing code, so it
+      # starts once the app exists and overlaps the install.
+      - name: Start the approval fixture
+        run: |
+          fixture_info="$RUNNER_TEMP/f5-phone-fixture.json"
+          echo "F5_MOBILE_FIXTURE_INFO=$fixture_info" >> "$GITHUB_ENV"
+          sudo ifconfig lo0 alias 100.64.0.2 netmask 255.255.255.255
+          set -m
+          {
+            F5_MOBILE_FIXTURE_ADDRESS=100.64.0.2 F5_MOBILE_FIXTURE_INFO="$fixture_info" F5_TEST_LOGS=1 \
+              bun run --cwd apps/server test:file src/mobileAccess/mobileAccess.test.ts \
+              -t 'serves a paired approval fixture' --hookTimeout 60000
+            echo "$?" > "$RUNNER_TEMP/f5-phone-fixture.status.tmp"
+            mv "$RUNNER_TEMP/f5-phone-fixture.status.tmp" "$RUNNER_TEMP/f5-phone-fixture.status"
+          } > "$RUNNER_TEMP/f5-phone-fixture.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/f5-phone-fixture.pid"
       - name: Install the release build on an iPhone simulator
         run: |
-          app="$RUNNER_TEMP/f5-ios-build/Build/Products/Release-iphonesimulator/F5.app"
-          test -s "$app/main.jsbundle"
-          if grep -aFq 'f5.servers' "$app/main.jsbundle"; then
+          test -s "$F5_IOS_APP/main.jsbundle"
+          if grep -aFq 'f5.servers' "$F5_IOS_APP/main.jsbundle"; then
             echo '::error::The unsigned simulator build contains the production credential store'
             exit 1
           fi
-          udid="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" "$app"
-          echo "F5_SIM_UDID=$udid" >> "$GITHUB_ENV"
-      - name: Install Maestro
+          # Boots the device too if the background boot did not.
+          xcrun simctl bootstatus "$F5_SIM_UDID" -b
+          xcrun simctl install "$F5_SIM_UDID" "$F5_IOS_APP"
+      - name: Wait for Maestro
         run: |
-          maestro_zip="$RUNNER_TEMP/maestro.zip"
-          curl --fail --location --retry 3 -o "$maestro_zip" \
-            https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip
-          printf '%s  %s\n' '54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7' "$maestro_zip" | shasum -a 256 -c -
-          unzip -q "$maestro_zip" -d "$RUNNER_TEMP"
-          test -x "$RUNNER_TEMP/maestro/bin/maestro"
+          status="$RUNNER_TEMP/maestro-download.status"
+          for _ in $(seq 1 300); do
+            [ -f "$status" ] && break
+            sleep 1
+          done
+          if [ "$(cat "$status" 2>/dev/null)" != 0 ]; then
+            echo '::error::Maestro did not download and verify'
+            cat "$RUNNER_TEMP/maestro-download.log"
+            exit 1
+          fi
           echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
       - name: Pair and respond to an existing approval
         id: approval-smoke
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
-          F5_MOBILE_FIXTURE_ADDRESS: "100.64.0.2"
-          F5_MOBILE_FIXTURE_INFO: ${{ runner.temp }}/f5-phone-fixture.json
         run: |
-          sudo ifconfig lo0 alias "$F5_MOBILE_FIXTURE_ADDRESS" netmask 255.255.255.255
           fixture_log="$RUNNER_TEMP/f5-phone-fixture.log"
-          set -m
-          F5_TEST_LOGS=1 bun run --cwd apps/server test:file src/mobileAccess/mobileAccess.test.ts \
-            -t 'serves a paired approval fixture' --hookTimeout 60000 > "$fixture_log" 2>&1 &
-          fixture_pid=$!
-          trap 'kill -- "-$fixture_pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 120); do
+          fixture_status="$RUNNER_TEMP/f5-phone-fixture.status"
+          for _ in $(seq 1 300); do
             [ -s "$F5_MOBILE_FIXTURE_INFO" ] && break
-            kill -0 "$fixture_pid" || break
+            [ -f "$fixture_status" ] && break
             sleep 1
           done
           if [ ! -s "$F5_MOBILE_FIXTURE_INFO" ]; then
@@ -94,9 +179,17 @@ jobs:
           origin="$(jq -er .origin "$F5_MOBILE_FIXTURE_INFO")"
           code="$(jq -er .code "$F5_MOBILE_FIXTURE_INFO")"
           echo "::add-mask::$code"
-          if ! maestro --device "$F5_SIM_UDID" test apps/mobile/.maestro/pair-and-approve.yml \
+          maestro_passed=true
+          maestro --device "$F5_SIM_UDID" test apps/mobile/.maestro/pair-and-approve.yml \
             --test-output-dir "$RUNNER_TEMP/f5-ios-smoke" \
-            -e "F5_ORIGIN=$origin" -e "F5_CODE=$code" || ! wait "$fixture_pid"; then
+            -e "F5_ORIGIN=$origin" -e "F5_CODE=$code" || maestro_passed=false
+          for _ in $(seq 1 180); do
+            [ -f "$fixture_status" ] && break
+            sleep 1
+          done
+          fixture_exit="$(cat "$fixture_status" 2>/dev/null || echo "still running")"
+          if [ "$maestro_passed" != true ] || [ "$fixture_exit" != 0 ]; then
+            echo "::error::The approval smoke failed (Maestro passed: $maestro_passed; fixture exit: $fixture_exit)"
             cat "$fixture_log"
             exit 1
           fi
@@ -108,5 +201,13 @@ jobs:
           path: |-
             ${{ runner.temp }}/f5-ios-smoke
             ${{ runner.temp }}/f5-phone-fixture.log
+            ${{ runner.temp }}/simulator-boot.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: Stop the approval fixture
+        if: always()
+        run: |
+          pid_file="$RUNNER_TEMP/f5-phone-fixture.pid"
+          if [ -f "$pid_file" ]; then
+            kill -- "-$(cat "$pid_file")" 2>/dev/null || true
+          fi
