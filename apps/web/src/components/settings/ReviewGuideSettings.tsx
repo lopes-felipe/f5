@@ -38,11 +38,11 @@ export function ReviewGuideSettings() {
       description="Generate a review tour from the PR description and diff using the selected model."
     >
       <SettingsRow
-        title="Use git text generation model"
+        title="Same as helper model"
         description="Turn off to choose a separate review guide model."
         control={
           <Switch
-            aria-label="Use git text generation model for review guides"
+            aria-label="Use the helper model for review guides"
             checked={settings.reviewGuideModelSelection === null}
             disabled={saving}
             onCheckedChange={(value) => void save(value ? null : selection)}

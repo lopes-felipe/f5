@@ -751,6 +751,7 @@ export function createWsNativeApi(): NativeApi {
       create: requestMethod(WS_METHODS.profilesCreate),
       update: requestMethod(WS_METHODS.profilesUpdate),
       remove: requestMethod(WS_METHODS.profilesDelete),
+      readSettingsTransfer: requestMethod(WS_METHODS.profilesReadSettingsTransfer),
       loginStart: requestMethod(WS_METHODS.providerAccountLoginStart),
       input: requestMethod(WS_METHODS.providerAccountInput),
       cancel: requestMethod(WS_METHODS.providerAccountCancel),

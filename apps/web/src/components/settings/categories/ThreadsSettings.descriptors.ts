@@ -27,6 +27,22 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
     targetSelector: '[aria-label="Default workspace"]',
   },
   {
+    ...SETTINGS_ITEM_ROUTES["agents.helper-model"],
+    binding: { key: "textGenerationModelSelection" },
+    label: "Helper model",
+    description: "The model that writes thread titles, commit messages, PR text and review guides.",
+    keywords: [
+      "text generation",
+      "titles",
+      "commit message",
+      "pull request",
+      "review guide",
+      "background",
+      "model",
+    ],
+    targetSelector: '[data-settings-search-target="agents.helper-model"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["threads.follow-up"],
     binding: { key: "followUpBehavior" },
     label: "Follow-up behavior",

@@ -459,6 +459,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.profilesCreate, ProfileCreateInput),
   tagRequestBody(WS_METHODS.profilesUpdate, ProfileUpdateInput),
   tagRequestBody(WS_METHODS.profilesDelete, ProfileDeleteInput),
+  tagRequestBody(WS_METHODS.profilesReadSettingsTransfer, ProfileDeleteInput),
   tagRequestBody(WS_METHODS.providerAccountLoginStart, ProviderAccountLoginStartInput),
   tagRequestBody(WS_METHODS.providerAccountInput, ProviderAccountInput),
   tagRequestBody(WS_METHODS.providerAccountCancel, ProviderAccountHandleInput),

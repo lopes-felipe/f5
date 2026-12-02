@@ -43,7 +43,7 @@ async function mount() {
 it("uses the git model by default and persists a nullable custom override", async () => {
   await mount();
   const toggle = page.getByRole("switch", {
-    name: "Use git text generation model for review guides",
+    name: "Use the helper model for review guides",
   });
   await expect.element(toggle).toBeChecked();
   await toggle.click();
@@ -59,7 +59,7 @@ it("preserves the stored model after a failed save and allows retry", async () =
   state.update.mockRejectedValueOnce(new Error("private storage details"));
   await mount();
   const toggle = page.getByRole("switch", {
-    name: "Use git text generation model for review guides",
+    name: "Use the helper model for review guides",
   });
   await toggle.click();
   await expect

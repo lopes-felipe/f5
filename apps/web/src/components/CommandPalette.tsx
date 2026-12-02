@@ -35,6 +35,7 @@ import {
   ActivityIcon,
   ArchiveIcon,
   CornerLeftUpIcon,
+  DownloadIcon,
   FileIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -51,6 +52,7 @@ import {
   SquarePenIcon,
   StarIcon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import {
   lazy,
@@ -128,6 +130,7 @@ import {
   RECENT_THREAD_LIMIT,
 } from "./CommandPalette.logic";
 import { CommandPaletteResults, scrollCommandPaletteRowIntoView } from "./CommandPaletteResults";
+import { useSettingsTransferRequest } from "./settings/settingsTransferRequest";
 import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
 import { resolveSettingsNavigationSearch } from "./settings/settingsRouting";
 import { resolvePrimaryNewThreadProjectId } from "./Sidebar.logic";
@@ -1311,6 +1314,27 @@ function OpenCommandPaletteDialog(props: {
       icon: <ActivityIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/system" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:export-settings",
+      title: "Export settings",
+      searchTerms: ["export", "settings", "backup", "transfer", "json"],
+      icon: <DownloadIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useSettingsTransferRequest.getState().requestExport();
+        await navigate({ to: "/settings", search: { category: "data", item: "storage.transfer" } });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:import-settings",
+      title: "Import settings",
+      searchTerms: ["import", "settings", "restore", "transfer", "copy", "profile"],
+      icon: <UploadIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings", search: { category: "data", item: "storage.transfer" } });
       },
     },
     {

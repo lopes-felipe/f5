@@ -187,6 +187,17 @@ function createNativeApiMock(options?: { serverConfig?: Partial<ServerConfig> })
   };
 
   nativeApiRef.current = {
+    // The Data page's storage panels only need to mount here: subscriptions are no-ops and
+    // requests stay pending.
+    storage: new Proxy(
+      {},
+      {
+        get: (_target, property) =>
+          typeof property === "string" && property.startsWith("on")
+            ? () => () => undefined
+            : () => new Promise(() => undefined),
+      },
+    ),
     server: {
       getConfig: vi.fn(async () => serverConfig),
       reportClientDiagnostics: vi.fn(async () => undefined),
@@ -1155,6 +1166,63 @@ describe("settings route", () => {
       await page.getByRole("switch", { name: /Show advanced settings/ }).click();
       await vi.waitFor(() =>
         expect(getCategoryPanelText("agents")).toContain("Claude sub-agent effort"),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("imports a settings file after a preview, leaving unchecked pages alone, and undoes it", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=data");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    try {
+      await expect.element(page.getByRole("heading", { name: "Transfer settings" })).toBeVisible();
+      const input = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Settings file to import"]',
+      );
+      if (!input) throw new Error("Missing import input");
+      const file = new File(
+        [
+          JSON.stringify({
+            format: "f5-settings",
+            version: 1,
+            exportedAt: "2026-12-01T00:00:00.000Z",
+            appVersion: "0.1.20",
+            client: { composerRichTextEnabled: false, notARealSetting: 1 },
+            server: { keepAwakeWhileAgentsWork: true },
+          }),
+        ],
+        "work.json",
+        { type: "application/json" },
+      );
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const dialog = page.getByRole("dialog");
+      await expect.element(dialog.getByText("Import settings from work.json")).toBeVisible();
+      await expect.element(dialog.getByText("Skipped (1)")).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Agents" }).click();
+      await dialog.getByRole("button", { name: "Apply 1 change" }).click();
+
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .composerRichTextEnabled,
+        ).toBe(false),
+      );
+      expect(api.server.updateSettings).not.toHaveBeenCalledWith(
+        expect.objectContaining({ keepAwakeWhileAgentsWork: true }),
+      );
+      await page.getByRole("button", { name: "Undo" }).click();
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .composerRichTextEnabled,
+        ).toBe(true),
       );
     } finally {
       await screen.unmount();

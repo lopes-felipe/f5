@@ -35,6 +35,7 @@ export const WS_METHODS = {
   profilesCreate: "profiles.create",
   profilesUpdate: "profiles.update",
   profilesDelete: "profiles.delete",
+  profilesReadSettingsTransfer: "profiles.readSettingsTransfer",
   providerAccountLoginStart: "providerAccount.loginStart",
   providerAccountInput: "providerAccount.input",
   providerAccountCancel: "providerAccount.cancel",
