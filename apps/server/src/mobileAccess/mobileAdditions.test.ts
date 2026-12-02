@@ -166,6 +166,21 @@ describe("archived threads", () => {
     expect(second.threads.map((entry) => entry.id)).toEqual(["b"]);
     expect(second.cursor).toBeNull();
   });
+
+  it("finds the cursor in the same order it sorts, whatever the id case", () => {
+    const at = "2026-12-01T02:00:00Z";
+    const mixed = ["B", "a", "C"].map((id) =>
+      thread({ id: id as never, archivedAt: "x", lastInteractionAt: at }),
+    );
+    const seen: string[] = [];
+    let cursor: ReturnType<typeof archivedThreadPage>["cursor"] | undefined;
+    do {
+      const page = archivedThreadPage(mixed, cursor ?? undefined, 1);
+      seen.push(...page.threads.map((entry) => entry.id));
+      cursor = page.cursor;
+    } while (cursor);
+    expect(seen.toSorted()).toEqual(["B", "C", "a"]);
+  });
 });
 
 describe("turn summaries", () => {
@@ -393,6 +408,40 @@ describe("live activities", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(send).toHaveBeenCalledTimes(4);
     expect(activities.followedCount()).toBe(0);
+  });
+
+  it("keeps an end's retry when the same end is reported again", async () => {
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status: 503 }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    activities.follow("device", shell(), "activity", "a".repeat(64));
+    const failed = shell({ latestTurn: { turnId: "t", state: "error", completedAt: "x" } });
+    activities.threadChanged(failed);
+    await vi.advanceTimersByTimeAsync(0);
+    // A project rename or title change reports the thread again before the retry fires.
+    activities.threadChanged(failed);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(activities.followedCount()).toBe(0);
+  });
+
+  it("resends an update the APNs service didn't accept", async () => {
+    let status = 503;
+    const send = vi.fn(async (_input: { payload: string; priority: number }) => ({ status }));
+    const clock = { now: 1_000_000 };
+    const activities = activitiesFixture(send, clock);
+    activities.follow("device", shell(), "activity", "a".repeat(64));
+    const approval = shell({}, { pendingApprovalRequestIds: ["r"] });
+    activities.threadChanged(approval);
+    await vi.advanceTimersByTimeAsync(0);
+    status = 200;
+    activities.threadChanged(approval);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    // Once delivered, the same phase isn't sent again.
+    activities.threadChanged(approval);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("checks the bundle allowlist, the device's alert settings and its activity limit", async () => {

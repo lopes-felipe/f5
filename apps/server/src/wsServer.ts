@@ -2690,7 +2690,6 @@ export const createServer = Effect.fn(function* (
       WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
-  // The host theme for phones, kept current from settings so the bootstrap can name its revision.
   /** Photo limits for the provider instance (or, without one, the model's provider). */
   const mobileImageLimits = async (instanceId: string | null | undefined, model: string) => {
     const driver = instanceId
@@ -2707,6 +2706,9 @@ export const createServer = Effect.fn(function* (
       maxImagesBytes: Math.min(ATTACHMENT_MAX_IMAGES_BYTES, providerMaxAttachmentBytes(provider)),
     };
   };
+  // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  // Subscribed before the first read: a write in between is in the read or on the stream.
+  const mobileSettingsChanges = yield* serverSettings.subscribeChanges;
   let mobileTheme = mobileAppearance(
     yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
@@ -2949,7 +2951,7 @@ export const createServer = Effect.fn(function* (
     Effect.tap((settings) => Effect.sync(() => void mobileAccess.apply(settings.mobileAccess))),
     Effect.ignore,
   );
-  yield* Stream.runForEach(serverSettings.streamChanges, (settings) =>
+  yield* Stream.runForEach(mobileSettingsChanges, (settings) =>
     Effect.sync(() => {
       mobileTheme = mobileAppearance(settings);
       void mobileAccess.apply(settings.mobileAccess);
