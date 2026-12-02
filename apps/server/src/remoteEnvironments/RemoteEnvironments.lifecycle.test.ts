@@ -605,9 +605,12 @@ it("restores forwards on their old local ports after an automatic reconnect", as
   const forward = await service.forwardPort(id, 5173);
   // The open forward is what keeps the remote in use, so losing the transport retries.
   first.lose();
-  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("connected"));
-  expect(connector).toHaveBeenCalledTimes(2);
-  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173, forward.localPort);
+  // The status still reads connected until the loss is handled, so wait for the reconnect.
+  await vi.waitFor(() => {
+    expect(connector).toHaveBeenCalledTimes(2);
+    expect(service.list()[0]?.status).toBe("connected");
+    expect(second.connection.forwardPort).toHaveBeenCalledWith(5173, forward.localPort);
+  });
   expect(service.list()[0]?.forwards).toEqual([forward]);
 });
 
