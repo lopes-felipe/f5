@@ -4,8 +4,11 @@
 // as untrusted data, never executed, and never trusted for markers or metadata.
 //
 //   node scripts/ci-flake-ledger.ts <downloaded-artifacts-dir>
+//   node scripts/ci-flake-ledger.ts --reconcile     # every 2 h: replay recent green reruns
+//   node scripts/ci-flake-ledger.ts --sweep-stale   # weekly: close issues idle 30 days
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FAILURE_RECORD_FILE, readFlakyRecords, truncateUtf8 } from "./lib/ci-flaky-records.ts";
@@ -123,8 +126,9 @@ function walk(directory: string, name: string): string[] {
   return found.sort();
 }
 
-// Unit shards rebalance over time; one issue per suite, not per shard.
-const unshardedSuite = (suite: string) => suite.replace(/\/(server-unit)-\d+$/, "/$1");
+// Shards rebalance over time; one issue per suite, not per shard.
+export const unshardedSuite = (suite: string) =>
+  suite.replace(/\/(server-unit|web-browser)-\d+$/, "/$1");
 
 function suiteName(artifactDir: string, report: string): string {
   const parts = relative(artifactDir, report).split(sep).slice(0, -1).map(decodeURIComponent);
@@ -337,10 +341,10 @@ export function issueTitle(occurrence: Occurrence): string {
 const KIND_LABELS: Record<OccurrenceKind, string> = {
   test: "Failed, then passed on the automatic CI retry",
   step: "CI step failed, then passed on the automatic retry",
-  rerun: "Failed in an attempt that a manual rerun turned green",
-  unhandled: "Suite failed on an unhandled error in an attempt that a manual rerun turned green",
+  rerun: "Failed in an attempt that a rerun turned green",
+  unhandled: "Suite failed on an unhandled error in an attempt that a rerun turned green",
   unfinished:
-    "Suite did not finish (killed before reporting) in an attempt that a manual rerun turned green",
+    "Suite did not finish (killed before reporting) in an attempt that a rerun turned green",
 };
 
 export function issueBody(occurrence: Occurrence, count: number): string {
@@ -351,8 +355,8 @@ export function issueBody(occurrence: Occurrence, count: number): string {
     `Occurrences: ${count}`,
     "",
     'Maintained by the CI flake ledger (`docs/ci.md`, "Flaky tests"). Fix the root cause in',
-    "its own PR with repro-harness evidence (`ci-flake-repro.yml`), then close this issue.",
-    "A recurrence reopens it.",
+    "a dedicated flake PR (related flakes may share one) with repro-harness evidence",
+    "(`ci-flake-repro.yml`); `Fixes #N` closes this issue. A recurrence reopens it.",
   ].join("\n");
 }
 
@@ -539,6 +543,209 @@ export async function updateLedger(
   }
 }
 
+export const STALE_DAYS = 30;
+export const STALE_COMMENT =
+  `No occurrence or other activity in ${STALE_DAYS} days; closing as fixed or dormant. ` +
+  "A default-branch recurrence reopens this issue.";
+
+export interface SweepCandidate {
+  number: number;
+  /** Bumped by every ledger occurrence, comment, reopen, label or cross-reference. */
+  updatedAt: string;
+  body: string;
+}
+
+/** Issues the ledger filed (body marker) with no activity at all in `days` days. */
+export function staleIssues(
+  issues: readonly SweepCandidate[],
+  now: Date,
+  protectedIssues: ReadonlySet<number> = new Set(),
+  days: number = STALE_DAYS,
+): number[] {
+  const cutoff = now.getTime() - days * 86_400_000;
+  return issues
+    .filter(
+      (issue) =>
+        issue.body?.includes("<!-- ci-flaky:") &&
+        Date.parse(issue.updatedAt) < cutoff &&
+        !protectedIssues.has(issue.number),
+    )
+    .map((issue) => issue.number);
+}
+
+/** Issues linked from unexpired `.github/ci-quarantine.json` entries; tolerant of bad data. */
+export function quarantinedIssues(value: unknown, today: string): Set<number> {
+  const issues = new Set<number>();
+  if (!Array.isArray(value)) return issues;
+  for (const entry of value as { issue?: unknown; expires?: unknown }[])
+    if (
+      entry &&
+      Number.isSafeInteger(entry.issue) &&
+      typeof entry.expires === "string" &&
+      entry.expires >= today
+    )
+      issues.add(entry.issue as number);
+  return issues;
+}
+
+/**
+ * Weekly hygiene: closes idle ledger issues as completed, so the ledger tracks what is
+ * still flaking. `mayReopen` reopens them on a default-branch recurrence. Issues another
+ * process owns (no ledger marker), quarantined ones, and ones with a linked fix PR are
+ * left alone, and each issue is re-read right before closing.
+ */
+export async function sweepStale(
+  gh: Gh,
+  options: {
+    now?: Date;
+    protectedIssues?: ReadonlySet<number>;
+    log?: (message: string) => void;
+  } = {},
+): Promise<number[]> {
+  const now = options.now ?? new Date();
+  const log = options.log ?? console.log;
+  const cutoff = now.getTime() - STALE_DAYS * 86_400_000;
+  const open = JSON.parse(
+    await gh([
+      "issue",
+      "list",
+      "--label",
+      LABEL,
+      "--state",
+      "open",
+      "--limit",
+      "1000",
+      "--json",
+      "number,updatedAt,body",
+    ]),
+  ) as SweepCandidate[];
+  const closed: number[] = [];
+  for (const number of staleIssues(open, now, options.protectedIssues)) {
+    // A recurrence or a fix PR may have landed since the list was read.
+    const current = JSON.parse(
+      await gh([
+        "issue",
+        "view",
+        String(number),
+        "--json",
+        "state,updatedAt,closedByPullRequestsReferences",
+      ]),
+    ) as { state: string; updatedAt: string; closedByPullRequestsReferences?: unknown[] };
+    if (
+      current.state !== "OPEN" ||
+      Date.parse(current.updatedAt) >= cutoff ||
+      (current.closedByPullRequestsReferences?.length ?? 0) > 0
+    )
+      continue;
+    await gh([
+      "issue",
+      "close",
+      String(number),
+      "--reason",
+      "completed",
+      "--comment",
+      STALE_COMMENT,
+    ]);
+    closed.push(number);
+    log(`Closed #${number}: no activity in ${STALE_DAYS} days.`);
+  }
+  log(`Swept ${open.length} open ${LABEL} issues; closed ${closed.length}.`);
+  return closed;
+}
+
+export interface CompletedRun {
+  id: number;
+  run_attempt: number;
+  conclusion: string | null;
+  head_branch: string;
+  head_sha: string;
+  html_url: string;
+  updated_at: string;
+  event: string;
+  repository: { full_name: string; name: string };
+  head_repository: { full_name: string } | null;
+}
+
+export const RECONCILE_HOURS = 6;
+
+/**
+ * Green main CI runs that needed a rerun. The ledger files a rerun's recovered failures
+ * only when it sees the green attempt; a rerun made with GITHUB_TOKEN may not raise the
+ * `workflow_run` event that triggers it, so a schedule replays recent ones.
+ */
+export function rerunsToReconcile(
+  runs: readonly CompletedRun[],
+  now: Date,
+  hours: number = RECONCILE_HOURS,
+): CompletedRun[] {
+  const since = now.getTime() - hours * 3_600_000;
+  return runs.filter(
+    (run) =>
+      run.run_attempt > 1 &&
+      run.conclusion === "success" &&
+      run.event === "push" &&
+      run.head_repository?.full_name === run.repository.full_name &&
+      Date.parse(run.updated_at) >= since,
+  );
+}
+
+/** Idempotent: occurrence markers skip anything the event-driven ledger already filed. */
+export async function reconcileReruns(
+  gh: Gh,
+  options: {
+    now?: Date;
+    download?: (runId: number, dir: string) => Promise<void>;
+    log?: (message: string) => void;
+  } = {},
+): Promise<number[]> {
+  const log = options.log ?? console.log;
+  const download =
+    options.download ??
+    (async (runId: number, dir: string) => {
+      await gh(["run", "download", String(runId), "--pattern", "reports-*", "--dir", dir]);
+    });
+  const repo = JSON.parse(await gh(["api", "repos/{owner}/{repo}"])) as {
+    default_branch: string;
+  };
+  const { workflow_runs: runs } = JSON.parse(
+    await gh([
+      "api",
+      `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=${repo.default_branch}&event=push&status=success&per_page=50`,
+    ]),
+  ) as { workflow_runs: CompletedRun[] };
+  const reconciled: number[] = [];
+  for (const run of rerunsToReconcile(runs, options.now ?? new Date())) {
+    const dir = mkdtempSync(join(tmpdir(), "ci-flake-reconcile-"));
+    try {
+      try {
+        await download(run.id, dir);
+      } catch (error) {
+        log(
+          `::warning title=CI flake ledger::No reports for run ${run.id}: ${(error as Error).message}`,
+        );
+        continue;
+      }
+      const context: RunContext = {
+        runId: String(run.id),
+        runAttempt: run.run_attempt,
+        conclusion: "success",
+        branch: run.head_branch,
+        sha: run.head_sha,
+        runUrl: run.html_url,
+        repoName: run.repository.name,
+        event: run.event,
+        defaultBranch: repo.default_branch,
+      };
+      await updateLedger(collectOccurrences(dir, context), context, gh, log);
+      reconciled.push(run.id);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  log(`Reconciled ${reconciled.length} rerun(s).`);
+  return reconciled;
+}
+
 export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): RunContext {
   const runAttempt = Number(env.RUN_ATTEMPT);
   if (!env.RUN_ID || !Number.isSafeInteger(runAttempt) || runAttempt < 1)
@@ -557,11 +764,26 @@ export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): RunContext
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    const context = contextFromEnv();
-    const occurrences = collectOccurrences(resolve(process.argv[2] ?? "."), context);
-    await updateLedger(occurrences, context, runGh);
-  } catch (error) {
-    console.log(`::warning title=CI flake ledger::${(error as Error).message}`);
+  const mode = process.argv[2];
+  if (mode === "--sweep-stale") {
+    // Unlike filing, the sweep has no CI verdict to protect: let failures fail the job.
+    const quarantine = resolve(import.meta.dirname, "../.github/ci-quarantine.json");
+    const protectedIssues = existsSync(quarantine)
+      ? quarantinedIssues(
+          JSON.parse(readFileSync(quarantine, "utf8")),
+          new Date().toISOString().slice(0, 10),
+        )
+      : new Set<number>();
+    await sweepStale(runGh, { protectedIssues });
+  } else if (mode === "--reconcile") {
+    await reconcileReruns(runGh);
+  } else {
+    try {
+      const context = contextFromEnv();
+      const occurrences = collectOccurrences(resolve(mode ?? "."), context);
+      await updateLedger(occurrences, context, runGh);
+    } catch (error) {
+      console.log(`::warning title=CI flake ledger::${(error as Error).message}`);
+    }
   }
 }

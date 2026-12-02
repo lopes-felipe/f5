@@ -31,7 +31,8 @@ export const inventories: Record<string, SuiteIdentity[]> = {
   "server-unit-1": [suite("server-unit-1")],
   "server-unit-2": [suite("server-unit-2")],
   "server-unit-3": [suite("server-unit-3")],
-  browser: [suite("web-browser")],
+  "browser-1": [suite("web-browser-1")],
+  "browser-2": [suite("web-browser-2")],
   "macos-profiles": [suite("macos-profiles")],
 };
 
