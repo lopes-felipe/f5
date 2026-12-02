@@ -39,6 +39,7 @@ export function ClaudeSubagentControls({
   return (
     <>
       <SettingsRow
+        settingId="threads.claude-subagents"
         title="Enable Claude sub-agents"
         description="Allow Claude to spawn helper agents for broad exploration and post-change verification."
         control={
@@ -50,6 +51,7 @@ export function ClaudeSubagentControls({
         }
       />
       <SettingsRow
+        settingId="threads.claude-subagent-model"
         title="Claude sub-agent model"
         description={
           <>

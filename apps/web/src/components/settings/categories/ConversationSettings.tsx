@@ -1,13 +1,11 @@
 import {
   DISPLAY_PROFILE_KEYS,
   RUNTIME_WARNING_VISIBILITY_OPTIONS,
-  WORK_LOG_FILTER_OPTIONS,
   WORK_LOG_MODE_OPTIONS,
   type AppSettings,
   buildAppSettingsPatch,
   parsePersistedAppSettings,
 } from "../../../appSettings";
-import { useServerCapability } from "../../../protocolState";
 import { isElectron } from "../../../env";
 import { DisplayProfileSelector } from "../DisplayProfileSelector";
 import { ChatMathSettings } from "../rows/ChatMathSettings";
@@ -23,7 +21,6 @@ const selectConversationSettings = pickSettings([
   "alwaysExpandAgentCommandTranscripts",
   "collapseCompletedWorkLogs",
   "compactChatLayout",
-  "composerCollapseOnScroll",
   "composerRichTextEnabled",
   "diffFileDefaultState",
   "diffWordWrap",
@@ -45,7 +42,6 @@ const selectConversationSettings = pickSettings([
   "showPromptCacheIndicator",
   "showProviderRuntimeMetadata",
   "showReasoningExpanded",
-  "workLogFilter",
   "workLogMode",
 ]);
 
@@ -65,19 +61,12 @@ const WORK_LOG_MODE_LABELS = {
   essential: "Essential",
   diagnostics: "Diagnostics",
 } as const;
-const WORK_LOG_FILTER_LABELS = {
-  all: "All activity",
-  tools: "Tools",
-  hooks: "Hooks",
-  issues: "Issues",
-} as const;
 
 const COMPOSER_KEYS = [
   "persistentUsageLimits",
   "sendShortcut",
   "followUpBehavior",
   "composerRichTextEnabled",
-  "composerCollapseOnScroll",
   "compactChatLayout",
 ] as const;
 
@@ -87,7 +76,7 @@ const MESSAGE_KEYS = [
   "diffWordWrap",
   "diffFileDefaultState",
 ] as const;
-const WORK_LOG_KEYS = ["workLogMode", "workLogFilter", "keepEarlierTurnWork"] as const;
+const WORK_LOG_KEYS = ["workLogMode", "keepEarlierTurnWork"] as const;
 
 function hasSettingsChanges<K extends keyof AppSettings>(
   keys: readonly K[],
@@ -107,10 +96,6 @@ function isWorkLogMode(value: string | null): value is AppSettings["workLogMode"
   return WORK_LOG_MODE_OPTIONS.some((option) => option === value);
 }
 
-function isWorkLogFilter(value: string | null): value is AppSettings["workLogFilter"] {
-  return WORK_LOG_FILTER_OPTIONS.some((option) => option === value);
-}
-
 function RestoreDefaultsButton({ onClick }: { readonly onClick: () => void }) {
   return (
     <Button size="xs" variant="outline" onClick={onClick}>
@@ -120,7 +105,6 @@ function RestoreDefaultsButton({ onClick }: { readonly onClick: () => void }) {
 }
 
 export function ConversationSettings() {
-  const composerRedesign = useServerCapability("composer-redesign");
   const settings = useSettings(selectConversationSettings);
   const { updateSettings } = useUpdateSettings();
   const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
@@ -192,20 +176,6 @@ export function ConversationSettings() {
             />
           }
         />
-        {composerRedesign && (
-          <SettingsRow
-            settingId="conversation.composer-collapse"
-            title="Collapse composer while scrolling"
-            description="Make room for the conversation when you scroll. Typing or clicking the editor expands it; leaving the editor never collapses it."
-            control={
-              <Switch
-                aria-label="Collapse composer while scrolling"
-                checked={settings.composerCollapseOnScroll}
-                onCheckedChange={(checked) => updateSettings({ composerCollapseOnScroll: checked })}
-              />
-            }
-          />
-        )}
         <SettingsRow
           settingId="conversation.compact-layout"
           title="Compact chat layout"
@@ -354,30 +324,6 @@ export function ConversationSettings() {
                     {WORK_LOG_MODE_OPTIONS.map((option) => (
                       <SelectItem key={option} value={option}>
                         {WORK_LOG_MODE_LABELS[option]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
-            <SettingsRow
-              settingId="conversation.work-log-category"
-              title="Work log category"
-              description="The category every chat's work log starts on. Each chat can switch its own from the work log header."
-              control={
-                <Select
-                  value={settings.workLogFilter}
-                  onValueChange={(value) => {
-                    if (isWorkLogFilter(value)) updateSettings({ workLogFilter: value });
-                  }}
-                >
-                  <SelectTrigger className="w-36" aria-label="Work log category">
-                    <SelectValue>{WORK_LOG_FILTER_LABELS[settings.workLogFilter]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end">
-                    {WORK_LOG_FILTER_OPTIONS.map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {WORK_LOG_FILTER_LABELS[option]}
                       </SelectItem>
                     ))}
                   </SelectPopup>

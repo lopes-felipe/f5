@@ -15,6 +15,12 @@ function useBoundSetting(settingId: string | undefined) {
 
 type BoundSetting = NonNullable<ReturnType<typeof useBoundSetting>>;
 
+/** True while `settingId` is an advanced item on a page that hides advanced rows. */
+function useHiddenAsAdvanced(settingId: string | undefined): boolean {
+  const registry = useSettingsRegistry();
+  return settingId !== undefined && registry !== null && registry.isHiddenAsAdvanced(settingId);
+}
+
 function SettingTitle({
   as: Tag,
   className,
@@ -59,7 +65,8 @@ export function useSettingAdornments(settingId: string): {
  * Standard settings card: rounded bordered section with a title, optional description,
  * optional header actions (status badges, small buttons) and body content.
  * `settingId` wires the card to settings search (`data-settings-search-target`) and, for an
- * item bound to a setting, shows the changed dot and reset button. `searchTarget` is the
+ * item bound to a setting, shows the changed dot and reset button. An advanced item's card
+ * renders nothing until its page shows advanced rows. `searchTarget` is the
  * older name for the same id.
  */
 export function SettingsCard({
@@ -82,6 +89,8 @@ export function SettingsCard({
 }) {
   const id = settingId ?? searchTarget;
   const bound = useBoundSetting(id);
+  const hidden = useHiddenAsAdvanced(id);
+  if (hidden) return null;
   const reset = bound ? <SettingReset bound={bound} /> : null;
   return (
     <section
@@ -147,6 +156,8 @@ export function SettingsRow({
 }) {
   const id = settingId ?? searchTarget;
   const bound = useBoundSetting(id);
+  const hidden = useHiddenAsAdvanced(id);
+  if (hidden) return null;
   const heading = (
     <div className="min-w-0 flex-[1_1_14rem]">
       <SettingTitle
@@ -191,4 +202,18 @@ export function SettingsRow({
       {controls ?? <div className="shrink-0" />}
     </div>
   );
+}
+
+/**
+ * Hides custom markup for an advanced item while its page hides advanced rows. Rows and
+ * cards with a `settingId` do this themselves; this is for anything else.
+ */
+export function SettingsAdvancedGate({
+  settingId,
+  children,
+}: {
+  readonly settingId: string;
+  readonly children: ReactNode;
+}) {
+  return useHiddenAsAdvanced(settingId) ? null : children;
 }

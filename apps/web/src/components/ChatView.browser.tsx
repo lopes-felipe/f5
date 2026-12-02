@@ -3397,10 +3397,9 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
-    it.each(["capability", "setting"])(
+    it.each(["capability"])(
       "keeps the legacy expanded layout when disabled by %s",
       async (disabledBy) => {
-        if (disabledBy === "setting") persistAppSettings({ composerCollapseOnScroll: false });
         const { mounted, form, wheel } = await composerScrollFixture();
         try {
           if (disabledBy === "capability") setServerBootstrap(baseServerBootstrapFixture);
@@ -4732,11 +4731,8 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("starts each chat's work log on the persisted mode and filter", async () => {
-    persistAppSettings({
-      workLogMode: "diagnostics",
-      workLogFilter: "hooks",
-    });
+  it("starts each chat's work log on the persisted mode and every category", async () => {
+    persistAppSettings({ workLogMode: "diagnostics" });
     const baseSnapshot = createSnapshotForTargetUser({
       targetMessageId: "msg-user-hook-worklog" as MessageId,
       targetText: "hook-heavy worklog",
@@ -4795,10 +4791,9 @@ describe("ChatView timeline (full app)", () => {
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
-        expect(document.body.textContent).not.toContain("Read file tool");
-        // The chat's own filter starts on the Settings value.
+        // Each chat's filter starts on every category; the chat can narrow its own.
         const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
-        expect(pressed?.textContent).toBe("Hooks");
+        expect(pressed?.textContent).toBe("All");
       });
     } finally {
       await mounted.cleanup();

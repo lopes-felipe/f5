@@ -176,9 +176,8 @@ describe("parsePersistedAppSettings", () => {
     });
   });
 
-  it("defaults git status auto-refresh to true", () => {
+  it("defaults git status auto-refresh to the default interval", () => {
     const parsed = parsePersistedAppSettings(null);
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -254,21 +253,23 @@ describe("parsePersistedAppSettings", () => {
     expect(parsePersistedAppSettings(null).runtimeWarningVisibility).toBe("summarized");
   });
 
-  it("defaults work logs to essential activity without a category filter", () => {
-    const parsed = parsePersistedAppSettings(null);
-    expect(parsed.workLogMode).toBe("essential");
-    expect(parsed.workLogFilter).toBe("all");
+  it("defaults work logs to essential activity", () => {
+    expect(parsePersistedAppSettings(null).workLogMode).toBe("essential");
   });
 
-  it("restores persisted work log preferences", () => {
+  it("restores persisted work log preferences and drops removed settings", () => {
     const parsed = parsePersistedAppSettings(
       JSON.stringify({
         workLogMode: "diagnostics",
+        // Removed: each thread picks its own work log filter, and the composer always
+        // collapses while scrolling.
         workLogFilter: "hooks",
+        composerCollapseOnScroll: false,
       }),
     );
     expect(parsed.workLogMode).toBe("diagnostics");
-    expect(parsed.workLogFilter).toBe("hooks");
+    expect(parsed).not.toHaveProperty("workLogFilter");
+    expect(parsed).not.toHaveProperty("composerCollapseOnScroll");
   });
 
   it("defaults provider runtime metadata visibility to false", () => {
@@ -363,7 +364,6 @@ describe("parsePersistedAppSettings", () => {
 
     expect(decoded.favoriteModels).toEqual([]);
     expect(decoded.workLogMode).toBe("essential");
-    expect(decoded.workLogFilter).toBe("all");
     expect(decoded.codexBinaryPath).toBe("/opt/t3/bin/codex");
     expect(decoded.showAgentCommandTranscripts).toBe(false);
   });
@@ -444,8 +444,6 @@ describe("parsePersistedAppSettings", () => {
         customCodexModels: [],
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -471,15 +469,15 @@ describe("parsePersistedAppSettings", () => {
         enableGitStatusAutoRefresh: false,
       }),
     );
-    expect(disabled.enableGitStatusAutoRefresh).toBe(false);
     expect(disabled.gitStatusAutoRefreshIntervalSeconds).toBe(0);
+    // The interval is the only setting now; "Off" is 0.
+    expect(disabled).not.toHaveProperty("enableGitStatusAutoRefresh");
 
     const enabled = parsePersistedAppSettings(
       JSON.stringify({
         enableGitStatusAutoRefresh: true,
       }),
     );
-    expect(enabled.enableGitStatusAutoRefresh).toBe(true);
     expect(enabled.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -492,8 +490,6 @@ describe("parsePersistedAppSettings", () => {
         gitStatusAutoRefreshIntervalSeconds: "120",
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(120);
   });
 
@@ -503,8 +499,6 @@ describe("parsePersistedAppSettings", () => {
         gitStatusAutoRefreshIntervalSeconds: "1",
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN,
     );

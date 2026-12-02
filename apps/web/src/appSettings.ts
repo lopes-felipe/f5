@@ -410,10 +410,6 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some([])),
     Schema.withDecodingDefault(() => []),
   ),
-  composerCollapseOnScroll: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
-    Schema.withDecodingDefault(() => true),
-  ),
   composerRichTextEnabled: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
     Schema.withDecodingDefault(() => true),
@@ -487,13 +483,9 @@ export const AppSettingsSchema = Schema.Struct({
       Schema.withConstructorDefault(() => Option.some(DEFAULT_SNOOZE_PRESETS)),
       Schema.withDecodingDefault(() => DEFAULT_SNOOZE_PRESETS),
     ),
-  // Legacy persisted flag. The interval is the source of truth; normalizeAppSettings derives this.
   loadRemoteImagesInChat: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
     Schema.withDecodingDefault(() => false),
-  ),
-  enableGitStatusAutoRefresh: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
   ),
   gitStatusAutoRefreshIntervalSeconds: GitStatusAutoRefreshIntervalSecondsSchema,
   prHubLastMergeMethods: Schema.Record(
@@ -657,10 +649,6 @@ export const AppSettingsSchema = Schema.Struct({
   workLogMode: Schema.Literals(WORK_LOG_MODE_OPTIONS).pipe(
     Schema.withConstructorDefault(() => Option.some("essential" as const)),
     Schema.withDecodingDefault(() => "essential" as const),
-  ),
-  workLogFilter: Schema.Literals(WORK_LOG_FILTER_OPTIONS).pipe(
-    Schema.withConstructorDefault(() => Option.some("all" as const)),
-    Schema.withDecodingDefault(() => "all" as const),
   ),
   // Keep reads, searches and other tool calls of finished turns in the work log instead of
   // only their edits, MCP calls, automation runs and answered questions.
@@ -944,7 +932,6 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
     ...settings,
     ...appearance,
     gitStatusAutoRefreshIntervalSeconds,
-    enableGitStatusAutoRefresh: gitStatusAutoRefreshIntervalSeconds > 0,
     favoriteModels: normalizeFavoriteModels(settings.favoriteModels),
     customCodexModels: normalizeCustomModelSlugs(settings.customCodexModels, "codex"),
     customClaudeModels: normalizeCustomModelSlugs(settings.customClaudeModels, "claudeAgent"),

@@ -2,6 +2,7 @@ import { SETTINGS_CATEGORY_ICONS } from "./settingsCategoryIcons";
 import { describe, expect, it } from "vitest";
 
 import {
+  ADVANCED_SETTINGS_ITEM_IDS,
   GLOBAL_SETTINGS_CATEGORIES,
   LEGACY_SETTINGS_CATEGORY_ALIASES,
   LEGACY_SETTINGS_ITEM_ALIASES,
@@ -159,6 +160,43 @@ describe("settings item descriptors", () => {
         item: "tools.agent-bridge",
       });
     }
+  });
+});
+
+describe("advanced tier", () => {
+  it("only names registered items that render in Settings", () => {
+    for (const id of ADVANCED_SETTINGS_ITEM_IDS) {
+      const descriptor = getSettingsItemDescriptor(id);
+      expect(descriptor?.id, id).toBe(id);
+      expect(descriptor?.tier, id).toBe("advanced");
+      expect(descriptor?.destination, id).toBeUndefined();
+    }
+  });
+
+  it("keeps the plan's basic rows basic", () => {
+    for (const id of [
+      "browser.links",
+      "general.timestamp-format",
+      "general.confirm-delete",
+      "appearance.theme",
+      "conversation.send-shortcut",
+      "threads.follow-up",
+      "conversation.display-density",
+      "notifications.do-not-disturb",
+      "providers.instances",
+      "threads.default-permissions",
+      "tools.mcp",
+      "git.merge-method",
+      "storage.backup",
+      "accounts.github",
+      "about.updates",
+    ]) {
+      expect(getSettingsItemDescriptor(id)?.tier ?? "basic", id).toBe("basic");
+    }
+  });
+
+  it("still finds advanced items in search", () => {
+    expect(filterSettingsItems("excluded repositories")[0]?.id).toBe("git.pr-exclude");
   });
 });
 

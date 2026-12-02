@@ -13,13 +13,7 @@ import { Link } from "@tanstack/react-router";
 import { Equal } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN,
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_MAX,
-  buildAppSettingsPatch,
-  getAppModelOptions,
-} from "../../../appSettings";
+import { buildAppSettingsPatch, getAppModelOptions } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import {
@@ -28,10 +22,11 @@ import {
   serverQueryKeys,
 } from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { IntervalSecondsField } from "../IntervalSecondsField";
+import { RefreshIntervalSelect } from "../RefreshIntervalSelect";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { Textarea } from "../../ui/textarea";
@@ -41,14 +36,11 @@ import { WorktreeDisposablePathsEditor } from "../WorktreeDisposablePathsEditor"
 
 export { GIT_SETTINGS_DESCRIPTORS } from "./GitSettings.descriptors";
 
-const PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT = 180;
-const PR_HUB_POLL_INTERVAL_SECONDS_ENABLED_MIN = 60;
-const PR_HUB_POLL_INTERVAL_SECONDS_MAX = 3600;
+/** Background refresh choices, in seconds; each select also offers "Off". */
+const GIT_STATUS_REFRESH_PRESETS = [15, 30, 60, 120, 300, 600] as const;
+const PR_HUB_REFRESH_PRESETS = [60, 120, 180, 300, 600, 1800] as const;
 
-const GIT_REFRESH_KEYS = [
-  "enableGitStatusAutoRefresh",
-  "gitStatusAutoRefreshIntervalSeconds",
-] as const;
+const GIT_REFRESH_KEYS = ["gitStatusAutoRefreshIntervalSeconds"] as const;
 const GIT_TEXT_KEYS = ["textGenerationModel"] as const;
 
 const WORKTREE_SUBMODULES_LABELS = {
@@ -75,7 +67,6 @@ function errorMessage(error: unknown): string {
 }
 
 const selectGitPageSettings = pickSettings([
-  "enableGitStatusAutoRefresh",
   "gitStatusAutoRefreshIntervalSeconds",
   "prHubStalledAfterHours",
   "worktreeDisposablePaths",
@@ -194,16 +185,15 @@ function SyncSettings() {
     (unified) => unified.autoLinkShellCreatedMergeRequests,
   );
   const updateServerSettings = updateSettings;
-  const gitAutoRefreshEnabled = settings.enableGitStatusAutoRefresh;
+  const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
 
   return (
     <SettingsCard
       title="Sync"
       description="Background git status refreshes and default-branch pulls."
       actions={
-        settings.enableGitStatusAutoRefresh !== defaults.enableGitStatusAutoRefresh ||
         settings.gitStatusAutoRefreshIntervalSeconds !==
-          defaults.gitStatusAutoRefreshIntervalSeconds ? (
+        defaults.gitStatusAutoRefreshIntervalSeconds ? (
           <Button
             size="xs"
             variant="outline"
@@ -215,7 +205,7 @@ function SyncSettings() {
       }
     >
       <SettingsRow
-        settingId="git.status-refresh-interval"
+        settingId="git.status-refresh"
         title="Auto-refresh git status"
         description={
           gitAutoRefreshEnabled
@@ -223,28 +213,12 @@ function SyncSettings() {
             : "Stops background refreshes and upstream fetches. Local git status still loads when opened and after explicit git actions."
         }
         control={
-          <div className="flex items-center gap-3">
-            <IntervalSecondsField
-              min={GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN}
-              max={GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_MAX}
-              step={5}
-              value={settings.gitStatusAutoRefreshIntervalSeconds}
-              disabled={!gitAutoRefreshEnabled}
-              onCommit={(value) => updateSettings({ gitStatusAutoRefreshIntervalSeconds: value })}
-              label="Git auto-refresh interval in seconds"
-            />
-            <Switch
-              checked={gitAutoRefreshEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({
-                  gitStatusAutoRefreshIntervalSeconds: checked
-                    ? GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT
-                    : 0,
-                })
-              }
-              aria-label="Auto-refresh git status"
-            />
-          </div>
+          <RefreshIntervalSelect
+            value={settings.gitStatusAutoRefreshIntervalSeconds}
+            presets={GIT_STATUS_REFRESH_PRESETS}
+            onChange={(seconds) => updateSettings({ gitStatusAutoRefreshIntervalSeconds: seconds })}
+            label="Auto-refresh git status"
+          />
         }
       />
       <SettingsRow
@@ -629,6 +603,7 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
+        settingId="git.pr-refresh"
         title="Auto-refresh PR Hub"
         description={
           prHubRefreshEnabled
@@ -636,33 +611,16 @@ function PullRequestSettings() {
             : "Stops scheduled GitHub polling. Manual refresh still works."
         }
         control={
-          <div className="flex items-center gap-3">
-            <IntervalSecondsField
-              min={PR_HUB_POLL_INTERVAL_SECONDS_ENABLED_MIN}
-              max={PR_HUB_POLL_INTERVAL_SECONDS_MAX}
-              step={30}
-              value={
-                prHubSettings.pollIntervalSeconds === 0
-                  ? PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT
-                  : prHubSettings.pollIntervalSeconds
-              }
-              disabled={!prHubRefreshEnabled}
-              onCommit={(value) => updatePrHubSettings({ pollIntervalSeconds: value })}
-              label="PR Hub refresh interval in seconds"
-            />
-            <Switch
-              checked={prHubRefreshEnabled}
-              onCheckedChange={(checked) =>
-                savePrHubSettings({
-                  pollIntervalSeconds: checked ? PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT : 0,
-                })
-              }
-              aria-label="Auto-refresh PR Hub"
-            />
-          </div>
+          <RefreshIntervalSelect
+            value={prHubSettings.pollIntervalSeconds}
+            presets={PR_HUB_REFRESH_PRESETS}
+            onChange={(seconds) => savePrHubSettings({ pollIntervalSeconds: seconds })}
+            label="Auto-refresh PR Hub"
+          />
         }
       />
       <SettingsRow
+        settingId="git.pr-stalled"
         title="Flag my PRs as stalled after"
         description="Hours waiting; 0 disables. Marks the row as Stalled in the queue, without notifications."
         control={
@@ -686,6 +644,7 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
+        settingId="git.pr-stale"
         title="Move PRs to Stale after"
         description="Days without activity; 0 disables. Stale PRs leave the queue, the sidebar count and notifications."
         control={
@@ -701,41 +660,45 @@ function PullRequestSettings() {
           />
         }
       />
-      <div className="space-y-2 border-b border-border py-3 last:border-b-0">
-        <div>
-          <p className="text-sm font-medium text-foreground">
-            Teams whose review requests are mine
-          </p>
-          <p className="text-ui text-muted-foreground">
-            One <code>org/team</code> per line. Requests to other teams stay in the Team queue and
-            don't count as needing you.
-          </p>
+      <SettingsAdvancedGate settingId="git.pr-direct-teams">
+        <div className="space-y-2 border-b border-border py-3 last:border-b-0">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              Teams whose review requests are mine
+            </p>
+            <p className="text-ui text-muted-foreground">
+              One <code>org/team</code> per line. Requests to other teams stay in the Team queue and
+              don't count as needing you.
+            </p>
+          </div>
+          <Textarea
+            aria-label="Teams whose review requests are mine"
+            className="min-h-16 font-mono text-xs"
+            value={directTeams.draft}
+            onChange={(event) => directTeams.setDraft(event.currentTarget.value)}
+            onBlur={saveDirectTeams}
+            placeholder="org/team"
+          />
         </div>
-        <Textarea
-          aria-label="Teams whose review requests are mine"
-          className="min-h-16 font-mono text-xs"
-          value={directTeams.draft}
-          onChange={(event) => directTeams.setDraft(event.currentTarget.value)}
-          onBlur={saveDirectTeams}
-          placeholder="org/team"
-        />
-      </div>
-      <div className="space-y-2 border-b border-border py-3 last:border-b-0">
-        <div>
-          <p className="text-sm font-medium text-foreground">Excluded repositories</p>
-          <p className="text-ui text-muted-foreground">
-            One <code>owner/repo</code> per line. Excluded PRs are dropped before persistence.
-          </p>
+      </SettingsAdvancedGate>
+      <SettingsAdvancedGate settingId="git.pr-exclude">
+        <div className="space-y-2 border-b border-border py-3 last:border-b-0">
+          <div>
+            <p className="text-sm font-medium text-foreground">Excluded repositories</p>
+            <p className="text-ui text-muted-foreground">
+              One <code>owner/repo</code> per line. Excluded PRs are dropped before persistence.
+            </p>
+          </div>
+          <Textarea
+            aria-label="Excluded repositories"
+            className="min-h-24 font-mono text-xs"
+            value={excludeRepos.draft}
+            onChange={(event) => excludeRepos.setDraft(event.currentTarget.value)}
+            onBlur={saveExcludeRepos}
+            placeholder="owner/repo"
+          />
         </div>
-        <Textarea
-          aria-label="Excluded repositories"
-          className="min-h-24 font-mono text-xs"
-          value={excludeRepos.draft}
-          onChange={(event) => excludeRepos.setDraft(event.currentTarget.value)}
-          onBlur={saveExcludeRepos}
-          placeholder="owner/repo"
-        />
-      </div>
+      </SettingsAdvancedGate>
       <SettingsRow
         title="Clear PR Hub data"
         description="Clears monitoring records for the selected GitHub account. Drafts, operations and manually tracked PRs are retained."

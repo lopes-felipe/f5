@@ -471,7 +471,6 @@ function selectTimelineSettings(settings: AppSettings) {
     showReasoningExpanded: settings.showReasoningExpanded,
     composerRichTextEnabled: settings.composerRichTextEnabled,
     timelineFollowMotion: settings.timelineFollowMotion,
-    workLogFilter: settings.workLogFilter,
   };
 }
 
@@ -554,13 +553,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onRetryOlderHistory,
 }: MessagesTimelineProps) {
   const settings = useAppSettingsSelector(selectTimelineSettings);
-  // A filter picked in the timeline applies to this thread only; Settings keeps the default.
+  // A filter picked in the timeline applies to this thread only; every thread starts on all.
   const [workLogFilterOverride, setWorkLogFilterOverride] =
     useState<ThreadScoped<WorkLogFilter> | null>(null);
-  const workLogFilter =
-    workLogFilterOverride?.threadId === threadId
-      ? workLogFilterOverride.value
-      : settings.workLogFilter;
+  const workLogFilter: WorkLogFilter =
+    workLogFilterOverride?.threadId === threadId ? workLogFilterOverride.value : "all";
   // Kept above the rows so an open detail survives its row scrolling out of the list.
   const [expandedWorkEntryDetailsState, setExpandedWorkEntryDetails] = useState<
     ThreadScoped<Readonly<Record<string, true>>>

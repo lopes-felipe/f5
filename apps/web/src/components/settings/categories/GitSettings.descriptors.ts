@@ -57,20 +57,11 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.status-refresh"],
-    // Unbound: the switch writes the interval (0 is off) and the flag is derived from it, so
-    // the interval descriptor below carries the changed dot, Reset and Changed entry.
-    label: "Auto-refresh git status",
-    description: "Control background repository status refreshes.",
-    keywords: ["git", "polling", "interval"],
-    targetSelector: '[aria-label="Auto-refresh git status"]',
-  },
-  {
-    ...SETTINGS_ITEM_ROUTES["git.status-refresh-interval"],
     binding: { key: "gitStatusAutoRefreshIntervalSeconds" },
-    label: "Git refresh interval",
-    description: "Set the number of seconds between git status refreshes.",
-    keywords: ["git", "polling", "seconds"],
-    targetSelector: '[aria-label="Git auto-refresh interval in seconds"]',
+    label: "Auto-refresh git status",
+    description: "How often git status refreshes in the background, or off.",
+    keywords: ["git", "polling", "interval", "seconds", "minutes", "off"],
+    targetSelector: '[aria-label="Auto-refresh git status"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.auto-pull"],
@@ -113,16 +104,9 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["git.pr-refresh"],
     label: "Auto-refresh PR Hub",
-    description: "Control scheduled GitHub Pull Request polling.",
-    keywords: ["github", "pull request", "polling", "interval"],
+    description: "How often PR Hub checks GitHub, or off.",
+    keywords: ["github", "pull request", "polling", "interval", "seconds", "minutes", "off"],
     targetSelector: '[aria-label="Auto-refresh PR Hub"]',
-  },
-  {
-    ...SETTINGS_ITEM_ROUTES["git.pr-refresh-interval"],
-    label: "PR Hub refresh interval",
-    description: "Seconds between PR Hub refreshes.",
-    keywords: ["github", "polling", "seconds"],
-    targetSelector: '[aria-label="PR Hub refresh interval in seconds"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.pr-discovery"],

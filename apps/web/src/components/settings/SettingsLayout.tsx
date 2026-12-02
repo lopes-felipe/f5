@@ -53,6 +53,7 @@ import {
 import { modifiedSettingIds } from "./settingBinding";
 import { ModifiedDot, ResetButton } from "./SettingBindingAdornments";
 import { type SettingsRegistry, SettingsRegistryContext } from "./settingsRegistryContext";
+import { SettingsAdvancedToggle } from "./SettingsAdvancedToggle";
 import { type UnifiedWebSettings, useSettings } from "../../hooks/useSettings";
 
 interface SettingsLayoutProps {
@@ -128,6 +129,39 @@ function groupResultsByCategory(results: ReadonlyArray<SettingsItemDescriptor>):
     groups.set(key, group);
   });
   return [...groups].map(([key, group]) => ({ key, ...group }));
+}
+
+/**
+ * One page's registry: advanced rows hide themselves until the page's "Show advanced" is
+ * on. Each page gets its own value, so flipping one page's switch re-renders only it.
+ */
+function CategoryRegistryProvider({
+  routedItemId,
+  advancedOpen,
+  children,
+}: {
+  readonly routedItemId: string | null;
+  readonly advancedOpen: boolean;
+  readonly children: ReactNode;
+}) {
+  const registry = useMemo<SettingsRegistry>(
+    () => ({
+      getDescriptor: getRegistryDescriptor,
+      descriptors: SETTINGS_ITEM_DESCRIPTORS,
+      routedItemId,
+      isHiddenAsAdvanced: (id) => {
+        if (advancedOpen) return false;
+        const descriptor = getRegistryDescriptor(id);
+        return descriptor !== null && settingsItemTier(descriptor) === "advanced";
+      },
+      ModifiedDot,
+      ResetButton,
+    }),
+    [routedItemId, advancedOpen],
+  );
+  return (
+    <SettingsRegistryContext.Provider value={registry}>{children}</SettingsRegistryContext.Provider>
+  );
 }
 
 /** Delay before a loading page shows its skeleton, so cached pages never flash one. */
@@ -307,6 +341,38 @@ export function SettingsLayout({
     });
   }, [remoteEnvironments, scope]);
   const isItemVisible = useSettingsItemVisibility();
+  // Pages whose advanced rows are shown. A link, search pick or palette jump to an advanced
+  // item shows them for its page (adjusted during render, so the row exists on first paint).
+  const [advancedOpenCategories, setAdvancedOpenCategories] = useState<
+    ReadonlySet<SettingsCategory>
+  >(() => new Set());
+  const routedDescriptor = getSettingsItemDescriptor(item);
+  const [advancedOpenedFor, setAdvancedOpenedFor] = useState<string | null>(null);
+  if (
+    routedDescriptor &&
+    settingsItemTier(routedDescriptor) === "advanced" &&
+    advancedOpenedFor !== routedDescriptor.id
+  ) {
+    setAdvancedOpenedFor(routedDescriptor.id);
+    setAdvancedOpenCategories((previous) => new Set(previous).add(routedDescriptor.category));
+  }
+  const setAdvancedOpen = useCallback((target: SettingsCategory, open: boolean) => {
+    setAdvancedOpenCategories((previous) => {
+      const next = new Set(previous);
+      if (open) next.add(target);
+      else next.delete(target);
+      return next;
+    });
+  }, []);
+  const advancedCountByCategory = useMemo(() => {
+    const counts = new Map<SettingsCategory, number>();
+    for (const descriptor of SETTINGS_ITEM_DESCRIPTORS) {
+      if ((descriptor.scope ?? "global") === "project" || descriptor.destination) continue;
+      if (settingsItemTier(descriptor) !== "advanced" || !isItemVisible(descriptor)) continue;
+      counts.set(descriptor.category, (counts.get(descriptor.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [isItemVisible]);
   // Project pages show override state their own way, so only global scope counts changes.
   const allModifiedIds = useSettings(selectModifiedSettingIds);
   const modifiedItems = useMemo(
@@ -349,16 +415,7 @@ export function SettingsLayout({
     [searchResults],
   );
   const isSearching = searchQuery.trim().length > 0 || showChangedOnly;
-  const registry = useMemo<SettingsRegistry>(
-    () => ({
-      getDescriptor: getRegistryDescriptor,
-      descriptors: SETTINGS_ITEM_DESCRIPTORS,
-      routedItemId: getSettingsItemDescriptor(item)?.id ?? null,
-      ModifiedDot,
-      ResetButton,
-    }),
-    [item],
-  );
+  const routedItemId = routedDescriptor?.id ?? null;
 
   const clearSearch = useCallback(() => {
     setSearchQuery("");
@@ -806,25 +863,34 @@ export function SettingsLayout({
                         ))}
                     </ProjectScopeProvider>
                   ) : (
-                    <SettingsRegistryContext.Provider value={registry}>
-                      {scopeCategories
-                        .filter((candidate) => visitedCategories.has(candidate))
-                        .map((candidate) => {
-                          const selected = candidate === category;
-                          return (
-                            // Visited pages stay mounted so draft/edit state survives page switches.
-                            <div
-                              key={candidate}
-                              data-settings-category-panel={candidate}
-                              className="flex flex-col gap-8"
-                              hidden={!selected}
-                              aria-hidden={!selected}
+                    scopeCategories
+                      .filter((candidate) => visitedCategories.has(candidate))
+                      .map((candidate) => {
+                        const selected = candidate === category;
+                        const advancedOpen = advancedOpenCategories.has(candidate);
+                        return (
+                          // Visited pages stay mounted so draft/edit state survives page switches.
+                          <div
+                            key={candidate}
+                            data-settings-category-panel={candidate}
+                            className="flex flex-col gap-8"
+                            hidden={!selected}
+                            aria-hidden={!selected}
+                          >
+                            <CategoryRegistryProvider
+                              routedItemId={routedItemId}
+                              advancedOpen={advancedOpen}
                             >
+                              <SettingsAdvancedToggle
+                                count={advancedCountByCategory.get(candidate) ?? 0}
+                                open={advancedOpen}
+                                onOpenChange={(open) => setAdvancedOpen(candidate, open)}
+                              />
                               <LazyCategoryContent category={candidate} active={selected} />
-                            </div>
-                          );
-                        })}
-                    </SettingsRegistryContext.Provider>
+                            </CategoryRegistryProvider>
+                          </div>
+                        );
+                      })
                   )}
                 </div>
               </div>

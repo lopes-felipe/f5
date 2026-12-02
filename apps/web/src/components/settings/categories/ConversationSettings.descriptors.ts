@@ -8,7 +8,6 @@ const CONVERSATION_CONTROL_BINDINGS: Readonly<
   "persistent-usage-limits": "persistentUsageLimits",
   "send-shortcut": "sendShortcut",
   "composer-editor": "composerRichTextEnabled",
-  "composer-collapse": "composerCollapseOnScroll",
   "compact-layout": "compactChatLayout",
   streaming: "enableAssistantStreaming",
   "follow-motion": "timelineFollowMotion",
@@ -18,7 +17,6 @@ const CONVERSATION_CONTROL_BINDINGS: Readonly<
   "diff-default": "diffFileDefaultState",
   "screen-reader-announcements": "screenReaderAnnouncements",
   "work-log-detail": "workLogMode",
-  "work-log-category": "workLogFilter",
   "work-log-earlier-turns": "keepEarlierTurnWork",
   "workflow-expand": "expandWorkflowThreadsByDefault",
   "command-output": "showAgentCommandTranscripts",
@@ -56,13 +54,6 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       "Choose styled Markdown or plain text in the composer.",
       "Rich text editor",
       ["composer", "markdown", "plain text"],
-    ],
-    [
-      "composer-collapse",
-      "Collapse composer while scrolling",
-      "Keep the composer expanded or let timeline scrolling collapse it.",
-      "Collapse composer while scrolling",
-      ["composer", "scroll", "resting", "collapse"],
     ],
     [
       "compact-layout",
@@ -126,13 +117,6 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       "Choose essential, standard, or diagnostic work-log detail.",
       "Work log detail level",
       ["activity", "diagnostics", "tools"],
-    ],
-    [
-      "work-log-category",
-      "Work log category",
-      "The category every chat's work log starts on; each chat can switch its own.",
-      "Work log category",
-      ["activity", "filter", "tools"],
     ],
     [
       "work-log-earlier-turns",

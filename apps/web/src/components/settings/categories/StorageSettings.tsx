@@ -46,6 +46,7 @@ import { getServerHttpOrigin } from "../../../lib/serverHttpOrigin";
 import { StorageAutomationSettings } from "../StorageAutomationSettings";
 import { StorageDiscoverySettings } from "../StorageDiscoverySettings";
 import { WorktreeLocationSettings } from "../WorktreeLocationSettings";
+import { SettingsAdvancedGate } from "../SettingsCard";
 import {
   StorageActionConfirmDialog,
   type StorageConfirmAction,
@@ -1706,23 +1707,25 @@ export function StorageSettings({ view = "overview" }: { readonly view?: "overvi
                 </span>
               </span>
             </label>
-            <label className="mt-3 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
-              <Checkbox
-                checked={includeSecretsInBackup}
-                onCheckedChange={(value) => setIncludeSecretsInBackup(value === true)}
-                aria-label="Include encrypted credentials"
-                className="mt-0.5"
-              />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <KeyRoundIcon className="size-3.5" />
-                  Include credentials
+            <SettingsAdvancedGate settingId="storage.backup-credentials">
+              <label className="mt-3 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
+                <Checkbox
+                  checked={includeSecretsInBackup}
+                  onCheckedChange={(value) => setIncludeSecretsInBackup(value === true)}
+                  aria-label="Include encrypted credentials"
+                  className="mt-0.5"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <KeyRoundIcon className="size-3.5" />
+                    Include credentials
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Credentials require an encrypted backup.
+                  </span>
                 </span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Credentials require an encrypted backup.
-                </span>
-              </span>
-            </label>
+              </label>
+            </SettingsAdvancedGate>
             {encryptBackup ? (
               <div className="mt-3 max-w-md">
                 <Input

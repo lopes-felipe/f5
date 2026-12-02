@@ -15,7 +15,7 @@ vi.mock("../../../hooks/useSettings", async () => {
   const { AppSettingsSchema } = await import("../../../appSettings");
   const settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
-    ...AppSettingsSchema.makeUnsafe({ enableGitStatusAutoRefresh: true }),
+    ...AppSettingsSchema.makeUnsafe({}),
   };
   return {
     useSettings: (select?: (value: typeof settings) => unknown) =>
@@ -31,7 +31,8 @@ vi.mock("../ReviewGuideSettings", () => ({ ReviewGuideSettings: () => null }));
 vi.mock("../ThreadSettlementSettings", () => ({ ThreadSettlementSettings: () => null }));
 vi.mock("../WorktreeDisposablePathsEditor", () => ({ WorktreeDisposablePathsEditor: () => null }));
 
-it("defers real Git and PR Hub interval writes and restores a rejected PR Hub save", async () => {
+it("saves Git and PR Hub refresh intervals from one select each and restores a rejected save", async () => {
+  mocks.update.mockReset();
   mocks.update.mockRejectedValue(new Error("Offline"));
   mocks.updateLocal.mockResolvedValue(undefined);
   const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
@@ -47,22 +48,20 @@ it("defers real Git and PR Hub interval writes and restores a rejected PR Hub sa
       <GitSettings />
     </QueryClientProvider>,
   );
-  const git = screen.getByRole("spinbutton", { name: "Git auto-refresh interval in seconds" });
-  await git.fill("120");
-  expect(mocks.updateLocal).not.toHaveBeenCalled();
-  await userEvent.tab();
+  const git = screen.getByRole("combobox", { name: "Auto-refresh git status" });
+  await expect.element(git).toHaveTextContent("1 minute");
+  await git.click();
+  await screen.getByRole("option", { name: "2 minutes", exact: true }).click();
   expect(mocks.updateLocal).toHaveBeenCalledWith({ gitStatusAutoRefreshIntervalSeconds: 120 });
-  const prHub = screen.getByRole("spinbutton", { name: "PR Hub refresh interval in seconds" });
-  await prHub.fill("300");
-  expect(mocks.update).not.toHaveBeenCalled();
-  await userEvent.tab();
+
+  const prHub = screen.getByRole("combobox", { name: "Auto-refresh PR Hub" });
+  await expect.element(prHub).toHaveTextContent("3 minutes");
+  await prHub.click();
+  await screen.getByRole("option", { name: "Off", exact: true }).click();
   await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
   // Only the changed field is sent, so a second save in flight cannot write old values back.
-  expect(mocks.update).toHaveBeenCalledWith({ prHub: { pollIntervalSeconds: 300 } });
-  await expect.element(prHub).toHaveValue(180);
-  await prHub.fill("300");
-  await userEvent.tab();
-  await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+  expect(mocks.update).toHaveBeenCalledWith({ prHub: { pollIntervalSeconds: 0 } });
+  await expect.element(prHub).toHaveTextContent("3 minutes");
 });
 
 it("keeps team text typed while a save is in flight and reports a failed save", async () => {

@@ -1095,6 +1095,35 @@ describe("settings route", () => {
     }
   });
 
+  it("hides advanced rows until Show advanced is on and shows them for a search pick", async () => {
+    const { screen, router } = await renderSettingsRoute("/settings?category=git");
+
+    try {
+      await vi.waitFor(() => expect(getCategoryPanelText("git")).toContain("Default merge method"));
+      expect(getCategoryPanelText("git")).not.toContain("Excluded repositories");
+      const toggle = page.getByRole("switch", { name: /Show advanced settings/ });
+      await expect.element(toggle).not.toBeChecked();
+
+      await page.getByRole("combobox", { name: "Search settings" }).fill("excluded repositories");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      const option = results.getByRole("option", { name: /Excluded repositories/ });
+      await expect.element(option).toHaveTextContent("Advanced");
+      await option.click();
+      await vi.waitFor(() => {
+        expect(router.state.location.search.item).toBe("git.pr-exclude");
+        expect(getCategoryPanelText("git")).toContain("Excluded repositories");
+      });
+      await expect.element(toggle).toBeChecked();
+
+      await toggle.click();
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("git")).not.toContain("Excluded repositories"),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("lists settings that live outside Settings under their page and opens them there", async () => {
     const { screen, router } = await renderSettingsRoute("/settings?category=general");
 
@@ -1320,7 +1349,8 @@ describe("settings route", () => {
   });
 
   it("moves a legacy Codex binary into a never-edited default instance", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=agents", {
+    // The legacy card is advanced; a link to it shows the page's advanced rows.
+    const { screen } = await renderSettingsRoute("/settings?item=providers.legacy-overrides", {
       appSettings: { codexBinaryPath: "/opt/homebrew/bin/codex" },
     });
     const updateSettings = vi.mocked(nativeApiRef.current!.server.updateSettings);
@@ -1351,7 +1381,7 @@ describe("settings route", () => {
   });
 
   it("keeps legacy overrides when moving them to the instance fails", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=agents", {
+    const { screen } = await renderSettingsRoute("/settings?item=providers.legacy-overrides", {
       appSettings: { codexBinaryPath: "/opt/homebrew/bin/codex" },
     });
     const updateSettings = vi.mocked(nativeApiRef.current!.server.updateSettings);
@@ -1526,6 +1556,8 @@ describe("settings route", () => {
     });
 
     try {
+      // Agent Bridge is an advanced row.
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
       await vi.waitFor(() => {
         expect(getCategoryPanelText("tools")).toContain("Common servers");
       });
