@@ -26,7 +26,7 @@ export function widgetSnapshot(input: {
     .slice(0, WIDGET_THREADS);
   const recent = input.shell.threads
     .filter((thread) => isActive(thread, input.now) && !thread.workflowRole)
-    .toSorted((a, b) => b.latestActivityAt.localeCompare(a.latestActivityAt))
+    .sort((a, b) => b.latestActivityAt.localeCompare(a.latestActivityAt))
     .slice(0, SHARE_THREADS);
   return {
     updatedAt: new Date(input.now).toISOString(),

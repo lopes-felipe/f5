@@ -138,7 +138,7 @@ function useShareOutbox() {
   useEffect(() => {
     if (!f5Native || !active || !paired || hidden) return;
     const newest = readShareOutbox()
-      .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .at(0);
     if (newest) router.push({ pathname: "/share/[id]", params: { id: newest.id } });
   }, [active, hidden, paired, router]);
