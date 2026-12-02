@@ -85,7 +85,10 @@ export function useAddProject(input: {
     setIsAddingProject(false);
     setIsPickingFolder(false);
   }, [environmentId, environments, awaitingRemote]);
-  const shouldBrowseForProjectImmediately = isElectron && !remoteEnabled;
+  // Desktop users without a remote keep the native folder picker; the location form appears
+  // once a remote exists (the first one is added from Settings or the command palette).
+  const shouldBrowseForProjectImmediately =
+    isElectron && (!remoteEnabled || environments.length === 0);
   const showPathEntry = addingProject && !shouldBrowseForProjectImmediately;
 
   const addProjectFromPath = useCallback(

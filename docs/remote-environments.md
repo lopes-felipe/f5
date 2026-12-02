@@ -7,9 +7,15 @@ the remote user's own logins.
 
 ## Add a remote
 
-SSH environments are available in F5 on macOS. On a Linux workstation they are still
-experimental: start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1`. Setting the variable
-to `0` turns them off on macOS.
+SSH environments are available in F5 on macOS workstations. On a Linux workstation they
+are still experimental: start F5 with `F5_REMOTE_ENVIRONMENTS=1`. Setting the variable to
+`0` turns them off on macOS; the desktop app also reads it from your login shell, so an
+`export` in `~/.zshrc` works for an app started from Finder or the Dock. The older name
+`F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS` still works.
+
+If the saved remotes cannot be read when F5 starts (for example a `remote-environments.json`
+owned by another user), F5 starts without remote environments, leaves the file in place, and
+Doctor explains what to fix.
 
 1. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
    later, a non-interactive login, and permission to forward Unix sockets.
@@ -104,8 +110,11 @@ index contains project and thread metadata.
 The shared SSH argument and socket handling lives in `packages/shared/src/ssh`.
 The profile-scoped connector, lifecycle management and gateway live in
 `apps/server/src/remoteEnvironments`. `remoteEnvironmentsEnabled` in `enabled.ts` decides
-where the feature is on. A Linux workstation needs its own real-host gate before it
-leaves the experimental flag.
+where the feature is on. The macOS default depends on the
+[real-host release gate](computer-certification/2026-12-01-remote-environment-gate.json):
+do not merge it until a gate record with `"verdict": "pass"` covers a direct host and a
+`ProxyCommand` or `ProxyJump` host, and this link points at that record. A Linux
+workstation needs its own real-host gate before it leaves the experimental flag.
 
 ## Release gate
 

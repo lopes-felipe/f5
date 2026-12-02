@@ -60,7 +60,10 @@ import { registerShutdown, ServerShutdown } from "./shutdown.ts";
 import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
 import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
 import { remoteEnvironmentEffect } from "./remoteEnvironments/observability";
-import { remoteEnvironmentDoctorChecks } from "./remoteEnvironments/doctor";
+import {
+  remoteEnvironmentDoctorChecks,
+  remoteEnvironmentLoadFailureCheck,
+} from "./remoteEnvironments/doctor";
 import { remoteEnvironmentsEnabled } from "./remoteEnvironments/enabled";
 import { runProcess } from "./processRunner";
 import { sshChildEnvironment } from "@t3tools/shared/ssh/command";
@@ -189,7 +192,7 @@ import {
 import { selectNestedWorktreeRepositories } from "./project/worktreeRepositoryPaths.ts";
 import { makeProjectCloneTracker } from "./project/ProjectCloneTracker.ts";
 import { guardHttpResponseWriteErrors } from "./httpResponseErrorGuard.ts";
-import { protocolAccepted, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "./wsServer/protocol";
+import { protocolAccepted, serverBootstrap, UPGRADE_REQUIRED } from "./wsServer/protocol";
 import {
   BOOTSTRAP_THREAD_DELETED_ERROR_CODE,
   BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE,
@@ -1343,7 +1346,7 @@ export const createServer = Effect.fn(function* (
   // Only the remote-host launcher serves the private Unix socket, so it marks the managed remote
   // runtime: the one server that admits clients from other builds inside the protocol window.
   const protocolWindow = serverConfig.localSocket !== undefined;
-  const remoteEnvironments = remoteEnvironmentsEnabled()
+  const remoteCandidate = remoteEnvironmentsEnabled()
     ? new RemoteEnvironments({
         stateDir: serverConfig.stateDir,
         installationRoot: defaultProfileStateDir,
@@ -1356,11 +1359,27 @@ export const createServer = Effect.fn(function* (
         },
       })
     : undefined;
-  if (remoteEnvironments) {
-    yield* Effect.tryPromise({
-      try: () => remoteEnvironments.load(),
-      catch: (cause) => new ServerLifecycleError({ operation: "remoteEnvironments.load", cause }),
+  // The feature is on by default, so an unreadable records file (wrong owner, read-only state
+  // directory) must not take local projects down with it. The file stays where it is, the
+  // feature stays off for this session, and Doctor says why.
+  const remoteLoadFailure = remoteCandidate
+    ? yield* Effect.promise(() =>
+        remoteCandidate.load().then(
+          () => undefined,
+          async (cause: unknown) => {
+            await remoteCandidate.close().catch(() => undefined);
+            return { cause };
+          },
+        ),
+      )
+    : undefined;
+  if (remoteLoadFailure)
+    yield* Effect.logWarning("Remote environments could not load and are off for this session", {
+      cause: remoteLoadFailure.cause,
     });
+  const remoteEnvironments = remoteLoadFailure ? undefined : remoteCandidate;
+  const bootstrap = serverBootstrap({ remoteEnvironments: remoteEnvironments !== undefined });
+  if (remoteEnvironments) {
     yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
     yield* registerShutdown("remote-environments", "admission", () =>
       Effect.promise(() => remoteEnvironments.close()),
@@ -2286,6 +2305,7 @@ export const createServer = Effect.fn(function* (
     createHttpRequestListener({
       remoteEnvironments,
       protocolWindow,
+      bootstrap,
       port,
       mode,
       devUrl,
@@ -4554,7 +4574,13 @@ export const createServer = Effect.fn(function* (
                   env: process.env,
                 }),
             }
-          : {}),
+          : remoteLoadFailure
+            ? {
+                remoteEnvironmentChecks: async () => [
+                  remoteEnvironmentLoadFailureCheck(remoteLoadFailure.cause),
+                ],
+              }
+            : {}),
       }),
     ).table;
 
@@ -6528,7 +6554,7 @@ export const createServer = Effect.fn(function* (
     let welcomeRuntime: ServerRuntimeReadiness | null = null;
     const welcomeData = {
       backendIncarnation: BACKEND_INCARNATION,
-      bootstrap: SERVER_BOOTSTRAP,
+      bootstrap,
       cwd,
       projectName,
       ...(welcomeBootstrapProjectId ? { bootstrapProjectId: welcomeBootstrapProjectId } : {}),

@@ -33,6 +33,21 @@ const sendLimits = {
   maxImageDataUrlChars: PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS,
 };
 
+/**
+ * The bootstrap a server instance advertises. `remoteEnvironments` says whether that instance
+ * actually runs the service, so clients never see the capability without its routes.
+ */
+export const serverBootstrap = (options: {
+  readonly remoteEnvironments: boolean;
+}): ServerBootstrap => ({
+  ...SERVER_BOOTSTRAP,
+  capabilities: [
+    ...(options.remoteEnvironments ? ["remote-environments"] : []),
+    ...SERVER_BOOTSTRAP.capabilities.filter((capability) => capability !== "remote-environments"),
+  ],
+});
+
+/** The bootstrap of a server whose remote environments follow the flag and loaded cleanly. */
 export const SERVER_BOOTSTRAP: ServerBootstrap = {
   protocolVersion: F5_PROTOCOL_VERSION,
   minClientProtocolVersion: F5_PROTOCOL_MIN_CLIENT,

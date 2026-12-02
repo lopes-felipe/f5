@@ -42,6 +42,8 @@ describe("syncShellEnvironment", () => {
       "SSL_CERT_DIR",
       "NODE_EXTRA_CA_CERTS",
       "DO_NOT_TRACK",
+      "F5_REMOTE_ENVIRONMENTS",
+      "F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS",
     ]);
     expect(env.PATH).toBe("/tmp/fnm_multishells/desktop/bin:/opt/homebrew/bin:/usr/bin");
     expect(env.FNM_MULTISHELL_PATH).toBe("/tmp/fnm_multishells/desktop");
@@ -62,6 +64,28 @@ describe("syncShellEnvironment", () => {
       readEnvironment: () => ({ PATH: "/usr/bin", DO_NOT_TRACK: "1" }),
     });
     expect(inherited.DO_NOT_TRACK).toBe("0");
+  });
+
+  it("imports the remote environments switch from the login shell without overriding it", async () => {
+    // A Finder or Dock launch must still honour `export F5_REMOTE_ENVIRONMENTS=0` in ~/.zshrc.
+    const fromShell: NodeJS.ProcessEnv = { SHELL: "/bin/zsh" };
+    await syncShellEnvironment(fromShell, {
+      platform: "darwin",
+      readEnvironment: () => ({
+        PATH: "/usr/bin",
+        F5_REMOTE_ENVIRONMENTS: "0",
+        F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS: "0",
+      }),
+    });
+    expect(fromShell.F5_REMOTE_ENVIRONMENTS).toBe("0");
+    expect(fromShell.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS).toBe("0");
+
+    const inherited: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", F5_REMOTE_ENVIRONMENTS: "1" };
+    await syncShellEnvironment(inherited, {
+      platform: "darwin",
+      readEnvironment: () => ({ PATH: "/usr/bin", F5_REMOTE_ENVIRONMENTS: "0" }),
+    });
+    expect(inherited.F5_REMOTE_ENVIRONMENTS).toBe("1");
   });
 
   it("imports missing CA trust variables while retaining inherited trust", async () => {
