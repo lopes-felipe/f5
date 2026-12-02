@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { sha256File } from "@t3tools/shared/cliRelease";
+import { SKIP_ON_MANAGED_WORKSTATION } from "../testing/workstationSecurity";
 import { prepareAppLayer, runtimeLayerKey } from "./runtimeLayers";
+
+// The layer tests build runtime archives holding executables, which endpoint security on
+// managed Macs flags (it terminated F5 once). CI's macOS and Linux runners still run them.
+const itArchives = it.skipIf(SKIP_ON_MANAGED_WORKSTATION);
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -56,53 +61,56 @@ it("matches the key the remote bootstrap computes with sha256sum", async () => {
   expect(() => runtimeLayerKey(TARGET, "26.10", Buffer.from(LOCK))).toThrow();
 });
 
-it("builds an app layer without runtime/ and node_modules/ and caches it per release", async () => {
-  const first = await release("1.0.0");
-  const cacheRoot = join(first.root, "cache");
-  const layer = await prepareAppLayer({
-    cacheRoot,
-    archive: first.archive,
-    version: "1.0.0",
-    sha256: first.sha256,
-    target: TARGET,
-  });
-  expect(layer).toBeDefined();
-  expect(layer!.key).toBe(runtimeLayerKey(TARGET, "26.10.0", Buffer.from(LOCK)));
-  expect(layer!.sha256).toBe(await sha256File(layer!.file));
-  const entries = execFileSync("tar", ["-tzf", layer!.file], { encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean)
-    .map((entry) => entry.replace(/\/$/u, ""));
-  expect(entries).toContain("f5-1.0.0-linux-x64/f5");
-  expect(entries).toContain("f5-1.0.0-linux-x64/bun.lock");
-  expect(entries.some((entry) => /\/(runtime|node_modules)(\/|$)/u.test(entry))).toBe(false);
-  // GNU tar reads this on the host: no AppleDouble or pax extension entries.
-  expect(entries.some((entry) => entry.includes("._"))).toBe(false);
-  expect(layer!.expanded).toBeGreaterThan(0);
+itArchives(
+  "builds an app layer without runtime/ and node_modules/ and caches it per release",
+  async () => {
+    const first = await release("1.0.0");
+    const cacheRoot = join(first.root, "cache");
+    const layer = await prepareAppLayer({
+      cacheRoot,
+      archive: first.archive,
+      version: "1.0.0",
+      sha256: first.sha256,
+      target: TARGET,
+    });
+    expect(layer).toBeDefined();
+    expect(layer!.key).toBe(runtimeLayerKey(TARGET, "26.10.0", Buffer.from(LOCK)));
+    expect(layer!.sha256).toBe(await sha256File(layer!.file));
+    const entries = execFileSync("tar", ["-tzf", layer!.file], { encoding: "utf8" })
+      .split("\n")
+      .filter(Boolean)
+      .map((entry) => entry.replace(/\/$/u, ""));
+    expect(entries).toContain("f5-1.0.0-linux-x64/f5");
+    expect(entries).toContain("f5-1.0.0-linux-x64/bun.lock");
+    expect(entries.some((entry) => /\/(runtime|node_modules)(\/|$)/u.test(entry))).toBe(false);
+    // GNU tar reads this on the host: no AppleDouble or pax extension entries.
+    expect(entries.some((entry) => entry.includes("._"))).toBe(false);
+    expect(layer!.expanded).toBeGreaterThan(0);
 
-  const again = await prepareAppLayer({
-    cacheRoot,
-    archive: first.archive,
-    version: "1.0.0",
-    sha256: first.sha256,
-    target: TARGET,
-  });
-  expect(again).toEqual(layer);
+    const again = await prepareAppLayer({
+      cacheRoot,
+      archive: first.archive,
+      version: "1.0.0",
+      sha256: first.sha256,
+      target: TARGET,
+    });
+    expect(again).toEqual(layer);
 
-  // A newer release with the same lock shares the key and replaces the cached layer.
-  const second = await release("1.0.1", { mtime: 1_000_000 });
-  const next = await prepareAppLayer({
-    cacheRoot,
-    archive: second.archive,
-    version: "1.0.1",
-    sha256: second.sha256,
-    target: TARGET,
-  });
-  expect(next!.key).toBe(layer!.key);
-  expect(await readdir(cacheRoot)).toEqual([`${second.sha256}.app`]);
-});
+    // A newer release with the same lock shares the key and replaces the cached layer.
+    const second = await release("1.0.1", { mtime: 1_000_000 });
+    const next = await prepareAppLayer({
+      cacheRoot,
+      archive: second.archive,
+      version: "1.0.1",
+      sha256: second.sha256,
+      target: TARGET,
+    });
+    expect(next!.key).toBe(layer!.key);
+    expect(await readdir(cacheRoot)).toEqual([`${second.sha256}.app`]);
+  },
+);
 
-it("leaves archives without a runtime lock to full installs", async () => {
+itArchives("leaves archives without a runtime lock to full installs", async () => {
   const bare = await release("1.0.0", { lock: false });
   await expect(
     prepareAppLayer({

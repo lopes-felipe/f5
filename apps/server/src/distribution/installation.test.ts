@@ -5,10 +5,15 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { cliTarget, sha256File } from "@t3tools/shared/cliRelease";
 import { describe, expect, it, vi } from "vitest";
+import { SKIP_ON_MANAGED_WORKSTATION } from "../testing/workstationSecurity";
 import { stageLocalDirectory, stageLocalRelease, validateArchiveListing } from "./installation";
 import { serviceDefinition } from "./services";
+
+// These install fixture runtimes with a `#!/bin/sh` launcher that they archive and run. Endpoint
+// security on managed Macs flags that, so only CI runners and non-macOS hosts run them.
+const itInstalls = it.skipIf(process.platform === "win32" || SKIP_ON_MANAGED_WORKSTATION);
 describe("runtime installation boundaries", () => {
-  it.skipIf(process.platform === "win32")(
+  itInstalls(
     "stages a verified local archive without fetching and rejects a bad digest",
     async () => {
       const scratch = await mkdtemp(join(tmpdir(), "f5-archive-"));
@@ -51,7 +56,7 @@ describe("runtime installation boundaries", () => {
       }
     },
   );
-  it.skipIf(process.platform === "win32")(
+  itInstalls(
     "installs an assembled runtime directory by moving it and seals it with the archive digest",
     async () => {
       const scratch = await mkdtemp(join(tmpdir(), "f5-archive-dir-"));
