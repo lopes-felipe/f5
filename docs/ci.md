@@ -98,8 +98,9 @@ Main runs save the cache that pull requests restore; a pull request that changes
 native inputs saves a copy only its own later runs can read. To discard every cached
 app, bump the key's `v1` prefix or dispatch the workflow after changing it.
 
-The simulator boots and Maestro downloads in the background while dependencies
-install and the app builds. The pairing fixture starts once the simulator is up: it
+Maestro downloads in the background while dependencies install and the app builds.
+The simulator boots after the build: a first boot alongside setup made the whole job
+about five times slower. The pairing fixture starts once the simulator is up: it
 gives the phone 15 minutes after publishing its pairing code.
 
 `changelog.yml` reports a separate `Changelog` check on every PR. It requires a new

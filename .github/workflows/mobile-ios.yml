@@ -51,7 +51,8 @@ concurrency:
 jobs:
   simulator:
     runs-on: xcode-27
-    timeout-minutes: 45
+    # A cache miss on a slow runner can need ~45 minutes; a hit needs about 15.
+    timeout-minutes: 60
     env:
       F5_SKIP_ELECTRON_INSTALL: "1"
       F5_IOS_PERSONAL_TEAM: "1"
@@ -60,13 +61,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The simulator boots and Maestro downloads while dependencies install and the
-      # app builds. Background processes outlive their step until the job ends.
-      - name: Start booting an iPhone simulator
-        run: |
-          udid="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
-          echo "F5_SIM_UDID=$udid" >> "$GITHUB_ENV"
-          nohup xcrun simctl boot "$udid" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
+      # Maestro downloads (mostly network time) while dependencies install and the app
+      # builds; background processes outlive their step until the job ends. The
+      # simulator boots only after the build: a first boot running alongside setup made
+      # it about five times slower.
       - name: Start downloading Maestro
         run: |
           {
@@ -124,7 +122,7 @@ jobs:
       - name: Rebundle JavaScript into the cached app
         if: steps.native-cache.outputs.cache-hit == 'true'
         run: node scripts/ci-ios-rebundle.ts "$RUNNER_TEMP/f5-ios-native"
-      - name: Wait for the simulator to boot
+      - name: Boot an iPhone simulator
         run: |
           app="$RUNNER_TEMP/f5-ios-native/F5.app"
           test -s "$app/main.jsbundle"
@@ -132,8 +130,10 @@ jobs:
             echo '::error::The unsigned simulator build contains the production credential store'
             exit 1
           fi
-          # Boots the device too if the background boot did not.
-          xcrun simctl bootstatus "$F5_SIM_UDID" -b
+          udid="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          echo "F5_SIM_UDID=$udid" >> "$GITHUB_ENV"
+          # Boots the device and waits until it is ready.
+          xcrun simctl bootstatus "$udid" -b
       # The fixture gives the phone 15 minutes after it publishes the pairing code, so it
       # starts once the simulator is up and overlaps the install and Maestro's startup.
       - name: Start the approval fixture
@@ -219,7 +219,6 @@ jobs:
           path: |-
             ${{ runner.temp }}/f5-ios-smoke
             ${{ runner.temp }}/f5-phone-fixture.log
-            ${{ runner.temp }}/simulator-boot.log
             ${{ runner.temp }}/maestro-download.log
           if-no-files-found: ignore
           retention-days: 7

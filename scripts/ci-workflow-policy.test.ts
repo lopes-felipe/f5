@@ -351,16 +351,19 @@ describe("CI workflow policy", () => {
     expect(named("Install the release build on an iPhone simulator").step.run).toContain(
       '"$RUNNER_TEMP/f5-ios-native/F5.app"',
     );
-    // The simulator boots and Maestro downloads before dependencies install.
+    // Maestro downloads before dependencies install. The simulator boots only after the
+    // app exists: a first boot alongside setup slowed the whole job about fivefold.
     const setup = steps.findIndex((step) => step.uses === "./.github/actions/setup");
-    expect(named("Start booting an iPhone simulator").index).toBeLessThan(setup);
     const maestro = named("Start downloading Maestro").step;
     expect(named("Start downloading Maestro").index).toBeLessThan(setup);
+    const boot = named("Boot an iPhone simulator");
+    expect(boot.index).toBeGreaterThan(rebundle.index);
+    expect(boot.step.run).toContain('xcrun simctl bootstatus "$udid" -b');
     // Background groups record failures too, despite the step's errexit.
     expect(maestro.run).toContain("set +e");
     // The fixture waits a limited time for the phone, so it starts once the simulator is up.
     const fixture = named("Start the approval fixture");
-    expect(fixture.index).toBe(named("Wait for the simulator to boot").index + 1);
+    expect(fixture.index).toBe(boot.index + 1);
     expect(fixture.step.run).toContain("|| status=$?");
     expect(smoke.step.run).toContain("f5-phone-fixture.status");
     expect(smoke.step.run).toContain("seq 1 300");
