@@ -45,9 +45,7 @@ function fakeConnection(environmentId = ENVIRONMENT) {
     stopServer: vi.fn(async () => {}),
     installLatest: vi.fn(async () => "1.0.1"),
     stageUpdate: vi.fn(async () => undefined),
-    forwardPort: vi.fn(
-      async (remotePort: number, localPort?: number) => localPort ?? 40_000 + (remotePort % 1000),
-    ),
+    forwardPort: vi.fn(async (remotePort: number) => 40_000 + (remotePort % 1000)),
     cancelForward: vi.fn(async () => {}),
     uninstall: vi.fn(async () => {}),
     close: vi.fn(async () => {
@@ -591,10 +589,10 @@ it("drops forwards with the connection", async () => {
   await service.connect(id);
   expect(service.list()[0]?.forwards).toBeUndefined();
   await service.forwardPort(id, 5173);
-  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173, undefined);
+  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173);
 });
 
-it("binds a fixed local port for sign-in callbacks, replacing a free-port forward", async () => {
+it("keeps sign-in callback forwards apart from preview forwards of the same port", async () => {
   const { connection } = fakeConnection();
   const connector = vi
     .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
@@ -602,15 +600,89 @@ it("binds a fixed local port for sign-in callbacks, replacing a free-port forwar
   const { service } = await setup({ connector });
   const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
   await service.connect(id);
-  expect((await service.forwardPort(id, 1455)).localPort).toBe(40_455);
-  const callback = await service.forwardPort(id, 1455, 1455);
+  const preview = await service.forwardPort(id, 1455);
+  const callback = await service.openCallbackForward(id, 1455);
   expect(callback).toMatchObject({ localPort: 1455, localUrl: "http://127.0.0.1:1455" });
-  expect(connection.cancelForward).toHaveBeenCalledWith(40_455, 1455);
   expect(connection.forwardPort).toHaveBeenLastCalledWith(1455, 1455);
-  // The same request again reuses it.
-  await service.forwardPort(id, 1455, 1455);
+  expect(connection.cancelForward).not.toHaveBeenCalled();
+  // Opening it again reuses it; it is never listed with the preview forwards.
+  await service.openCallbackForward(id, 1455);
   expect(connection.forwardPort).toHaveBeenCalledTimes(2);
-  expect(service.list()[0]?.forwards).toEqual([callback]);
+  expect(service.list()[0]?.forwards).toEqual([preview]);
+  await service.closeCallbackForward(id, 1455);
+  expect(connection.cancelForward).toHaveBeenCalledWith(1455, 1455);
+  expect(service.list()[0]?.forwards).toEqual([preview]);
+});
+
+it("leaves the preview forward alone when a callback port cannot be bound", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const preview = await service.forwardPort(id, 1455);
+  vi.mocked(connection.forwardPort).mockRejectedValueOnce(new Error("port in use"));
+  await expect(service.openCallbackForward(id, 1455)).rejects.toThrow("port in use");
+  expect(connection.cancelForward).not.toHaveBeenCalled();
+  expect(service.list()[0]?.forwards).toEqual([preview]);
+  // Nothing to close, and no failure for it.
+  await service.closeCallbackForward(id, 1455);
+  expect(connection.cancelForward).not.toHaveBeenCalled();
+});
+
+it("closes a callback forward on its own after the login timeout, then idles out", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector, idleMs: 20, callbackForwardMs: 150 });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.openCallbackForward(id, 1455);
+  // An open callback forward keeps the connection through the idle timeout.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(service.list()[0]?.status).toBe("connected");
+  expect(connection.close).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(connection.cancelForward).toHaveBeenCalledWith(1455, 1455));
+  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("disconnected"));
+});
+
+it("retries a callback forward whose cancel failed instead of dropping it", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector, idleMs: 20, callbackRetryMs: 150 });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.openCallbackForward(id, 1455);
+  vi.mocked(connection.cancelForward).mockRejectedValueOnce(new Error("cancel failed"));
+  await expect(service.closeCallbackForward(id, 1455)).rejects.toThrow("cancel failed");
+  // Still held, so the connection stays up until the retry releases it.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(service.list()[0]?.status).toBe("connected");
+  await vi.waitFor(() => expect(connection.cancelForward).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("disconnected"));
+});
+
+it("drops callback forwards with the connection and does not restore them", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector, retryDelaysMs: [0] });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.openCallbackForward(id, 1455);
+  first.lose();
+  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("connected"));
+  expect(second.connection.forwardPort).not.toHaveBeenCalled();
+  await service.closeCallbackForward(id, 1455);
+  expect(second.connection.cancelForward).not.toHaveBeenCalled();
 });
 
 it("restores forwards on their old local ports after an automatic reconnect", async () => {

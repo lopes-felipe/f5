@@ -1,8 +1,13 @@
-import { PROVIDER_DISPLAY_NAMES, type ServerProvider } from "@t3tools/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  providerSupportsAccountActions,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { RotateCwIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { readNativeApi } from "../../nativeApi";
+import { onServerConfigUpdated } from "../../wsNativeApi";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -53,6 +58,16 @@ export function RemoteProviderAccounts({
   useEffect(() => {
     void load();
   }, [load]);
+  // The host refreshes its provider registry after a sign-in or sign-out exits, which is after
+  // the exit event, so follow its updates instead of trusting the reload on exit alone.
+  useEffect(
+    () =>
+      onServerConfigUpdated(
+        (payload) => setProviders(payload.providers.filter((provider) => provider.enabled)),
+        environmentId,
+      ),
+    [environmentId],
+  );
 
   return (
     <section className="mt-3 space-y-2" aria-label={`Providers on ${name}`}>
@@ -93,15 +108,20 @@ export function RemoteProviderAccounts({
                   </span>
                 ) : null}
               </div>
-              {provider.installed ? (
+              {provider.installed && providerSupportsAccountActions(provider) ? (
                 <ProviderAccountPanel
                   instanceId={provider.instanceId}
                   environmentId={environmentId}
                   driver={provider.driver}
                   authType={provider.auth.type}
+                  {...(provider.auth.status === "unknown" ? {} : { status: provider.auth.status })}
                   cancelOnUnmount
-                  onLoginFinished={() => void load()}
+                  onAccountChanged={() => void load()}
                 />
+              ) : provider.installed ? (
+                <p className="text-xs text-muted-foreground">
+                  F5 cannot sign this provider in on {name}. Configure it there.
+                </p>
               ) : null}
             </li>
           );

@@ -109,10 +109,11 @@ export const RemoteEnvironmentForwardInput = Schema.Struct({
   id: RemoteEnvironmentId,
   remotePort: ForwardPort,
   /**
-   * Bind this exact local port, for OAuth callbacks that redirect to the CLI's fixed port.
-   * Without it F5 picks a free port. Ignored by closeForward.
+   * A sign-in callback forward: it binds the same port on this computer, is kept apart from
+   * preview forwards, is not listed in `forwards` and closes itself after the login's timeout.
+   * Close it with the same flag.
    */
-  localPort: Schema.optionalKey(ForwardPort),
+  callback: Schema.optionalKey(Schema.Boolean),
 });
 export type RemoteEnvironmentForwardInput = typeof RemoteEnvironmentForwardInput.Type;
 

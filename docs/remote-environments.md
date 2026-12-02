@@ -43,16 +43,27 @@ the dialog says why.
 ### Provider sign-in on a remote
 
 Open **Settings → Environments**, expand a connected remote's **Details** and find
-**Providers on <remote>**. It lists the provider CLIs enabled on that host with their
-sign-in state. **Sign in**, **Sign out** and **Recheck** run the CLI's own commands on
-the host as the remote user. When a turn in a remote thread fails because the login
-expired, its **Sign in** button signs in on that host and resends the message.
+**Providers on <remote>**. It lists the providers enabled on that host with their
+sign-in state. For Codex, Claude, Cursor (CLI harness) and Antigravity, **Sign in**,
+**Sign out** and **Recheck** run the CLI's own commands on the host as the remote user.
+Other providers keep their credentials in their settings on the host, and F5 shows only
+their state. When a turn in a remote thread fails because the login expired, its
+**Sign in** button signs in on that host and resends the message. F5 does not install
+provider CLIs on a remote; install them there yourself.
 
 - Device-code sign-in (Codex) works as on this computer.
 - A browser sign-in whose CLI listens on a fixed callback port (Codex uses 1455) forwards
-  that port from this computer to the host while the login runs. The browser's redirect to
-  `localhost:1455` then reaches the CLI. If the port is busy here, F5 cancels the login
-  and says so; free the port or use device code.
+  that port from this computer to the same port on the host while the login runs. The
+  browser's redirect to `localhost:1455` then reaches the CLI. The forward closes when the
+  login ends, and at the latest a minute after the CLI's 10-minute login timeout, even if
+  the window that started it closed. It is separate from preview forwards and is not listed
+  with them. If the port is busy here, F5 cancels the login and says so; free the port or
+  use device code. A runtime older than protocol 57 cannot do this; update it or use device
+  code.
+- Claude's browser sign-in ends with a code on the provider's page. Paste it under
+  **Reply to the prompt**.
+- A browser sign-in that redirects to a random `localhost` port cannot reach the host. Sign
+  in on the host in a terminal instead.
 - F5 never handles the provider's credentials. They stay in the CLI's own store on the host.
 
 ### Preview servers on a remote

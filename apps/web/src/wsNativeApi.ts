@@ -235,7 +235,11 @@ export function onDatabaseDamaged(listener: (payload: DatabaseDamage) => void): 
  */
 export function onServerConfigUpdated(
   listener: (payload: ServerConfigUpdatedPayload) => void,
+  /** A remote environment's updates instead; the subscription holds its connection open. */
+  environmentId?: string,
 ): () => void {
+  if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+    return subscribeRemotePush(environmentId, WS_CHANNELS.serverConfigUpdated, listener);
   serverConfigUpdatedListeners.add(listener);
 
   const latestConfig =
@@ -1115,10 +1119,9 @@ export function createWsNativeApi(): NativeApi {
         transport.request(WS_METHODS.serverUndoClaudeTranscriptRepair, input),
       getConfig: async (environmentId) =>
         decodeServerConfig(
-          await transport.request(
-            WS_METHODS.serverGetConfig,
-            environmentId && environmentId !== LOCAL_ENVIRONMENT_ID ? { environmentId } : undefined,
-          ),
+          environmentId && environmentId !== LOCAL_ENVIRONMENT_ID
+            ? await transport.request(WS_METHODS.serverGetConfig, { environmentId })
+            : await transport.request(WS_METHODS.serverGetConfig),
         ),
       getHealth: async () =>
         decodeServerHealth(await transport.request(WS_METHODS.serverGetHealth)),

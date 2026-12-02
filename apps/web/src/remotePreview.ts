@@ -81,20 +81,23 @@ export function forwardedPortOf(environmentId: string, raw: string): number | un
 
 /**
  * Forwards an OAuth callback port from this computer to the same port on a remote, so a
- * browser sign-in that redirects to `localhost:<port>` reaches the CLI login on that host.
+ * browser sign-in that redirects to `localhost:<port>` reaches the CLI login on that host. The
+ * backend keeps it apart from preview forwards and closes it after the login's timeout even if
+ * this client never does.
  */
 export function forwardCallbackPort(environmentId: string, port: number) {
   return remoteEnvironmentRequest<RemoteEnvironmentForward>(WS_METHODS.environmentsForwardPort, {
     id: environmentId,
     remotePort: port,
-    localPort: port,
+    callback: true,
   });
 }
 
-export function closeRemoteForward(environmentId: string, remotePort: number) {
-  return remoteEnvironmentRequest<void>(WS_METHODS.environmentsCloseForward, {
+export function closeCallbackForward(environmentId: string, port: number): Promise<unknown> {
+  return remoteEnvironmentRequest(WS_METHODS.environmentsCloseForward, {
     id: environmentId,
-    remotePort,
+    remotePort: port,
+    callback: true,
   });
 }
 

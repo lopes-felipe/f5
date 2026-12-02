@@ -77,7 +77,15 @@ type Active = {
   refreshing?: Promise<boolean>;
   /** remote port → local port. A forward keeps the remote from idling out. */
   forwards: Map<number, number>;
+  /**
+   * Sign-in callback forwards (port → expiry timer), bound to the same port on both sides. Kept
+   * apart from preview forwards and not listed, so neither can replace or close the other.
+   */
+  callbacks: Map<number, ReturnType<typeof setTimeout>>;
 };
+/** A CLI login times out after 10 minutes; its callback forward outlives it by one at most. */
+const CALLBACK_FORWARD_MS = 11 * 60_000;
+const CALLBACK_RETRY_MS = 60_000;
 
 const RETRY_MS = [1000, 4000, 10_000, 30_000, 45_000] as const;
 const disconnected = { status: "disconnected" } as const;
@@ -138,6 +146,8 @@ export class RemoteEnvironments {
       publish: (view: readonly RemoteEnvironmentView[]) => void;
       connector?: typeof connectSshRoute;
       idleMs?: number;
+      callbackForwardMs?: number;
+      callbackRetryMs?: number;
       observe?: (event: RemoteEnvironmentEvent) => void;
       readIndex?: typeof readRemoteIndex;
       retryDelaysMs?: readonly number[];
@@ -592,7 +602,13 @@ export class RemoteEnvironments {
           throw error;
         }
       }
-      const active: Active = { connection, users: 0, clients: new Set(), forwards: new Map() };
+      const active: Active = {
+        connection,
+        users: 0,
+        clients: new Set(),
+        forwards: new Map(),
+        callbacks: new Map(),
+      };
       this.active.set(id, active);
       // Open preview tabs point at these local ports, so a reconnect brings them back as they were.
       const restore = this.lostForwards.get(id);
@@ -619,6 +635,7 @@ export class RemoteEnvironments {
               this.get(id).stayConnected ||
               active.users > 0 ||
               active.forwards.size > 0 ||
+              active.callbacks.size > 0 ||
               Date.now() - (active.lastRelease ?? 0) < 1_000;
             if (inUse && active.forwards.size) this.lostForwards.set(id, new Map(active.forwards));
             await this.closeConnection(id);
@@ -700,7 +717,7 @@ export class RemoteEnvironments {
     clearTimeout(active.idle);
     delete active.idle;
     const record = this.get(id);
-    const inUse = () => active.users > 0 || active.forwards.size > 0;
+    const inUse = () => active.users > 0 || active.forwards.size > 0 || active.callbacks.size > 0;
     if (record.stayConnected || inUse()) return;
     const timer = setTimeout(() => {
       void this.queue(id, async () => {
@@ -765,27 +782,17 @@ export class RemoteEnvironments {
    * Forwards loopback traffic from this computer to `remotePort` on a connected remote, reusing
    * an open forward for the same port. Forwards end when the connection does.
    */
-  forwardPort(
-    id: string,
-    remotePort: number,
-    /** A fixed local port, for OAuth callbacks that redirect to the CLI's own port. */
-    requestedLocalPort?: number,
-  ): Promise<RemoteEnvironmentForward> {
+  forwardPort(id: string, remotePort: number): Promise<RemoteEnvironmentForward> {
     return this.queue(id, async () => {
       const active = this.active.get(id);
       if (!active) throw new Error(`Connect to ${this.get(id).name} before opening its servers.`);
       const existing = active.forwards.get(remotePort);
-      if (existing !== undefined) {
-        if (requestedLocalPort === undefined || existing === requestedLocalPort)
-          return forwardView(remotePort, existing);
-        active.forwards.delete(remotePort);
-        await active.connection.cancelForward(existing, remotePort);
-      }
+      if (existing !== undefined) return forwardView(remotePort, existing);
       if (active.forwards.size >= MAX_REMOTE_FORWARDS)
         throw new Error(
           `At most ${MAX_REMOTE_FORWARDS} ports can be forwarded from ${this.get(id).name}. Close one under "Forwarded to this computer" in the preview panel first.`,
         );
-      const localPort = await active.connection.forwardPort(remotePort, requestedLocalPort);
+      const localPort = await active.connection.forwardPort(remotePort);
       if (this.active.get(id) !== active) throw new Error("The remote disconnected.");
       active.forwards.set(remotePort, localPort);
       clearTimeout(active.idle);
@@ -821,11 +828,62 @@ export class RemoteEnvironments {
     });
   }
 
+  /**
+   * Forwards `port` on this computer's loopback to the same port on the remote, for a CLI login
+   * whose browser redirect goes to `localhost:<port>`. It closes itself shortly after the
+   * login's own timeout, even when the client that opened it is gone, and a reconnect does not
+   * restore it. Preview forwards of the same remote port are left alone.
+   */
+  openCallbackForward(id: string, port: number): Promise<RemoteEnvironmentForward> {
+    return this.queue(id, async () => {
+      const active = this.active.get(id);
+      if (!active) throw new Error(`Connect to ${this.get(id).name} before signing in on it.`);
+      if (!active.callbacks.has(port)) {
+        await active.connection.forwardPort(port, port);
+        if (this.active.get(id) !== active) throw new Error("The remote disconnected.");
+      }
+      this.expireCallback(id, active, port, this.options.callbackForwardMs ?? CALLBACK_FORWARD_MS);
+      clearTimeout(active.idle);
+      delete active.idle;
+      return forwardView(port, port);
+    });
+  }
+
+  closeCallbackForward(id: string, port: number): Promise<void> {
+    return this.queue(id, async () => {
+      const active = this.active.get(id);
+      if (!active?.callbacks.has(port)) return;
+      clearTimeout(active.callbacks.get(port));
+      try {
+        await active.connection.cancelForward(port, port);
+      } catch (error) {
+        // SSH still holds the port; try again shortly rather than leave it bound for good.
+        if (this.active.get(id) === active)
+          this.expireCallback(id, active, port, this.options.callbackRetryMs ?? CALLBACK_RETRY_MS);
+        throw error;
+      }
+      active.callbacks.delete(port);
+      if (this.active.get(id) === active) this.armIdle(id, active);
+    });
+  }
+
+  private expireCallback(id: string, active: Active, port: number, ms: number) {
+    clearTimeout(active.callbacks.get(port));
+    const timer = setTimeout(() => {
+      if (active.callbacks.get(port) === timer)
+        void this.closeCallbackForward(id, port).catch(() => undefined);
+    }, ms);
+    timer.unref();
+    active.callbacks.set(port, timer);
+  }
+
   private async closeConnection(id: string) {
     const active = this.active.get(id);
     if (!active) return;
     this.active.delete(id);
     if (active.users > 0) this.observe({ kind: "gateway", id, streams: this.openStreams() });
+    for (const timer of active.callbacks.values()) clearTimeout(timer);
+    active.callbacks.clear();
     clearTimeout(active.idle);
     clearInterval(active.indexTimer);
     for (const abort of active.clients) abort();

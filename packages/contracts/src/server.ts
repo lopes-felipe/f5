@@ -280,6 +280,26 @@ export const ServerProvider = Schema.Struct({
 });
 export type ServerProvider = typeof ServerProvider.Type;
 
+/**
+ * Whether `providerAccount.*` sign-in, sign-out and status work for this instance: the CLI
+ * logins of Codex, Claude and Cursor's ACP harness, and Antigravity. Every other driver keeps
+ * its credentials in its own settings and has no account commands.
+ */
+export function providerSupportsAccountActions(
+  provider: Pick<ServerProvider, "driver" | "harnessVariant">,
+): boolean {
+  switch (provider.driver) {
+    case "codex":
+    case "claudeAgent":
+    case "antigravity":
+      return true;
+    case "cursor":
+      return provider.harnessVariant !== "sdk";
+    default:
+      return false;
+  }
+}
+
 export const ServerProviders = Schema.Array(ServerProvider);
 export type ServerProviders = typeof ServerProviders.Type;
 
