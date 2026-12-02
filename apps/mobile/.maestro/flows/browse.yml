@@ -7,8 +7,15 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     visible: ".*Review test change.*"
     timeout: 10000
+# Leave search so the keyboard stops covering the tab bar. iOS 26 shows a "Close" button where
+# earlier versions show "Cancel".
+- tapOn:
+    text: "Close"
+    optional: true
 - tapOn:
     text: "Cancel"
     optional: true
 - tapOn: "Inbox"
-- assertVisible: "Needs you"
+- extendedWaitUntil:
+    visible: "Needs you"
+    timeout: 10000
