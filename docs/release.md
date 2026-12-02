@@ -274,6 +274,15 @@ must be completed before enabling publication:
    `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
    and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` in the release environment. The
    packaging job checks the installer’s Authenticode signature and publisher.
+   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME` must equal the certificate's subject CN:
+   it is embedded as the updater's `publisherName`, and a mismatch makes those
+   installs reject every later update. Missing or partial values fail packaging.
+   Until signing is provisioned, the release-environment variable
+   `F5_WINDOWS_ALLOW_UNSIGNED=true` builds the installer unsigned with a warning.
+   It applies only while none of the seven values exists; packaging fails if the
+   variable is still set once any of them is added, so delete it in the same
+   sitting. Signed installs reject unsigned updates, so never re-enable it after
+   a signed Windows release has been published.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 

@@ -52,10 +52,15 @@ runs:
         APPLE_API_KEY_ID: ${{ env.APPLE_API_KEY_ID }}
         APPLE_API_ISSUER: ${{ env.APPLE_API_ISSUER }}
       run: node scripts/build-desktop-artifact.ts --skip-build --signed --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts
+    # Signing is required. F5_WINDOWS_ALLOW_UNSIGNED is a temporary bridge that only
+    # applies while no Azure signing value exists. Signed clients reject unsigned
+    # updates, so the bridge must be removed in the same change that adds them.
     - name: Package Windows desktop
+      id: windows-package
       shell: bash
       if: inputs.platform == 'win'
       env:
+        ALLOW_UNSIGNED: ${{ env.ALLOW_UNSIGNED }}
         AZURE_TENANT_ID: ${{ env.AZURE_TENANT_ID }}
         AZURE_CLIENT_ID: ${{ env.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ env.AZURE_CLIENT_SECRET }}
@@ -64,13 +69,31 @@ runs:
         AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
         AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
       run: |
+        present=()
+        missing=()
         for key in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TRUSTED_SIGNING_PUBLISHER_NAME AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME AZURE_TRUSTED_SIGNING_ACCOUNT_NAME; do
-          [[ -n "${!key}" ]] || { echo "::error::Missing Windows release signing configuration ($key)"; exit 1; }
+          if [[ -n "${!key}" ]]; then present+=("$key"); else missing+=("$key"); fi
         done
-        node scripts/build-desktop-artifact.ts --skip-build --signed --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts
+        if [[ "$ALLOW_UNSIGNED" == true && ${#present[@]} -gt 0 ]]; then
+          echo "::error::Windows signing is configured; remove F5_WINDOWS_ALLOW_UNSIGNED from the release environment"
+          exit 1
+        fi
+        if [[ ${#missing[@]} -eq 0 ]]; then
+          signed=true
+          node scripts/build-desktop-artifact.ts --skip-build --signed --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts
+        elif [[ ${#present[@]} -eq 0 && "$ALLOW_UNSIGNED" == true ]]; then
+          signed=false
+          echo "::warning::Building Windows installer unsigned (F5_WINDOWS_ALLOW_UNSIGNED)"
+          echo "Windows installer built **unsigned**: \`F5_WINDOWS_ALLOW_UNSIGNED\` is set and no Azure signing configuration exists." >> "$GITHUB_STEP_SUMMARY"
+          node scripts/build-desktop-artifact.ts --skip-build --platform "$PLATFORM" --arch "$ARCH" --target "$TARGET" --build-version "$VERSION" --output-dir release-artifacts
+        else
+          echo "::error::Missing Windows release signing configuration (${missing[*]})"
+          exit 1
+        fi
+        echo "signed=$signed" >> "$GITHUB_OUTPUT"
     - name: Verify Windows distribution
       shell: pwsh
-      if: inputs.platform == 'win'
+      if: inputs.platform == 'win' && steps.windows-package.outputs.signed == 'true'
       env:
         AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ env.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
       run: |
