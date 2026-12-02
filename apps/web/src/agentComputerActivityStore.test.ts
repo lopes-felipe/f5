@@ -2,6 +2,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isAgentComputerActive, useAgentComputerActivityStore } from "./agentComputerActivityStore";
 import {
+  chromeBannerPhase,
   chromeIdleReservation,
   computerUseBannerAmbient,
   computerUseBannerTargets,
@@ -291,21 +292,25 @@ describe("computer use banner text", () => {
     expect(chromeIdleReservation({ holders: [{ ...chrome, browser: "idle" }] }, false, true)).toBe(
       false,
     );
-    // Mid-turn, between Chrome calls, the banner keeps Pause and Stop.
+    // Mid-turn, between Chrome calls, the banner keeps Pause and Stop in a quiet "ready" chip.
     expect(
       chromeIdleReservation({ holders: [{ ...chrome, browser: "idle" }] }, false, false, true),
     ).toBe(false);
     expect(
       computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false, false, true),
-    ).toBe("An agent is using Chrome");
+    ).toBe("Chrome ready");
+    // Just after a call ends (the linger), it still reads as in use, even mid-turn.
     expect(computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false, true)).toBe(
       "An agent is using Chrome",
     );
+    expect(
+      computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false, true, true),
+    ).toBe("An agent is using Chrome");
     expect(computerUseBannerText({ holders: [{ ...chrome, browser: "working" }] }, false)).toBe(
       "An agent is using Chrome",
     );
     expect(computerUseBannerText({ holders: [{ ...chrome, browser: "unknown" }] }, false)).toBe(
-      "An agent may be using Chrome",
+      "Chrome connected · activity not reported",
     );
     // Without the Chrome marker (an older server), the holder keeps the louder wording.
     expect(computerUseBannerText({ holders: [chrome] }, false)).toBe(
@@ -321,12 +326,17 @@ describe("computer use banner text", () => {
         false,
       ),
     ).toBe("An agent in another F5 profile is controlling this computer");
-    // Chrome in use never gets the quieter style; background control does.
-    const ambient = (browser: "idle" | "working" | "unknown") =>
-      computerUseBannerAmbient({ holders: [{ ...chrome, browser }] }, false);
-    expect(ambient("idle")).toBe(false);
+    // A running Chrome call never gets the quieter style; ready or unreported Chrome does.
+    const ambient = (browser: "idle" | "working" | "unknown", linger = false, turn = false) =>
+      computerUseBannerAmbient({ holders: [{ ...chrome, browser }] }, false, linger, turn);
+    expect(ambient("idle", false, true)).toBe(true);
+    expect(ambient("idle", true, true)).toBe(false);
     expect(ambient("working")).toBe(false);
-    expect(ambient("unknown")).toBe(false);
+    expect(ambient("working", false, true)).toBe(false);
+    expect(ambient("unknown")).toBe(true);
+    expect(
+      computerUseBannerAmbient({ holders: [{ ...chrome, browser: "idle" }] }, true, false, true),
+    ).toBe(false);
     expect(computerUseBannerAmbient({ holders: [holder] }, false)).toBe(true);
     expect(computerUseBannerAmbient({ holders: [holder] }, true)).toBe(false);
     expect(computerUseBannerAmbient({ holders: [holder], otherProfile: true }, false)).toBe(false);
@@ -339,6 +349,38 @@ describe("computer use banner text", () => {
     expect(
       computerUseBannerText({ holders: [{ ...chrome, browser: "idle", state: "paused" }] }, false),
     ).toBe("Computer control paused");
+  });
+  it("picks the Chrome phase that sets the banner's text, style and folding", () => {
+    const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
+    const idle = { holders: [{ ...chrome, browser: "idle" as const }] };
+    expect(chromeBannerPhase({ holders: [{ ...chrome, browser: "working" }] }, false)).toBe("live");
+    expect(chromeBannerPhase(idle, false, true, true)).toBe("live");
+    expect(chromeBannerPhase(idle, false, false, true)).toBe("ready");
+    expect(chromeBannerPhase({ holders: [{ ...chrome, browser: "unknown" }] }, false)).toBe(
+      "unreported",
+    );
+    // Hidden idle reservations, pauses, waits, takeovers and native holders have no phase.
+    expect(chromeBannerPhase(idle, false)).toBeUndefined();
+    expect(chromeBannerPhase(idle, true, false, true)).toBeUndefined();
+    expect(
+      chromeBannerPhase({ holders: [{ ...chrome, browser: "idle", state: "paused" }] }, false),
+    ).toBeUndefined();
+    expect(
+      chromeBannerPhase(
+        { holders: [{ ...chrome, browser: "working", state: "waiting-agent" }] },
+        false,
+      ),
+    ).toBeUndefined();
+    expect(
+      chromeBannerPhase(
+        {
+          holders: [{ ...chrome, browser: "working" }],
+          pendingTakeover: { threadId, appId: "x", appName: "Notes", state: "waiting-idle" },
+        },
+        false,
+      ),
+    ).toBeUndefined();
+    expect(chromeBannerPhase({ holders: [chrome] }, false)).toBeUndefined();
   });
 });
 

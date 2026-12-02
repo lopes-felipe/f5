@@ -799,6 +799,66 @@ it("keeps the Chrome banner up between calls and hides it once the runtime is id
   }
 });
 
+it("folds mid-turn idle Chrome into a ready chip whose controls grow on hover or focus", async () => {
+  const setPaused = vi.fn();
+  window.desktopBridge = { computerAutomation: { setPaused } } as never;
+  nativeMock.api = { preview: { automation: { setPaused: vi.fn() } } } as never;
+  const store = useAgentComputerActivityStore.getState();
+  const threads = useStore.getState().threads;
+  useStore.setState({
+    threads: [{ id: threadId, title: "Fixture", session: { status: "running" } }],
+  } as never);
+  const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
+  store.setLeases({ holders: [{ ...chrome, browser: "working" }] });
+  const screen = await render(
+    <>
+      <ComputerUseBanner />
+      <button type="button" className="mt-40">
+        Elsewhere
+      </button>
+    </>,
+  );
+  try {
+    const banner = page.getByTestId("computer-use-banner");
+    const elsewhere = page.getByRole("button", { name: "Elsewhere" });
+    // The pointer may still sit where an earlier test left it.
+    await userEvent.hover(elsewhere);
+    const reveal = () =>
+      getComputedStyle(banner.element().querySelector("[data-computer-banner-reveal]")!);
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await expect.element(banner).toHaveAttribute("data-chrome-phase", "live");
+    await expect.element(banner).toHaveClass("border-warning/50");
+    expect(stop.element().className).toContain("bg-destructive");
+    store.setLeases({ holders: [{ ...chrome, browser: "idle" }] });
+    // Still loud through the linger, then the quiet chip folds away its title and controls.
+    await vi.waitFor(() => expect(banner.element().dataset.chromePhase).toBe("ready"), {
+      timeout: CHROME_BANNER_LINGER_MS + 2000,
+    });
+    await expect.element(banner).toHaveAttribute("data-collapsible", "true");
+    await expect.element(banner).toHaveClass("border-border");
+    await expect.element(banner.getByText("Chrome ready", { exact: true })).toBeInTheDocument();
+    expect(stop.element().className).not.toContain("bg-destructive");
+    await vi.waitFor(() => expect(reveal().opacity).toBe("0"));
+    await userEvent.hover(banner);
+    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
+    await expect.element(banner.getByText("· Fixture")).toBeVisible();
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    expect(setPaused).toHaveBeenCalledWith(threadId, true);
+    // Focus inside keeps it open after the pointer leaves; it folds once focus goes too.
+    await userEvent.hover(elsewhere);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(reveal().opacity).toBe("1");
+    (document.activeElement as HTMLElement | null)?.blur();
+    // Keyboard and touch reach the controls by focusing the chip's label.
+    await vi.waitFor(() => expect(reveal().opacity).toBe("0"));
+    banner.element().querySelector<HTMLElement>("[tabindex='0']")!.focus();
+    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
+  } finally {
+    await screen.unmount();
+    useStore.setState({ threads });
+  }
+});
+
 type ReleaseResult = { released: boolean; outcome?: string };
 
 it("collapses an idle Chrome reservation to a strip whose Release reports refusals", async () => {
