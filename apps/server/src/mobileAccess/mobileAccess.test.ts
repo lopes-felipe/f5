@@ -990,31 +990,37 @@ describe("Phone access", () => {
       await writeFile(identityFile!, JSON.stringify({ origin, code: pairing.code }), {
         mode: 0o600,
       });
+      // Typed by .maestro/flows/reply.yml and new-conversation.yml; keep them in step.
+      const replyText = "Fixture reply from iPhone";
+      const conversationText = "Fixture conversation from iPhone";
+      // Maestro answers the approval, dismisses the question, replies in the fixture thread and
+      // then starts a conversation. Each message is projected before the provider gets its
+      // turn, so the sends are waited for too.
+      const steps = (model: Model) => ({
+        "approval answered":
+          fixtureThread(model)?.activities.some(
+            (activity) => activity.kind === "approval.response-submitted",
+          ) ?? false,
+        "question dismissed": !hasQuestion(model),
+        "reply in the fixture thread": userMessage(model, replyText, threadId),
+        "reply sent to the provider": sends.some((send) => send.threadId === threadId),
+        "new conversation started": userMessage(model, conversationText),
+        "new conversation sent to the provider": sends.some((send) => send.threadId !== threadId),
+      });
+      let unmet: string[] = [];
       const deadline = Date.now() + simulatorWaitMs;
       while (Date.now() < deadline) {
-        const model = await readModel();
-        // Maestro answers the approval, dismisses the question, replies in the fixture
-        // thread and then starts a conversation; keep the listener alive until all four land.
-        if (
-          !hasQuestion(model) &&
-          userMessage(model, "Fixture reply from iPhone", threadId) &&
-          userMessage(model, "Fixture conversation from iPhone")
-        ) {
-          expect(
-            fixtureThread(model)?.activities.some(
-              (activity) => activity.kind === "approval.response-submitted",
-            ),
-          ).toBe(true);
-          expect(sends.length).toBeGreaterThanOrEqual(2);
+        unmet = Object.entries(steps(await readModel()))
+          .filter(([, done]) => !done)
+          .map(([step]) => step);
+        if (unmet.length === 0) {
           // Let the phone receive the final batches before the listener closes.
           await new Promise((resolve) => setTimeout(resolve, 5_000));
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      throw new Error(
-        "The simulator did not finish the approval, question, reply and new conversation flows.",
-      );
+      throw new Error(`The simulator flows didn't finish. Still waiting for: ${unmet.join(", ")}.`);
     },
     simulatorWaitMs + 60_000,
   );

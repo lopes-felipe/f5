@@ -542,6 +542,7 @@ export function Composer({
           ) : null}
           <TextInput
             ref={input}
+            testID="composer-input"
             accessibilityLabel="Reply"
             placeholder={running ? "Queue a reply or steer the agent" : "Reply"}
             placeholderTextColor={palette.faintForeground}

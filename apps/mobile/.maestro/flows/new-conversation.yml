@@ -1,12 +1,17 @@
 appId: io.github.lopesfelipe.f5.mobile
 ---
 # Inbox → New conversation → fixture project → first message. The sheet opens the new thread
-# once the host starts it; the fixture checks the message reached the host.
+# once the host starts it; the fixture checks the message reached the host. The text matches
+# mobileAccess.test.ts.
 - tapOn: "New conversation"
+# The row's label also carries its "Active …" caption, and the Inbox behind the sheet shows the
+# project name too, so the row is picked by id.
 - extendedWaitUntil:
-    visible: "Phone access fixture"
+    visible:
+      id: "new-conversation-project-mobile-fixture-project"
     timeout: 15000
-- tapOn: "Phone access fixture"
+- tapOn:
+    id: "new-conversation-project-mobile-fixture-project"
 - extendedWaitUntil:
     visible:
       id: "new-conversation-message"
@@ -19,8 +24,18 @@ appId: io.github.lopesfelipe.f5.mobile
     id: "new-conversation-start"
     enabled: true
     retryTapIfNoChange: true
+# The sheet goes once the host started the conversation; a saved but unconfirmed attempt keeps
+# it open with Check and Retry.
 - extendedWaitUntil:
     notVisible:
-      id: "new-conversation-start"
+      id: "new-conversation-message"
     timeout: 25000
-- assertVisible: "Fixture conversation from iPhone"
+# Only the thread screen has the reply composer; it shows a spinner while the thread loads. (Its
+# Send button gives way to Stop while the new turn runs, so the input is the stable marker.)
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "Fixture conversation from iPhone"
+    timeout: 20000
