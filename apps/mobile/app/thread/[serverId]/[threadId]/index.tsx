@@ -40,17 +40,14 @@ import {
   type ControlField,
 } from "../../../../src/features/thread/threadControls";
 import { buildTimeline, type TimelineItem } from "../../../../src/features/thread/timeline";
+import { describeRpcError } from "../../../../src/features/shared/hostAction";
 import {
   MessageItem,
   PlanCard,
   TurnChip,
   WorkLog,
 } from "../../../../src/features/thread/TimelineItems";
-import {
-  confirmArchive,
-  runThreadAction,
-  showSnoozeSheet,
-} from "../../../../src/features/threads/threadActions";
+import { threadActionEntries } from "../../../../src/features/threads/threadActions";
 
 export { RouteErrorBoundary as ErrorBoundary } from "../../../../src/features/shared/ErrorBoundary";
 
@@ -204,16 +201,28 @@ export default function ThreadScreen() {
   const reviewable = !!detail?.reviewCheckpoint;
   const canReviewTurn = !!detail?.reviewCheckpoint?.canReviewTurn;
   const latestTurnId = detail?.turns?.at(-1)?.turnId;
-  /** The host reviews the latest checkpoint or the whole conversation; older turns open the latter. */
+  /**
+   * Opens a turn's own checkpoint when the host names it, else the latest checkpoint; an older turn
+   * on a host without per-turn checkpoints opens the whole conversation.
+   */
   const openReview = useCallback(
-    (turnId?: string) =>
+    (turn?: { turnId: string; review?: { turnCount: number; canReviewTurn: boolean } }) =>
       router.push({
         pathname: "/thread/[serverId]/[threadId]/review",
-        params: {
-          serverId,
-          threadId,
-          scope: canReviewTurn && (!turnId || turnId === latestTurnId) ? "turn" : "conversation",
-        },
+        params: turn?.review
+          ? {
+              serverId,
+              threadId,
+              turnCount: String(turn.review.turnCount),
+              canReviewTurn: turn.review.canReviewTurn ? "1" : "0",
+              scope: turn.review.canReviewTurn ? "turn" : "conversation",
+            }
+          : {
+              serverId,
+              threadId,
+              scope:
+                canReviewTurn && (!turn || turn.turnId === latestTurnId) ? "turn" : "conversation",
+            },
       }),
     [canReviewTurn, latestTurnId, router, serverId, threadId],
   );
@@ -246,7 +255,7 @@ export default function ThreadScreen() {
           content = (
             <TurnChip
               turn={item.turn}
-              onReview={reviewable ? () => openReview(item.turn.turnId) : undefined}
+              onReview={reviewable || item.turn.review ? () => openReview(item.turn) : undefined}
             />
           );
           break;
@@ -279,8 +288,21 @@ export default function ThreadScreen() {
 
   const showMenu = useCallback(() => {
     if (!shell) return;
-    const snoozed = !!shell.snoozedUntil && Date.parse(shell.snoozedUntil) > Date.now();
     const entries: { label: string; run: () => void; destructive?: boolean }[] = [
+      // The composer's Stop gives way to a pending send; the menu always offers it.
+      ...(shell.activeTurnId
+        ? [
+            {
+              label: "Stop the turn",
+              run: () =>
+                void mobileSync
+                  .rpc("interrupt", { threadId: shell.id, turnId: shell.activeTurnId! }, true)
+                  .catch((error: unknown) =>
+                    showToast(describeRpcError(error), { tone: "warning" }),
+                  ),
+            },
+          ]
+        : []),
       {
         label: "Turn queue",
         run: () =>
@@ -306,19 +328,12 @@ export default function ThreadScreen() {
                 },
           ]
         : []),
-      shell.settledAt
-        ? { label: "Move back to active", run: () => void runThreadAction("unsettle", shell.id) }
-        : { label: "Settle", run: () => void runThreadAction("settle", shell.id) },
-      snoozed
-        ? { label: "Unsnooze", run: () => void runThreadAction("unsnooze", shell.id) }
-        : { label: "Snooze…", run: () => showSnoozeSheet(shell) },
-      shell.archivedAt
-        ? { label: "Unarchive", run: () => void runThreadAction("unarchive", shell.id) }
-        : {
-            label: "Archive",
-            run: () => confirmArchive(shell, () => router.back()),
-            destructive: true,
-          },
+      ...threadActionEntries(shell, {
+        canUnarchive: info?.archive === true,
+        onDone: (method) => {
+          if (method === "archive") router.back();
+        },
+      }),
     ];
     ActionSheetIOS.showActionSheetWithOptions(
       {
@@ -329,7 +344,7 @@ export default function ThreadScreen() {
       },
       (index) => entries[index]?.run(),
     );
-  }, [following, openReview, reviewable, router, serverId, shell, threadId]);
+  }, [following, info?.archive, openReview, reviewable, router, serverId, shell, threadId]);
 
   const subtitle = [projectName, shell?.branch].filter(Boolean).join(" · ");
   const header = (

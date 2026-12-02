@@ -12,7 +12,7 @@ import { notificationsForThread, showsForegroundBanner } from "../../core/notifi
 import { mobileSync } from "../../core/sync";
 import { dismissToast, showToast } from "../../design/toast";
 import { pushAvailable, registerNotificationActions, registerPushToken } from "../../notifications";
-import { threadDecision } from "../threads/status";
+import { needsYouCount } from "../threads/status";
 
 let handlerInstalled = false;
 
@@ -85,10 +85,7 @@ export function useNotifications() {
 
   useEffect(() => {
     if (!pushAvailable || !active || status !== "ready" || !shell) return;
-    const count = shell.threads.filter(
-      (thread) => !thread.archivedAt && !thread.settledAt && threadDecision(thread) !== null,
-    ).length;
-    void Notifications.setBadgeCountAsync(count).catch(() => {});
+    void Notifications.setBadgeCountAsync(needsYouCount(shell.threads, Date.now())).catch(() => {});
   }, [active, shell, status]);
 
   useEffect(() => {
@@ -100,10 +97,19 @@ export function useNotifications() {
       if (!data) return;
       if (data.serverId !== server?.serverId) {
         // A notification from another paired host: connect to it first, then handle it there.
-        if (servers.some((host) => host.serverId === data.serverId))
-          void mobileSync.switchServer(data.serverId).then(() => {
-            if (useMobileModel.getState().server?.serverId === data.serverId) open(response);
-          });
+        const host = servers.find((entry) => entry.serverId === data.serverId);
+        if (host) {
+          showToast(`Switching to ${host.profileName}`);
+          void mobileSync.switchServer(data.serverId).then(
+            () => {
+              if (useMobileModel.getState().server?.serverId === data.serverId) open(response);
+            },
+            () =>
+              showToast(`Couldn't switch to ${host.profileName}.`, {
+                tone: "warning",
+              }),
+          );
+        }
         return;
       }
       if (!server) return;

@@ -6,7 +6,7 @@ import { describeRpcError } from "../shared/hostAction";
 import { snoozePresets } from "./snooze";
 import type { Thread } from "./status";
 
-type Method = "settle" | "unsettle" | "snooze" | "unsnooze" | "archive" | "unarchive";
+export type Method = "settle" | "unsettle" | "snooze" | "unsnooze" | "archive" | "unarchive";
 
 const done: Record<Method, string> = {
   settle: "Settled",
@@ -76,24 +76,48 @@ export function showSnoozeSheet(thread: Pick<Thread, "id" | "title">) {
   );
 }
 
-/** The long-press menu for a conversation row. */
-export function showThreadActions(
+export interface ThreadActionEntry {
+  readonly key: Method;
+  readonly label: string;
+  readonly run: () => void;
+  readonly destructive?: boolean;
+}
+
+/**
+ * What a conversation row offers, for its current state: an archived conversation only comes back
+ * (when the host supports that); others settle, snooze or archive. `onDone` hears each change the
+ * host confirmed.
+ */
+export function threadActionEntries(
   thread: Thread,
-  extra: { label: string; run: () => void }[] = [],
-) {
+  options: { canUnarchive: boolean; onDone?: (method: Method) => void },
+): ThreadActionEntry[] {
+  const after = (method: Method) => (ok: boolean) => {
+    if (ok) options.onDone?.(method);
+  };
+  const run = (method: Method) => () => void runThreadAction(method, thread.id).then(after(method));
+  if (thread.archivedAt)
+    return options.canUnarchive ? [{ key: "unarchive", label: "Unarchive", run: run("unarchive") }] : [];
   const snoozed = !!thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now();
-  const entries: { label: string; run: () => void; destructive?: boolean }[] = [
-    ...extra,
+  return [
     thread.settledAt
-      ? { label: "Move back to active", run: () => void runThreadAction("unsettle", thread.id) }
-      : { label: "Settle", run: () => void runThreadAction("settle", thread.id) },
+      ? { key: "unsettle", label: "Move back to active", run: run("unsettle") }
+      : { key: "settle", label: "Settle", run: run("settle") },
     snoozed
-      ? { label: "Unsnooze", run: () => void runThreadAction("unsnooze", thread.id) }
-      : { label: "Snooze…", run: () => showSnoozeSheet(thread) },
-    thread.archivedAt
-      ? { label: "Unarchive", run: () => void runThreadAction("unarchive", thread.id) }
-      : { label: "Archive", run: () => confirmArchive(thread), destructive: true },
+      ? { key: "unsnooze", label: "Unsnooze", run: run("unsnooze") }
+      : { key: "snooze", label: "Snooze…", run: () => showSnoozeSheet(thread) },
+    {
+      key: "archive",
+      label: "Archive",
+      run: () => confirmArchive(thread, () => options.onDone?.("archive")),
+      destructive: true,
+    },
   ];
+}
+
+/** The long-press menu for a conversation row. */
+export function showThreadActions(thread: Thread, entries: readonly ThreadActionEntry[]) {
+  if (!entries.length) return;
   haptic.light();
   ActionSheetIOS.showActionSheetWithOptions(
     {

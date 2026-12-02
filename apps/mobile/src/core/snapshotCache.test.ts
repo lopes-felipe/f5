@@ -32,11 +32,13 @@ const tail = fixtures.methods.getThreadTail.response as Record<string, unknown>;
 const server = { serverId: "server-a", deviceId: "device-a" } as never;
 const threadId = shell.threads[0]!.id;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
+  useMobileModel.setState(initialModel, true);
+  // Let the previous test's queued cache work finish before starting clean.
+  await vi.advanceTimersByTimeAsync(0);
   files.clear();
   wiped.length = 0;
-  useMobileModel.setState(initialModel, true);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -65,10 +67,62 @@ it("keeps the newest messages without pending requests and round-trips", () => {
   expect(detail.hasOlderMessages).toBe(true);
   expect(detail.approvals).toEqual([]);
   expect(detail.cursor).toBeNull();
-  const restored = decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), "server-a");
+  const restored = decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), server);
   expect(restored?.details[0]?.[1].messages).toHaveLength(CACHED_MESSAGES);
-  expect(decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), "server-b")).toBeNull();
-  expect(decodeCachedSnapshot({ version: 2 }, "server-a")).toBeNull();
+  expect(decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), { serverId: "server-b", deviceId: "device-a" })).toBeNull();
+  expect(decodeCachedSnapshot({ version: 2 }, server)).toBeNull();
+  // Pairing the same host again doesn't bring back the old pairing's copy.
+  expect(
+    decodeCachedSnapshot(JSON.parse(JSON.stringify(snapshot)), {
+      serverId: "server-a",
+      deviceId: "device-new",
+    }),
+  ).toBeNull();
+});
+
+it("keeps threads cached earlier that are no longer in memory", () => {
+  const first = shell.threads[0]!;
+  const second = { ...first, id: "thread-second" } as typeof first;
+  const both = { ...shell, threads: [first, second] };
+  const earlier = snapshotForCache(
+    { server, shell: both, details: new Map([[second.id, detailWith(2)]]) },
+    new Date(),
+  )!;
+  const next = snapshotForCache(
+    { server, shell: both, details: new Map([[first.id, detailWith(1)]]) },
+    new Date(),
+    earlier.details,
+  )!;
+  expect(next.details.map(([id]) => id).toSorted()).toEqual([first.id, second.id].toSorted());
+});
+
+it("never writes a snapshot queued before a wipe", async () => {
+  installSnapshotCache();
+  useMobileModel.setState({ server, shell, details: new Map([[threadId, detailWith(3)]]) });
+  useMobileModel.setState({ status: "ready", refreshing: false });
+  useMobileModel.setState({ status: "revoked" });
+  useMobileModel.setState({ status: "ready" });
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(wiped).toEqual(["server-a"]);
+  expect(files.has("server-a/snapshot.json")).toBe(false);
+});
+
+it("restores the next host's copy after forgetting the active one", async () => {
+  installSnapshotCache();
+  const other = { serverId: "server-b", deviceId: "device-b" } as never;
+  files.set("server-b/snapshot.json", {
+    version: 1,
+    serverId: "server-b",
+    deviceId: "device-b",
+    savedAt: "2026-12-01T00:00:00Z",
+    shell,
+    details: [],
+  });
+  useMobileModel.setState({ server, servers: [server, other] });
+  useMobileModel.setState({ ...initialModel, server: other, servers: [other] }, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wiped).toEqual(["server-a"]);
+  expect(useMobileModel.getState().shell?.threads).toHaveLength(shell.threads.length);
 });
 
 it("writes after the phone settles, restores offline, and wipes when pairing ends", async () => {
@@ -87,8 +141,10 @@ it("writes after the phone settles, restores offline, and wipes when pairing end
   expect(useMobileModel.getState().cachedAt).toBeNull();
 
   useMobileModel.setState({ status: "revoked" });
+  await vi.advanceTimersByTimeAsync(0);
   expect(wiped).toEqual(["server-a"]);
   useMobileModel.setState({ server: null });
+  await vi.advanceTimersByTimeAsync(0);
   expect(wiped).toEqual(["server-a", "server-a"]);
 });
 
@@ -109,6 +165,7 @@ it("never replaces live data with the cache", async () => {
   files.set("server-a/snapshot.json", {
     version: 1,
     serverId: "server-a",
+    deviceId: "device-a",
     savedAt: "2026-12-01T00:00:00Z",
     shell,
     details: [],

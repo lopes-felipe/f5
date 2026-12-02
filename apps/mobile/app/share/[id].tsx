@@ -10,6 +10,7 @@ import { Button, Card, EmptyState, Screen, Text } from "../../src/design/primiti
 import { useTheme } from "../../src/design/theme";
 import { space } from "../../src/design/tokens";
 import { showToast } from "../../src/design/toast";
+import { copyPhotoFile } from "../../src/core/photoFiles";
 import { queueSharedImages } from "../../src/features/share/pendingAttachments";
 import { addSharedText, newConversationDraftKey } from "../../src/features/share/shareDraft";
 import { isActive } from "../../src/features/threads/status";
@@ -61,8 +62,17 @@ export default function ShareSheet() {
         showToast("That draft is being sent. Try again when it finishes.", { tone: "warning" });
         return;
       }
-      if (choice.kind === "thread") queueSharedImages(choice.id, item.imagePaths);
-      else if (item.imagePaths.length)
+      if (choice.kind === "thread" && item.imagePaths.length) {
+        // Copy before the outbox item goes: its files are deleted with it.
+        const limit = useMobileModel.getState().info?.attachmentLimits.maxCount ?? 0;
+        const kept = item.imagePaths.slice(0, limit);
+        queueSharedImages(choice.id, await Promise.all(kept.map(copyPhotoFile)));
+        if (kept.length < item.imagePaths.length)
+          showToast(
+            `Only ${limit} ${limit === 1 ? "photo fits" : "photos fit"} in one reply; the rest were left out.`,
+            { tone: "warning" },
+          );
+      } else if (item.imagePaths.length)
         showToast("Photos can only be added to an existing conversation.", { tone: "warning" });
       f5Native?.removeShareItem(item.id);
       haptic.success();

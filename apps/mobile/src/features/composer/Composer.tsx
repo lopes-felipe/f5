@@ -33,6 +33,7 @@ import { radius, space, typeScale } from "../../design/tokens";
 import { showToast } from "../../design/toast";
 import { prepareReplyImage, type ReplyImageSource } from "../../replyImages";
 import { takeSharedImage, usePendingAttachments } from "../share/pendingAttachments";
+import { deletePhotoFile } from "../../core/photoFiles";
 import { useHostAction } from "../shared/hostAction";
 import { receiptNotice } from "./receiptNotice";
 
@@ -320,7 +321,8 @@ export function Composer({
     if (!sharedWaiting || !ready || !loaded || !imageLimits || attaching || draft.pending) return;
     const uri = takeSharedImage(threadId);
     // attach reads the latest draft through refs.
-    if (uri) void attach({ uri });
+    // The shared copy is ours; it goes once the upload has its own.
+    if (uri) void attach({ uri }).finally(() => void deletePhotoFile(uri));
   }, [sharedWaiting, ready, loaded, imageLimits, attaching, draft.pending, threadId]);
 
   async function removeImage(uploadId: string) {
@@ -333,6 +335,9 @@ export function Composer({
     };
     try {
       await persist(next, before);
+      void deletePhotoFile(
+        before.images?.find((image) => image.uploadId === uploadId)?.thumbnailUri,
+      );
       current.current = next;
       if (mounted.current) setDraft(next);
       if (useMobileModel.getState().server?.deviceId === deviceId)

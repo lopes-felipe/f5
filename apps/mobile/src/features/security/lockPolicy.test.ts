@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { authenticationPassed, shouldLock } from "./lockPolicy";
+import { authenticationOutcome, shouldLock } from "./lockPolicy";
 
 it("locks on a cold start and after the chosen time away", () => {
   const now = 10 * 60_000;
@@ -14,8 +14,10 @@ it("locks on a cold start and after the chosen time away", () => {
   expect(shouldLock({ enabled: true, afterMinutes: 0, backgroundedAt: now, now })).toBe(true);
 });
 
-it("passes phones without a passcode but not a cancel", () => {
-  expect(authenticationPassed({ success: true })).toBe(true);
-  expect(authenticationPassed({ success: false, error: "passcode_not_set" })).toBe(true);
-  expect(authenticationPassed({ success: false, error: "user_cancel" })).toBe(false);
+it("never passes a phone without a passcode, and tells a cancel from a failure", () => {
+  expect(authenticationOutcome({ success: true })).toBe("passed");
+  expect(authenticationOutcome({ success: false, error: "passcode_not_set" })).toBe("unavailable");
+  expect(authenticationOutcome({ success: false, error: "not_enrolled" })).toBe("unavailable");
+  expect(authenticationOutcome({ success: false, error: "user_cancel" })).toBe("cancelled");
+  expect(authenticationOutcome({ success: false, error: "authentication_failed" })).toBe("failed");
 });

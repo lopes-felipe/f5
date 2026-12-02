@@ -27,6 +27,7 @@ import {
 import { useArchivedThreads } from "../../../src/features/conversations/useArchivedThreads";
 import { useNow } from "../../../src/features/shared/useNow";
 import type { Thread } from "../../../src/features/threads/status";
+import type { Method } from "../../../src/features/threads/threadActions";
 import { ThreadRow } from "../../../src/features/threads/ThreadRow";
 
 export { RouteErrorBoundary as ErrorBoundary } from "../../../src/features/shared/ErrorBoundary";
@@ -59,6 +60,13 @@ export default function Conversations() {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const archived = useArchivedThreads(filter === "archived" && archiveSupported);
+  const removeArchived = archived.remove;
+  const actionDone = useCallback(
+    (thread: Thread, method: Method) => {
+      if (method === "unarchive") removeArchived(thread.id);
+    },
+    [removeArchived],
+  );
   const groups = useMemo(
     () =>
       groupConversations(shell, filter === "archived" ? archived.threads : (shell?.threads ?? []), {
@@ -211,6 +219,8 @@ export default function Conversations() {
               now={now}
               onOpen={open}
               actionsEnabled={status === "ready"}
+              canUnarchive={archiveSupported}
+              onActionDone={actionDone}
             />
           </InsetItem>
         )}

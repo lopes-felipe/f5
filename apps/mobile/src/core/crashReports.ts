@@ -21,11 +21,24 @@ export interface CrashReport {
   readonly stack: string;
   readonly appVersion: string;
   readonly hostVersion: string | null;
+  /** The host connected when it happened; only that host may receive it. */
+  readonly serverId?: string | null;
 }
 
 export const MAX_CRASH_REPORTS = 20;
 const MESSAGE_LIMIT = 300;
 const STACK_LIMIT = 4000;
+
+/**
+ * Error messages can quote what failed to parse or render, including conversation text. Quoted
+ * spans and long runs are replaced, leaving the shape of the error.
+ */
+export function redactMessage(message: string) {
+  return message
+    .replace(/(["'`“‘])(?:(?!\1).){1,}?\1/gs, "$1…$1")
+    .replace(/\S{60,}/g, "…")
+    .slice(0, MESSAGE_LIMIT);
+}
 
 export function crashReportFrom(
   error: unknown,
@@ -34,6 +47,7 @@ export function crashReportFrom(
     route: string;
     appVersion: string;
     hostVersion: string | null;
+    serverId?: string | null;
     now?: Date;
   },
 ): CrashReport {
@@ -45,10 +59,11 @@ export function crashReportFrom(
     fatal: context.fatal,
     route: context.route.slice(0, 200),
     name: failure.name.slice(0, 80),
-    message: failure.message.slice(0, MESSAGE_LIMIT),
+    message: redactMessage(failure.message),
     stack: (failure.stack ?? "").slice(0, STACK_LIMIT),
     appVersion: context.appVersion,
     hostVersion: context.hostVersion,
+    serverId: context.serverId ?? null,
   };
 }
 

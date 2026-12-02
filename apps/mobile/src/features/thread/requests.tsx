@@ -70,14 +70,12 @@ export function ApprovalDecisions({
             disabled={disabled || action.pending}
             loading={action.pending && choice === primary}
             style={compact ? undefined : { flexGrow: 1 }}
-            onPress={() =>
+            onPress={async () => {
+              // Confirm before the action starts, so "Sent" never shows behind Face ID and a
+              // cancel stays quiet.
+              if (choice === "accept" && confirm && !(await confirmWithDevice("Approve this request")))
+                return;
               void action.run(async () => {
-                if (
-                  choice === "accept" &&
-                  confirm &&
-                  !(await confirmWithDevice("Approve this request"))
-                )
-                  throw new Error("cancelled");
                 await mobileSync.rpc(
                   "respondToApproval",
                   { threadId, requestId: approval.requestId, decision: choice },
@@ -85,8 +83,8 @@ export function ApprovalDecisions({
                 );
                 if (choice === "accept") haptic.success();
                 else haptic.warning();
-              })
-            }
+              });
+            }}
           />
         ))}
       </View>
