@@ -43,6 +43,25 @@ it("requires a main push run and rejects failed latest attempts instead of using
     ),
   ).toThrow();
 });
+it("drops only jobs whose condition limits them to pull requests", () => {
+  const synthetic: CiWorkflow = {
+    jobs: {
+      plain: { "runs-on": "ubuntu-latest" },
+      prOnly: { "runs-on": "ubuntu-latest", if: "github.event_name == 'pull_request'" },
+      prOnlyExpr: { "runs-on": "ubuntu-latest", if: "${{  github.event_name == 'pull_request' }}" },
+      notPr: { "runs-on": "ubuntu-latest", if: "github.event_name != 'pull_request'" },
+      mixed: {
+        "runs-on": "ubuntu-latest",
+        if: "github.event_name == 'pull_request' || github.ref == 'refs/heads/main'",
+      },
+      "ci-result": {
+        "runs-on": "ubuntu-latest",
+        needs: ["plain", "prOnly", "prOnlyExpr", "notPr", "mixed"],
+      },
+    },
+  };
+  expect(requiredReleaseCiJobs(synthetic, "all")).toEqual(["plain", "notPr", "mixed", "ci-result"]);
+});
 it("derives matrix jobs and release-platform skips from the workflow and release profile", () => {
   const windows = requiredReleaseCiJobs(workflow, "windows"),
     all = requiredReleaseCiJobs(workflow, "all");
@@ -52,6 +71,10 @@ it("derives matrix jobs and release-platform skips from the workflow and release
   expect(all).toContain("macos-workspaces");
   expect(all).toContain("macos-server-unit (2)");
   expect(all).toContain("macos-integration");
+  // Pull-request-only jobs never run on the main push run a release is qualified on.
+  expect(all).not.toContain("burn-in");
+  expect(all).not.toContain("burn-in-browser");
+  expect(all).toContain("CI result");
   // The browser job is sharded; the release gate requires every shard.
   expect(all).toEqual(expect.arrayContaining(["browser (1)", "browser (2)"]));
   const successful = all.map((name) => ({ name, conclusion: "success" }));

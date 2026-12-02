@@ -25,6 +25,7 @@ export interface CiJob {
 }
 interface WorkflowJob {
   name?: string;
+  if?: string;
   "runs-on"?: string;
   needs?: string[];
   strategy?: { matrix?: Record<string, readonly (string | number)[]> };
@@ -44,6 +45,18 @@ export function selectReleaseCiRun(runs: readonly CiRun[], sha: string): CiRun {
   return latest;
 }
 
+/**
+ * A job that only runs on pull requests, such as the flake burn-in. Release sources are
+ * qualified on main push runs, where it is always skipped. Only the exact condition
+ * counts, so any other expression keeps the job required.
+ */
+function pullRequestOnly(job: WorkflowJob): boolean {
+  const condition = job.if
+    ?.trim()
+    .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1")
+    .replaceAll(/\s+/g, " ");
+  return condition === "github.event_name == 'pull_request'";
+}
 /** Derive validation coverage from CI result and the platforms shipped by this release. */
 export function requiredReleaseCiJobs(workflow: CiWorkflow, profile: ReleaseProfile): string[] {
   const platforms = releaseProfilePlatforms(profile);
@@ -52,6 +65,7 @@ export function requiredReleaseCiJobs(workflow: CiWorkflow, profile: ReleaseProf
   return [...required, "ci-result"].flatMap((id) => {
     const job = workflow.jobs[id];
     if (!job) throw new Error(`Missing CI validation job: ${id}`);
+    if (pullRequestOnly(job)) return [];
     if (job["runs-on"]?.startsWith("macos") && !platforms.includes("mac")) return [];
     if (job["runs-on"]?.startsWith("windows") && !platforms.includes("win")) return [];
     const name = job.name ?? id,
