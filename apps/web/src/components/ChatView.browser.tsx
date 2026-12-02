@@ -2825,7 +2825,13 @@ describe("ChatView timeline (full app)", () => {
       open: false,
       openIntent: null,
     });
-    useRightPanelStore.setState({ byThreadId: {} });
+    // Earlier tests' panel choices on the shared thread ID would otherwise
+    // count as the user's and keep wide-window auto-docking off.
+    useRightPanelStore.setState({
+      byThreadId: {},
+      userActionRevisionByThreadId: {},
+      autoDockByThreadId: {},
+    });
     // Clearing localStorage does not reset the persisted store's in-memory
     // state. A terminal opened by an earlier fixture can otherwise mount and
     // take focus in an unrelated test using the same thread ID.
