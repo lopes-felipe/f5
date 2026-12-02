@@ -109,14 +109,18 @@ export default function Pair() {
     setPairing(true);
     setProblem("");
     try {
-      const paired = await pairPhone(candidate, {
-        deviceName: name.trim() || "Phone",
-        platform: Platform.OS === "android" ? "android" : "ios",
-        appVersion: nativeApplicationVersion ?? Constants.expoConfig?.version ?? "0.1.0",
-        bundleId: applicationId ?? "io.github.lopesfelipe.f5.mobile",
-      }, (serverId) => {
-        if (hostsFull(useMobileModel.getState().servers, serverId)) throw new HostsFullError();
-      });
+      const paired = await pairPhone(
+        candidate,
+        {
+          deviceName: name.trim() || "Phone",
+          platform: Platform.OS === "android" ? "android" : "ios",
+          appVersion: nativeApplicationVersion ?? Constants.expoConfig?.version ?? "0.1.0",
+          bundleId: applicationId ?? "io.github.lopesfelipe.f5.mobile",
+        },
+        (serverId) => {
+          if (hostsFull(useMobileModel.getState().servers, serverId)) throw new HostsFullError();
+        },
+      );
       await mobileSync.setServer(paired);
       if (pushAvailable) void registerPushToken(true).catch(() => {});
       haptic.success();
