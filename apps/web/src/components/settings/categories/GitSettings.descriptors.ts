@@ -57,7 +57,8 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.status-refresh"],
-    binding: { key: "enableGitStatusAutoRefresh" },
+    // Unbound: the switch writes the interval (0 is off) and the flag is derived from it, so
+    // the interval descriptor below carries the changed dot, Reset and Changed entry.
     label: "Auto-refresh git status",
     description: "Control background repository status refreshes.",
     keywords: ["git", "polling", "interval"],

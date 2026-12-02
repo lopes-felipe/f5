@@ -24,7 +24,7 @@ import { Input } from "../../ui/input";
 import { Switch } from "../../ui/switch";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { AppIconPicker } from "../AppIconPicker";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsCard, SettingsRow, useSettingAdornments } from "../SettingsCard";
 import { ThemeSettings } from "../ThemeSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
@@ -63,6 +63,7 @@ const THEME_OPTIONS = [
 ] as const;
 
 interface FontFamilyFieldProps {
+  readonly settingId: string;
   readonly label: string;
   readonly description: string;
   readonly ariaLabel: string;
@@ -73,6 +74,7 @@ interface FontFamilyFieldProps {
 }
 
 function FontFamilyField({
+  settingId,
   label,
   description,
   ariaLabel,
@@ -81,6 +83,7 @@ function FontFamilyField({
   fallbackStack,
   onChange,
 }: FontFamilyFieldProps) {
+  const adornments = useSettingAdornments(settingId);
   const datalistId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(value);
@@ -110,10 +113,16 @@ function FontFamilyField({
   );
 
   return (
-    <div className="rounded-lg border border-border bg-background px-3 py-3">
+    <div
+      className="group/setting-row rounded-lg border border-border bg-background px-3 py-3"
+      data-settings-search-target={settingId}
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-foreground">{label}</p>
+          <p className="text-sm font-medium text-foreground">
+            {label}
+            {adornments.dot}
+          </p>
           <p className="text-xs text-muted-foreground">{description}</p>
           <p
             className="mt-2 truncate text-base text-foreground"
@@ -122,7 +131,9 @@ function FontFamilyField({
             The quick brown fox jumps over the lazy dog.
           </p>
         </div>
-        <div className="w-full shrink-0 sm:w-64">
+        <div className="flex w-full shrink-0 items-start gap-1 sm:w-64">
+          {adornments.reset}
+          <div className="min-w-0 flex-1">
           <Input
             ref={inputRef}
             nativeInput
@@ -162,6 +173,7 @@ function FontFamilyField({
               Choose a suggestion or enter up to four fallback families.
             </p>
           )}
+          </div>
         </div>
       </div>
     </div>
@@ -169,6 +181,7 @@ function FontFamilyField({
 }
 
 interface FontSizeFieldProps {
+  readonly settingId: string;
   readonly label: string;
   readonly description: string;
   readonly ariaLabel: string;
@@ -179,6 +192,7 @@ interface FontSizeFieldProps {
 }
 
 function FontSizeField({
+  settingId,
   label,
   description,
   ariaLabel,
@@ -187,6 +201,7 @@ function FontSizeField({
   maximum,
   onChange,
 }: FontSizeFieldProps) {
+  const adornments = useSettingAdornments(settingId);
   const [draftValue, setDraftValue] = useState(value);
   useEffect(() => setDraftValue(value), [value]);
   const commitDraftValue = () => {
@@ -194,12 +209,19 @@ function FontSizeField({
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-background px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      className="group/setting-row flex flex-col gap-3 rounded-lg border border-border bg-background px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+      data-settings-search-target={settingId}
+    >
       <div>
-        <p className="text-sm font-medium text-foreground">{label}</p>
+        <p className="text-sm font-medium text-foreground">
+          {label}
+          {adornments.dot}
+        </p>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
       <div className="flex w-full shrink-0 items-center gap-3 sm:w-64">
+        {adornments.reset}
         <input
           type="range"
           className="min-w-0 flex-1 accent-primary"
@@ -330,6 +352,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Interface font"
             description="Used by navigation, controls, settings, and preview chrome."
+            settingId="appearance.ui-font"
             ariaLabel="Interface font family"
             value={settings.uiFontFamily}
             curatedFamilies={CURATED_UI_FONT_FAMILIES}
@@ -339,6 +362,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Interface font size"
             description="Scales interface text and rem-based controls."
+            settingId="appearance.ui-size"
             ariaLabel="Interface font size"
             value={settings.uiFontSize}
             minimum={UI_FONT_SIZE_MIN}
@@ -348,6 +372,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Chat font"
             description="Used by messages and the composer."
+            settingId="appearance.chat-font"
             ariaLabel="Chat font family"
             value={settings.chatFontFamily}
             curatedFamilies={CURATED_UI_FONT_FAMILIES}
@@ -357,6 +382,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Chat font size"
             description="Sets assistant-message and composer text size."
+            settingId="appearance.chat-size"
             ariaLabel="Chat font size"
             value={settings.chatFontSize}
             minimum={CHAT_FONT_SIZE_MIN}
@@ -366,6 +392,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Code font"
             description="Used by code, diffs, file previews, and terminals."
+            settingId="appearance.mono-font"
             ariaLabel="Code font family"
             value={settings.monoFontFamily}
             curatedFamilies={CURATED_MONO_FONT_FAMILIES}
@@ -375,6 +402,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Terminal font size"
             description="Refits active terminals without restarting their sessions."
+            settingId="appearance.terminal-size"
             ariaLabel="Terminal font size"
             value={settings.terminalFontSize}
             minimum={TERMINAL_FONT_SIZE_MIN}
@@ -384,14 +412,11 @@ export function AppearanceSettings() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-border bg-card p-5">
-        <div className="mb-4">
-          <h2 className="text-sm font-medium text-foreground">Conversation width</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Maximum width of the conversation. Auto grows with the window. Text always stays at a
-            readable line length while code, diffs, tables and tool output use the extra width.
-          </p>
-        </div>
+      <SettingsCard
+        title="Conversation width"
+        description="Maximum width of the conversation. Auto grows with the window. Text always stays at a readable line length while code, diffs, tables and tool output use the extra width."
+        settingId="appearance.chat-width"
+      >
         <div
           className="grid grid-cols-2 gap-2 sm:grid-cols-5"
           role="radiogroup"
@@ -419,7 +444,7 @@ export function AppearanceSettings() {
             );
           })}
         </div>
-      </section>
+      </SettingsCard>
 
       <SettingsCard title="Diffs" description="Colors used for added and removed lines.">
         <SettingsRow

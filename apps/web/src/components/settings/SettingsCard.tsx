@@ -39,6 +39,23 @@ function SettingReset({ bound }: { readonly bound: BoundSetting }) {
 }
 
 /**
+ * The changed dot and reset button for a custom row that isn't a `SettingsRow` (font
+ * fields, pickers). Place `dot` after the title and `reset` before the control, inside an
+ * element with the `group/setting-row` class so the button shows on hover.
+ */
+export function useSettingAdornments(settingId: string): {
+  readonly dot: ReactNode;
+  readonly reset: ReactNode;
+} {
+  const bound = useBoundSetting(settingId);
+  if (!bound) return { dot: null, reset: null };
+  return {
+    dot: <bound.registry.ModifiedDot descriptor={bound.descriptor} />,
+    reset: <SettingReset bound={bound} />,
+  };
+}
+
+/**
  * Standard settings card: rounded bordered section with a title, optional description,
  * optional header actions (status badges, small buttons) and body content.
  * `settingId` wires the card to settings search (`data-settings-search-target`) and, for an
@@ -68,12 +85,15 @@ export function SettingsCard({
   const reset = bound ? <SettingReset bound={bound} /> : null;
   return (
     <section
-      className={cn("group/setting rounded-xl border border-border bg-card p-5", className)}
+      className={cn("rounded-xl border border-border bg-card p-5", className)}
       data-settings-search-target={id}
     >
       <div
+        // The header is the card's own hover group, so hovering one of its rows reveals only
+        // that row's reset button, not the card's or its siblings'.
         className={cn(
           "mb-4",
+          bound && "group/setting-row",
           actions || reset
             ? "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
             : undefined,
@@ -148,7 +168,7 @@ export function SettingsRow({
   if (children) {
     return (
       <div
-        className={cn("group/setting border-b border-border py-2 last:border-b-0", className)}
+        className={cn("group/setting-row border-b border-border py-2 last:border-b-0", className)}
         data-settings-search-target={id}
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -162,7 +182,7 @@ export function SettingsRow({
   return (
     <div
       className={cn(
-        "group/setting flex flex-wrap items-center justify-between gap-4 border-b border-border py-2 last:border-b-0",
+        "group/setting-row flex flex-wrap items-center justify-between gap-4 border-b border-border py-2 last:border-b-0",
         className,
       )}
       data-settings-search-target={id}

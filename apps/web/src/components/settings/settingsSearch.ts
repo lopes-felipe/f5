@@ -35,6 +35,11 @@ export type SettingsItemTier = "basic" | "advanced";
 export interface SettingsItemBinding {
   /** A top-level key; the store (local or server) follows from the key. */
   readonly key: keyof UnifiedWebSettings;
+  /**
+   * For a boolean shown negated (the row says "on" when the stored value is false), so the
+   * palette shows and writes the state the row shows.
+   */
+  readonly invert?: boolean;
 }
 
 export interface SettingsItemDestination {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { DEFAULT_UNIFIED_WEB_SETTINGS } from "../../hooks/settingsSelection";
 import { SETTINGS_ITEM_DESCRIPTORS, getSettingsItemDescriptor } from "./settingsCategories";
+import { settingsItemVisibleInScope } from "./settingsSearch";
 
 const COMPONENTS_ROOT = join(import.meta.dirname, "..");
 
@@ -40,7 +41,8 @@ function expectedLiterals(targetSelector: string): string[] | null {
       ];
     }
     // Labels are often passed to a field component as a `label`/`ariaLabel` prop.
-    return [`"${value}"`];
+    if (name !== "aria-label") return [`${name}="${value}"`];
+    return [`aria-label="${value}"`, `ariaLabel="${value}"`, `label="${value}"`];
   }
   const id = /^#([\w-]+)$/.exec(targetSelector);
   return id ? [`id="${id[1]}"`] : null;
@@ -74,5 +76,22 @@ describe("settings search coverage", () => {
         : [],
     );
     expect(unknown).toEqual([]);
+  });
+
+  // The dot and Reset button render only on rows that pass the descriptor's id, so a bound
+  // descriptor without one would count as changed with nothing on its page to show or reset.
+  it("renders every bound descriptor's row with its id", () => {
+    const unrendered = SETTINGS_ITEM_DESCRIPTORS.flatMap((descriptor) =>
+      descriptor.binding &&
+      !descriptor.destination &&
+      settingsItemVisibleInScope(descriptor, "global") &&
+      !DYNAMIC_TARGETS.has(descriptor.id) &&
+      !SOURCE.includes(`settingId="${descriptor.id}"`) &&
+      !SOURCE.includes(`searchTarget="${descriptor.id}"`) &&
+      !SOURCE.includes(`useSettingAdornments("${descriptor.id}")`)
+        ? [descriptor.id]
+        : [],
+    );
+    expect(unrendered).toEqual([]);
   });
 });

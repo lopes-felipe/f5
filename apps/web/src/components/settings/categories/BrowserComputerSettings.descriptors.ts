@@ -4,7 +4,8 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 export const BROWSER_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["browser.pr-links"],
-    binding: { key: "pullRequestLinksOpenInApp" },
+    // The row's switch reads "open on the forge", the negation of the stored value.
+    binding: { key: "pullRequestLinksOpenInApp", invert: true },
     label: "Open pull request links on the forge",
     description: "Choose whether PR links open beside the thread or in the system browser.",
     keywords: ["pull request", "github", "gitlab", "links", "external", "panel"],

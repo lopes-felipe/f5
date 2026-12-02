@@ -26,7 +26,6 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.app-icon"],
-    binding: { key: "appIcon" },
     label: "App icon",
     description: "Choose the F5 icon, including the classic one.",
     keywords: ["icon", "logo", "dock", "taskbar", "classic"],

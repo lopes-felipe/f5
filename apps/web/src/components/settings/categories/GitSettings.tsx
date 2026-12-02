@@ -215,7 +215,7 @@ function SyncSettings() {
       }
     >
       <SettingsRow
-        settingId="git.status-refresh"
+        settingId="git.status-refresh-interval"
         title="Auto-refresh git status"
         description={
           gitAutoRefreshEnabled

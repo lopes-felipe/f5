@@ -1589,6 +1589,28 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
+    // Cmd/Ctrl+Enter on a row with a trailing action (a settings toggle's "Open in
+    // Settings") runs that action, so keyboard users can reach it without toggling.
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      const highlightedItem = findHighlightedCommandPaletteItem(
+        displayedGroups,
+        highlightedItemValue,
+      );
+      if (highlightedItem?.kind === "action" && highlightedItem.trailingAction) {
+        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+        event.preventDefault();
+        event.stopPropagation();
+        highlightedItem.trailingAction.run();
+        return;
+      }
+    }
+
     // Base UI clicks the highlighted row on Enter, which does nothing once the
     // virtualized list has unmounted it, so run the tracked highlight directly.
     // Modified Enter keeps its own meaning (the browse submit above).

@@ -19,6 +19,7 @@ import { Input } from "../ui/input";
 import { SidebarInset } from "../ui/sidebar";
 import { SurfaceErrorBoundary, SurfaceErrorFallback } from "../ui/SurfaceErrorBoundary";
 import { lazySettingsCategory, preloadSettingsCategory } from "./settingsCategoryLoaders";
+import { useSettingsItemVisibility } from "./settingsItemVisibility";
 import {
   ProjectBrowserOverrides,
   ProjectGitOverrides,
@@ -256,9 +257,6 @@ export function SettingsLayout({
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
-  const composerRedesign = useServerCapability("composer-redesign");
-  const resourceUsage = useServerCapability("resource-usage");
-  const resourceControls = useServerCapability("resource-controls");
   const remoteEnvironments = useServerCapability("remote-environments");
   const scope: SettingsScope = projectId ? "project" : "global";
   const categoryGroups = settingsCategoryGroupsForScope(scope).map((group) => ({
@@ -300,15 +298,7 @@ export function SettingsLayout({
       }
     });
   }, [remoteEnvironments, scope]);
-  const isItemVisible = useCallback(
-    (item: SettingsItemDescriptor) => {
-      if (item.id === "conversation.composer-collapse") return composerRedesign;
-      if (item.category === "environments") return remoteEnvironments;
-      if (item.category !== "performance" || item.id === "performance.server-health") return true;
-      return resourceUsage && (item.id !== "performance.controls" || resourceControls);
-    },
-    [composerRedesign, remoteEnvironments, resourceUsage, resourceControls],
-  );
+  const isItemVisible = useSettingsItemVisibility();
   // Project pages show override state their own way, so only global scope counts changes.
   const allModifiedIds = useSettings(selectModifiedSettingIds);
   const modifiedItems = useMemo(
@@ -331,11 +321,18 @@ export function SettingsLayout({
   const [changedOnly, setChangedOnly] = useState(false);
   const showChangedOnly = changedOnly && scope === "global";
   const searchResults = useMemo(() => {
-    const matches = filterSettingsItems(searchQuery, { scope, visible: isItemVisible });
-    if (!showChangedOnly) return orderByCategory(matches);
+    if (!showChangedOnly) {
+      return orderByCategory(filterSettingsItems(searchQuery, { scope, visible: isItemVisible }));
+    }
     if (!searchQuery.trim()) return orderByCategory(modifiedItems);
+    // Filter before ranking, so a changed setting below the result limit still shows.
     const modifiedIds = new Set(modifiedItems.map((descriptor) => descriptor.id));
-    return orderByCategory(matches.filter((descriptor) => modifiedIds.has(descriptor.id)));
+    return orderByCategory(
+      filterSettingsItems(searchQuery, {
+        scope,
+        visible: (descriptor) => modifiedIds.has(descriptor.id) && isItemVisible(descriptor),
+      }),
+    );
   }, [searchQuery, scope, isItemVisible, showChangedOnly, modifiedItems]);
   const groupedSearchResults = useMemo(
     () => groupResultsByCategory(searchResults),
@@ -513,7 +510,11 @@ export function SettingsLayout({
                 className="lg:flex lg:min-h-0 lg:w-56 lg:shrink-0 lg:flex-col"
               >
                 <div className="contents">
-                  <div ref={searchContainerRef} className="relative mb-3 lg:shrink-0">
+                  <div
+                    ref={searchContainerRef}
+                    className="relative mb-3 flex flex-col gap-2 lg:shrink-0"
+                  >
+                    <div className="relative">
                     <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                       ref={searchInputRef}
@@ -590,6 +591,26 @@ export function SettingsLayout({
                         /
                       </kbd>
                     )}
+                    </div>
+                  {scope === "global" && (modifiedItems.length > 0 || changedOnly) ? (
+                    <div>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={changedOnly ? "secondary" : "outline"}
+                        aria-pressed={changedOnly}
+                        onClick={() => {
+                          setChangedOnly((value) => !value);
+                          setActiveSearchResultIndex(0);
+                        }}
+                      >
+                        Changed
+                        <span className="tabular-nums text-muted-foreground">
+                          {modifiedItems.length}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : null}
                     <span className="sr-only" aria-live="polite" role="status">
                       {isSearching
                         ? searchResults.length > 0
@@ -658,25 +679,6 @@ export function SettingsLayout({
                       </div>
                     ) : null}
                   </div>
-                  {scope === "global" && (modifiedItems.length > 0 || changedOnly) ? (
-                    <div className="mb-3 lg:shrink-0">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant={changedOnly ? "secondary" : "outline"}
-                        aria-pressed={changedOnly}
-                        onClick={() => {
-                          setChangedOnly((value) => !value);
-                          setActiveSearchResultIndex(0);
-                        }}
-                      >
-                        Changed
-                        <span className="tabular-nums text-muted-foreground">
-                          {modifiedItems.length}
-                        </span>
-                      </Button>
-                    </div>
-                  ) : null}
                   {/* Scrolls on its own so short desktop windows can reach every page. */}
                   <div
                     className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto"

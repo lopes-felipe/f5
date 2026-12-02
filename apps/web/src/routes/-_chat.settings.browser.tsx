@@ -956,6 +956,59 @@ describe("settings route", () => {
     }
   });
 
+  it("narrows a typed query with Changed, and turns Changed off again", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general", {
+      appSettings: { confirmThreadDelete: false, timestampFormat: "24-hour" },
+    });
+
+    try {
+      const search = page.getByRole("combobox", { name: "Search settings" });
+      await search.fill("thread");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect.element(results).toBeVisible();
+      const changed = page.getByRole("button", { name: /^Changed/ });
+      await changed.click();
+      await expect.element(changed).toHaveAttribute("aria-pressed", "true");
+      // The query survives, and only changed matches remain.
+      await expect.element(search).toHaveValue("thread");
+      await expect
+        .element(results.getByRole("option", { name: /Confirm thread deletion/ }))
+        .toBeVisible();
+      await expect
+        .element(results.getByRole("option", { name: /Timestamp format/ }))
+        .not.toBeInTheDocument();
+      await changed.click();
+      await expect.element(changed).toHaveAttribute("aria-pressed", "false");
+      await expect.element(search).toHaveValue("thread");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("counts turning git auto-refresh off as one change, and resets it", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=git", {
+      appSettings: { gitStatusAutoRefreshIntervalSeconds: 0, enableGitStatusAutoRefresh: false },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="git"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("1");
+      });
+      await page.getByRole("button", { name: "Reset Git refresh interval to default" }).click();
+      await vi.waitFor(() => {
+        const stored = parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY));
+        expect(stored.gitStatusAutoRefreshIntervalSeconds).toBeGreaterThan(0);
+        expect(stored.enableGitStatusAutoRefresh).toBe(true);
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("groups search results under their page", async () => {
     const { screen } = await renderSettingsRoute("/settings?category=general");
 
