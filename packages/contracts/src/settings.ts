@@ -1111,6 +1111,17 @@ export const ProjectSkillScanWarning = Schema.Struct({
 });
 export type ProjectSkillScanWarning = typeof ProjectSkillScanWarning.Type;
 export const ProjectSettingsResult = Schema.Struct({
+  ignoredCheckedIn: Schema.optional(
+    Schema.Record(
+      Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS),
+      Schema.optionalKey(
+        Schema.Struct({
+          requested: Schema.Unknown,
+          sourceFile: Schema.Literals(["f5.json", "t3.json"]),
+        }),
+      ),
+    ),
+  ),
   skillScanWarnings: Schema.optional(Schema.Array(ProjectSkillScanWarning)),
   settings: ServerSettings,
   sources: Schema.Record(Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS), ProjectSettingSource),
