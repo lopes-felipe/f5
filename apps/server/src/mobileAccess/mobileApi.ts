@@ -465,18 +465,19 @@ export function archivedThreadPage(
   cursor: { latestActivityAt: string; threadId: string } | undefined,
   limit: number,
 ) {
+  // One code-unit order for sorting and for finding the cursor, newest first.
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const newerFirst = (left: { at: string; id: string }, right: { at: string; id: string }) =>
+    compare(right.at, left.at) || compare(right.id, left.id);
+  const key = (thread: OrchestrationThread) => ({ at: thread.lastInteractionAt, id: thread.id });
   const ordered = threads
     .filter((thread) => thread.deletedAt === null && thread.archivedAt !== null)
-    .toSorted(
-      (left, right) =>
-        right.lastInteractionAt.localeCompare(left.lastInteractionAt) ||
-        right.id.localeCompare(left.id),
-    );
+    .toSorted((left, right) => newerFirst(key(left), key(right)));
   const start = cursor
     ? ordered.findIndex(
         (thread) =>
-          thread.lastInteractionAt < cursor.latestActivityAt ||
-          (thread.lastInteractionAt === cursor.latestActivityAt && thread.id < cursor.threadId),
+          // The first thread that sorts after the cursor.
+          newerFirst({ at: cursor.latestActivityAt, id: cursor.threadId }, key(thread)) < 0,
       )
     : 0;
   if (start === -1) return { threads: [], cursor: null };
