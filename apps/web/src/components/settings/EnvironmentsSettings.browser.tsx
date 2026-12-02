@@ -54,7 +54,8 @@ it("shows status, version and a per-row error, and offers only applicable action
   await page.getByRole("button", { name: "More actions for fresh" }).click();
   await expect.element(page.getByRole("menuitem", { name: "Edit…" })).toBeVisible();
   expect(page.getByRole("menuitem", { name: "Stop remote server" }).query()).toBeNull();
-  expect(page.getByRole("menuitem", { name: "Uninstall from host…" }).query()).toBeNull();
+  // Uninstall stays, so a host without a runtime can still shed uploads and layers.
+  await expect.element(page.getByRole("menuitem", { name: "Uninstall from host…" })).toBeVisible();
 });
 
 it("requires the typed name before uninstalling", async () => {
