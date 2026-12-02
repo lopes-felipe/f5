@@ -138,6 +138,7 @@ export function makeLiveActivities(options: {
       drop(entry);
       return;
     }
+    const shownPhase = entry.lastPhase;
     entry.lastSentAt = now();
     entry.lastPhase = phase;
     entry.pendingPhase = null;
@@ -162,8 +163,17 @@ export function makeLiveActivities(options: {
       drop(entry);
       return;
     }
-    if (!isEnd(phase)) return;
     const retryable = response.status === 0 || response.status === 429 || response.status >= 500;
+    if (!isEnd(phase)) {
+      // The phone never saw it: forget it, so the next thread change sends it again.
+      if (
+        retryable &&
+        entry.lastPhase === phase &&
+        followed.get(key(entry.deviceId, entry.activityId)) === entry
+      )
+        entry.lastPhase = shownPhase;
+      return;
+    }
     const wait = LIVE_ACTIVITY_END_RETRY_MS[attempt];
     // An end that didn't land would leave the activity on "working" until iOS expires it.
     if (
@@ -184,10 +194,13 @@ export function makeLiveActivities(options: {
     const phase = activityPhase(thread, entry.baselineTurnId);
     if (!phase) return;
     if (phase === entry.lastPhase) {
-      // Back to what the phone shows: whatever was queued behind the throttle is now wrong.
-      clearTimeout(entry.pending);
-      entry.pending = undefined;
-      entry.pendingPhase = null;
+      // Back to what the phone shows: whatever was queued behind the throttle is now wrong. An
+      // end's retry has no queued phase and keeps running.
+      if (entry.pendingPhase !== null) {
+        clearTimeout(entry.pending);
+        entry.pending = undefined;
+        entry.pendingPhase = null;
+      }
       return;
     }
     if (phase === entry.pendingPhase) return;
