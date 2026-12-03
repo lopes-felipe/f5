@@ -33,7 +33,7 @@ import { page, userEvent } from "vitest/browser";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
-import { parsePersistedAppSettings } from "../appSettings";
+import { parsePersistedAppSettings, readAppSettingsSnapshot } from "../appSettings";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { useShortcutsDialogStore } from "../shortcutsDialogStore";
 import { COMPOSER_DRAFT_STORAGE_KEY, useComposerDraftStore } from "../composerDraftStore";
@@ -2309,6 +2309,96 @@ describe("Thread sidebar", () => {
       await vi.waitFor(() => expect(input()?.value).toBe("~/"));
       setInputValue(input()!, "~/'/My Projects'");
       await vi.waitFor(() => expect(input()?.value).toBe("/My Projects"));
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("finds a setting in the palette and toggles a boolean in place", async () => {
+    const mounted = await mountApp({ width: 1_400, initialEntries: ["/"] });
+    const input = () =>
+      document.querySelector<HTMLInputElement>('[data-testid="command-palette"] input');
+    const settingRow = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-testid="command-palette"] [role="option"]',
+        ),
+      ].find((option) => option.textContent?.includes("Confirm thread deletion")) ?? null;
+    try {
+      useCommandPaletteStore.getState().toggleOpen();
+      const field = await waitForElement(input, "Command palette input should render.");
+      setInputValue(field, "confirm thread deletion");
+      const row = await waitForElement(settingRow, "The palette should list the setting.");
+      expect(row.textContent).toContain("On");
+      expect(row.textContent).toContain("Open in Settings");
+
+      row.click();
+      await vi.waitFor(() => {
+        expect(readAppSettingsSnapshot().confirmThreadDelete).toBe(false);
+        expect(settingRow()?.textContent).toContain("Off");
+      });
+      // Toggling keeps the palette open on the same query.
+      expect(useCommandPaletteStore.getState().open).toBe(true);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("shows and writes an inverted palette toggle the way its Settings row does", async () => {
+    const mounted = await mountApp({ width: 1_400, initialEntries: ["/"] });
+    const input = () =>
+      document.querySelector<HTMLInputElement>('[data-testid="command-palette"] input');
+    const settingRow = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-testid="command-palette"] [role="option"]',
+        ),
+      ].find((option) => option.textContent?.includes("Open pull request links on the forge")) ??
+      null;
+    try {
+      // Stored true means "open in app", so the forge switch shows Off.
+      expect(readAppSettingsSnapshot().pullRequestLinksOpenInApp).toBe(true);
+      useCommandPaletteStore.getState().toggleOpen();
+      const field = await waitForElement(input, "Command palette input should render.");
+      setInputValue(field, "pull request links on the forge");
+      const row = await waitForElement(settingRow, "The palette should list the setting.");
+      expect(row.textContent).toContain("Off");
+      row.click();
+      await vi.waitFor(() => {
+        expect(readAppSettingsSnapshot().pullRequestLinksOpenInApp).toBe(false);
+        expect(settingRow()?.textContent).toContain("On");
+      });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("opens a palette toggle in Settings with Mod+Enter without writing it", async () => {
+    const mounted = await mountApp({ width: 1_400, initialEntries: ["/"] });
+    const input = () =>
+      document.querySelector<HTMLInputElement>('[data-testid="command-palette"] input');
+    const settingRow = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-testid="command-palette"] [role="option"]',
+        ),
+      ].find((option) => option.textContent?.includes("Confirm thread deletion")) ?? null;
+    try {
+      useCommandPaletteStore.getState().toggleOpen();
+      const field = await waitForElement(input, "Command palette input should render.");
+      setInputValue(field, "confirm thread deletion");
+      await waitForElement(settingRow, "The palette should list the setting.");
+      await vi.waitFor(() => expect(settingRow()?.getAttribute("data-highlighted")).not.toBeNull());
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, ctrlKey: true, bubbles: true }),
+      );
+      await vi.waitFor(() => {
+        expect(mounted.router.state.location.pathname).toBe("/settings");
+        expect(mounted.router.state.location.search).toMatchObject({
+          item: "general.confirm-delete",
+        });
+      });
+      expect(readAppSettingsSnapshot().confirmThreadDelete).toBe(true);
     } finally {
       await mounted.cleanup();
     }

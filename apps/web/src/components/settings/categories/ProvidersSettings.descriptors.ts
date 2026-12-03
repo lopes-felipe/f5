@@ -28,6 +28,7 @@ export const PROVIDERS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["providers.updates"],
+    binding: { key: "enableProviderUpdateChecks" },
     label: "Automatically check for provider updates",
     description: "Refresh installed provider version and update information.",
     keywords: ["version", "upgrade", "cli"],

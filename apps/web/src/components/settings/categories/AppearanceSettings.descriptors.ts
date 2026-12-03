@@ -4,6 +4,7 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["appearance.math"],
+    binding: { key: "mathRenderingEnabled" },
     label: "Render LaTeX math in chat",
     description: "Render inline and display equations with copyable TeX source.",
     keywords: ["latex", "math", "equations", "katex", "tex"],
@@ -32,6 +33,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.diff-colors"],
+    binding: { key: "diffColorPalette" },
     label: "Diff colors",
     description: "Choose red and green or blue and orange diff colors.",
     keywords: ["diff", "accessibility", "palette", "color blind"],
@@ -39,6 +41,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.chat-width"],
+    binding: { key: "chatContentWidth" },
     label: "Conversation width",
     description: "Set the maximum width of messages and the composer.",
     keywords: ["width", "column", "layout", "narrow", "wide", "readability"],
@@ -46,6 +49,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.ui-font"],
+    binding: { key: "uiFontFamily" },
     label: "Interface font",
     description: "Choose the font used by F5 controls and navigation.",
     keywords: ["font", "typeface", "ui", "sidebar"],
@@ -53,6 +57,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.ui-size"],
+    binding: { key: "uiFontSize" },
     label: "Interface font size",
     description: "Scale interface text and rem-based controls.",
     keywords: ["font", "size", "zoom", "accessibility"],
@@ -60,6 +65,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.chat-font"],
+    binding: { key: "chatFontFamily" },
     label: "Chat font",
     description: "Choose the font used by messages and the composer.",
     keywords: ["font", "typeface", "message", "composer", "prompt"],
@@ -67,6 +73,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.chat-size"],
+    binding: { key: "chatFontSize" },
     label: "Chat font size",
     description: "Set message and composer text size.",
     keywords: ["font", "size", "message", "composer", "prompt"],
@@ -74,6 +81,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.mono-font"],
+    binding: { key: "monoFontFamily" },
     label: "Code font",
     description: "Choose the monospace font used by code, diffs, and terminals.",
     keywords: ["font", "monospace", "code", "diff", "terminal"],
@@ -81,6 +89,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.terminal-size"],
+    binding: { key: "terminalFontSize" },
     label: "Terminal font size",
     description: "Set terminal text size and refit the active terminal.",
     keywords: ["font", "size", "terminal", "shell"],

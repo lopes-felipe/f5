@@ -474,6 +474,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "git",
     scope: "both",
   },
+  "git.settlement": {
+    category: "git",
+  },
   "git.shell-merge-requests": {
     category: "git",
   },
