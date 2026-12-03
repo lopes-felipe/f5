@@ -142,6 +142,29 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
       console.log("Cancelled release candidate run", candidate.id, "of superseded source", sha);
     }
   };
+  // A source whose release candidate already built only needs its remaining CI jobs to
+  // publish. Superseding it throws that build away, and while merges outpace macOS
+  // runners every source loses its CI this way and no beta ships (2026-12-03). Keep it.
+  // A failed listing must not stop the sweep, so it falls back to superseding.
+  const candidateBuilt = async (sha: string): Promise<boolean> => {
+    try {
+      const candidates = await read<{ workflow_runs: WorkflowRun[] }>(
+        "actions/workflows/release.yml/runs?branch=main&event=push&head_sha=" +
+          sha +
+          "&per_page=100",
+      );
+      return candidates.workflow_runs.some(
+        (candidate) =>
+          trustedMainPushRun(candidate, repository, "release.yml") &&
+          candidate.head_sha === sha &&
+          candidate.status === "completed" &&
+          candidate.conclusion === "success",
+      );
+    } catch (error) {
+      console.warn("Could not read release candidates of", sha + "; superseding anyway:", error);
+      return false;
+    }
+  };
   // A superseded source's CI run has left the queue, so no later invocation looks at
   // its candidate again. Retry once here, and never let one source's candidate stop
   // the sweep: the remaining queued runs are still superseded before the failure is
@@ -203,6 +226,10 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
       unfinished.some((job) => job.status !== "queued" || job.runner_id !== 0)
     )
       continue;
+    if (await candidateBuilt(run.head_sha)) {
+      console.log("Kept queued main CI run", run.id, "because its release candidate is built");
+      continue;
+    }
     // Re-read mutable identity immediately before the cancellation request.
     // GitHub has no conditional queued-only cancel; a start can still race the POST.
     const current = await read<WorkflowRun>("actions/runs/" + run.id);

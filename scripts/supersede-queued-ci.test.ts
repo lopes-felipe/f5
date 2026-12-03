@@ -475,6 +475,46 @@ describe("supersedeQueuedCi", () => {
     const posts = (cancellations: ReturnType<typeof harness>["cancellations"]) =>
       cancellations().map(([args]) => args.at(-1)!.slice(root.length));
 
+    it("keeps a queued source whose release candidate already built", async () => {
+      // 2026-12-03: 23b4099c's candidate passed at 14:01, then its CI lost its queued
+      // macOS jobs to supersession at 14:40, so no beta could ship.
+      const { state, gh, cancellations } = harness();
+      state.candidates = [
+        candidate(101, run(1), { status: "completed", conclusion: "success" }),
+        candidate(102, run(2)),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([2]);
+      expect(posts(cancellations)).toEqual(["actions/runs/2/cancel", "actions/runs/102/cancel"]);
+    });
+
+    it.each(["failure", "cancelled"])(
+      "still supersedes a source whose candidate ended in %s",
+      async (conclusion) => {
+        const { state, gh } = harness();
+        state.queued = [[run(1)]];
+        state.candidates = [candidate(101, run(1), { status: "completed", conclusion })];
+        expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      },
+    );
+
+    it("ignores a built candidate that is not a trusted main push of the same commit", async () => {
+      const { state, gh } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [
+        candidate(101, run(1), {
+          status: "completed",
+          conclusion: "success",
+          event: "workflow_dispatch",
+        }),
+        candidate(102, run(1), {
+          status: "completed",
+          conclusion: "success",
+          head_sha: "f".repeat(40),
+        }),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+    });
+
     it("cancels each superseded source's unfinished candidate after its CI run", async () => {
       const { state, gh, cancellations } = harness();
       state.candidates = [
@@ -508,8 +548,8 @@ describe("supersedeQueuedCi", () => {
       expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
     });
 
+    // A built (completed, success) candidate keeps its CI run instead; see above.
     it.each([
-      { status: "completed", conclusion: "success" },
       { status: "completed", conclusion: "failure" },
       { event: "workflow_dispatch" },
       { head_branch: "feature" },
@@ -544,7 +584,11 @@ describe("supersedeQueuedCi", () => {
         state.afterCancel = status;
         expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
         expect(posts(cancellations)).toEqual(["actions/runs/1/cancel"]);
-        expect(gh.mock.calls.some(([args]) => args.at(-1)!.includes("release.yml"))).toBe(false);
+        // Only the built-candidate check before the cancel reads candidates; none are
+        // looked up for cancellation.
+        expect(gh.mock.calls.filter(([args]) => args.at(-1)!.includes("release.yml"))).toHaveLength(
+          1,
+        );
       },
     );
 
