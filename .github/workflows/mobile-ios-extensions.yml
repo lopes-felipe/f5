@@ -1,0 +1,56 @@
+name: iOS extensions
+
+# The simulator smoke test in mobile-ios.yml builds as a Personal Team app, which leaves out the
+# App Group and the widget, notification service and share extensions. This compiles them, unsigned,
+# whenever their native inputs change, so TestFlight isn't their first build.
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/targets/**"
+      - "apps/mobile/modules/**"
+      - "apps/mobile/plugins/**"
+      - "apps/mobile/app.config.ts"
+      - "apps/mobile/package.json"
+      - "bun.lock"
+      - ".github/workflows/mobile-ios-extensions.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-extensions-${{ github.ref }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
+jobs:
+  extensions:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      F5_SKIP_ELECTRON_INSTALL: "1"
+      CI: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Generate the iOS project with extensions
+        working-directory: apps/mobile
+        run: |
+          bun run expo prebuild --platform ios --no-install
+          pod install --project-directory=ios
+      - name: Build the app and its extensions for the simulator
+        working-directory: apps/mobile
+        run: |
+          xcodebuild -workspace ios/F5.xcworkspace -scheme F5 -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/f5-ios-extensions" "ARCHS=$(uname -m)" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Check the extensions are embedded
+        run: |
+          plugins="$RUNNER_TEMP/f5-ios-extensions/Build/Products/Release-iphonesimulator/F5.app/PlugIns"
+          ls "$plugins"
+          count="$(find "$plugins" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')"
+          if [ "$count" != "3" ]; then
+            echo "::error::Expected the widget, notification service and share extensions; found $count"
+            exit 1
+          fi

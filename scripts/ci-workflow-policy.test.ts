@@ -394,6 +394,10 @@ describe("CI workflow policy", () => {
       "cancel-in-progress":
         "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
     });
+    expect(readWorkflow("mobile-ios-extensions.yml").concurrency).toEqual({
+      group: "ios-extensions-${{ github.ref }}",
+      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+    });
   });
   it("runs the iOS companion on main too, so pull requests reuse main's native app", () => {
     const ios = readWorkflow("mobile-ios.yml");
