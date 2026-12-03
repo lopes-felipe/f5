@@ -250,7 +250,7 @@ export function SettingsLayout({
         // Project-scope override pages render eagerly from ProjectSettingsScope; only the
         // project page itself is code-split there.
         if (scope === "project" && candidate !== "project") continue;
-        preloadSettingsCategory(candidate);
+        void preloadSettingsCategory(candidate);
       }
     });
   }, [remoteEnvironments, scope]);
@@ -618,8 +618,8 @@ export function SettingsLayout({
                                   ? "bg-accent font-medium text-foreground"
                                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                               )}
-                              onPointerEnter={() => preloadSettingsCategory(candidate)}
-                              onFocus={() => preloadSettingsCategory(candidate)}
+                              onPointerEnter={() => void preloadSettingsCategory(candidate)}
+                              onFocus={() => void preloadSettingsCategory(candidate)}
                               onClick={() => {
                                 clearSearch();
                                 onCategoryChange(candidate);

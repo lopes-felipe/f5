@@ -79,7 +79,13 @@ export function lazySettingsCategory(
   return component;
 }
 
-/** Starts downloading a page's code without rendering it. Safe to call repeatedly. */
-export function preloadSettingsCategory(category: SettingsCategory): void {
-  void SETTINGS_CATEGORY_LOADERS[category]?.().catch(() => undefined);
+/**
+ * Starts downloading a page's code without rendering it. Safe to call repeatedly; the
+ * promise settles once the download does and never rejects.
+ */
+export function preloadSettingsCategory(category: SettingsCategory): Promise<void> {
+  return (SETTINGS_CATEGORY_LOADERS[category]?.() ?? Promise.resolve()).then(
+    () => undefined,
+    () => undefined,
+  );
 }
