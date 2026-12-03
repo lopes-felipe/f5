@@ -20,7 +20,10 @@ function UsageRouteView() {
   const search = Route.useSearch();
   // Null once navigation leaves Usage: this view stays mounted while the next page loads.
   const rawSearch = useRouterState({
-    select: (state) => (state.location.pathname === "/usage" ? state.location.search : null),
+    // The location, not the matched route: matches still name Usage while a navigation away
+    // is pending, and normalizing then would bounce back here.
+    select: (state) =>
+      state.location.pathname.replace(/\/+$/, "") === "/usage" ? state.location.search : null,
   });
   const navigate = Route.useNavigate();
   const router = useRouter();

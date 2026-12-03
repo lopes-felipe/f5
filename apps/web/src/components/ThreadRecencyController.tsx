@@ -10,7 +10,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type NavigateOptions, useRouter, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { availableAppPages, getAppPage, type AppPageId } from "../appPages";
+import {
+  availableAppPages,
+  getAppPage,
+  restorableAppPageSearch,
+  type AppPageId,
+} from "../appPages";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useUpstreamNav } from "../hooks/useSurfaceCounts";
 import { resolveShortcutBinding, type ShortcutEventLike } from "../keybindings";
@@ -101,6 +106,27 @@ function fallbackTitleForTarget(target: TabTarget | null): string {
     case "investigationWorkflow":
       return "Investigation workflow";
   }
+}
+
+const HOME_TAB_TARGET_KEY = pageTabTargetKey("home");
+
+function readHistoryIndex(state: unknown): number | null {
+  const index = (state as { __TSR_index?: unknown } | null | undefined)?.__TSR_index;
+  return typeof index === "number" ? index : null;
+}
+
+/**
+ * Where Ctrl+Tab takes a page. The restored search is validated again by the page's route,
+ * like any search from the URL; the cast only bridges the registry's path union.
+ */
+function appPageNavigateOptions(
+  page: AppPageId,
+  search: Record<string, unknown> | undefined,
+): NavigateOptions {
+  return {
+    to: getAppPage(page).path,
+    search: (search ?? {}) as NonNullable<NavigateOptions["search"]>,
+  };
 }
 
 export default function ThreadRecencyController() {
@@ -198,7 +224,9 @@ export default function ThreadRecencyController() {
   // Restored with the category so returning to settings keeps the project scope.
   const lastVisitedSettingsProjectRef = useRef<ProjectId | null>(null);
   // Each page's last search, so returning to it keeps its filters, range or tab.
-  const lastPageSearchRef = useRef(new Map<AppPageId, unknown>());
+  const lastPageSearchRef = useRef(new Map<AppPageId, Record<string, unknown>>());
+  // The history index of the last recorded location, to spot a replace navigation.
+  const previousHistoryIndexRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -214,7 +242,17 @@ export default function ThreadRecencyController() {
   }, [lastVisitedSettingsCategory]);
 
   useEffect(() => {
-    if (currentRoutePage) lastPageSearchRef.current.set(currentRoutePage, currentRouteSearch);
+    if (!currentRoutePage) return;
+    const restorable = restorableAppPageSearch(currentRoutePage, currentRouteSearch);
+    // A search made only of transient keys (a PR opened by URL) keeps the queue filters
+    // it was opened from.
+    const onlyTransient =
+      Object.keys(restorable).length === 0 &&
+      typeof currentRouteSearch === "object" &&
+      currentRouteSearch !== null &&
+      Object.keys(currentRouteSearch).length > 0;
+    if (onlyTransient && lastPageSearchRef.current.has(currentRoutePage)) return;
+    lastPageSearchRef.current.set(currentRoutePage, restorable);
   }, [currentRoutePage, currentRouteSearch]);
 
   /** Navigates to a target, or with `preload` only loads its page so the switch lands fast. */
@@ -224,9 +262,14 @@ export default function ThreadRecencyController() {
       if (!target) {
         return;
       }
+      // Only top-level pages are preloaded: other targets were visited this session, so
+      // their route code is already loaded.
+      if (preload && target.kind !== "page") return;
       const navigate = (options: NavigateOptions) => {
-        if (preload) void router.preloadRoute(options).catch(() => undefined);
-        else void router.navigate(options);
+        if (preload) {
+          // A failed preload only means the switch loads the page when it lands.
+          void router.preloadRoute(options).catch(() => undefined);
+        } else void router.navigate(options);
       };
 
       switch (target.kind) {
@@ -248,11 +291,7 @@ export default function ThreadRecencyController() {
           });
           return;
         case "page":
-          navigate({
-            to: getAppPage(target.page).path,
-            // Validated again by the page's route, like any search from the URL.
-            search: (lastPageSearchRef.current.get(target.page) ?? {}) as never,
-          });
+          navigate(appPageNavigateOptions(target.page, lastPageSearchRef.current.get(target.page)));
           return;
         case "planningWorkflow":
           navigate({
@@ -305,9 +344,20 @@ export default function ThreadRecencyController() {
       eligibleTargetKeys,
       activeTargetKey,
     );
-    if (nextState !== recencyStateRef.current) {
-      recencyStateRef.current = nextState;
-      setRecencyState(nextState);
+    // A page that becomes available while open (Upstream once projects load) is recorded
+    // now: the visit effect skipped it while it was ineligible.
+    const currentKey = currentTargetKeyRef.current;
+    const recordedState =
+      currentKey &&
+      parseTabTargetKey(currentKey)?.kind === "page" &&
+      eligibleTargetKeySet.has(currentKey) &&
+      !nextState.activeCycle &&
+      !nextState.recentTargetKeys.includes(currentKey)
+        ? recordTabTargetVisit(nextState, currentKey)
+        : nextState;
+    if (recordedState !== recencyStateRef.current) {
+      recencyStateRef.current = recordedState;
+      setRecencyState(recordedState);
     }
   }, [eligibleTargetKeySet, eligibleTargetKeys]);
 
@@ -333,6 +383,27 @@ export default function ThreadRecencyController() {
       setRecencyState(nextState);
     }
 
+    // Home replaced in place (the startup redirect to the bootstrap thread) was never
+    // really visited, so it leaves the switcher.
+    const historyIndex = readHistoryIndex(router.history.location.state);
+    if (
+      previousTargetKey === HOME_TAB_TARGET_KEY &&
+      currentTargetKey !== HOME_TAB_TARGET_KEY &&
+      historyIndex !== null &&
+      historyIndex === previousHistoryIndexRef.current &&
+      !recencyStateRef.current.activeCycle
+    ) {
+      const nextState = {
+        ...recencyStateRef.current,
+        recentTargetKeys: recencyStateRef.current.recentTargetKeys.filter(
+          (targetKey) => targetKey !== HOME_TAB_TARGET_KEY,
+        ),
+      };
+      recencyStateRef.current = nextState;
+      setRecencyState(nextState);
+    }
+    previousHistoryIndexRef.current = historyIndex;
+
     if (currentTargetKey && eligibleTargetKeySetRef.current.has(currentTargetKey)) {
       const nextState = recordTabTargetVisit(recencyStateRef.current, currentTargetKey);
       if (nextState !== recencyStateRef.current) {
@@ -348,6 +419,7 @@ export default function ThreadRecencyController() {
     currentRouteThreadId,
     currentRouteTargetKind,
     currentTargetKey,
+    router,
   ]);
 
   useEffect(() => {

@@ -347,7 +347,7 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
 - `chat.queueTurnNext`: queue the composer contents next (`Alt+Enter` by default)
 - `composer.stash`: save and clear the current composer draft (`Mod+S` while the composer is focused by default)
 - `editor.openFavorite`: open the visible file preview in the last-used editor, or the current project/worktree when no file preview is visible
-- `thread.switchRecentNext`: cycle to the next recent tab/page (`Ctrl+Tab` by default). This now includes thread tabs, workflow pages, and settings.
+- `thread.switchRecentNext`: cycle to the next recent tab/page (`Ctrl+Tab` by default). It includes thread tabs, workflow pages, settings, and the top-level pages you have visited (Home, Pull Requests, Usage, Upstream, Scheduled, Worktrees).
 - `thread.switchRecentPrevious`: cycle to the previous recent tab/page (`Ctrl+Shift+Tab` by default)
 - `model.switchRecent`: cycle to the next recent model (`Alt+Tab` by default)
 - `model.favorite.next` / `model.favorite.previous`: switch to the next or previous favorite

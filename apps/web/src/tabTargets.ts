@@ -212,17 +212,14 @@ export function resolveTabTargetFromRoute(route: TabRouteSnapshot | null): TabTa
     };
   }
 
-  if (route.routeId === "/_chat/$threadId" || route.pathname !== "/") {
-    const threadId = route.params.threadId;
-    if (!threadId || route.pathname !== `/${threadId}`) {
-      return null;
-    }
-    return {
-      key: threadTabTargetKey(ThreadId.makeUnsafe(threadId)),
-      kind: "thread",
-      threadId: ThreadId.makeUnsafe(threadId),
-    };
+  // `/` resolved to Home above, so what is left is a thread or an unlisted page.
+  const threadId = route.params.threadId;
+  if (!threadId || route.pathname !== `/${threadId}`) {
+    return null;
   }
-
-  return null;
+  return {
+    key: threadTabTargetKey(ThreadId.makeUnsafe(threadId)),
+    kind: "thread",
+    threadId: ThreadId.makeUnsafe(threadId),
+  };
 }
