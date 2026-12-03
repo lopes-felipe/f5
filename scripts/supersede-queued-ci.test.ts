@@ -475,6 +475,106 @@ describe("supersedeQueuedCi", () => {
     const posts = (cancellations: ReturnType<typeof harness>["cancellations"]) =>
       cancellations().map(([args]) => args.at(-1)!.slice(root.length));
 
+    it("keeps a queued source whose release candidate already built", async () => {
+      // 2026-12-03: 23b4099c's candidate passed at 14:01, then its CI lost its queued
+      // macOS jobs to supersession at 14:40, so no beta could ship.
+      const { state, gh, cancellations } = harness();
+      state.candidates = [
+        candidate(101, run(1), { status: "completed", conclusion: "success" }),
+        candidate(102, run(2)),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([2]);
+      expect(posts(cancellations)).toEqual(["actions/runs/2/cancel", "actions/runs/102/cancel"]);
+    });
+
+    const built = (source: WorkflowRun, id = source.id + 100) =>
+      candidate(id, source, { status: "completed", conclusion: "success" });
+
+    it("still supersedes a built source whose CI already failed a job", async () => {
+      // CI result fails this attempt whatever macOS does, so the source cannot publish.
+      const { state, gh } = harness();
+      state.queued = [[run(1)]];
+      state.jobsByRun.set(1, [[finished("failure", "server-unit (1)"), waiting("macos-profiles")]]);
+      state.candidates = [built(run(1))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+    });
+
+    it("keeps only the oldest built source in one sweep", async () => {
+      const { state, gh, cancellations } = harness();
+      state.newest = run(4);
+      state.queued = [
+        [run(3), run(1)],
+        [run(2), run(4)],
+      ];
+      state.total = 4;
+      state.candidates = [built(run(1)), built(run(2)), built(run(3))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([2, 3]);
+      expect(posts(cancellations)).toEqual(["actions/runs/2/cancel", "actions/runs/3/cancel"]);
+    });
+
+    it("drops the exemption once a newer beta source has qualified", async () => {
+      const { state, gh } = harness();
+      state.newestRuns = [run(3), { ...run(2), status: "completed", conclusion: "success" }];
+      state.queued = [[run(1)]];
+      state.candidates = [built(run(1))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+    });
+
+    it("keeps the exemption when the newer green source is acceptance-only", async () => {
+      // The publisher cannot ship an acceptance-only commit, so the older source can still.
+      const { state, gh } = harness();
+      state.newestRuns = [run(3), { ...run(2), status: "completed", conclusion: "success" }];
+      state.filesBySha.set(run(2).head_sha, [
+        { filename: "docs/computer-certification/acceptance-2.json" },
+      ]);
+      state.queued = [[run(1)]];
+      state.candidates = [built(run(1))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    });
+
+    it("supersedes as usual when the built-candidate listing cannot be read", async () => {
+      const { state, gh } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [built(run(1))];
+      state.candidateListErrors = 1;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(warn).toHaveBeenCalledWith(
+        "Could not read release candidates of",
+        run(1).head_sha + "; superseding anyway:",
+        expect.any(Error),
+      );
+      warn.mockRestore();
+    });
+
+    it.each(["failure", "cancelled"])(
+      "still supersedes a source whose candidate ended in %s",
+      async (conclusion) => {
+        const { state, gh } = harness();
+        state.queued = [[run(1)]];
+        state.candidates = [candidate(101, run(1), { status: "completed", conclusion })];
+        expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      },
+    );
+
+    it("ignores a built candidate that is not a trusted main push of the same commit", async () => {
+      const { state, gh } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [
+        candidate(101, run(1), {
+          status: "completed",
+          conclusion: "success",
+          event: "workflow_dispatch",
+        }),
+        candidate(102, run(1), {
+          status: "completed",
+          conclusion: "success",
+          head_sha: "f".repeat(40),
+        }),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+    });
+
     it("cancels each superseded source's unfinished candidate after its CI run", async () => {
       const { state, gh, cancellations } = harness();
       state.candidates = [
@@ -508,8 +608,8 @@ describe("supersedeQueuedCi", () => {
       expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
     });
 
+    // A built (completed, success) candidate keeps its CI run instead; see above.
     it.each([
-      { status: "completed", conclusion: "success" },
       { status: "completed", conclusion: "failure" },
       { event: "workflow_dispatch" },
       { head_branch: "feature" },
@@ -544,7 +644,11 @@ describe("supersedeQueuedCi", () => {
         state.afterCancel = status;
         expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
         expect(posts(cancellations)).toEqual(["actions/runs/1/cancel"]);
-        expect(gh.mock.calls.some(([args]) => args.at(-1)!.includes("release.yml"))).toBe(false);
+        // Only the built-candidate check before the cancel reads candidates; none are
+        // looked up for cancellation.
+        expect(gh.mock.calls.filter(([args]) => args.at(-1)!.includes("release.yml"))).toHaveLength(
+          1,
+        );
       },
     );
 
@@ -619,9 +723,21 @@ describe("supersedeQueuedCi", () => {
       const { state, gh, cancellations } = harness();
       state.queued = [[run(1)]];
       state.candidates = [candidate(101, run(1))];
-      state.candidateListErrors = 1;
+      // The first failure is the built-candidate check, which falls back to superseding;
+      // the second is the post-cancel lookup, which must be retried.
+      state.candidateListErrors = 2;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
       expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
+      expect(gh.mock.calls.filter(([args]) => args.at(-1)!.includes("release.yml"))).toHaveLength(
+        3,
+      );
+      expect(warn).toHaveBeenCalledWith(
+        "Release candidate cleanup failed for",
+        run(1).head_sha + "; retrying once:",
+        expect.any(Error),
+      );
+      warn.mockRestore();
     });
 
     it("keeps superseding the queue when one source's candidate cannot be cancelled", async () => {
