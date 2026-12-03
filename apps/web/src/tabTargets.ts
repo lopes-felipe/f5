@@ -6,6 +6,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 
+import { appPageForPathname, isAppPageId, type AppPageId } from "./appPages";
 import {
   resolveSettingsSearch,
   type SettingsCategory,
@@ -28,7 +29,9 @@ export type TabTarget =
     }
   | {
       key: TabTargetKey;
-      kind: "pullRequests";
+      /** A top-level page from the `APP_PAGES` registry. */
+      kind: "page";
+      page: AppPageId;
     }
   | {
       key: TabTargetKey;
@@ -61,8 +64,8 @@ export function settingsTabTargetKey(): TabTargetKey {
   return "settings";
 }
 
-export function pullRequestsTabTargetKey(): TabTargetKey {
-  return "pullRequests";
+export function pageTabTargetKey(page: AppPageId): TabTargetKey {
+  return `page:${page}`;
 }
 
 export function planningWorkflowTabTargetKey(workflowId: PlanningWorkflowId): TabTargetKey {
@@ -88,11 +91,9 @@ export function parseTabTargetKey(key: TabTargetKey): TabTarget | null {
     };
   }
 
-  if (key === "pullRequests") {
-    return {
-      key,
-      kind: "pullRequests",
-    };
+  if (key.startsWith("page:")) {
+    const page = key.slice("page:".length);
+    return isAppPageId(page) ? { key, kind: "page", page } : null;
   }
 
   if (key.startsWith("thread:")) {
@@ -154,10 +155,12 @@ export function resolveTabTargetFromRoute(route: TabRouteSnapshot | null): TabTa
     };
   }
 
-  if (route.pathname === "/pull-requests") {
+  const appPage = appPageForPathname(route.pathname);
+  if (appPage) {
     return {
-      key: pullRequestsTabTargetKey(),
-      kind: "pullRequests",
+      key: pageTabTargetKey(appPage.id),
+      kind: "page",
+      page: appPage.id,
     };
   }
 
@@ -209,17 +212,14 @@ export function resolveTabTargetFromRoute(route: TabRouteSnapshot | null): TabTa
     };
   }
 
-  if (route.routeId === "/_chat/$threadId" || route.pathname !== "/") {
-    const threadId = route.params.threadId;
-    if (!threadId || route.pathname !== `/${threadId}`) {
-      return null;
-    }
-    return {
-      key: threadTabTargetKey(ThreadId.makeUnsafe(threadId)),
-      kind: "thread",
-      threadId: ThreadId.makeUnsafe(threadId),
-    };
+  // `/` resolved to Home above, so what is left is a thread or an unlisted page.
+  const threadId = route.params.threadId;
+  if (!threadId || route.pathname !== `/${threadId}`) {
+    return null;
   }
-
-  return null;
+  return {
+    key: threadTabTargetKey(ThreadId.makeUnsafe(threadId)),
+    kind: "thread",
+    threadId: ThreadId.makeUnsafe(threadId),
+  };
 }

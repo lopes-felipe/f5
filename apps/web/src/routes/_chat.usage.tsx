@@ -18,7 +18,13 @@ function UsageRouteView() {
   const { settings, updateSettings } = useAppSettings();
   useDocumentTitle("Usage");
   const search = Route.useSearch();
-  const rawSearch = useRouterState({ select: (state) => state.location.search });
+  // Null once navigation leaves Usage: this view stays mounted while the next page loads.
+  const rawSearch = useRouterState({
+    // The location, not the matched route: matches still name Usage while a navigation away
+    // is pending, and normalizing then would bounce back here.
+    select: (state) =>
+      state.location.pathname.replace(/\/+$/, "") === "/usage" ? state.location.search : null,
+  });
   const navigate = Route.useNavigate();
   const router = useRouter();
   const hiddenProviders = useMemo(
@@ -28,7 +34,7 @@ function UsageRouteView() {
 
   // Normalizing invalid or default values replaces the entry instead of pushing.
   useEffect(() => {
-    if (needsSearchNormalization(rawSearch as Record<string, unknown>, search))
+    if (rawSearch && needsSearchNormalization(rawSearch as Record<string, unknown>, search))
       void navigate({ search: () => search, replace: true });
   }, [navigate, rawSearch, search]);
 
