@@ -1,6 +1,7 @@
 import {
   isSettingsTransferKeyAllowed,
   SETTINGS_TRANSFER_FORMAT,
+  SETTINGS_TRANSFER_SERVER_KEYS,
   SETTINGS_TRANSFER_VERSION,
   ServerSettings,
   SettingsTransferPayload,
@@ -28,8 +29,13 @@ function isClientKey(key: string): boolean {
   return Object.hasOwn(CLIENT_FIELDS, key);
 }
 
+const SERVER_TRANSFER_KEY_SET: ReadonlySet<string> = new Set(SETTINGS_TRANSFER_SERVER_KEYS);
+
+/** Client keys by schema; server keys only from the shared allowlist the server also enforces. */
 function isKnownKey(key: string): boolean {
-  return isClientKey(key) || Object.hasOwn(SERVER_FIELDS, key);
+  return (
+    isClientKey(key) || (Object.hasOwn(SERVER_FIELDS, key) && SERVER_TRANSFER_KEY_SET.has(key))
+  );
 }
 
 /**
@@ -125,6 +131,8 @@ export interface SettingsImportChange {
 }
 
 export interface SettingsImportSkip {
+  /** Where the key came from, so a key skipped in both halves gets distinct rows. */
+  readonly scope: "client" | "server";
   readonly key: string;
   readonly reason: string;
 }
@@ -138,6 +146,49 @@ export interface SettingsImportPlan {
   readonly skipped: ReadonlyArray<SettingsImportSkip>;
 }
 
+const MISSING_PROVIDER_REASON = "Uses a provider this profile doesn't have";
+
+function referencedInstanceId(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const instanceId = (value as { instanceId?: unknown }).instanceId;
+  return typeof instanceId === "string" ? instanceId : null;
+}
+
+/**
+ * Settings that point at a provider instance or text generator by id. Instances are not
+ * transferred, so a value naming one this profile lacks would break what reads it: model
+ * selections are skipped, and favorites keep only the entries this profile can use.
+ */
+function adaptToAvailableInstances(
+  key: string,
+  value: unknown,
+  available: ReadonlySet<string> | undefined,
+): { readonly value: unknown } | { readonly skip: string } {
+  if (!available) return { value };
+  if (key.endsWith("ModelSelection")) {
+    const instanceId = referencedInstanceId(value);
+    return instanceId !== null && !available.has(instanceId)
+      ? { skip: MISSING_PROVIDER_REASON }
+      : { value };
+  }
+  if (key === "favorites" && Array.isArray(value)) {
+    const usable = value.filter((favorite: { readonly provider?: unknown }) =>
+      typeof favorite?.provider === "string" ? available.has(favorite.provider) : true,
+    );
+    if (usable.length === 0 && value.length > 0) return { skip: MISSING_PROVIDER_REASON };
+    return { value: usable };
+  }
+  return { value };
+}
+
+export interface PlanSettingsImportOptions {
+  /**
+   * Provider instance and text generator ids this profile has. When given, values that
+   * reference other ids are skipped or trimmed; when unknown, values are kept as they are.
+   */
+  readonly availableInstanceIds?: ReadonlySet<string> | undefined;
+}
+
 /** Decodes each value with its setting's schema and compares it with the current one. */
 export function planSettingsImport(
   values: {
@@ -145,6 +196,7 @@ export function planSettingsImport(
     readonly server: Readonly<Record<string, unknown>>;
   },
   current: Readonly<Partial<UnifiedWebSettings>>,
+  options: PlanSettingsImportOptions = {},
 ): SettingsImportPlan {
   const groups = new Map<string, SettingsImportChange[]>();
   const skipped: SettingsImportSkip[] = [];
@@ -154,20 +206,33 @@ export function planSettingsImport(
   ];
   for (const { key, value, client } of entries) {
     if (!TRANSFER_KEY_SET.has(key) || isClientKey(key) !== client) {
-      skipped.push({ key, reason: "Not something F5 transfers" });
+      skipped.push({
+        scope: client ? "client" : "server",
+        key,
+        reason: "Not something F5 transfers",
+      });
       continue;
     }
     const field = (client ? CLIENT_FIELDS : SERVER_FIELDS)[key]!;
     const decoded = Schema.decodeUnknownExit(field as Schema.Codec<unknown>)(value);
     if (Exit.isFailure(decoded)) {
-      skipped.push({ key, reason: "Not a valid value for this version of F5" });
+      skipped.push({
+        scope: client ? "client" : "server",
+        key,
+        reason: "Not a valid value for this version of F5",
+      });
+      continue;
+    }
+    const adapted = adaptToAvailableInstances(key, decoded.value, options.availableInstanceIds);
+    if ("skip" in adapted) {
+      skipped.push({ scope: client ? "client" : "server", key, reason: adapted.skip });
       continue;
     }
     const settingKey = key as SettingKey;
-    if (!isSettingValueModified(decoded.value, current[settingKey])) continue;
+    if (!isSettingValueModified(adapted.value, current[settingKey])) continue;
     const { group, label } = describeKey(key);
     const list = groups.get(group) ?? [];
-    list.push({ key: settingKey, group, label, current: current[settingKey], next: decoded.value });
+    list.push({ key: settingKey, group, label, current: current[settingKey], next: adapted.value });
     groups.set(group, list);
   }
   return {
@@ -185,6 +250,21 @@ export function settingsImportPatches(changes: ReadonlyArray<SettingsImportChang
     apply: Object.fromEntries(changes.map((change) => [change.key, change.next])),
     undo: Object.fromEntries(changes.map((change) => [change.key, change.current])),
   };
+}
+
+/**
+ * The undo for an applied import, limited to settings that still hold the imported value:
+ * a setting changed since (by hand, another import or another window) is left alone.
+ */
+export function guardedSettingsUndoPatch(
+  changes: ReadonlyArray<SettingsImportChange>,
+  current: Readonly<Partial<UnifiedWebSettings>>,
+): Partial<UnifiedWebSettings> {
+  return Object.fromEntries(
+    changes
+      .filter((change) => !isSettingValueModified(current[change.key], change.next))
+      .map((change) => [change.key, change.current]),
+  );
 }
 
 /** A short, readable value for the preview: On/Off, text, numbers, or a summary. */

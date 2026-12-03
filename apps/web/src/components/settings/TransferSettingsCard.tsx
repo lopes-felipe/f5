@@ -1,11 +1,13 @@
-import type { ProfileId } from "@t3tools/contracts";
+import type { ProfileId, ServerConfig } from "@t3tools/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { DownloadIcon, UploadIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { APP_VERSION } from "../../branding";
 import { pickSettings } from "../../hooks/settingsSelection";
-import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { splitSettingsPatch, useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { downloadTextFile } from "../../lib/downloadTextFile";
+import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { readNativeApi } from "../../nativeApi";
 import { useProfileState } from "../../profileState";
 import { Button } from "../ui/button";
@@ -13,9 +15,13 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import { SettingsCard } from "./SettingsCard";
 import { SettingsImportDialog } from "./SettingsImportDialog";
-import { useSettingsTransferRequest } from "./settingsTransferRequest";
+import {
+  SETTINGS_EXPORT_REQUEST_TTL_MS,
+  useSettingsTransferRequest,
+} from "./settingsTransferRequest";
 import {
   buildSettingsExport,
+  guardedSettingsUndoPatch,
   parseSettingsTransfer,
   planSettingsImport,
   SETTINGS_TRANSFER_KEYS,
@@ -27,6 +33,8 @@ import {
 } from "./settingsTransfer";
 
 const selectTransferSettings = pickSettings(SETTINGS_TRANSFER_KEYS);
+const selectProviderInstanceIds = (config: ServerConfig) =>
+  config.providers.map((provider) => provider.instanceId as string);
 
 const PROFILE_COPY_NOTICE =
   "Interface settings (appearance, chat, notifications) aren't included; use Export in that profile to bring them over.";
@@ -40,10 +48,34 @@ interface PendingImport {
 /** Export, import and copy-from-profile for settings, on the Data & backup page. */
 export function TransferSettingsCard() {
   const settings = useSettings(selectTransferSettings);
+  // Read by Undo when it runs, so it sees changes made after the import.
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const textGenerators = useSettings((current) => current.textGenerators);
+  // Until the server config arrives, server settings are only their defaults.
+  const providerInstanceIds = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectProviderInstanceIds,
+  }).data;
+  const serverConfigLoaded = providerInstanceIds !== undefined;
+  const availableInstanceIds = useMemo(
+    () =>
+      providerInstanceIds === undefined
+        ? undefined
+        : new Set<string>([...providerInstanceIds, ...Object.keys(textGenerators)]),
+    [providerInstanceIds, textGenerators],
+  );
   const { updateSettings } = useUpdateSettings();
   const active = useProfileState((state) => state.active);
   const profiles = useProfileState((state) => state.profiles);
-  const otherProfiles = useMemo(() => profiles.filter((profile) => !profile.isActive), [profiles]);
+  // A Linux VM profile keeps its settings on the guest disk, which the host cannot read.
+  const otherProfiles = useMemo(
+    () =>
+      profiles.filter(
+        (profile) => !profile.isActive && profile.executionEnvironment !== "linux-vm",
+      ),
+    [profiles],
+  );
   const canCopyFromProfile = readNativeApi()?.profiles?.readSettingsTransfer !== undefined;
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [pending, setPending] = useState<PendingImport | null>(null);
@@ -60,14 +92,16 @@ export function TransferSettingsCard() {
     );
   };
 
-  const pendingExport = useSettingsTransferRequest((state) => state.pendingExport);
+  const exportRequestedAt = useSettingsTransferRequest((state) => state.exportRequestedAt);
   const clearRequest = useSettingsTransferRequest((state) => state.clear);
   const exportForPalette = useEffectEvent(exportSettings);
   useEffect(() => {
-    if (!pendingExport) return;
+    // Wait for the server config, or the export would carry no server settings.
+    if (exportRequestedAt === null || !serverConfigLoaded) return;
     clearRequest();
+    if (Date.now() - exportRequestedAt > SETTINGS_EXPORT_REQUEST_TTL_MS) return;
     exportForPalette();
-  }, [pendingExport, clearRequest]);
+  }, [exportRequestedAt, serverConfigLoaded, clearRequest]);
 
   const openPreview = (next: PendingImport) => {
     setPending(next);
@@ -83,7 +117,19 @@ export function TransferSettingsCard() {
       });
       return;
     }
-    const parsed = parseSettingsTransfer(await file.text());
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: "Couldn't import settings",
+        description:
+          `This file could not be read. ${cause instanceof Error ? cause.message : ""}`.trim(),
+      });
+      return;
+    }
+    const parsed = parseSettingsTransfer(text);
     if (!parsed.ok) {
       toastManager.add({
         type: "error",
@@ -94,7 +140,7 @@ export function TransferSettingsCard() {
     }
     openPreview({
       title: `Import settings from ${file.name}`,
-      plan: planSettingsImport(parsed.payload, settings),
+      plan: planSettingsImport(parsed.payload, settings, { availableInstanceIds }),
     });
   };
 
@@ -106,7 +152,7 @@ export function TransferSettingsCard() {
       openPreview({
         title: `Copy settings from ${name}`,
         notice: PROFILE_COPY_NOTICE,
-        plan: planSettingsImport({ server: transfer.server }, settings),
+        plan: planSettingsImport({ server: transfer.server }, settings, { availableInstanceIds }),
       });
     } catch (cause) {
       toastManager.add({
@@ -117,14 +163,32 @@ export function TransferSettingsCard() {
     }
   };
 
-  const apply = (changes: ReadonlyArray<SettingsImportChange>) => {
-    const { apply: patch, undo } = settingsImportPatches(changes);
+  const apply = async (changes: ReadonlyArray<SettingsImportChange>) => {
+    const { apply: patch } = settingsImportPatches(changes);
     setDialogOpen(false);
-    void updateSettings(patch);
+    const undo = () => void updateSettings(guardedSettingsUndoPatch(changes, settingsRef.current));
+    try {
+      // Interface settings apply at once; this waits for the server to store the rest.
+      await updateSettings(patch, { reportErrors: false });
+    } catch (cause) {
+      const serverKeys = new Set(Object.keys(splitSettingsPatch(patch).serverPatch));
+      const appliedCount = changes.filter((change) => !serverKeys.has(change.key)).length;
+      toastManager.add({
+        type: "error",
+        title: "Couldn't import all settings",
+        description: `${
+          appliedCount > 0
+            ? `${appliedCount} interface setting${appliedCount === 1 ? " was" : "s were"} changed, but`
+            : "Nothing was changed:"
+        } F5 couldn't save the rest. ${cause instanceof Error ? cause.message : String(cause)}`,
+        ...(appliedCount > 0 ? { actionProps: { children: "Undo", onClick: undo } } : {}),
+      });
+      return;
+    }
     toastManager.add({
       type: "success",
       title: `Changed ${changes.length} setting${changes.length === 1 ? "" : "s"}`,
-      actionProps: { children: "Undo", onClick: () => void updateSettings(undo) },
+      actionProps: { children: "Undo", onClick: undo },
     });
   };
 
@@ -179,7 +243,7 @@ export function TransferSettingsCard() {
         notice={pending?.notice}
         plan={pending?.plan ?? null}
         onOpenChange={setDialogOpen}
-        onApply={apply}
+        onApply={(changes) => void apply(changes)}
       />
     </SettingsCard>
   );

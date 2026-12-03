@@ -5,10 +5,12 @@ import type {
   GithubLoginStatus,
 } from "@t3tools/contracts";
 import { normalizeGithubHost } from "@t3tools/shared/github";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { readNativeApi } from "../../nativeApi";
+import { GITHUB_STATUS_RECOMMENDATION_QUERY_KEY } from "./SettingsRecommendations.logic";
 
 export const GITHUB_IDENTITY_DEBOUNCE_MS = 350;
 export const GITHUB_LOGIN_POLL_MS = 1500;
@@ -54,6 +56,7 @@ export function useGithubAccount() {
   const [action, setAction] = useState<GithubAccountAction | null>(null);
   const [actionError, setActionError] = useState("");
   const identityRevision = useRef(0);
+  const queryClient = useQueryClient();
 
   const checkIdentity = useCallback(
     async (target: string) => {
@@ -85,6 +88,18 @@ export function useGithubAccount() {
     identityRevision.current++;
     setConnection(next);
   }, []);
+
+  // Keeps General's "Connect GitHub" recommendation in step with sign-ins and sign-outs here.
+  const settledGithubComState =
+    connection.kind === "connected" || connection.kind === "disconnected"
+      ? connection.host === "github.com"
+        ? connection.kind
+        : null
+      : null;
+  useEffect(() => {
+    if (settledGithubComState === null) return;
+    void queryClient.invalidateQueries({ queryKey: GITHUB_STATUS_RECOMMENDATION_QUERY_KEY });
+  }, [queryClient, settledGithubComState]);
 
   useEffect(() => {
     setActionError("");

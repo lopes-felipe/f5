@@ -1,26 +1,30 @@
-import type { ServerConfig, StorageUsageReport } from "@t3tools/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ServerConfig, StorageGetUsageResult } from "@t3tools/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
 import { useMemo } from "react";
 
+import { storageUsageKey } from "../../hooks/useStorageStatus";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { readNativeApi } from "../../nativeApi";
 import { Button } from "../ui/button";
 import { SettingsCard } from "./SettingsCard";
 import { getSettingsItemRoute } from "./settingsRouting";
-import { buildSettingsRecommendations } from "./SettingsRecommendations.logic";
+import {
+  buildSettingsRecommendations,
+  GITHUB_STATUS_RECOMMENDATION_QUERY_KEY,
+} from "./SettingsRecommendations.logic";
 
 const EMPTY_PROVIDERS: ServerConfig["providers"] = [];
 const selectProviders = (config: ServerConfig) => config.providers;
-/** The Storage page's usage scan; read from the cache only, never started from here. */
-const STORAGE_USAGE_QUERY_KEY = ["storage", "usage"] as const;
+const selectReclaimableBytes = (result: StorageGetUsageResult) =>
+  result.report?.reclaimableBytes ?? null;
 
 function useGithubConnected(): boolean | null {
   const api = readNativeApi()?.profiles;
   const status = useQuery({
-    queryKey: ["settings", "recommendations", "github-status"],
+    queryKey: GITHUB_STATUS_RECOMMENDATION_QUERY_KEY,
     queryFn: () => api!.githubStatus({ host: "github.com" }),
     enabled: api !== undefined,
     staleTime: 5 * 60_000,
@@ -36,17 +40,24 @@ export function SettingsRecommendations() {
   const scheduledBackupsEnabled = useSettings((settings) => settings.scheduledBackupsEnabled);
   const automaticCleanupEnabled = useSettings((settings) => settings.storageCleanup.enabled);
   const { updateSettings } = useUpdateSettings();
-  const providers =
-    useQuery({ ...serverConfigQueryOptions(), select: selectProviders }).data ?? EMPTY_PROVIDERS;
+  const providersQuery = useQuery({ ...serverConfigQueryOptions(), select: selectProviders });
+  const providers = providersQuery.data ?? EMPTY_PROVIDERS;
+  // Until the server config arrives, server-backed values are only their defaults.
+  const serverSettingsLoaded = providersQuery.data !== undefined;
   const githubConnected = useGithubConnected();
-  const queryClient = useQueryClient();
+  // The Storage page's last usage scan, observed from the cache; never started from here.
   const reclaimableBytes =
-    queryClient.getQueryData<StorageUsageReport>(STORAGE_USAGE_QUERY_KEY)?.reclaimableBytes ?? null;
+    useQuery<StorageGetUsageResult, Error, number | null>({
+      queryKey: storageUsageKey,
+      enabled: false,
+      select: selectReclaimableBytes,
+    }).data ?? null;
   const recommendations = useMemo(
     () =>
       buildSettingsRecommendations({
         providers,
         githubConnected,
+        serverSettingsLoaded,
         scheduledBackupsEnabled,
         automaticCleanupEnabled,
         reclaimableBytes,
@@ -54,6 +65,7 @@ export function SettingsRecommendations() {
       }),
     [
       providers,
+      serverSettingsLoaded,
       githubConnected,
       scheduledBackupsEnabled,
       automaticCleanupEnabled,

@@ -1323,8 +1323,17 @@ function OpenCommandPaletteDialog(props: {
       searchTerms: ["export", "settings", "backup", "transfer", "json"],
       icon: <DownloadIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        useSettingsTransferRequest.getState().requestExport();
-        await navigate({ to: "/settings", search: { category: "data", item: "storage.transfer" } });
+        const request = useSettingsTransferRequest.getState();
+        request.requestExport();
+        try {
+          await navigate({
+            to: "/settings",
+            search: { category: "data", item: "storage.transfer" },
+          });
+        } catch (error) {
+          request.clear();
+          throw error;
+        }
       },
     },
     {

@@ -2,6 +2,7 @@ import * as FS from "node:fs/promises";
 import * as OS from "node:os";
 import * as Path from "node:path";
 
+import { SETTINGS_TRANSFER_SERVER_KEYS } from "@t3tools/contracts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { readProfileSettingsTransfer } from "./profileSettingsTransfer.ts";
@@ -73,4 +74,40 @@ it("refuses the active profile and unknown profiles", async () => {
   await expect(
     readProfileSettingsTransfer({ list, activeProfileId: activeId, profileId: "c".repeat(32) }),
   ).rejects.toThrow("no longer exists");
+});
+
+it("never sends legacy provider credentials, discovery roots or other unlisted server keys", async () => {
+  await writeOtherSettings({
+    providers: { opencode: { serverPassword: "hunter2", binaryPath: "/opt/opencode" } },
+    storageDiscovery: { repositoryRoots: ["/Users/someone/src"] },
+    previousWorktreesDirectories: ["/Users/someone/old-worktrees"],
+    gitAuthorEmail: "someone@example.com",
+    toString: "not a schema",
+    constructor: { prototype: {} },
+    keepAwakeWhileAgentsWork: true,
+  });
+  const result = await readProfileSettingsTransfer({
+    list,
+    activeProfileId: activeId,
+    profileId: otherId,
+  });
+  expect(result.server).toEqual({ keepAwakeWhileAgentsWork: true });
+  expect(
+    Object.keys(result.server).every((key) => SETTINGS_TRANSFER_SERVER_KEYS.includes(key)),
+  ).toBe(true);
+  const serialized = JSON.stringify(result);
+  for (const leaked of ["hunter2", "/opt/opencode", "/Users/someone", "someone@example.com"]) {
+    expect(serialized).not.toContain(leaked);
+  }
+});
+
+it("reads settings files with comments and trailing commas, as the settings service does", async () => {
+  await FS.mkdir(Path.join(root, "other"), { recursive: true });
+  await FS.writeFile(
+    Path.join(root, "other", "settings.json"),
+    '{\n  // kept awake for long runs\n  "keepAwakeWhileAgentsWork": true,\n}\n',
+  );
+  await expect(
+    readProfileSettingsTransfer({ list, activeProfileId: activeId, profileId: otherId }),
+  ).resolves.toEqual({ server: { keepAwakeWhileAgentsWork: true } });
 });

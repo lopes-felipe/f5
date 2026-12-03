@@ -99,7 +99,7 @@ export function SettingsImportDialog({
               <summary className="cursor-pointer">Skipped ({skipped.length})</summary>
               <ul className="mt-1 space-y-0.5 pl-4">
                 {skipped.map((skip) => (
-                  <li key={skip.key}>
+                  <li key={`${skip.scope}:${skip.key}`}>
                     <span className="font-mono">{skip.key}</span>: {skip.reason}
                   </li>
                 ))}

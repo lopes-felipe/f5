@@ -338,16 +338,6 @@ function createNativeApiMock(options?: { serverConfig?: Partial<ServerConfig> })
       startLogin: vi.fn(),
       onStatusUpdated: vi.fn(() => () => {}),
     },
-    // System status › Storage: subscriptions return an unsubscribe, reads stay pending.
-    storage: new Proxy(
-      {},
-      {
-        get: (_target, key) =>
-          typeof key === "string" && key.startsWith("on")
-            ? () => () => {}
-            : () => new Promise(() => {}),
-      },
-    ),
     orchestration: {
       getSnapshot: vi.fn(async () => ({
         snapshotSequence: 1,
@@ -418,7 +408,7 @@ async function renderSettingsRoute(
     expect(document.body.textContent).toMatch(options?.ready ?? /settings/i);
   });
 
-  return { screen, router, history };
+  return { screen, router, history, queryClient: router.options.context.queryClient };
 }
 
 describe("settings route", () => {
@@ -1224,6 +1214,69 @@ describe("settings route", () => {
             .composerRichTextEnabled,
         ).toBe(true),
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("reports a failed import save once, without a success toast", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=data");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    api.server.updateSettings.mockRejectedValueOnce(new Error("Server unavailable"));
+    try {
+      await expect.element(page.getByRole("heading", { name: "Transfer settings" })).toBeVisible();
+      const input = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Settings file to import"]',
+      );
+      if (!input) throw new Error("Missing import input");
+      const file = new File(
+        [
+          JSON.stringify({
+            format: "f5-settings",
+            version: 1,
+            exportedAt: "2026-12-01T00:00:00.000Z",
+            appVersion: "0.1.20",
+            client: { composerRichTextEnabled: false },
+            server: { keepAwakeWhileAgentsWork: true },
+          }),
+        ],
+        "work.json",
+        { type: "application/json" },
+      );
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Apply 2 changes" }).click();
+      await expect.element(page.getByText("Couldn't import all settings")).toBeVisible();
+      await expect.element(page.getByText(/1 interface setting was changed/)).toBeVisible();
+      expect(document.body.textContent).not.toContain("Changed 2 settings");
+      expect(document.body.textContent).not.toContain("Couldn't save setting");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("recommends automatic cleanup from a cached storage scan without starting one", async () => {
+    const { screen, queryClient } = await renderSettingsRoute("/settings?category=general", {
+      serverConfig: {
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          scheduledBackupsEnabled: true,
+          storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, enabled: false },
+        },
+      },
+    });
+    try {
+      queryClient.setQueryData(["storage", "usage"], {
+        report: { reclaimableBytes: 6 * 1024 ** 3 },
+      });
+      await expect.element(page.getByText("Turn on automatic cleanup")).toBeVisible();
+      expect(document.body.textContent).not.toContain("Turn on scheduled backups");
     } finally {
       await screen.unmount();
     }

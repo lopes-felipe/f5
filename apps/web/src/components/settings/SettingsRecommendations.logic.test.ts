@@ -35,6 +35,19 @@ describe("buildSettingsRecommendations", () => {
     expect(buildSettingsRecommendations(BASE)).toEqual([]);
   });
 
+  it("holds server-backed recommendations until the server config loads", () => {
+    const input = {
+      ...BASE,
+      scheduledBackupsEnabled: false,
+      automaticCleanupEnabled: false,
+      reclaimableBytes: CLEANUP_RECOMMENDATION_THRESHOLD_BYTES + 1,
+    };
+    expect(buildSettingsRecommendations({ ...input, serverSettingsLoaded: false })).toEqual([]);
+    expect(
+      buildSettingsRecommendations({ ...input, serverSettingsLoaded: true }).map(({ id }) => id),
+    ).toEqual(["scheduled-backups", "automatic-cleanup"]);
+  });
+
   it("asks to sign in only to enabled, installed, signed-out instances", () => {
     const ids = buildSettingsRecommendations({
       ...BASE,

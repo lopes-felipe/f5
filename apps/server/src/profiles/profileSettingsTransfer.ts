@@ -1,12 +1,15 @@
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   DEFAULT_SERVER_SETTINGS,
   isSettingsTransferKeyAllowed,
   type ProfileSettingsTransfer,
   ServerSettings,
+  SETTINGS_TRANSFER_SERVER_KEYS,
 } from "@t3tools/contracts";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { Exit, Schema } from "effect";
 
 interface ProfileListing {
@@ -18,6 +21,8 @@ interface ProfileListing {
 }
 
 const SERVER_SETTING_FIELDS: Readonly<Record<string, Schema.Top>> = ServerSettings.fields;
+// The same lenient parser the settings service uses: comments and trailing commas are fine.
+const decodeSettingsDocument = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
 
 async function readSettingsFile(path: string): Promise<string | null> {
   try {
@@ -29,8 +34,8 @@ async function readSettingsFile(path: string): Promise<string | null> {
 }
 
 /**
- * Another profile's server settings for "Copy from profile": only transferable keys (no
- * secrets, machine paths, provider instances or per-project data) whose value decodes and
+ * Another profile's server settings for "Copy from profile": only the explicitly
+ * transferable keys (never secrets, machine paths, provider instances or per-project data) whose value decodes and
  * differs from the default. Refuses the active profile and unknown ids.
  */
 export async function readProfileSettingsTransfer(input: {
@@ -46,23 +51,27 @@ export async function readProfileSettingsTransfer(input: {
   }
   const raw = await readSettingsFile(Path.join(profile.stateDir, "settings.json"));
   if (raw === null) return { server: {} };
-  let document: unknown;
-  try {
-    document = JSON.parse(raw);
-  } catch {
-    throw new Error("That profile's settings file could not be read.");
-  }
+  const parsed = decodeSettingsDocument(raw);
+  if (Exit.isFailure(parsed)) throw new Error("That profile's settings file could not be read.");
+  const document = parsed.value;
   if (typeof document !== "object" || document === null || Array.isArray(document)) {
     return { server: {} };
   }
   const defaults = DEFAULT_SERVER_SETTINGS as unknown as Readonly<Record<string, unknown>>;
   const server: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(document)) {
-    const field = SERVER_SETTING_FIELDS[key];
-    if (!field || !isSettingsTransferKeyAllowed(key)) continue;
-    if (Exit.isFailure(Schema.decodeUnknownExit(field as Schema.Codec<unknown>)(value))) continue;
-    if (JSON.stringify(value) === JSON.stringify(defaults[key])) continue;
-    server[key] = value;
+  for (const key of SETTINGS_TRANSFER_SERVER_KEYS) {
+    // The allowlist is the boundary; the deny list and name pattern are a second check.
+    if (!Object.hasOwn(document, key) || !isSettingsTransferKeyAllowed(key)) continue;
+    const field = Object.hasOwn(SERVER_SETTING_FIELDS, key)
+      ? SERVER_SETTING_FIELDS[key]
+      : undefined;
+    if (!field) continue;
+    const decoded = Schema.decodeUnknownExit(field as Schema.Codec<unknown>)(
+      (document as Record<string, unknown>)[key],
+    );
+    // Send the decoded value, so fields the schema does not know never leave this profile.
+    if (Exit.isFailure(decoded) || isDeepStrictEqual(decoded.value, defaults[key])) continue;
+    server[key] = decoded.value;
   }
   return { server };
 }

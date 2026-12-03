@@ -95,6 +95,8 @@ export const ProfileUpdateInput = Schema.Struct({
 });
 export type ProfileUpdateInput = typeof ProfileUpdateInput.Type;
 export const ProfileDeleteInput = Schema.Struct({ profileId: ProfileId });
+/** Reads another profile's transferable settings; kept apart from delete so each can evolve. */
+export const ProfileReadSettingsTransferInput = Schema.Struct({ profileId: ProfileId });
 export const ProviderAccountStartInput = Schema.Struct({ instanceId: ProviderInstanceId });
 export const ProviderAccountLoginStartInput = Schema.Struct({
   ...ProviderAccountStartInput.fields,

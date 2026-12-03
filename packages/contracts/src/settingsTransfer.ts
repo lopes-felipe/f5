@@ -41,11 +41,36 @@ export function isSettingsTransferKeyAllowed(key: string): boolean {
   );
 }
 
+/**
+ * The only server settings a transfer carries, explicitly listed so a new server field (or a
+ * nested secret inside one) never travels by accident. The web registry test asserts this list
+ * matches the server keys its Settings rows bind.
+ */
+export const SETTINGS_TRANSFER_SERVER_KEYS: ReadonlyArray<string> = [
+  "enableAssistantStreaming",
+  "htmlRenderInteractivity",
+  "enableProviderUpdateChecks",
+  "keepAwakeWhileAgentsWork",
+  "defaultRuntimeMode",
+  "defaultThreadEnvMode",
+  "textGenerationModelSelection",
+  "resumeActiveTurnsAfterRestart",
+  "autoResumeUsageLimitedThreads",
+  "usageBackgroundSampling",
+  "enableClaudePromptSuggestions",
+  "enableAgentBrowserAccess",
+  "autoLinkShellCreatedMergeRequests",
+  "removeAgentCreditsOnMerge",
+  "worktreeSubmodules",
+  "autoPullDefaultBranch",
+  "prHubDefaultMergeMethod",
+];
+
 const SettingsTransferValues = Schema.Record(Schema.String, Schema.Unknown);
 
 export const SettingsTransferPayload = Schema.Struct({
   format: Schema.Literal(SETTINGS_TRANSFER_FORMAT),
-  version: Schema.Int,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   exportedAt: Schema.String,
   appVersion: Schema.String,
   /** Interface settings, kept in each profile's browser storage. */
