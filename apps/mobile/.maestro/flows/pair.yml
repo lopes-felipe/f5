@@ -14,7 +14,9 @@ appId: io.github.lopesfelipe.f5.mobile
 - tapOn:
     id: "phone-pair-code"
 - inputText: ${F5_CODE}
-- hideKeyboard
+# The code field has no dismiss key, and iOS hideKeyboard can give up ("Couldn't hide the
+# keyboard"). A tap on the instructions dismisses it: the scroll view lets untouched taps through.
+- tapOn: "On your host, open Settings.*"
 - tapOn: "Review pairing"
 - assertVisible: "Confirm pairing"
 - tapOn: "Confirm and pair"
