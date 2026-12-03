@@ -393,7 +393,9 @@ export async function connectSshRoute(input: {
   profileId: string;
   signal: AbortSignal;
   onState: (state: RemoteState) => void;
-  action?: "stop" | "uninstall" | "update";
+  action?: "stop" | "uninstall" | "update" | "test";
+  /** With `test`, receives the bootstrap status; nothing is installed or started. */
+  onTest?: (status: BootstrapStatus) => void;
   /** A retry after transport loss; it never restarts the remote for an update. */
   reconnect?: boolean;
   /** Reports update and staging outcomes for the server log. */
@@ -542,6 +544,11 @@ export async function connectSshRoute(input: {
     const installed = parseBootstrapStatus(
       requireResult(status, "The host did not report a supported Linux runtime."),
     );
+    if (input.action === "test") {
+      input.onTest?.(installed);
+      await close();
+      return;
+    }
     input.onState({ status: "connecting", installed: installed.version !== null });
     const target = installed.platform;
     const verifyIdentity = (environmentId: unknown) => {

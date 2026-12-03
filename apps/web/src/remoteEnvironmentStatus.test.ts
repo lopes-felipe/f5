@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import {
+  environmentActions,
+  environmentStatusPill,
+  environmentVersionLine,
+  formatDuration,
+  installProgress,
+  relativeTime,
+} from "./remoteEnvironmentStatus";
+
+const MB = 1024 ** 2;
+
+describe("environment status presentation", () => {
+  it("groups statuses into five pills", () => {
+    expect(environmentStatusPill({ status: "connected" })).toEqual({
+      label: "Connected",
+      tone: "success",
+    });
+    expect(environmentStatusPill({ status: "installing" }).tone).toBe("info");
+    expect(environmentStatusPill({ status: "disconnected" }).label).toBe("Offline");
+    for (const status of ["update-required", "client-outdated", "refused"] as const)
+      expect(environmentStatusPill({ status }).label).toBe("Needs action");
+    expect(environmentStatusPill({ status: "error" }).tone).toBe("error");
+  });
+
+  it("joins the version line and omits it before the first connect", () => {
+    expect(
+      environmentVersionLine({
+        version: "0.1.14",
+        platform: "linux-arm64",
+        updateStaged: "0.1.15",
+      }),
+    ).toBe("v0.1.14 · linux-arm64 · update 0.1.15 staged");
+    expect(environmentVersionLine({})).toBeUndefined();
+  });
+
+  it("formats relative times and durations", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    expect(relativeTime("2026-12-01T11:59:30Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-01T11:00:00Z", now)).toBe("1 h ago");
+    expect(relativeTime("2026-11-28T12:00:00Z", now)).toBe("3 d ago");
+    expect(relativeTime(undefined, now)).toBeUndefined();
+    expect(formatDuration(42)).toBe("42 s");
+    expect(formatDuration(3900)).toBe("1 h 5 min");
+  });
+});
+
+describe("installProgress", () => {
+  it("moves from preparing through uploading to verifying", () => {
+    expect(installProgress({ status: "connected" }, [])).toBeUndefined();
+    expect(installProgress({ status: "installing", bytesTotal: 100 * MB }, [])).toEqual({
+      phase: "Preparing",
+    });
+    expect(
+      installProgress({ status: "installing", bytesReceived: 100 * MB, bytesTotal: 100 * MB }, []),
+    ).toMatchObject({ phase: "Verifying and starting", fraction: 1 });
+  });
+
+  it("derives rate and ETA from recent samples only", () => {
+    const row = { status: "installing" as const, bytesReceived: 48 * MB, bytesTotal: 100 * MB };
+    expect(
+      installProgress(row, [
+        { at: 0, bytes: 0 },
+        { at: 20_000, bytes: 16 * MB },
+        { at: 24_000, bytes: 32 * MB },
+        { at: 28_000, bytes: 48 * MB },
+      ]),
+    ).toEqual({
+      phase: "Uploading",
+      fraction: 0.48,
+      bytes: "48 MB of 100 MB",
+      rate: "4.0 MB/s",
+      eta: "13 s left",
+    });
+    expect(installProgress(row, [{ at: 0, bytes: 48 * MB }])).not.toHaveProperty("rate");
+  });
+});
+
+describe("environmentActions", () => {
+  it("offers one primary action per status", () => {
+    expect(environmentActions({ status: "disconnected" }).primary).toBe("connect");
+    expect(environmentActions({ status: "installing" }).primary).toBe("cancel");
+    expect(environmentActions({ status: "connected" }).primary).toBe("disconnect");
+    expect(environmentActions({ status: "update-required" }).primary).toBe("update");
+    expect(environmentActions({ status: "refused" }).primary).toBe("retry");
+  });
+
+  it("lists only applicable menu entries", () => {
+    expect(environmentActions({ status: "disconnected", installed: false }).menu).toEqual([
+      "edit",
+      "remove",
+    ]);
+    expect(environmentActions({ status: "connected" }).menu).toEqual([
+      "edit",
+      "update",
+      "stop",
+      "remove",
+      "uninstall",
+    ]);
+    expect(
+      environmentActions({
+        status: "refused",
+        outcomeClass: "identity",
+        pinnedEnvironmentId: "env" as never,
+      }).menu,
+    ).toContain("forget");
+    expect(environmentActions({ status: "installing" }).menu).toEqual([
+      "edit",
+      "remove",
+      "uninstall",
+    ]);
+  });
+});

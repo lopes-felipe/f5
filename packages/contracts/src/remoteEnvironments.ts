@@ -39,6 +39,38 @@ export const RemoteEnvironmentUpdate = Schema.Struct({
   settings: RemoteEnvironmentSettings,
   forgetIdentity: Schema.optionalKey(Schema.Boolean),
 });
+/** Checks an SSH alias without saving it or installing anything. */
+export const RemoteEnvironmentTestInput = Schema.Struct({
+  host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  allowUnverifiedHostKey: Schema.optionalKey(Schema.Boolean),
+});
+export const RemoteEnvironmentTestCheckId = Schema.Literals([
+  "openssh",
+  "host-key",
+  "sign-in",
+  "platform",
+  "glibc",
+  "disk",
+  "runtime",
+]);
+export const RemoteEnvironmentTestCheck = Schema.Struct({
+  id: RemoteEnvironmentTestCheckId,
+  status: Schema.Literals(["ok", "warn", "fail", "skipped"]),
+  detail: Schema.optionalKey(Schema.String),
+});
+export const RemoteEnvironmentTestResult = Schema.Struct({
+  checks: Schema.Array(RemoteEnvironmentTestCheck),
+  /** The alias disables host-key checking; saving it needs explicit consent. */
+  hostKeyConsentRequired: Schema.Boolean,
+  /** A command the user can run in a terminal to fix the failing check. */
+  command: Schema.optionalKey(Schema.String),
+});
+export type RemoteEnvironmentTestResult = typeof RemoteEnvironmentTestResult.Type;
+/** Non-wildcard `Host` aliases from the local OpenSSH configuration. */
+export const RemoteEnvironmentHostSuggestions = Schema.Struct({
+  hosts: Schema.Array(Schema.String),
+});
+
 /** Why the last connection attempt ended; never contains host output or secrets. */
 export const RemoteEnvironmentOutcomeClass = Schema.Literals([
   "host-key",

@@ -1,0 +1,93 @@
+import "../../index.css";
+import { WS_METHODS, type RemoteEnvironmentTestResult } from "@t3tools/contracts";
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+const request = vi.hoisted(() => vi.fn<(method: string, input?: unknown) => Promise<unknown>>());
+vi.mock("../../remoteEnvironments", () => ({ remoteEnvironmentRequest: request }));
+
+const { RemoteEnvironmentDialog } = await import("./RemoteEnvironmentDialog");
+
+const consentRequired: RemoteEnvironmentTestResult = {
+  checks: [
+    { id: "openssh", status: "ok" },
+    {
+      id: "host-key",
+      status: "fail",
+      detail: "This SSH host disables host-key checking. Explicit consent is required.",
+    },
+    { id: "sign-in", status: "skipped" },
+    { id: "platform", status: "skipped" },
+    { id: "glibc", status: "skipped" },
+    { id: "disk", status: "skipped" },
+    { id: "runtime", status: "skipped" },
+  ],
+  hostKeyConsentRequired: true,
+  command: "ssh devbox",
+};
+const passing: RemoteEnvironmentTestResult = {
+  checks: consentRequired.checks.map((check) => ({ id: check.id, status: "ok" })),
+  hostKeyConsentRequired: false,
+};
+
+afterEach(() => {
+  request.mockReset();
+});
+
+it("tests an alias, asks for host-key consent inline and saves without navigating", async () => {
+  request.mockImplementation(async (method, input) => {
+    if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: ["devbox", "build-vm"] };
+    if (method === WS_METHODS.environmentsTest)
+      return (input as { allowUnverifiedHostKey?: boolean }).allowUnverifiedHostKey
+        ? passing
+        : consentRequired;
+    if (method === WS_METHODS.environmentsAdd) return { id: "a".repeat(32), ...(input as object) };
+    throw new Error("unexpected " + method);
+  });
+  const onSaved = vi.fn();
+  const onOpenChange = vi.fn();
+  await render(<RemoteEnvironmentDialog open onOpenChange={onOpenChange} onSaved={onSaved} />);
+  // No consent switch until a test shows the alias needs it.
+  expect(page.getByRole("switch", { name: "Allow an unverified host key" }).query()).toBeNull();
+  await page.getByRole("combobox", { name: "SSH host" }).fill("devbox");
+  await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("devbox");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect.element(page.getByText("Fix it in a terminal:")).toBeVisible();
+  await expect.element(page.getByText("ssh devbox", { exact: true })).toBeVisible();
+  const consent = page.getByRole("switch", { name: "Allow an unverified host key" });
+  await consent.click();
+  // Changing consent invalidates the earlier result.
+  await expect.element(page.getByText("Fix it in a terminal:")).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect.element(page.getByRole("list", { name: "Connection check results" })).toBeVisible();
+  expect(
+    request.mock.calls.filter(([method]) => method === WS_METHODS.environmentsTest).at(-1)?.[1],
+  ).toEqual({ host: "devbox", allowUnverifiedHostKey: true });
+  await page.getByRole("switch", { name: "Update the runtime automatically" }).click();
+  await page.getByRole("button", { name: "Add remote" }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(request).toHaveBeenCalledWith(WS_METHODS.environmentsAdd, {
+    name: "devbox",
+    routes: [{ kind: "ssh", host: "devbox", allowUnverifiedHostKey: true }],
+    keepRunning: true,
+    stayConnected: false,
+    autoUpdate: "off",
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+it("keeps the dialog open with the error when saving fails", async () => {
+  request.mockImplementation(async (method) => {
+    if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: [] };
+    throw new Error("A remote with this name exists.");
+  });
+  const onOpenChange = vi.fn();
+  await render(<RemoteEnvironmentDialog open onOpenChange={onOpenChange} />);
+  await page.getByRole("combobox", { name: "SSH host" }).fill("devbox");
+  await page.getByRole("button", { name: "Add remote" }).click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("A remote with this name exists.");
+  expect(onOpenChange).not.toHaveBeenCalledWith(false);
+});

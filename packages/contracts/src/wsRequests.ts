@@ -3,6 +3,7 @@ import {
   RemoteEnvironmentSettings,
   RemoteEnvironmentTarget,
   RemoteEnvironmentUninstall,
+  RemoteEnvironmentTestInput,
   RemoteEnvironmentUpdate,
 } from "./remoteEnvironments";
 import { AgentSessionImportInput } from "./agentSessions";
@@ -448,6 +449,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.environmentsStopServer, RemoteEnvironmentTarget),
   tagRequestBody(WS_METHODS.environmentsUpdateRuntime, RemoteEnvironmentTarget),
   tagRequestBody(WS_METHODS.environmentsUninstall, RemoteEnvironmentUninstall),
+  tagRequestBody(WS_METHODS.environmentsTest, RemoteEnvironmentTestInput),
+  tagRequestBody(WS_METHODS.environmentsSuggestHosts, Schema.Struct({})),
   tagRequestBody(WS_METHODS.githubLoginStart, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginStatus, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginCancel, GithubLoginHandleInput),

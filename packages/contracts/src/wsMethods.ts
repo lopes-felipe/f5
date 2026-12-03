@@ -9,6 +9,8 @@ export const WS_METHODS = {
   environmentsStopServer: "environments.stopServer",
   environmentsUpdateRuntime: "environments.updateRuntime",
   environmentsUninstall: "environments.uninstall",
+  environmentsTest: "environments.test",
+  environmentsSuggestHosts: "environments.suggestHosts",
   scheduledTasksList: SCHEDULED_TASK_WS_METHODS.list,
   scheduledTasksGet: SCHEDULED_TASK_WS_METHODS.get,
   scheduledTasksCreate: SCHEDULED_TASK_WS_METHODS.create,

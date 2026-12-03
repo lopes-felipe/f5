@@ -110,6 +110,8 @@ export const RPC_METHOD_POLICY = {
   "environments.stopServer": long(false, null),
   "environments.updateRuntime": long(false, null),
   "environments.uninstall": long(false, null),
+  "environments.test": long(false, null),
+  "environments.suggestHosts": READ,
 
   "filesystem.browse": READ,
 

@@ -1,368 +1,465 @@
-import {
-  WS_METHODS,
-  type RemoteEnvironmentSettings,
-  type RemoteEnvironmentView,
-} from "@t3tools/contracts";
-import { useState } from "react";
+import { WS_METHODS, type RemoteEnvironmentView } from "@t3tools/contracts";
+import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { remoteEnvironmentRequest, useRemoteEnvironments } from "../../remoteEnvironments";
+import {
+  environmentActions,
+  environmentStatusPill,
+  environmentVersionLine,
+  installProgress,
+  relativeTime,
+  type EnvironmentMenuAction,
+  type EnvironmentPrimaryAction,
+  type InstallSample,
+} from "../../remoteEnvironmentStatus";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Spinner } from "../ui/spinner";
+import { RemoteEnvironmentDialog } from "./RemoteEnvironmentDialog";
 import { SettingsCard } from "./SettingsCard";
 
-type Settings = typeof RemoteEnvironmentSettings.Type;
-const blank = {
-  name: "",
-  host: "",
-  keepRunning: true,
-  stayConnected: false,
-  consent: false,
-  installSource: "" as "" | "auto" | "upload",
-  autoUpdate: true,
+type Confirm =
+  | { readonly kind: "remove" | "forget" | "update"; readonly row: RemoteEnvironmentView }
+  | { readonly kind: "uninstall"; readonly row: RemoteEnvironmentView; readonly typed: string };
+
+const PRIMARY_LABELS: Record<EnvironmentPrimaryAction, string> = {
+  connect: "Connect",
+  retry: "Retry",
+  disconnect: "Disconnect",
+  cancel: "Cancel",
+  update: "Update runtime",
 };
+const MENU_LABELS: Record<EnvironmentMenuAction, string> = {
+  edit: "Edit…",
+  update: "Update runtime",
+  stop: "Stop remote server",
+  forget: "Forget identity and reconnect…",
+  remove: "Remove from F5…",
+  uninstall: "Uninstall from host…",
+};
+const OUTCOME_LABELS: Record<NonNullable<RemoteEnvironmentView["outcomeClass"]>, string> = {
+  "host-key": "Host key",
+  auth: "Sign-in",
+  platform: "Unsupported platform",
+  glibc: "glibc too old",
+  disk: "Not enough disk space",
+  openssh: "OpenSSH",
+  forward: "Socket forward",
+  transport: "Connection lost or unreachable",
+  version: "Version window",
+  identity: "Environment identity",
+  runtime: "Runtime",
+  "not-installed": "Nothing installed",
+};
+
+/** Upload samples for rate and ETA; reset whenever the row leaves the installing state. */
+function useInstallSamples(row: RemoteEnvironmentView): readonly InstallSample[] {
+  const samples = useRef<InstallSample[]>([]);
+  useEffect(() => {
+    if (row.status !== "installing" || row.bytesReceived === undefined) {
+      samples.current = [];
+      return;
+    }
+    samples.current = [...samples.current.slice(-30), { at: Date.now(), bytes: row.bytesReceived }];
+  }, [row.status, row.bytesReceived]);
+  return samples.current;
+}
+
+function EnvironmentRow({
+  row,
+  pending,
+  error,
+  onCommand,
+  onMenu,
+}: {
+  readonly row: RemoteEnvironmentView;
+  readonly pending: boolean;
+  readonly error: string | undefined;
+  readonly onCommand: (method: string) => void;
+  readonly onMenu: (action: EnvironmentMenuAction) => void;
+}) {
+  const host = row.routes.find((route) => route.kind === "ssh")?.host;
+  const pill = environmentStatusPill(row);
+  const version = environmentVersionLine(row);
+  const progress = installProgress(row, useInstallSamples(row));
+  const { primary, menu } = environmentActions(row);
+  const lastConnected = relativeTime(row.lastConnectedAt, Date.now());
+  const [details, setDetails] = useState(false);
+  const runPrimary = () => {
+    if (primary === "update") onMenu("update");
+    else
+      onCommand(
+        primary === "disconnect" || primary === "cancel"
+          ? WS_METHODS.environmentsDisconnect
+          : WS_METHODS.environmentsConnect,
+      );
+  };
+  return (
+    <li className="space-y-2 border-b border-border py-3 last:border-b-0" data-environment={row.id}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_16rem] space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="truncate text-sm font-medium text-foreground">{row.name}</p>
+            <Badge variant={pill.tone} size="sm" data-status={row.status}>
+              {pill.label}
+            </Badge>
+          </div>
+          <p className="text-ui text-muted-foreground">
+            {[host, version].filter(Boolean).join(" · ")}
+          </p>
+          {row.providers?.length || lastConnected ? (
+            <p className="text-ui text-muted-foreground">
+              {[
+                row.providers?.length ? row.providers.join(", ") : undefined,
+                lastConnected ? `Last connected ${lastConnected}` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            size="sm"
+            variant={primary === "update" ? "default" : "outline"}
+            disabled={pending && primary !== "cancel"}
+            onClick={runPrimary}
+          >
+            {pending && primary !== "cancel" ? <Spinner className="size-3.5" /> : null}
+            {PRIMARY_LABELS[primary]}
+          </Button>
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  aria-label={`More actions for ${row.name}`}
+                  size="icon-sm"
+                  variant="ghost"
+                />
+              }
+            >
+              <EllipsisIcon />
+            </MenuTrigger>
+            <MenuPopup align="end" side="bottom">
+              {menu.map((action) => (
+                <span key={action} className="contents">
+                  {action === "remove" ? <MenuSeparator /> : null}
+                  <MenuItem
+                    variant={
+                      action === "remove" || action === "uninstall" ? "destructive" : "default"
+                    }
+                    disabled={pending && action !== "edit"}
+                    onClick={() => onMenu(action)}
+                  >
+                    {MENU_LABELS[action]}
+                  </MenuItem>
+                </span>
+              ))}
+            </MenuPopup>
+          </Menu>
+        </div>
+      </div>
+
+      {progress ? (
+        <div className="space-y-1" aria-live="polite">
+          <div className="flex flex-wrap justify-between gap-2 text-ui text-muted-foreground">
+            <span>
+              {progress.phase}
+              {progress.bytes ? ` · ${progress.bytes}` : ""}
+            </span>
+            <span>{[progress.rate, progress.eta].filter(Boolean).join(" · ")}</span>
+          </div>
+          <div
+            className="h-1.5 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label={`Runtime install on ${row.name}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            {...(progress.fraction === undefined
+              ? {}
+              : { "aria-valuenow": Math.round(progress.fraction * 100) })}
+          >
+            <div
+              className={
+                progress.fraction === undefined
+                  ? "h-full w-1/3 animate-pulse rounded-full bg-primary/60"
+                  : "h-full rounded-full bg-primary transition-[width]"
+              }
+              style={
+                progress.fraction === undefined
+                  ? undefined
+                  : { width: `${Math.round(progress.fraction * 100)}%` }
+              }
+            />
+          </div>
+          <p className="text-ui text-muted-foreground">
+            Cancel keeps the uploaded part; the next connection resumes from it.
+          </p>
+        </div>
+      ) : null}
+
+      {row.reason && row.status !== "connected" ? (
+        <p
+          className={
+            pill.tone === "error" || pill.tone === "warning"
+              ? "text-ui text-warning-foreground"
+              : "text-ui text-muted-foreground"
+          }
+        >
+          {row.reason}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-ui text-destructive-foreground">
+          {error}
+        </p>
+      ) : null}
+
+      <Collapsible open={details} onOpenChange={setDetails}>
+        <CollapsibleTrigger className="flex items-center gap-1 text-ui text-muted-foreground hover:text-foreground">
+          <ChevronDownIcon
+            className={
+              details ? "size-3.5 rotate-180 transition-transform" : "size-3.5 transition-transform"
+            }
+            aria-hidden
+          />
+          Details
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-ui">
+            <dt className="text-muted-foreground">Last outcome</dt>
+            <dd>{row.outcomeClass ? OUTCOME_LABELS[row.outcomeClass] : "None"}</dd>
+            <dt className="text-muted-foreground">Automatic updates</dt>
+            <dd>
+              {row.autoUpdate === "off" ? "Off" : "While idle"}
+              {row.updateStaged ? ` · ${row.updateStaged} staged` : ""}
+            </dd>
+            <dt className="text-muted-foreground">Runtime</dt>
+            <dd>
+              {row.installed === false
+                ? "Not installed"
+                : (row.version ?? "Unknown until connected")}
+            </dd>
+            <dt className="text-muted-foreground">Agents</dt>
+            <dd>{row.keepRunning === false ? "Stop when F5 disconnects" : "Keep running"}</dd>
+            {row.activeTurns ? (
+              <>
+                <dt className="text-muted-foreground">Active turns</dt>
+                <dd>{row.activeTurns}</dd>
+              </>
+            ) : null}
+          </dl>
+          <p className="mt-2 text-ui text-muted-foreground">
+            Settings → Diagnostics → System health check lists OpenSSH, the SSH agent and every
+            remote's recent outcome.
+          </p>
+        </CollapsiblePanel>
+      </Collapsible>
+    </li>
+  );
+}
 
 export function EnvironmentsSettings() {
   const { enabled, rows } = useRemoteEnvironments();
-  const [editing, setEditing] = useState<RemoteEnvironmentView | "new" | null>(null);
-  const [form, setForm] = useState(blank);
+  const [dialog, setDialog] = useState<{ editing?: RemoteEnvironmentView } | null>(null);
   const [pendingById, setPending] = useState<Record<string, number>>({});
-  const pending = Boolean(pendingById[editing && editing !== "new" ? editing.id : "new"]);
-  const [error, setError] = useState("");
-  const [confirmation, setConfirmation] = useState<{
-    row: RemoteEnvironmentView;
-    name: string;
-  } | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   if (!enabled) return null;
 
-  const run = async (method: string, input: unknown, success?: () => void) => {
-    const id = (input as { id?: string }).id ?? "new";
+  const run = async (id: string, method: string, input: unknown) => {
     setPending((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
-    setError("");
+    setErrors(({ [id]: _cleared, ...rest }) => rest);
     try {
       await remoteEnvironmentRequest(method, input);
-      success?.();
+      return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The operation failed.");
+      setErrors((current) => ({
+        ...current,
+        [id]: cause instanceof Error ? cause.message : "The operation failed.",
+      }));
+      return false;
     } finally {
       setPending((current) => ({ ...current, [id]: Math.max(0, (current[id] ?? 1) - 1) }));
     }
   };
-  const edit = (row: RemoteEnvironmentView | "new") => {
-    const ssh = row === "new" ? undefined : row.routes.find((route) => route.kind === "ssh");
-    setEditing(row);
-    setForm(
-      row === "new"
-        ? blank
-        : {
-            name: row.name,
-            host: ssh?.host ?? "",
-            keepRunning: row.keepRunning ?? true,
-            stayConnected: row.stayConnected ?? false,
-            consent: ssh?.allowUnverifiedHostKey ?? false,
-            installSource: row.installSource ?? "",
-            autoUpdate: row.autoUpdate !== "off",
-          },
-    );
+  const menu = (row: RemoteEnvironmentView, action: EnvironmentMenuAction) => {
+    switch (action) {
+      case "edit":
+        setDialog({ editing: row });
+        return;
+      case "update":
+        if (row.activeTurns) setConfirm({ kind: "update", row });
+        else void run(row.id, WS_METHODS.environmentsUpdateRuntime, { id: row.id });
+        return;
+      case "stop":
+        void run(row.id, WS_METHODS.environmentsStopServer, { id: row.id });
+        return;
+      case "uninstall":
+        setConfirm({ kind: "uninstall", row, typed: "" });
+        return;
+      case "forget":
+      case "remove":
+        setConfirm({ kind: action, row });
+        return;
+    }
   };
-  const save = () => {
-    const routes = editing === null || editing === "new" ? [] : editing.routes;
-    const index = routes.findIndex((route) => route.kind === "ssh");
-    const ssh = {
-      ...routes[index],
-      kind: "ssh",
-      host: form.host.trim(),
-      allowUnverifiedHostKey: form.consent,
-    };
-    const settings: Settings = {
-      name: form.name.trim(),
-      routes:
-        index === -1 ? [...routes, ssh] : routes.map((route, i) => (i === index ? ssh : route)),
-      keepRunning: form.keepRunning,
-      stayConnected: form.stayConnected,
-      ...(form.installSource ? { installSource: form.installSource } : {}),
-      ...(form.autoUpdate ? {} : { autoUpdate: "off" as const }),
-    };
-    void (editing === null || editing === "new"
-      ? run(WS_METHODS.environmentsAdd, settings, () => setEditing(null))
-      : run(WS_METHODS.environmentsUpdate, { id: editing.id, settings }, () => setEditing(null)));
+  const confirmAction = async () => {
+    if (!confirm) return;
+    const { row } = confirm;
+    setConfirm(null);
+    switch (confirm.kind) {
+      case "remove":
+        await run(row.id, WS_METHODS.environmentsRemove, { id: row.id });
+        return;
+      case "update":
+        await run(row.id, WS_METHODS.environmentsUpdateRuntime, { id: row.id });
+        return;
+      case "uninstall":
+        await run(row.id, WS_METHODS.environmentsUninstall, {
+          id: row.id,
+          confirmation: confirm.typed,
+        });
+        return;
+      case "forget": {
+        const { id, name, routes, keepRunning, stayConnected, installSource, autoUpdate } = row;
+        const settings = {
+          name,
+          routes,
+          ...(keepRunning === undefined ? {} : { keepRunning }),
+          ...(stayConnected === undefined ? {} : { stayConnected }),
+          ...(installSource === undefined ? {} : { installSource }),
+          ...(autoUpdate === undefined ? {} : { autoUpdate }),
+        };
+        if (await run(id, WS_METHODS.environmentsUpdate, { id, settings, forgetIdentity: true }))
+          await run(id, WS_METHODS.environmentsConnect, { id });
+        return;
+      }
+    }
   };
 
   return (
-    <SettingsCard title="Environments" description="SSH hosts available to this profile.">
-      <div className="space-y-3">
-        {rows.map((row) => {
-          const command = (method: string) => void run(method, { id: row.id });
-          const { id, name, routes, keepRunning, stayConnected, installSource, autoUpdate } = row;
-          const connected = row.status === "connected";
-          const connecting = row.status === "connecting" || row.status === "installing";
-          const pending = Boolean(pendingById[id]);
-          return (
-            <section key={id} className="space-y-2 rounded-md border p-3">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <strong>{name}</strong>
-                <span className="text-sm text-muted-foreground">
-                  {row.status.replaceAll("-", " ")}
-                </span>
-                {row.version && (
-                  <span className="text-sm text-muted-foreground">
-                    {[
-                      row.version,
-                      row.platform,
-                      row.updateStaged && `update ${row.updateStaged} staged`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                )}
-              </div>
-              {row.reason && <p className="text-sm">{row.reason}</p>}
-              {!!row.providers?.length && (
-                <p className="text-sm text-muted-foreground">{row.providers.join(", ")}</p>
-              )}
-              {row.bytesTotal !== undefined && row.status === "installing" && (
-                <progress
-                  aria-label="Runtime upload"
-                  max={row.bytesTotal}
-                  value={row.bytesReceived}
-                />
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" disabled={pending} onClick={() => edit(row)}>
-                  Edit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending && !connecting}
-                  onClick={() =>
-                    command(
-                      connected || connecting
-                        ? WS_METHODS.environmentsDisconnect
-                        : WS_METHODS.environmentsConnect,
-                    )
-                  }
-                >
-                  {connecting ? "Cancel" : connected ? "Disconnect" : "Connect"}
-                </Button>
-                {row.status === "update-required" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => {
-                      if (
-                        !row.activeTurns ||
-                        window.confirm("Updating will interrupt active turns. Continue?")
-                      )
-                        command(WS_METHODS.environmentsUpdateRuntime);
-                    }}
-                  >
-                    Update runtime
-                  </Button>
-                )}
-                {row.installed !== false && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => command(WS_METHODS.environmentsStopServer)}
-                  >
-                    Stop server
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Remove this environment from the profile? Its data stays on the host.",
-                      )
-                    )
-                      command(WS_METHODS.environmentsRemove);
-                  }}
-                >
-                  Remove
-                </Button>
-                {row.installed !== false && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => setConfirmation({ row, name: "" })}
-                  >
-                    Uninstall from host
-                  </Button>
-                )}
-                {row.pinnedEnvironmentId && row.status === "refused" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => {
-                      if (window.confirm("Forget the identity pinned for this SSH host?"))
-                        void run(
-                          WS_METHODS.environmentsUpdate,
-                          {
-                            id,
-                            settings: {
-                              name,
-                              routes,
-                              keepRunning,
-                              stayConnected,
-                              installSource,
-                              autoUpdate,
-                            },
-                            forgetIdentity: true,
-                          },
-                          () => command(WS_METHODS.environmentsConnect),
-                        );
-                    }}
-                  >
-                    Forget identity and reconnect
-                  </Button>
-                )}
-              </div>
-            </section>
-          );
-        })}
-        <Button size="sm" variant="outline" onClick={() => edit("new")}>
+    <SettingsCard
+      title="Environments"
+      description="SSH hosts this profile can run projects on. Provider CLIs use the remote user's own sign-ins."
+      searchTarget="environments"
+      actions={
+        <Button size="sm" variant="outline" onClick={() => setDialog({})}>
+          <PlusIcon />
           Add remote
         </Button>
-        {editing && (
+      }
+    >
+      {rows.length ? (
+        <ul>
+          {rows.map((row) => (
+            <EnvironmentRow
+              key={row.id}
+              row={row}
+              pending={Boolean(pendingById[row.id])}
+              error={errors[row.id]}
+              onCommand={(method) => void run(row.id, method, { id: row.id })}
+              onMenu={(action) => menu(row, action)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="text-ui text-muted-foreground">
+          No remotes yet. Add an SSH alias that already connects from Terminal.
+        </p>
+      )}
+
+      <RemoteEnvironmentDialog
+        open={dialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+        {...(dialog?.editing ? { editing: dialog.editing } : {})}
+      />
+
+      <AlertDialog
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+      >
+        <AlertDialogPopup>
           <form
-            className="space-y-2 rounded-md border p-3"
             onSubmit={(event) => {
               event.preventDefault();
-              save();
+              void confirmAction();
             }}
           >
-            <label className="block text-sm">
-              Name
-              <Input
-                required
-                maxLength={100}
-                value={form.name}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
-              />
-            </label>
-            <label className="block text-sm">
-              SSH host
-              <Input
-                required
-                value={form.host}
-                onChange={(event) => setForm({ ...form, host: event.target.value })}
-              />
-            </label>
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={form.keepRunning}
-                onChange={(event) => setForm({ ...form, keepRunning: event.target.checked })}
-              />
-              Keep agents running when F5 disconnects
-            </label>
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={form.stayConnected}
-                onChange={(event) => setForm({ ...form, stayConnected: event.target.checked })}
-              />
-              Stay connected
-            </label>
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={form.autoUpdate}
-                onChange={(event) => setForm({ ...form, autoUpdate: event.target.checked })}
-              />
-              Update the remote runtime automatically while no agents are running
-            </label>
-            <label className="block text-sm">
-              Runtime install source{" "}
-              <select
-                className="rounded border bg-background p-1"
-                value={form.installSource}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    installSource: event.target.value as typeof form.installSource,
-                  })
-                }
-              >
-                <option value="">Default (upload for SSH ProxyCommand)</option>
-                <option value="upload">Upload from this computer</option>
-                <option value="auto">Try download on host first</option>
-              </select>
-            </label>
-            <details>
-              <summary className="text-sm">Advanced</summary>
-              <label className="flex gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.consent}
-                  onChange={(event) => setForm({ ...form, consent: event.target.checked })}
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {confirm?.kind === "remove"
+                  ? `Remove ${confirm.row.name}?`
+                  : confirm?.kind === "forget"
+                    ? `Forget the identity of ${confirm.row.name}?`
+                    : confirm?.kind === "update"
+                      ? `Update ${confirm.row.name} now?`
+                      : `Uninstall F5 from ${confirm?.row.name ?? "this host"}?`}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirm?.kind === "remove"
+                  ? "F5 forgets this remote. Its runtime, projects and threads stay on the host."
+                  : confirm?.kind === "forget"
+                    ? "F5 pins the environment it meets first. Forget it only if you reinstalled or replaced the host on purpose."
+                    : confirm?.kind === "update"
+                      ? `The update restarts the remote server and interrupts ${confirm.row.activeTurns ?? 0} active turn(s).`
+                      : "This stops the remote server, interrupts active turns and deletes the host's F5 runtime, projects and threads."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {confirm?.kind === "uninstall" ? (
+              <label className="mx-6 block space-y-1 text-sm">
+                <span>
+                  Type <strong>{confirm.row.name}</strong> to confirm
+                </span>
+                <Input
+                  autoFocus
+                  value={confirm.typed}
+                  onChange={(event) => setConfirm({ ...confirm, typed: event.target.value })}
                 />
-                Allow unverified host key when SSH config disables verification
               </label>
-            </details>
-            <div className="flex gap-2">
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogClose render={<Button type="button" size="sm" variant="outline" />}>
+                Cancel
+              </AlertDialogClose>
               <Button
-                size="sm"
                 type="submit"
-                disabled={pending || !form.name.trim() || !form.host.trim()}
-              >
-                Save
-              </Button>
-              <Button size="sm" type="button" variant="outline" onClick={() => setEditing(null)}>
-                Cancel
-              </Button>
-            </div>
-          </form>
-        )}
-        {confirmation && (
-          <section className="space-y-2 rounded-md border p-3">
-            <p className="text-sm">
-              Uninstalling deletes the host’s F5 projects and threads and interrupts any active
-              turns.
-            </p>
-            <label className="block text-sm">
-              Type {confirmation.row.name} to confirm
-              <Input
-                value={confirmation.name}
-                onChange={(event) => setConfirmation({ ...confirmation, name: event.target.value })}
-              />
-            </label>
-            <div className="flex gap-2">
-              <Button
                 size="sm"
-                variant="destructive"
-                disabled={
-                  Boolean(pendingById[confirmation.row.id]) ||
-                  confirmation.name !== confirmation.row.name
+                variant={
+                  confirm?.kind === "update" || confirm?.kind === "forget"
+                    ? "default"
+                    : "destructive"
                 }
-                onClick={() =>
-                  void run(
-                    WS_METHODS.environmentsUninstall,
-                    { id: confirmation.row.id, confirmation: confirmation.name },
-                    () => setConfirmation(null),
-                  )
-                }
+                disabled={confirm?.kind === "uninstall" && confirm.typed !== confirm.row.name}
               >
-                Uninstall
+                {confirm?.kind === "remove"
+                  ? "Remove"
+                  : confirm?.kind === "forget"
+                    ? "Forget and reconnect"
+                    : confirm?.kind === "update"
+                      ? "Update now"
+                      : "Uninstall"}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setConfirmation(null)}>
-                Cancel
-              </Button>
-            </div>
-          </section>
-        )}
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-      </div>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogPopup>
+      </AlertDialog>
     </SettingsCard>
   );
 }

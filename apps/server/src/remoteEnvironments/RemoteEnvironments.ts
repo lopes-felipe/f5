@@ -9,7 +9,9 @@ import {
   type RemoteEnvironmentRecord,
 } from "@t3tools/contracts";
 import { atomicJson } from "../distribution/files";
+import { testRemoteHost } from "./hostTest";
 import { readRemoteIndex } from "./remoteIndex";
+import { suggestSshHosts } from "./sshConfigHosts";
 import {
   connectSshRoute,
   RemoteNothingInstalledError,
@@ -120,6 +122,7 @@ export class RemoteEnvironments {
       now?: () => number;
       wakeIntervalMs?: number;
       wakeDriftMs?: number;
+      suggestHosts?: () => Promise<string[]>;
     },
   ) {
     this.file = path.join(options.stateDir, "remote-environments.json");
@@ -368,6 +371,21 @@ export class RemoteEnvironments {
     };
     void next.then(cleanup, cleanup);
     return next;
+  }
+
+  /** Check an alias before it is saved. Never installs a runtime or starts a server. */
+  test(input: { readonly host: string; readonly allowUnverifiedHostKey?: boolean }) {
+    return testRemoteHost({
+      ...input,
+      installationRoot: this.options.installationRoot,
+      cacheRoot: path.join(this.options.stateDir, "remote", "runtimes"),
+      profileId: this.options.profileId,
+      ...(this.options.connector ? { connector: this.options.connector } : {}),
+    });
+  }
+
+  async suggestHosts() {
+    return { hosts: await (this.options.suggestHosts ?? suggestSshHosts)() };
   }
 
   async add(settings: Settings) {
