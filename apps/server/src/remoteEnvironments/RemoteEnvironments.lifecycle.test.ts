@@ -33,6 +33,7 @@ function fakeConnection(environmentId = ENVIRONMENT) {
       environmentId: EnvironmentId.makeUnsafe(environmentId),
       version: "1.0.0",
       protocolVersion: F5_PROTOCOL_VERSION,
+      minClientProtocolVersion: F5_PROTOCOL_VERSION,
       socket: "/tmp/f5-test.sock",
       token: TOKEN,
       platform: "linux-arm64",
@@ -42,7 +43,7 @@ function fakeConnection(environmentId = ENVIRONMENT) {
     lost,
     check: vi.fn(async () => true),
     stopServer: vi.fn(async () => {}),
-    installLatest: vi.fn(async () => {}),
+    installLatest: vi.fn(async () => "1.0.1"),
     uninstall: vi.fn(async () => {}),
     close: vi.fn(async () => {
       lose();

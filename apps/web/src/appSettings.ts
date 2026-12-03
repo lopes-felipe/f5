@@ -450,6 +450,11 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(true)),
     Schema.withDecodingDefault(() => true),
   ),
+  // Windows at least 2400px wide dock Plan or the latest changes when no panel is open.
+  autoDockPanels: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
   // Set once the old implicit default (Comfortable) has moved to Auto, so a
   // later explicit Comfortable choice is kept. parsePersistedAppSettings owns it.
   chatContentWidthAutoMigrated: Schema.Boolean.pipe(

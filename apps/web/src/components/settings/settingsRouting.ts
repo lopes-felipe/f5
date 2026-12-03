@@ -289,6 +289,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "appearance.wide-gutters": {
     category: "appearance",
   },
+  "appearance.auto-dock": {
+    category: "appearance",
+  },
   "appearance.ui-font": {
     category: "appearance",
   },

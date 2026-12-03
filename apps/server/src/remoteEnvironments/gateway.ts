@@ -19,6 +19,7 @@ const requestHeaders = [
   "range",
   "if-none-match",
   "x-f5-protocol",
+  "x-f5-min-server-protocol",
   "x-f5-upload-client",
   "x-f5-file-name",
 ];

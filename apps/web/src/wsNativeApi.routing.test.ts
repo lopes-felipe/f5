@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const localRequest = vi.fn<(...args: Array<unknown>) => Promise<unknown>>();
 const remoteRequest = vi.fn<(...args: Array<unknown>) => Promise<unknown>>();
 const release = vi.fn();
+let remoteProtocol = 55;
 const retainEnvironment = vi.fn((_id: string) => ({
-  ready: Promise.resolve({ request: remoteRequest }),
+  ready: Promise.resolve({ request: remoteRequest, serverProtocolVersion: remoteProtocol }),
   release,
 }));
 
@@ -29,6 +30,7 @@ vi.mock("./wsTransport", () => ({
 }));
 
 vi.mock("./environmentConnections", () => ({
+  getObservedEnvironmentRows: () => [{ id: "a".repeat(32), name: "build box" }],
   observeEnvironmentRows: () => {},
   resetEnvironmentConnections: () => {},
   retainEnvironment: (id: string) => retainEnvironment(id),
@@ -136,5 +138,29 @@ describe("environment routing", () => {
     await expect(api.projects.listEntries({ cwd: "/srv/repo/src" } as never)).rejects.toThrow(
       /Select the workspace environment/,
     );
+  });
+});
+
+describe("remote runtime gating", () => {
+  it("refuses a method newer than the remote's protocol before sending it", async () => {
+    const { assertRemoteSupports, RemoteRuntimeTooOldError } =
+      await import("./remoteRuntimeTooOld");
+    expect(() =>
+      assertRemoteSupports("thread.share", 55, "build box", { "thread.share": 56 }),
+    ).toThrow(RemoteRuntimeTooOldError);
+    expect(() =>
+      assertRemoteSupports("thread.share", 55, "build box", { "thread.share": 56 }),
+    ).toThrow("Update the runtime on build box to use this feature.");
+    expect(() =>
+      assertRemoteSupports("thread.share", 56, "build box", { "thread.share": 56 }),
+    ).not.toThrow();
+    expect(() => assertRemoteSupports("thread.read", 40, "build box", {})).not.toThrow();
+  });
+
+  it("routes to a remote inside the window using its reported protocol", async () => {
+    remoteProtocol = 55;
+    const { api } = await setup();
+    await api.projects.listEntries({ cwd: "/srv", environmentId: REMOTE });
+    expect(remoteRequest).toHaveBeenCalledOnce();
   });
 });

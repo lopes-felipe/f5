@@ -17,8 +17,11 @@ import {
   subscribeProtocolState,
 } from "./protocolState";
 import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_VERSION,
   F5_PROTOCOL_QUERY,
+  protocolsCompatible,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   F5_UPGRADE_REQUIRED_MESSAGE,
   WS_CHANNELS,
@@ -42,6 +45,7 @@ import {
   clearTrackedSlowRpcRequests,
   trackSlowRpcRequestSent,
 } from "./requestLatencyState";
+import { assertRemoteSupports } from "./remoteRuntimeTooOld";
 import { countRpcDiagnostic, recordRpcQueueWait } from "./rpcDiagnostics";
 import {
   getWsConnectionState,
@@ -121,6 +125,10 @@ const NON_RETRYABLE_QUERY_CODES = new Set([
   "ResponseEncodeFailed",
   "WorkspaceSearchRestricted",
 ]);
+
+/** A remote environment refused this client's protocol; reloading the window cannot fix it. */
+export const REMOTE_PROTOCOL_REJECTED_MESSAGE =
+  "The F5 runtime on this host does not accept this version of F5. Update the remote runtime or F5 on this computer.";
 
 function serverStartFailedError(message: string | undefined): WsRequestError {
   return new WsRequestError(message ?? "The F5 server failed to start.", "ServerStartFailed");
@@ -381,6 +389,7 @@ export class WsTransport {
 
   private unregisterResourceReader: (() => void) | undefined;
   private readonly environmentId: string | undefined;
+  private readonly environmentName: (() => string | undefined) | undefined;
   private readonly routeRequest:
     | (<T>(
         method: string,
@@ -389,10 +398,20 @@ export class WsTransport {
       ) => Promise<T> | undefined)
     | undefined;
   private remoteSynchronized = false;
+  /** Set once a remote refuses this client's protocol; the transport stops reconnecting. */
+  private protocolRejected = false;
+  private readonly protocolRejectedListeners = new Set<(message: string) => void>();
+  /** The protocol a remote environment's server reported; local servers always match. */
+  private serverProtocol: number = F5_PROTOCOL_VERSION;
+  get serverProtocolVersion(): number {
+    return this.serverProtocol;
+  }
   constructor(
     url?: string,
     environment?: {
       readonly id?: string;
+      /** Names the remote host in errors; read at call time so renames show up. */
+      readonly name?: () => string | undefined;
       readonly routeRequest?: <T>(
         method: string,
         params: unknown,
@@ -401,6 +420,7 @@ export class WsTransport {
     },
   ) {
     this.environmentId = environment?.id;
+    this.environmentName = environment?.name;
     this.routeRequest = environment?.routeRequest;
     if (!this.environmentId) {
       this.unregisterResourceReader = registerBrowserResourceReader("transport", () => ({
@@ -450,6 +470,19 @@ export class WsTransport {
     this.connect();
   }
 
+  /** Runs when a remote environment refuses this client's protocol. */
+  onProtocolRejected(listener: (message: string) => void): () => void {
+    this.protocolRejectedListeners.add(listener);
+    return () => this.protocolRejectedListeners.delete(listener);
+  }
+
+  private rejectRemoteProtocol(): void {
+    this.protocolRejected = true;
+    this.failPendingRequests(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+    for (const listener of this.protocolRejectedListeners)
+      listener(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  }
+
   markEnvironmentSynchronized() {
     if (!this.environmentId) return;
     this.remoteSynchronized = true;
@@ -495,6 +528,14 @@ export class WsTransport {
   ): Promise<T> {
     const routed = this.routeRequest?.<T>(method, params, options);
     if (routed) return routed;
+    // Every call on a remote transport passes here, so no caller can reach a method the
+    // remote runtime predates.
+    if (this.environmentId)
+      assertRemoteSupports(
+        method,
+        this.serverProtocol,
+        this.environmentName?.() ?? "this remote host",
+      );
     if (params && typeof params === "object" && "environmentId" in params) {
       const { environmentId: _environmentId, ...body } = params;
       params = body;
@@ -889,7 +930,7 @@ export class WsTransport {
   }
 
   private connect() {
-    if (this.disposed || getProtocolState().upgradeRequired) {
+    if (this.disposed || this.protocolRejected || getProtocolState().upgradeRequired) {
       return;
     }
 
@@ -949,6 +990,7 @@ export class WsTransport {
     );
     if (this.environmentId) url.pathname = "/env/" + this.environmentId + "/";
     url.searchParams.set(F5_PROTOCOL_QUERY, String(F5_PROTOCOL_VERSION));
+    url.searchParams.set(F5_PROTOCOL_MIN_SERVER_QUERY, String(F5_PROTOCOL_MIN_SERVER));
     const ws = session
       ? new WebSocket(url.toString(), [BROWSER_SESSION_PROTOCOL, session])
       : new WebSocket(url.toString());
@@ -1005,12 +1047,14 @@ export class WsTransport {
 
       this.detachAuthoritativeSocket();
       if (event.code === F5_UPGRADE_REQUIRED_CLOSE_CODE) {
-        if (!this.environmentId) requireProtocolUpgrade();
-        this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-        if (!this.environmentId) {
-          noteWsConnectionClosed();
-          noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        if (this.environmentId) {
+          this.rejectRemoteProtocol();
+          return;
         }
+        requireProtocolUpgrade();
+        this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
+        noteWsConnectionClosed();
+        noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
         return;
       }
       this.failPendingRequests(WS_CONNECTION_CLOSED_MESSAGE, true);
@@ -1048,7 +1092,7 @@ export class WsTransport {
   }
 
   private handleForegroundSignal(): void {
-    if (this.disposed || getProtocolState().upgradeRequired) return;
+    if (this.disposed || this.protocolRejected || getProtocolState().upgradeRequired) return;
     const now = Date.now();
     const longResume =
       document.visibilityState === "visible" &&
@@ -1266,17 +1310,31 @@ export class WsTransport {
     const message = result.success;
     if (isWsPushMessage(message)) {
       if (message.channel === WS_CHANNELS.serverWelcome) {
-        if (
-          !message.data.bootstrap ||
-          message.data.bootstrap.protocolVersion !== F5_PROTOCOL_VERSION
-        ) {
-          if (!this.environmentId) requireProtocolUpgrade();
-          this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-          if (!this.environmentId) noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        const bootstrap = message.data.bootstrap;
+        // The local server is the same build, so a mismatch means a stale renderer. A remote
+        // environment may run another build inside the compatibility window.
+        const compatible =
+          bootstrap !== undefined &&
+          (this.environmentId
+            ? protocolsCompatible({
+                client: F5_PROTOCOL_VERSION,
+                clientMinServer: F5_PROTOCOL_MIN_SERVER,
+                server: bootstrap.protocolVersion,
+                serverMinClient: bootstrap.minClientProtocolVersion,
+              })
+            : bootstrap.protocolVersion === F5_PROTOCOL_VERSION);
+        if (!compatible) {
+          if (this.environmentId) this.rejectRemoteProtocol();
+          else {
+            requireProtocolUpgrade();
+            this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
+            noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+          }
           this.ws?.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, "upgrade-required");
           return;
         }
-        if (!this.environmentId) setServerBootstrap(message.data.bootstrap);
+        this.serverProtocol = bootstrap.protocolVersion;
+        if (!this.environmentId) setServerBootstrap(bootstrap);
         if (message.data.runtime) {
           // The welcome starts this socket's readiness history.
           this.runtime = null;
@@ -1473,7 +1531,7 @@ export class WsTransport {
   }
 
   private scheduleReconnect(lostOpenSocket = false) {
-    if (this.disposed || this.reconnectTimer !== null) {
+    if (this.disposed || this.protocolRejected || this.reconnectTimer !== null) {
       return;
     }
 

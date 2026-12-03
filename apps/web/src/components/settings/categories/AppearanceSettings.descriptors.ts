@@ -49,6 +49,7 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.wide-gutters"],
+    binding: { key: "wideScreenGutters" },
     label: "Use the side space",
     description:
       "On wide windows, show a turn outline and move status cards beside the conversation.",
@@ -64,6 +65,14 @@ export const APPEARANCE_SETTINGS_DESCRIPTORS = [
       "tasks",
     ],
     targetSelector: '[aria-label="Use the side space"]',
+  },
+  {
+    ...SETTINGS_ITEM_ROUTES["appearance.auto-dock"],
+    binding: { key: "autoDockPanels" },
+    label: "Dock a panel automatically",
+    description: "On very wide windows, open Plan or the latest changes beside the conversation.",
+    keywords: ["wide", "ultrawide", "dock", "panel", "plan", "diff", "changes", "automatic"],
+    targetSelector: '[aria-label="Dock a panel automatically"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["appearance.ui-font"],
