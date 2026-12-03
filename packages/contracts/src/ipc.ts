@@ -1187,6 +1187,10 @@ export interface NativeApi {
     create: (input: ProfileCreateInput) => Promise<ProfileSummary>;
     update: (input: ProfileUpdateInput) => Promise<ProfileSummary>;
     remove: (input: { profileId: ProfileId }) => Promise<void>;
+    /** Another profile's transferable server settings, for "Copy from profile". */
+    readSettingsTransfer: (input: {
+      profileId: ProfileId;
+    }) => Promise<import("./settingsTransfer").ProfileSettingsTransfer>;
     loginStart: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
       method?: "browser" | "device-code" | "install";

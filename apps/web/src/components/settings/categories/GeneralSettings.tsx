@@ -11,6 +11,7 @@ import {
   buildAppSettingsPatch,
 } from "../../../appSettings";
 import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsRecommendations } from "../SettingsRecommendations";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
@@ -65,6 +66,7 @@ export function GeneralSettings() {
 
   return (
     <>
+      <SettingsRecommendations />
       <SettingsCard
         title="Sidebar & panels"
         description="What the sidebar and side panels show and when they open."

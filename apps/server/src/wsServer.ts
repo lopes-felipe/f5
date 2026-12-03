@@ -416,6 +416,7 @@ import { mcpRoutes } from "./wsServer/routes/mcpRoutes.ts";
 import { prHubRoutes } from "./wsServer/routes/prHubRoutes.ts";
 import { previewRoutes } from "./wsServer/routes/previewRoutes.ts";
 import { profileRoutes } from "./wsServer/routes/profileRoutes.ts";
+import { readProfileSettingsTransfer } from "./profiles/profileSettingsTransfer.ts";
 import { providerAccountRoutes } from "./wsServer/routes/providerAccountRoutes.ts";
 import { scheduledTaskRoutes } from "./wsServer/routes/scheduledTaskRoutes.ts";
 import { serverMetaRoutes } from "./wsServer/routes/serverMetaRoutes.ts";
@@ -4378,6 +4379,12 @@ export const createServer = Effect.fn(function* (
         list: readProfiles,
         defaultStateDir: defaultProfileStateDir,
         activeProfileId: activeProfile.id,
+        readSettingsTransfer: (profileId) =>
+          readProfileSettingsTransfer({
+            list: (activeId) => profilesStore.list(activeId),
+            activeProfileId: activeProfile.id,
+            profileId,
+          }),
         ...(serverConfig.guestProfileId ? { mutationRefusal: GUEST_PROFILE_MUTATION_REFUSAL } : {}),
       }),
     )

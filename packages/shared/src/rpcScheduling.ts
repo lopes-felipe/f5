@@ -344,6 +344,7 @@ export const RPC_METHOD_POLICY = {
   "profiles.create": MUTATION,
   "profiles.delete": MUTATION,
   "profiles.list": READ,
+  "profiles.readSettingsTransfer": READ,
   "profiles.update": MUTATION,
 
   "projects.authorizeEntry": MUTATION,

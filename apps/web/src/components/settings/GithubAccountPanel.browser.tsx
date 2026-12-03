@@ -3,7 +3,16 @@ import type { GithubLoginStatus, NativeApi } from "@t3tools/contracts";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { GithubAccountPanel } from "./GithubAccountPanel";
+
+function renderPanel() {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <GithubAccountPanel />
+    </QueryClientProvider>,
+  );
+}
 
 const ref = vi.hoisted(() => ({ current: undefined as NativeApi | undefined }));
 const settingsStore = vi.hoisted(() => {
@@ -104,7 +113,7 @@ beforeEach(() => {
 const statusLine = (text: string) => page.getByRole("status").filter({ hasText: text });
 
 it("shows a device code, opens GitHub and cancels the originating attempt", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByText("Not connected", { exact: true }).first()).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Sign in with GitHub" })).toBeEnabled();
   await page.getByRole("button", { name: "Sign in with GitHub" }).click();
@@ -119,7 +128,7 @@ it("shows a device code, opens GitHub and cancels the originating attempt", asyn
 });
 
 it("keeps browser sign-in to github.com and uses the token form for Enterprise hosts", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await page.getByLabelText("GitHub or GitHub Enterprise hostname").fill("ghe.example.com");
   await expect.element(statusLine("ghe.example.com: Not connected")).toBeInTheDocument();
   await expect
@@ -137,7 +146,7 @@ it("keeps browser sign-in to github.com and uses the token form for Enterprise h
 
 it("falls back to the token form when browser sign-in is disabled and clears the token", async () => {
   status = { available: false, state: "idle" };
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByText(/disabled for this installation/)).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Sign in with GitHub" }))
@@ -165,7 +174,7 @@ it("shows server errors without transport prefixes and keeps the token on failur
   vi.mocked(api.githubSet).mockRejectedValueOnce(
     new WsRequestError("GitHub account verification failed (401)."),
   );
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await page.getByRole("button", { name: "Use a personal access token" }).click();
   await page.getByLabelText("GitHub token", { exact: true }).fill("bad-token");
   await page.getByRole("button", { name: "Verify and save token" }).click();
@@ -187,7 +196,7 @@ function typeInto(input: HTMLInputElement, value: string) {
 
 it("normalizes pasted hosts, rejects invalid ones, and debounces checks", async () => {
   vi.mocked(api.githubStatus).mockRejectedValueOnce(new Error("offline"));
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByText(/Unable to verify this GitHub connection/)).toBeVisible();
   const field = page.getByLabelText("GitHub or GitHub Enterprise hostname");
   await field.fill("bad..");
@@ -213,13 +222,13 @@ it("normalizes pasted hosts, rejects invalid ones, and debounces checks", async 
 
 it("does not claim browser sign-in is disabled before the server answers", async () => {
   vi.mocked(api.githubLoginStatus).mockImplementation(() => new Promise(() => {}));
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByRole("button", { name: "Sign in with GitHub" })).toBeEnabled();
   await expect.element(page.getByText(/disabled for this installation/)).not.toBeInTheDocument();
 });
 
 it("polls only during a pending sign-in and stops on completion", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByRole("button", { name: "Sign in with GitHub" })).toBeEnabled();
   await new Promise((resolve) => setTimeout(resolve, 1650));
   expect(api.githubLoginStatus).toHaveBeenCalledTimes(1);
@@ -233,7 +242,7 @@ it("polls only during a pending sign-in and stops on completion", async () => {
 });
 
 it("adopts late-loading author settings and saves only real changes", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   const save = page.getByRole("button", { name: "Save Git author" });
   await expect.element(save).toBeDisabled();
   settingsStore.set({ gitAuthorName: "Saved Name", gitAuthorEmail: "saved@example.com" });
@@ -261,7 +270,7 @@ it("keeps an in-flight account check when saving the Git author", async () => {
         finish = resolve;
       }),
   );
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(page.getByText("Checking…")).toBeVisible();
   await expect.poll(() => vi.mocked(api.githubStatus).mock.calls.length).toBe(1);
   await page.getByLabelText("Git author name").fill("Name");
@@ -273,7 +282,7 @@ it("keeps an in-flight account check when saving the Git author", async () => {
 });
 
 it("lists GitHub CLI logins on demand and imports the chosen account", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await expect.element(statusLine("github.com: Not connected")).toBeInTheDocument();
   // Discovery is on demand only (gh auth status makes network calls on the backend).
   expect(api.githubCliCandidates).not.toHaveBeenCalled();
@@ -295,7 +304,7 @@ it("lists GitHub CLI logins on demand and imports the chosen account", async () 
 });
 
 it("imports an Enterprise account and switches the card to that host", async () => {
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await page.getByRole("button", { name: "Use GitHub CLI login" }).click();
   await page.getByRole("button", { name: "Import @alice_corp on ghe.example.com" }).click();
   expect(api.githubCliImport).toHaveBeenCalledWith({
@@ -310,7 +319,7 @@ it("imports an Enterprise account and switches the card to that host", async () 
 
 it("explains when gh is missing or has no login", async () => {
   vi.mocked(api.githubCliCandidates).mockResolvedValueOnce({ ghAvailable: false, accounts: [] });
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await page.getByRole("button", { name: "Use GitHub CLI login" }).click();
   await expect.element(page.getByText(/GitHub CLI isn't installed/)).toBeVisible();
   // Clicking again closes the panel; reopening checks again.
@@ -327,7 +336,7 @@ it("shows import errors without transport prefixes", async () => {
   vi.mocked(api.githubCliImport).mockRejectedValueOnce(
     new WsRequestError("The GitHub CLI token belongs to a different account."),
   );
-  await render(<GithubAccountPanel />);
+  await renderPanel();
   await page.getByRole("button", { name: "Use GitHub CLI login" }).click();
   await page.getByRole("button", { name: "Import @octocat on github.com" }).click();
   await expect

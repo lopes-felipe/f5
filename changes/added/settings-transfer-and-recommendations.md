@@ -1,0 +1,3 @@
+- Export your changed settings to a file, import them on another computer after a preview, or copy them from another profile. Secrets, paths, provider instances and project settings never travel.
+- Agents has one "Helper model" for thread titles, summaries, commit messages, PR text and review guides, with per-task overrides under Show advanced.
+- General shows a short list of recommended next steps, such as signing in to a provider or turning on scheduled backups. Each one can be dismissed.

@@ -640,6 +640,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "storage.backup": {
     category: "data",
   },
+  "storage.transfer": { category: "data" },
   "storage.backup-credentials": {
     category: "data",
   },
@@ -655,6 +656,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "agents",
     scope: "both",
   },
+  "agents.helper-model": { category: "agents" },
   "threads.follow-up": {
     category: "chat",
   },

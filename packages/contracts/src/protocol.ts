@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
-export const F5_PROTOCOL_VERSION = 55;
+export const F5_PROTOCOL_VERSION = 56;
 /**
  * Oldest client protocol this server still accepts. Raise it when a server change stops older
  * clients from decoding pushes or responses, or removes or tightens a request they send.
@@ -29,7 +29,10 @@ export const F5_PROTOCOL_REQUEST_HEADERS: Readonly<Record<string, string>> = {
  * The first protocol version that serves a method. Unlisted methods exist at every protocol
  * inside the window. Clients refuse to send a listed method to an older remote server.
  */
-export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {};
+export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {
+  // Copy settings from another profile (Settings > Data & backup).
+  "profiles.readSettingsTransfer": 56,
+};
 
 /** Whether a client and server at these protocols can talk inside the compatibility window. */
 /**

@@ -43,6 +43,10 @@ const makeRoutes = (mutationRefusal?: string) => {
     list: async () => ({ profiles: ["every profile"] }),
     defaultStateDir,
     activeProfileId: activeId,
+    readSettingsTransfer: async (profileId) => {
+      calls.push(["readSettingsTransfer", profileId]);
+      return { server: { sendShortcut: "mod-enter" } };
+    },
     ...(mutationRefusal ? { mutationRefusal } : {}),
   });
   const answer = (body: RouteBody) => {
@@ -132,4 +136,12 @@ it("only lists profiles when changes are refused (a Linux VM guest), never touch
       error: { _tag: "RouteRequestError", message: "Profiles are managed from a host profile." },
     });
   expect(calls).toEqual([]);
+});
+
+it("reads another profile's transferable settings, also for a guest that cannot change profiles", async () => {
+  const { calls, answer } = makeRoutes("Profiles are managed from a host profile.");
+  await expect(
+    answer({ _tag: WS_METHODS.profilesReadSettingsTransfer, profileId: otherId }),
+  ).resolves.toEqual({ value: { server: { sendShortcut: "mod-enter" } } });
+  expect(calls).toEqual([["readSettingsTransfer", otherId]]);
 });
