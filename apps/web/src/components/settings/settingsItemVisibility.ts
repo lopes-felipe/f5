@@ -12,13 +12,11 @@ import type { SettingsItemDescriptor } from "./settingsSearch";
 export function useSettingsItemVisibility(): (
   item: Pick<SettingsItemDescriptor, "id" | "category">,
 ) => boolean {
-  const composerRedesign = useServerCapability("composer-redesign");
   const resourceUsage = useServerCapability("resource-usage");
   const resourceControls = useServerCapability("resource-controls");
   const remoteEnvironments = useServerCapability("remote-environments");
   return useCallback(
     (item) => {
-      if (item.id === "conversation.composer-collapse") return composerRedesign;
       if (item.category === "environments") return remoteEnvironments;
       if (item.id === "performance.controls") return resourceUsage && resourceControls;
       // Performance items keep their ids after moving to System status and Agents.
@@ -26,7 +24,7 @@ export function useSettingsItemVisibility(): (
         return resourceUsage;
       return true;
     },
-    [composerRedesign, remoteEnvironments, resourceUsage, resourceControls],
+    [remoteEnvironments, resourceUsage, resourceControls],
   );
 }
 

@@ -3406,22 +3406,18 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
-    it.each(["capability", "setting"])(
-      "keeps the legacy expanded layout when disabled by %s",
-      async (disabledBy) => {
-        if (disabledBy === "setting") persistAppSettings({ composerCollapseOnScroll: false });
-        const { mounted, form, wheel } = await composerScrollFixture();
-        try {
-          if (disabledBy === "capability") setServerBootstrap(baseServerBootstrapFixture);
-          await waitForLayout();
-          wheel();
-          await waitForLayout();
-          expect(form.dataset.composerCollapsed).toBe("false");
-        } finally {
-          await mounted.cleanup();
-        }
-      },
-    );
+    it("keeps the legacy expanded layout without the composer redesign capability", async () => {
+      const { mounted, form, wheel } = await composerScrollFixture();
+      try {
+        setServerBootstrap(baseServerBootstrapFixture);
+        await waitForLayout();
+        wheel();
+        await waitForLayout();
+        expect(form.dataset.composerCollapsed).toBe("false");
+      } finally {
+        await mounted.cleanup();
+      }
+    });
 
     it("expands a different draft after leaving a scroll-collapsed thread", async () => {
       const { mounted, form, wheel } = await composerScrollFixture();
@@ -4741,11 +4737,8 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("starts each chat's work log on the persisted mode and filter", async () => {
-    persistAppSettings({
-      workLogMode: "diagnostics",
-      workLogFilter: "hooks",
-    });
+  it("starts each chat's work log on the persisted mode and every category", async () => {
+    persistAppSettings({ workLogMode: "diagnostics" });
     const baseSnapshot = createSnapshotForTargetUser({
       targetMessageId: "msg-user-hook-worklog" as MessageId,
       targetText: "hook-heavy worklog",
@@ -4804,10 +4797,9 @@ describe("ChatView timeline (full app)", () => {
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
-        expect(document.body.textContent).not.toContain("Read file tool");
-        // The chat's own filter starts on the Settings value.
+        // Each chat's filter starts on every category; the chat can narrow its own.
         const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
-        expect(pressed?.textContent).toBe("Hooks");
+        expect(pressed?.textContent).toBe("All");
       });
     } finally {
       await mounted.cleanup();
@@ -9031,7 +9023,15 @@ describe("ChatView timeline (full app)", () => {
       await userEvent.keyboard("c");
       await expect.element(editor).toHaveTextContent(/^\/compac$/);
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
-      await editor.fill("");
+      // Clearing can leave a character when fill's select-all lands before the editor settles
+      // its selection, so clear until the editor is empty.
+      await vi.waitFor(
+        async () => {
+          await editor.fill("");
+          expect(editor.element().textContent).toBe("");
+        },
+        { timeout: 8_000, interval: 100 },
+      );
       await expect.element(compact).not.toBeInTheDocument();
       await editor.fill("/compa");
       await expect.element(compact).toBeVisible();

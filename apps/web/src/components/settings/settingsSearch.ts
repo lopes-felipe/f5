@@ -21,8 +21,8 @@ export interface SettingsItemDescriptor {
   /** Defaults to "global". */
   readonly scope?: SettingsItemScope;
   /**
-   * "advanced" items render in their page's collapsed Advanced section. Search, the
-   * command palette and the Changed filter include them. Defaults to "basic".
+   * "advanced" items render only while their page's "Show advanced" switch is on. Search,
+   * the command palette and the Changed filter include them. Defaults to "basic".
    */
   readonly tier?: SettingsItemTier;
   /**

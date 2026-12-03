@@ -44,6 +44,14 @@ and recently shown pages stay cached while you scroll. MCP apps and interactive 
 stay on the desktop; a page whose buttons message the agent says so on its card. This needs a new iPhone build, since it adds a
 native web view.
 
+## Widgets, Live Activities, and sharing
+
+- **Widgets:** add the F5 widget to the Home Screen or Lock Screen to see how many conversations need you. The medium size lists the top three. Names appear only when **Show project and conversation names** is on. Notifications keep the count fresh while F5 is closed.
+- **Live Activities:** choose **Follow on Lock Screen** from a conversation's **⋯** menu to watch its state and elapsed time on the Lock Screen and in the Dynamic Island. Turn on **Settings → Notifications → Follow turns I start on the Lock Screen** to follow every turn you send from the phone. The host updates the activity at most every 10 seconds, alerts you when the turn needs an approval or answer, and ends it when the turn completes.
+- **Share to F5:** share text, a link, or photos from another app and pick a recent conversation or project. F5 adds it to that conversation's draft, or the first message of a new one, and never sends it on its own. Photos can only go to an existing conversation. Unused shares expire after 24 hours.
+
+These need push, so Personal Team builds leave them out.
+
 ## Security and diagnostics
 
 **Settings → Security** can lock F5 with Face ID on launch and after time in the background, and can ask for Face ID before each approval. Raising a conversation's access always asks.
@@ -52,7 +60,7 @@ If the app crashes, it keeps the last 20 reports on the phone without message co
 
 ## Apple setup and TestFlight
 
-Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. `F5_IOS_PERSONAL_TEAM=1` builds without push and the time-sensitive entitlement. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.
+Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. Create the App Group `group.<bundle ID>` and enable it on the app ID and on three extension IDs: `<bundle ID>.widgets`, `<bundle ID>.notification-service`, and `<bundle ID>.share`. The release workflow's automatic signing creates their profiles. Set `F5_IOS_TEAM_ID` for local signed builds. `F5_IOS_PERSONAL_TEAM=1` builds without push, the time-sensitive entitlement, the App Group, and the extensions. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.
 
 Set `ASC_TEAM_ID` on the repository’s `testflight` GitHub environment. Add `ASC_KEY_ID`, `ASC_ISSUER_ID`, and the App Store Connect API private key in `ASC_KEY_P8` as environment secrets. Set the variable `ASC_BETA_GROUP_ID` to the internal TestFlight group's ID. Run **Upload iOS build to TestFlight** from the default branch. After App Store Connect processes the build, the workflow adds it to that group. Once the repository variable `F5_TESTFLIGHT_AUTOMATION` is `on`, a 30-minute schedule builds published host betas with iPhone changes automatically. See [TestFlight](../release.md#testflight).
 
@@ -94,5 +102,5 @@ Use a TestFlight build and host version that both include these features. Check 
 - Start a conversation in an existing project. Confirm that it uses the project checkout and that the host starts one turn. Change the project default before sending from a previously opened phone screen and verify that F5 asks you to review the new defaults while keeping the text.
 - Test Inbox swipe and long-press actions, command output, light and dark mode, Dynamic Type at the largest accessibility size, and VoiceOver on a long conversation. Check that controls stay enabled through a tool-heavy turn and that dragging the conversation down dismisses the keyboard.
 - Launch F5 in airplane mode and check that the cached conversations open read-only. Lock F5 with Face ID and confirm an approval with it.
-- Check that notifications group by conversation and that the badge matches **Needs you**.
+- With F5 closed, trigger an approval and check that the widget count updates. Follow a turn on the Lock Screen and check the start, approval alert, and end. Share from Safari and Photos into a conversation draft. Check that notifications group by conversation and that the badge matches **Needs you**.
 - In Settings, verify that notification toggles persist and lock-screen notifications hide project and conversation names until previews are enabled.

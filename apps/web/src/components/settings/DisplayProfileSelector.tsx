@@ -22,6 +22,12 @@ interface DisplayProfileSelectorProps {
   readonly settings: Pick<AppSettings, DisplayProfileKey>;
   readonly updateSettings: (patch: Partial<AppSettings>) => void;
   readonly children?: ReactNode;
+  /**
+   * Wrap the individual rows in a "Show individual settings" disclosure. Settings turns
+   * this off: its rows are advanced, and the page's "Show advanced" switch is the only
+   * disclosure, so search jumps land on them.
+   */
+  readonly disclosure?: boolean;
 }
 
 function isDisplayProfileName(value: string | undefined): value is DisplayProfileName {
@@ -32,6 +38,7 @@ export function DisplayProfileSelector({
   settings,
   updateSettings,
   children,
+  disclosure = true,
 }: DisplayProfileSelectorProps) {
   const {
     alwaysExpandAgentCommandTranscripts,
@@ -128,7 +135,10 @@ export function DisplayProfileSelector({
         </div>
       </div>
 
-      {children ? (
+      {children && !disclosure ? (
+        // Rows that render nothing (hidden as advanced) leave no empty gap.
+        <div className="space-y-3 empty:hidden">{children}</div>
+      ) : children ? (
         <Collapsible open={open} onOpenChange={setOpen}>
           <CollapsibleTrigger className="flex w-full items-center justify-between rounded-lg border border-border px-3 py-2 text-left">
             <span>

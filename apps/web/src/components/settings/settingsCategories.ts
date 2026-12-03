@@ -28,7 +28,81 @@ import {
   type SettingsItemDescriptor,
 } from "./settingsSearch";
 
-export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = [
+/**
+ * Power-user rows: each page shows them only after "Show advanced" is switched on, or when
+ * search, the palette or a link points at one. Search and the Changed filter always list
+ * them. Everything not listed here is basic.
+ */
+export const ADVANCED_SETTINGS_ITEM_IDS: ReadonlySet<string> = new Set([
+  // General
+  "general.sidebar-preview",
+  "general.task-sidebar",
+  "general.file-tree-limit",
+  "general.file-links",
+  "general.window-title",
+  "general.quit-shortcut",
+  "threads.snooze-options",
+  // Chat
+  "conversation.compact-layout",
+  "conversation.word-wrap",
+  "conversation.work-log-detail",
+  "conversation.work-log-earlier-turns",
+  "conversation.workflow-expand",
+  "conversation.command-output",
+  "conversation.command-expand",
+  "conversation.mcp-details",
+  "conversation.mcp-expand",
+  "conversation.reasoning",
+  "conversation.collapse-work-logs",
+  "conversation.prompt-cache",
+  "conversation.proactive-panels",
+  "conversation.inline-diffs",
+  "conversation.runtime-warnings",
+  "conversation.provider-metadata",
+  "conversation.running-thread-sync",
+  // Notifications
+  "notifications.toast-position",
+  // Agents
+  "providers.updates",
+  "providers.text-generators",
+  "threads.resume-turns",
+  "threads.usage-sampling",
+  "threads.summaries",
+  "threads.title-model",
+  "threads.title-instructions",
+  "threads.claude-subagents",
+  "threads.claude-subagent-model",
+  "performance.controls",
+  // Tools & access
+  "tools.agent-bridge",
+  "browser.codex-chrome",
+  "browser.profiles",
+  "browser.cookie-import",
+  "browser.snapshot",
+  // Projects
+  "projects.projects-root",
+  // Git & PRs
+  "git.shell-merge-requests",
+  "git.merge-agent-credits",
+  "git.review-guide-model",
+  "git.submodules",
+  "git.worktree-disposable-paths",
+  "git.status-refresh",
+  "git.text-model",
+  "git.pr-refresh",
+  "git.pr-stalled",
+  "git.pr-stale",
+  "git.pr-direct-teams",
+  "git.pr-exclude",
+  // Data & backup
+  // Account & devices
+  "phone.push",
+  "accounts.storage",
+  // About
+  "general.diagnostics",
+]);
+
+const REGISTERED_SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = [
   {
     ...SETTINGS_ITEM_ROUTES["phone.access"],
     label: "Phone access",
@@ -68,6 +142,13 @@ export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = 
   ...ABOUT_SETTINGS_DESCRIPTORS,
   ...PROJECT_SETTINGS_DESCRIPTORS,
 ];
+
+export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> =
+  REGISTERED_SETTINGS_ITEM_DESCRIPTORS.map((descriptor) =>
+    descriptor.tier || !ADVANCED_SETTINGS_ITEM_IDS.has(descriptor.id)
+      ? descriptor
+      : { ...descriptor, tier: "advanced" },
+  );
 
 const SETTINGS_ITEM_BY_ID = new Map<string, SettingsItemDescriptor>();
 for (const descriptor of SETTINGS_ITEM_DESCRIPTORS) {

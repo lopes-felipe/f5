@@ -3,10 +3,12 @@ on:
   pull_request:
     paths:
       - ".github/workflows/remote-environments.yml"
+      - ".github/scripts/remote-ssh-fixture.sh"
+      - ".github/scripts/protocol-window-release.sh"
+      - "apps/server/integration/remoteEnvironments.ssh.integration.test.ts"
       - "apps/server/src/distribution/**"
       - "apps/server/src/remoteEnvironments/**"
       - "apps/server/src/wsServer/**"
-      - "apps/server/integration/remoteEnvironments.ssh.integration.test.ts"
       - "packages/shared/src/ssh/**"
       - "packages/shared/src/cliRelease.ts"
       - "packages/contracts/src/remoteEnvironments.ts"
@@ -18,6 +20,8 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/remote-environments.yml"
+      - ".github/scripts/remote-ssh-fixture.sh"
+      - ".github/scripts/protocol-window-release.sh"
       - "apps/server/src/distribution/**"
       - "apps/server/src/remoteEnvironments/**"
       - "apps/server/src/wsServer/**"
@@ -56,50 +60,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          fixture=$(mktemp -d /tmp/f5-ssh-ci.XXXXXX)
-          chmod 755 "$fixture"
-          sudo useradd --create-home --home-dir "$fixture/home" --shell /bin/sh f5sshfixture
-          sudo usermod --password '*' f5sshfixture
-          ssh-keygen -q -t ed25519 -N '' -f "$fixture/host-key"
-          ssh-keygen -q -t ed25519 -N '' -f "$fixture/client-key"
-          sudo install -d -o f5sshfixture -m 700 "$fixture/home/.ssh"
-          sudo install -o f5sshfixture -m 600 "$fixture/client-key.pub" "$fixture/home/.ssh/authorized_keys"
-          sudo mkdir -p /run/sshd
-          printf 'fixture-key %s\n' "$(cat "$fixture/host-key.pub")" > "$fixture/known-hosts"
-          cat > "$fixture/sshd-config" <<EOF
-          ListenAddress 127.0.0.1
-          Port 54567
-          HostKey $fixture/host-key
-          PidFile $fixture/sshd.pid
-          UsePAM yes
-          PasswordAuthentication no
-          AuthenticationMethods publickey
-          AllowUsers f5sshfixture
-          EOF
-          sudo /usr/sbin/sshd -f "$fixture/sshd-config"
-          cat > "$fixture/config" <<EOF
-          Host fixture-direct fixture-proxy
-            HostName 127.0.0.1
-            Port 54567
-            HostKeyAlias fixture-key
-            User f5sshfixture
-            IdentityFile $fixture/client-key
-            UserKnownHostsFile $fixture/known-hosts
-            GlobalKnownHostsFile /dev/null
-            StrictHostKeyChecking yes
-            IdentitiesOnly yes
-          Host fixture-proxy
-            ProxyCommand /usr/bin/nc %h %p
-          EOF
-          mkdir "$fixture/bin"
-          cat > "$fixture/bin/ssh" <<'EOF'
-          #!/bin/sh
-          if [ "$1" = -F ]; then exec /usr/bin/ssh "$@"; fi
-          exec /usr/bin/ssh -F "$(dirname "$0")/../config" "$@"
-          EOF
-          chmod +x "$fixture/bin/ssh"
-          export PATH="$fixture/bin:$PATH"
-          export F5_TEST_SSH_CONFIG="$fixture/config"
+          fixture=$(bash .github/scripts/remote-ssh-fixture.sh 54567)
+          source "$fixture/env"
           export F5_TEST_REMOTE_SSH_ARCHIVE
           F5_TEST_REMOTE_SSH_ARCHIVE=$(find "$RUNNER_TEMP/f5-runtime" -maxdepth 1 -name '*.tar.gz')
           for route in fixture-direct fixture-proxy; do
@@ -110,6 +72,72 @@ jobs:
           bun run --cwd apps/server test:file src/distribution/remoteBootstrap.test.ts
           # The lifecycle commands only run on Linux with glibc, so this job is their home.
           bun run --cwd apps/server test:file src/distribution/remoteHost.test.ts
+
+  # The compatibility window promises that this client works with the oldest supported remote
+  # runtime and that the oldest supported client works with this runtime. Both halves run only
+  # once the window spans more than the current protocol.
+  protocol-window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: window
+        run: |
+          echo "oldest-server=$(bash .github/scripts/protocol-window-release.sh server)" >> "$GITHUB_OUTPUT"
+          echo "oldest-client=$(bash .github/scripts/protocol-window-release.sh client)" >> "$GITHUB_OUTPUT"
+      - if: steps.window.outputs.oldest-server == '' && steps.window.outputs.oldest-client == ''
+        run: echo "The window holds only the current protocol; nothing older to exercise."
+      - if: steps.window.outputs.oldest-server != '' || steps.window.outputs.oldest-client != ''
+        uses: ./.github/actions/setup
+      - id: runtime
+        if: steps.window.outputs.oldest-server != '' || steps.window.outputs.oldest-client != ''
+        run: echo "version=$(node --input-type=module -e 'import { CLI_NODE_VERSION } from "./scripts/build-cli-archive.ts"; console.log(CLI_NODE_VERSION)')" >> "$GITHUB_OUTPUT"
+      - if: steps.window.outputs.oldest-server != '' || steps.window.outputs.oldest-client != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.runtime.outputs.version }}
+      - name: Connect this client to the oldest supported remote runtime
+        if: steps.window.outputs.oldest-server != ''
+        shell: bash
+        env:
+          OLDEST: ${{ steps.window.outputs.oldest-server }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server netcat-openbsd
+          git worktree add "$RUNNER_TEMP/oldest-server" "$OLDEST"
+          (cd "$RUNNER_TEMP/oldest-server" && bun install --frozen-lockfile && bun run dist:cli:archive --target linux-x64 --output "$RUNNER_TEMP/oldest-runtime")
+          fixture=$(bash .github/scripts/remote-ssh-fixture.sh 54570)
+          source "$fixture/env"
+          export F5_TEST_REMOTE_SSH_ARCHIVE
+          F5_TEST_REMOTE_SSH_ARCHIVE=$(find "$RUNNER_TEMP/oldest-runtime" -maxdepth 1 -name '*.tar.gz')
+          # The archive's top-level directory carries the server package version, which differs
+          # from the tag on beta releases.
+          export F5_TEST_REMOTE_SSH_ARCHIVE_VERSION
+          F5_TEST_REMOTE_SSH_ARCHIVE_VERSION=$(node -p 'require(process.argv[1]).version' "$RUNNER_TEMP/oldest-server/apps/server/package.json")
+          F5_TEST_REMOTE_SSH_HOST=fixture-direct bun run --cwd apps/server test:file integration/remoteEnvironments.ssh.integration.test.ts
+      - name: Connect the oldest supported client to this runtime
+        if: steps.window.outputs.oldest-client != ''
+        shell: bash
+        env:
+          OLDEST: ${{ steps.window.outputs.oldest-client }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server netcat-openbsd
+          bun run dist:cli:archive --target linux-x64 --output "$RUNNER_TEMP/current-runtime"
+          git worktree add "$RUNNER_TEMP/oldest-client" "$OLDEST"
+          (cd "$RUNNER_TEMP/oldest-client" && bun install --frozen-lockfile)
+          fixture=$(bash .github/scripts/remote-ssh-fixture.sh 54571)
+          source "$fixture/env"
+          export F5_TEST_REMOTE_SSH_ARCHIVE
+          F5_TEST_REMOTE_SSH_ARCHIVE=$(find "$RUNNER_TEMP/current-runtime" -maxdepth 1 -name '*.tar.gz')
+          export F5_TEST_REMOTE_SSH_ARCHIVE_VERSION
+          F5_TEST_REMOTE_SSH_ARCHIVE_VERSION=$(node -p 'require("./apps/server/package.json").version')
+          F5_TEST_REMOTE_SSH_HOST=fixture-direct bun run --cwd "$RUNNER_TEMP/oldest-client/apps/server" test:file integration/remoteEnvironments.ssh.integration.test.ts
 
   # macOS is the supported workstation. Its system OpenSSH client must bind the control and
   # forward sockets at the path-length boundary and run mux commands through both routes.

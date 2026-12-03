@@ -7,6 +7,8 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   F5_PROTOCOL_HEADER,
+  F5_PROTOCOL_MIN_SERVER_HEADER,
+  F5_PROTOCOL_REQUEST_HEADERS,
   F5_PROTOCOL_VERSION,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   ORCHESTRATION_WS_METHODS,
@@ -2073,6 +2075,18 @@ describe("WebSocket Server", () => {
         protocolVersion: F5_PROTOCOL_VERSION,
       });
     }
+    // The local backend is not a managed remote runtime, so a renderer from another build is
+    // refused even when it reports a floor this server meets.
+    const otherBuild = await fetch(`${base}/api/storage/restore`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer secret-token",
+        [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION + 1),
+        [F5_PROTOCOL_MIN_SERVER_HEADER]: String(F5_PROTOCOL_VERSION),
+      },
+      body: "not a backup",
+    });
+    expect(otherBuild.status).toBe(426);
     const current = await fetch(`${base}/api/storage/restore`, {
       method: "POST",
       headers: {
@@ -2453,17 +2467,22 @@ describe("WebSocket Server", () => {
     expect(preflightResponse.headers.get("access-control-allow-credentials")).toBe("true");
     expect(preflightResponse.headers.get("access-control-allow-methods")).toBe("GET, POST");
     expect(preflightResponse.headers.get("access-control-allow-headers")).toBe(
-      "Authorization, Content-Type, X-F5-Backup-Password, X-F5-Protocol, X-F5-File-Name, X-F5-Upload-Client",
+      "Authorization, Content-Type, X-F5-Backup-Password, X-F5-Protocol, X-F5-Min-Server-Protocol, X-F5-File-Name, X-F5-Upload-Client",
     );
 
-    // The exact headers `uploadAttachment` sends must survive the preflight.
+    // The exact headers `uploadAttachment` and `protocolFetch` send must survive the preflight.
     const uploadPreflight = await fetch(`${origin}/api/attachments/uploads?threadId=draft-cors`, {
       method: "OPTIONS",
       headers: {
         Origin: "t3://app",
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers":
-          "authorization, content-type, x-f5-file-name, x-f5-protocol, x-f5-upload-client",
+        "Access-Control-Request-Headers": [
+          "authorization",
+          "content-type",
+          "x-f5-file-name",
+          "x-f5-upload-client",
+          ...Object.keys(F5_PROTOCOL_REQUEST_HEADERS).map((name) => name.toLowerCase()),
+        ].join(", "),
       },
     });
     expect(uploadPreflight.status).toBe(204);

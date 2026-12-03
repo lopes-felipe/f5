@@ -66,18 +66,17 @@ function useLiveActivityBridge() {
   const ready = useMobileModel((state) => state.status === "ready");
   const supported = useMobileModel((state) => !!state.info?.liveActivities);
   const shell = useMobileModel((state) => state.shell);
-  const pending = useRef<{ activityId: string; threadId: string; token: string }[]>([]);
+  // The latest token per activity. The host keeps tokens in memory, so all of them are sent again
+  // on every connection; an activity's entry goes when the activity ends.
+  const tokens = useRef(new Map<string, { activityId: string; threadId: string; token: string }>());
   const pushToStart = useRef<string | null>(null);
 
   useEffect(() => {
     if (!f5Native) return;
     void syncFollowedThreads();
-    const flush = () => {
+    const send = (entry: { activityId: string; threadId: string; token: string }) => {
       if (useMobileModel.getState().status !== "ready" || !canFollowThreads()) return;
-      for (const entry of pending.current.splice(0))
-        void mobileSync.rpc("registerLiveActivityToken", entry).catch(() => {
-          pending.current.push(entry);
-        });
+      void mobileSync.rpc("registerLiveActivityToken", entry).catch(() => {});
     };
     const subscriptions = [
       f5Native.addListener("onPushToStartToken", ({ token }) => {
@@ -85,13 +84,11 @@ function useLiveActivityBridge() {
         if (useMobileModel.getState().status === "ready" && canFollowThreads()) void register();
       }),
       f5Native.addListener("onActivityToken", (entry) => {
-        pending.current = [
-          ...pending.current.filter((item) => item.activityId !== entry.activityId),
-          entry,
-        ];
-        flush();
+        tokens.current.set(entry.activityId, entry);
+        send(entry);
       }),
       f5Native.addListener("onActivityEnded", ({ activityId, threadId }) => {
+        tokens.current.delete(activityId);
         forgetFollowedThread(activityId);
         void mobileSync.rpc("endLiveActivity", { threadId, activityId }).catch(() => {});
       }),
@@ -114,18 +111,20 @@ function useLiveActivityBridge() {
       .catch(() => {});
   }
 
-  // The host keeps tokens in memory: register again on every connection.
+  // The host keeps tokens in memory: register again on every connection, then replay each
+  // activity's latest token.
   useEffect(() => {
     if (!f5Native || !ready || !supported) return;
     void register().then(() => {
-      for (const entry of pending.current.splice(0))
+      for (const entry of tokens.current.values())
         void mobileSync.rpc("registerLiveActivityToken", entry).catch(() => {});
     });
   }, [ready, supported]);
 
+  const previews = usePreviewsPreference((state) => state.previews);
   useEffect(() => {
     if (shell) updateFollowedThreads(shell.threads);
-  }, [shell]);
+  }, [previews, shell]);
 }
 
 /** Opens the newest shared item when F5 comes to the foreground. */

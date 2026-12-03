@@ -21,6 +21,7 @@ export function DiagnosticsSettings() {
   const headers = settings.observability.otlpHeaders ?? [];
   return (
     <SettingsCard
+      settingId="general.diagnostics"
       title="Diagnostics"
       description="Export traces and metrics to your OpenTelemetry collector. Changes take effect after restarting F5."
     >

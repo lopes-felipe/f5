@@ -17,8 +17,13 @@ export type BoundSettingsItemDescriptor = SettingsItemDescriptor & {
 export interface SettingsRegistry {
   readonly getDescriptor: (id: string) => SettingsItemDescriptor | null;
   readonly descriptors: ReadonlyArray<SettingsItemDescriptor>;
-  /** The item the route points at, so an Advanced section can open itself for it. */
+  /** The item the route points at. */
   readonly routedItemId: string | null;
+  /**
+   * True for an advanced item while its page hides advanced rows. Rows and cards with that
+   * `settingId` render nothing until "Show advanced" is on.
+   */
+  readonly isHiddenAsAdvanced: (id: string) => boolean;
   readonly ModifiedDot: ComponentType<{ readonly descriptor: BoundSettingsItemDescriptor }>;
   readonly ResetButton: ComponentType<{ readonly descriptor: BoundSettingsItemDescriptor }>;
 }

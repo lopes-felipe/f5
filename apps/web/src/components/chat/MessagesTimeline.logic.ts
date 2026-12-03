@@ -20,6 +20,20 @@ export const FOLLOW_GLIDE_TAU_MS = 80;
 export const FOLLOW_FAR_VIEWPORTS = 1.5;
 
 /**
+ * The next `followNextTailNonce`: the request time (`performance.now()`), kept strictly
+ * increasing. The timeline drops a request older than the reader's last scroll away, so
+ * a wheel landing between the request and the timeline acting on it is never undone.
+ */
+export function nextFollowTailRequest(previous: number, now = performance.now()): number {
+  return now > previous ? now : previous + 0.001;
+}
+
+/** Whether a follow request was made before the reader last scrolled away from the end. */
+export function isFollowRequestSuperseded(request: number, lastLeftEndAt: number): boolean {
+  return lastLeftEndAt > request;
+}
+
+/**
  * One frame of the tail-follow glide: the distance to move toward the end, given the
  * remaining `delta`, the frame's elapsed time and the viewport height.
  */

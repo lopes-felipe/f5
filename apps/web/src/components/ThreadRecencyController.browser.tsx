@@ -15,6 +15,7 @@ import {
   type ProjectId,
   type ServerConfig,
   type ThreadId,
+  UPSTREAM_PORTS_WS_METHODS,
   type WsWelcomePayload,
   WS_CHANNELS,
   WS_METHODS,
@@ -66,6 +67,8 @@ interface TestFixture {
 type SnapshotThread = OrchestrationReadModel["threads"][number];
 
 let fixture: TestFixture;
+/** Set by a test to list a project with an `upstream` block, which makes Upstream available. */
+let upstreamProjectsReply: unknown = null;
 
 const wsLink = ws.link(/ws(s)?:\/\/.*/);
 
@@ -368,6 +371,9 @@ function resolveWsRpc(body: {
   value?: string | boolean;
   key?: string;
 }): unknown {
+  if (body._tag === UPSTREAM_PORTS_WS_METHODS.listProjects && upstreamProjectsReply) {
+    return upstreamProjectsReply;
+  }
   const emptyReply = resolveEmptyAppRpc(body);
   if (emptyReply !== undefined) return emptyReply;
   const tag = body._tag;
@@ -816,6 +822,7 @@ describe("ThreadRecencyController", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+    upstreamProjectsReply = null;
   });
 
   it("shows the picker on Ctrl+Tab and navigates only after the modifier is released", async () => {
@@ -1058,6 +1065,198 @@ describe("ThreadRecencyController", () => {
 
       await waitForPickerHidden();
       await waitForPath(mounted.router, `/workflow/${PLANNING_WORKFLOW_ID}`);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("lists visited app pages in recency order and restores each page's last search", async () => {
+    const mounted = await mountApp();
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      await mounted.router.navigate({ to: "/" });
+      await waitForPath(mounted.router, "/");
+      await waitForLayout();
+      // A complete search, so the Usage page has nothing to normalize.
+      await mounted.router.navigate({ to: "/usage", search: { tab: "activity", range: "90d" } });
+      await waitForPath(mounted.router, "/usage");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/scheduled" });
+      await waitForPath(mounted.router, "/scheduled");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+
+      // THREAD_A opened before threads hydrated, so it was never recorded: index 0 is the
+      // current thread, then the pages in recency order.
+      const titles = queryPickerOptions().map((option) => option.textContent ?? "");
+      const indexOf = (title: string) => titles.findIndex((text) => text.includes(title));
+      expect(indexOf("Scheduled")).toBe(1);
+      expect(indexOf("Usage")).toBe(2);
+      expect(indexOf("Home")).toBe(3);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await vi.waitFor(
+        () => {
+          expect(queryHighlightedOption()?.textContent).toContain("Usage");
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+
+      dispatchWindowKeyboardEvent("keyup", {
+        key: "Control",
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+      });
+
+      await waitForPickerHidden();
+      await waitForPath(mounted.router, "/usage");
+      expect((mounted.router.state.location.search as { range?: string }).range).toBe("90d");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("returns to Pull Requests with its queue filters but never reopens a PR by URL", async () => {
+    const mounted = await mountApp();
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      await mounted.router.navigate({ to: "/pull-requests", search: { status: "closed" } });
+      await waitForPath(mounted.router, "/pull-requests");
+      await waitForLayout();
+      await mounted.router.navigate({
+        to: "/pull-requests",
+        search: { url: "https://github.com/acme/widgets/pull/7" },
+      });
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+      const preloadRoute = vi.spyOn(mounted.router, "preloadRoute");
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+      await vi.waitFor(
+        () => expect(queryHighlightedOption()?.textContent).toContain("Pull Requests"),
+        { timeout: 8_000, interval: 16 },
+      );
+      // The highlighted page loads while the modifier is held, without its PR URL.
+      await vi.waitFor(() =>
+        expect(preloadRoute).toHaveBeenCalledWith(
+          expect.objectContaining({ to: "/pull-requests", search: { status: "closed" } }),
+        ),
+      );
+      dispatchWindowKeyboardEvent("keyup", {
+        key: "Control",
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+      });
+
+      await waitForPickerHidden();
+      await waitForPath(mounted.router, "/pull-requests");
+      expect(mounted.router.state.location.search).toMatchObject({ status: "closed" });
+      expect(mounted.router.state.location.search).not.toHaveProperty("url");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("records Upstream when it becomes available while open", async () => {
+    upstreamProjectsReply = {
+      projects: [
+        {
+          projectId: PROJECT_ID,
+          title: "Project",
+          repository: "acme/widgets",
+          inboxCount: 0,
+          managedByThisProfile: true,
+        },
+      ],
+    };
+    // Opened directly: Upstream is unavailable until the projects query answers.
+    const mounted = await mountApp({ initialEntries: ["/upstream"] });
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+      expect(queryHighlightedOption()?.textContent).toContain("Upstream");
+
+      dispatchWindowKeyboardEvent("keydown", { key: "Escape" });
+      await waitForPickerHidden();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves out Home when the startup redirect replaces it with the bootstrap thread", async () => {
+    const mounted = await mountApp({ initialEntries: ["/"] });
+
+    try {
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+      await waitForThreadsHydrated();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_A } });
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+      expect(queryPickerOptions().some((option) => option.textContent?.includes("Home"))).toBe(
+        false,
+      );
+
+      dispatchWindowKeyboardEvent("keydown", { key: "Escape" });
+      await waitForPickerHidden();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves Upstream out while no project has an upstream block", async () => {
+    const mounted = await mountApp();
+
+    try {
+      await waitForThreadsHydrated();
+      await waitForPath(mounted.router, `/${THREAD_A}`);
+
+      // The first thread is opened before threads hydrate, so it is not in the recency list.
+      await mounted.router.navigate({ to: "/" });
+      await waitForPath(mounted.router, "/");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/upstream" });
+      await waitForPath(mounted.router, "/upstream");
+      await waitForLayout();
+      await mounted.router.navigate({ to: "/$threadId", params: { threadId: THREAD_B } });
+      await waitForPath(mounted.router, `/${THREAD_B}`);
+
+      dispatchWindowKeyboardEvent("keydown", defaultCycleKeyOptions());
+      await waitForPickerVisible();
+
+      expect(queryHighlightedOption()?.textContent).toContain("Home");
+      expect(queryPickerOptions().some((option) => option.textContent?.includes("Upstream"))).toBe(
+        false,
+      );
+
+      dispatchWindowKeyboardEvent("keydown", { key: "Escape" });
+      await waitForPickerHidden();
     } finally {
       await mounted.cleanup();
     }

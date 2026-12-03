@@ -17,6 +17,7 @@ const blank = {
   stayConnected: false,
   consent: false,
   installSource: "" as "" | "auto" | "upload",
+  autoUpdate: true,
 };
 
 export function EnvironmentsSettings() {
@@ -58,6 +59,7 @@ export function EnvironmentsSettings() {
             stayConnected: row.stayConnected ?? false,
             consent: ssh?.allowUnverifiedHostKey ?? false,
             installSource: row.installSource ?? "",
+            autoUpdate: row.autoUpdate !== "off",
           },
     );
   };
@@ -77,6 +79,7 @@ export function EnvironmentsSettings() {
       keepRunning: form.keepRunning,
       stayConnected: form.stayConnected,
       ...(form.installSource ? { installSource: form.installSource } : {}),
+      ...(form.autoUpdate ? {} : { autoUpdate: "off" as const }),
     };
     void (editing === null || editing === "new"
       ? run(WS_METHODS.environmentsAdd, settings, () => setEditing(null))
@@ -88,7 +91,7 @@ export function EnvironmentsSettings() {
       <div className="space-y-3">
         {rows.map((row) => {
           const command = (method: string) => void run(method, { id: row.id });
-          const { id, name, routes, keepRunning, stayConnected, installSource } = row;
+          const { id, name, routes, keepRunning, stayConnected, installSource, autoUpdate } = row;
           const connected = row.status === "connected";
           const connecting = row.status === "connecting" || row.status === "installing";
           const pending = Boolean(pendingById[id]);
@@ -101,7 +104,13 @@ export function EnvironmentsSettings() {
                 </span>
                 {row.version && (
                   <span className="text-sm text-muted-foreground">
-                    {[row.version, row.platform].filter(Boolean).join(" · ")}
+                    {[
+                      row.version,
+                      row.platform,
+                      row.updateStaged && `update ${row.updateStaged} staged`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 )}
               </div>
@@ -196,7 +205,14 @@ export function EnvironmentsSettings() {
                           WS_METHODS.environmentsUpdate,
                           {
                             id,
-                            settings: { name, routes, keepRunning, stayConnected, installSource },
+                            settings: {
+                              name,
+                              routes,
+                              keepRunning,
+                              stayConnected,
+                              installSource,
+                              autoUpdate,
+                            },
                             forgetIdentity: true,
                           },
                           () => command(WS_METHODS.environmentsConnect),
@@ -253,6 +269,14 @@ export function EnvironmentsSettings() {
                 onChange={(event) => setForm({ ...form, stayConnected: event.target.checked })}
               />
               Stay connected
+            </label>
+            <label className="flex gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={form.autoUpdate}
+                onChange={(event) => setForm({ ...form, autoUpdate: event.target.checked })}
+              />
+              Update the remote runtime automatically while no agents are running
             </label>
             <label className="block text-sm">
               Runtime install source{" "}

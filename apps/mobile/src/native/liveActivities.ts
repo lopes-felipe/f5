@@ -30,6 +30,8 @@ interface Followed {
   readonly activityId: string;
   readonly startedAt: number;
   readonly last: ActivityState["state"] | null;
+  /** The summary last shown, so turning previews off removes it at once. */
+  readonly summary?: string | undefined;
 }
 
 /** Threads with a Live Activity on this phone, by thread id. */
@@ -62,13 +64,15 @@ export async function followThread(threadId: string) {
     toolCount: 0,
   };
   try {
+    // Attributes can't change after the start, so the title only travels in the state, which
+    // loses it when previews go off.
     const activityId = await f5Native.startActivity(
       server.serverId,
       threadId,
-      previews ? thread.title.slice(0, 120) : "Conversation",
+      "Conversation",
       state,
     );
-    setFollowed(threadId, { activityId, startedAt, last: state.state });
+    setFollowed(threadId, { activityId, startedAt, last: state.state, summary: state.summary });
     return true;
   } catch {
     return false;
@@ -92,12 +96,12 @@ export function updateFollowedThreads(threads: readonly Thread[]) {
   for (const [threadId, followed] of Object.entries(useFollowedThreads.getState().byThread)) {
     const thread = threads.find((entry) => entry.id === threadId);
     const state = thread && activityStateFor(thread, followed.startedAt, previews);
-    if (!state || state.state === followed.last) continue;
+    if (!state || (state.state === followed.last && state.summary === followed.summary)) continue;
     if (state.state === "completed" || state.state === "failed") {
       setFollowed(threadId, null);
       void f5Native.endActivity(followed.activityId, state, DISMISS_AFTER_SECONDS).catch(() => {});
     } else {
-      setFollowed(threadId, { ...followed, last: state.state });
+      setFollowed(threadId, { ...followed, last: state.state, summary: state.summary });
       void f5Native.updateActivity(followed.activityId, state).catch(() => {});
     }
   }

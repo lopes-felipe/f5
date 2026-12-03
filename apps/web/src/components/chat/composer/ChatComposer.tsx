@@ -154,7 +154,6 @@ function hasAtLeastNewlines(text: string, count: number): boolean {
 // Only these settings re-render the composer; other setting writes keep the selection.
 function selectComposerSettings(settings: AppSettings) {
   return {
-    composerCollapseOnScroll: settings.composerCollapseOnScroll,
     composerRichTextEnabled: settings.composerRichTextEnabled,
     sendShortcut: settings.sendShortcut,
     persistentUsageLimits: settings.persistentUsageLimits,
@@ -320,8 +319,9 @@ export function ChatComposer({
   // Opt-in redesign: a resting composer collapses on timeline scroll. Never
   // while something needs the editor (errors, menus, drafts being prepared,
   // approvals, questions, the plan follow-up, an expanded editor).
+  // Under reduced motion the collapse still happens but snaps, with no transitions.
   const { collapsed, expand } = useComposerScrollCollapse({
-    enabled: redesignEnabled && settings.composerCollapseOnScroll && sendControls.isServerThread,
+    enabled: redesignEnabled && sendControls.isServerThread,
     threadId,
     blocked:
       expanded ||

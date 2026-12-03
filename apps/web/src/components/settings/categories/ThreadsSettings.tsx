@@ -20,7 +20,7 @@ import {
   THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
 } from "../threadsSettingsShared";
 import { useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
 import { KeepAwakeSettings } from "../KeepAwakeSettings";
 import { Button } from "../../ui/button";
@@ -274,8 +274,11 @@ function HelperSettings() {
 
   return (
     <>
-      <SessionNotesSettings providers={liveProviders} />
+      <SettingsAdvancedGate settingId="threads.summaries">
+        <SessionNotesSettings providers={liveProviders} />
+      </SettingsAdvancedGate>
       <SettingsCard
+        settingId="threads.title-model"
         title="Thread titles"
         description="How a thread is named after its first message."
       >
@@ -304,7 +307,11 @@ function HelperSettings() {
         </label>
         <ThreadTitleInstructionsField />
       </SettingsCard>
-      <ClaudeSubagentSettings />
+      {/* Hidden as a whole: its effort row and Restore would otherwise stay without the
+          switch and model they depend on. */}
+      <SettingsAdvancedGate settingId="threads.claude-subagents">
+        <ClaudeSubagentSettings />
+      </SettingsAdvancedGate>
     </>
   );
 }

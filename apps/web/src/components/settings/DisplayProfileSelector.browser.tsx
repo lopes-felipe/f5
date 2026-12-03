@@ -128,18 +128,16 @@ describe("DisplayProfileSelector", () => {
     }
   });
 
-  it("persists app-wide work log detail and category preferences", async () => {
+  it("persists the app-wide work log detail level", async () => {
     const screen = await renderDisplaySettings();
 
     try {
       const initialProfile = getDisplayProfile(readPersistedSettings());
       await selectLabeledOption("Work log detail level", "Diagnostics");
-      await selectLabeledOption("Work log category", "Hooks");
 
       await vi.waitFor(() => {
         expect(readPersistedSettings()).toMatchObject({
           workLogMode: "diagnostics",
-          workLogFilter: "hooks",
         });
       });
       expect(getDisplayProfile(readPersistedSettings())).toBe(initialProfile);

@@ -33,6 +33,7 @@ function fakeConnection(environmentId = ENVIRONMENT) {
       environmentId: EnvironmentId.makeUnsafe(environmentId),
       version: "1.0.0",
       protocolVersion: F5_PROTOCOL_VERSION,
+      minClientProtocolVersion: F5_PROTOCOL_VERSION,
       socket: "/tmp/f5-test.sock",
       token: TOKEN,
       platform: "linux-arm64",
@@ -42,7 +43,8 @@ function fakeConnection(environmentId = ENVIRONMENT) {
     lost,
     check: vi.fn(async () => true),
     stopServer: vi.fn(async () => {}),
-    installLatest: vi.fn(async () => {}),
+    installLatest: vi.fn(async () => "1.0.1"),
+    stageUpdate: vi.fn(async () => undefined),
     uninstall: vi.fn(async () => {}),
     close: vi.fn(async () => {
       lose();
@@ -430,4 +432,60 @@ it("reports open gateway streams as one total and ignores late releases of old c
   expect(events.filter((event) => event.kind === "gateway")).toHaveLength(before);
   expect(events.filter((event) => event.kind === "gateway").at(-1)).toMatchObject({ streams: 1 });
   if (live.status === 200) live.release();
+});
+
+it("shows a runtime staged in the background and logs the staging outcome", async () => {
+  const staged = fakeConnection();
+  let finish!: (version: string) => void;
+  staged.connection.stageUpdate = vi.fn(
+    () => new Promise<string | undefined>((resolve) => (finish = resolve)),
+  );
+  const failing = fakeConnection();
+  failing.connection.stageUpdate = vi.fn(async () => {
+    throw new Error("transport lost");
+  });
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(staged.connection)
+    .mockResolvedValueOnce(failing.connection);
+  const { service, events } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  // Connecting never waits for staging.
+  expect(service.list()[0]).toMatchObject({ status: "connected" });
+  expect(service.list()[0]?.updateStaged).toBeUndefined();
+  finish("1.0.1");
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({ status: "connected", updateStaged: "1.0.1" }),
+  );
+  expect(events).toContainEqual({ kind: "stage", id, outcome: "staged", version: "1.0.1" });
+  await service.disconnect(id);
+  await service.connect(id);
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({
+      kind: "stage",
+      id,
+      outcome: "failed",
+      reason: "The remote connection failed. The server log has details.",
+    }),
+  );
+  expect(service.list()[0]).toMatchObject({ status: "connected" });
+});
+
+it("marks only retry attempts as reconnects, so they never restart the remote for an update", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  expect(connector.mock.calls[0]?.[0].reconnect).toBeUndefined();
+  // In use, so a transport loss retries.
+  service.route(id, () => {});
+  first.lose();
+  await vi.waitFor(() => expect(connector).toHaveBeenCalledTimes(2));
+  expect(connector.mock.calls[1]?.[0].reconnect).toBe(true);
 });
