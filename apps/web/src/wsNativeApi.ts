@@ -348,7 +348,8 @@ function canRouteRemotely(method: string, command: Record<string, unknown> | und
   if (
     method === WS_METHODS.serverGetConfig ||
     method === WS_METHODS.serverGetProjectSettings ||
-    method === WS_METHODS.reviewPreviewDiff
+    method === WS_METHODS.reviewPreviewDiff ||
+    method === WS_METHODS.previewListLocalServers
   )
     return true;
   if (method === ORCHESTRATION_WS_METHODS.dispatchCommand)
@@ -367,6 +368,10 @@ function routeEnvironmentRequest<T>(
   options: Parameters<WsTransport["request"]>[2],
 ): Promise<T> | undefined {
   if (!params || typeof params !== "object") return undefined;
+  // The preview browser runs on this computer, so its sessions stay local even for remote
+  // threads. Remote servers reach it through SSH port forwards (remotePreview.ts).
+  if (method.startsWith("preview.") && method !== WS_METHODS.previewListLocalServers)
+    return undefined;
   const { environmentId: explicit, ...body } = params as Record<string, unknown>;
   const state = useStore.getState();
   if (typeof explicit !== "string" && !state.environmentSequences) return undefined;
@@ -883,8 +888,11 @@ export function createWsNativeApi(): NativeApi {
       refresh: requestMethod(WS_METHODS.previewRefresh),
       close: requestMethod(WS_METHODS.previewClose),
       list: requestMethod(WS_METHODS.previewList),
-      listLocalServers: (input = {}) =>
-        transport.request(WS_METHODS.previewListLocalServers, input),
+      listLocalServers: (input = {}, environmentId) =>
+        transport.request(
+          WS_METHODS.previewListLocalServers,
+          environmentId ? { ...input, environmentId } : input,
+        ),
       automation: {
         respond: (response) => transport.request(WS_METHODS.previewAutomationRespond, response),
         reportOwner: (owner) => transport.request(WS_METHODS.previewAutomationReportOwner, owner),

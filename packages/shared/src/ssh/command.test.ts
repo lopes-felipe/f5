@@ -8,6 +8,7 @@ import {
   resolveSshHostPolicy,
   sshForwardArgs,
   sshMasterArgs,
+  sshTcpForwardArgs,
   sshMuxArgs,
   sshResolveArgs,
 } from "./command";
@@ -149,6 +150,27 @@ describe.skipIf(process.platform === "win32")("remote SSH commands", () => {
       "--",
       "me@host",
     ]);
+  });
+
+  it("forwards only unprivileged remote ports over loopback", () => {
+    const control = "/run/f5/ctl";
+    expect(sshTcpForwardArgs("me@host", control, "cancel", 52_000, 5173)).toEqual([
+      "-F",
+      "none",
+      "-S",
+      control,
+      "-O",
+      "cancel",
+      "-L",
+      "127.0.0.1:52000:127.0.0.1:5173",
+      "--",
+      "me@host",
+    ]);
+    expect(() => sshTcpForwardArgs("me@host", control, "forward", 52_000, 22)).toThrow(
+      "Only ports 1024 to 65535",
+    );
+    expect(() => sshTcpForwardArgs("me@host", control, "forward", 0, 5173)).toThrow();
+    expect(() => sshTcpForwardArgs("me@host", control, "forward", 52_000, 70_000)).toThrow();
   });
 
   it("spawns directly with the allowlisted SSH environment", () => {

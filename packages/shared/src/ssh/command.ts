@@ -154,6 +154,40 @@ export function sshForwardArgs(
   ];
 }
 
+/** Remote dev-server ports F5 forwards: unprivileged only. */
+export const MIN_FORWARDED_REMOTE_PORT = 1024;
+
+/**
+ * Adds or cancels a loopback-only TCP forward on an existing master: local
+ * 127.0.0.1:<localPort> reaches 127.0.0.1:<remotePort> on the host.
+ */
+export function sshTcpForwardArgs(
+  host: string,
+  control: string,
+  operation: "forward" | "cancel",
+  localPort: number,
+  remotePort: number,
+): string[] {
+  const valid = (port: number, min: number) =>
+    Number.isInteger(port) && port >= min && port <= 65535;
+  if (!valid(localPort, 1)) throw new Error(`Invalid local port: ${localPort}`);
+  if (!valid(remotePort, MIN_FORWARDED_REMOTE_PORT))
+    throw new Error(
+      `Only ports ${MIN_FORWARDED_REMOTE_PORT} to 65535 on the remote host can be forwarded.`,
+    );
+  return [
+    "-F",
+    "none",
+    ...controlArgs(control),
+    "-O",
+    operation,
+    "-L",
+    `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+    "--",
+    sshHost(host),
+  ];
+}
+
 const ENV_KEYS = new Set([
   "PATH",
   "HOME",

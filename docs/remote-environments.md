@@ -25,11 +25,27 @@ offline thread shows when F5 last synced it and a **Connect** button. The comman
 palette lists **Connect to** and **Disconnect from** each remote, **Add remote** and
 **Open Environments settings**.
 
-Remote projects support the terminal, files, Git and provider CLIs. Preview,
-workflows, provider sign-in and computer use stay local for now, and their
+Remote projects support the terminal, files, Git, provider CLIs and the preview
+browser. Workflows, provider sign-in and computer use stay local for now, and their
 controls are hidden on remote projects. Remote projects are listed but cannot be
 chosen when creating a scheduled task; a task already on one cannot be saved, and
 the dialog says why.
+
+### Preview servers on a remote
+
+The preview panel of a remote thread lists the servers that F5 terminals on that host
+printed, under **Servers on <remote>**. Opening one, entering a `localhost` URL in the
+address bar, or clicking a `localhost` link in the thread opens an SSH forward from a free
+loopback port on this computer to the same port on the host. The page then loads from
+`http://127.0.0.1:<port>`; system-browser links take the same route.
+
+- Forwards listen on `127.0.0.1` only and reach only the host's loopback interface.
+- Only ports 1024 to 65535 can be forwarded, and at most 16 per remote. The same remote
+  port reuses its open forward.
+- An open forward keeps the remote connected through the idle timeout. Every forward ends
+  when the connection does.
+- The preview browser itself, its sessions and agent browser automation stay on this
+  computer. HTML previews of remote files are not available yet.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route; the dialog shows that switch only when the

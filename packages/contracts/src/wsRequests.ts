@@ -3,6 +3,7 @@ import {
   RemoteEnvironmentSettings,
   RemoteEnvironmentTarget,
   RemoteEnvironmentUninstall,
+  RemoteEnvironmentForwardInput,
   RemoteEnvironmentTestInput,
   RemoteEnvironmentUpdate,
 } from "./remoteEnvironments";
@@ -451,6 +452,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.environmentsUninstall, RemoteEnvironmentUninstall),
   tagRequestBody(WS_METHODS.environmentsTest, RemoteEnvironmentTestInput),
   tagRequestBody(WS_METHODS.environmentsSuggestHosts, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.environmentsForwardPort, RemoteEnvironmentForwardInput),
+  tagRequestBody(WS_METHODS.environmentsCloseForward, RemoteEnvironmentForwardInput),
   tagRequestBody(WS_METHODS.githubLoginStart, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginStatus, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginCancel, GithubLoginHandleInput),

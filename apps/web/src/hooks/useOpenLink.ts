@@ -15,6 +15,7 @@ import { environmentAllows, environmentForThreadId } from "../environmentCapabil
 import { localPathBridge } from "../localPathBridge";
 import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { downloadAsset } from "../lib/downloadAsset";
+import { resolvePreviewUrl } from "../remotePreview";
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);
 /** Web builds always use the system browser. Preview URLs require a current thread. */
@@ -114,17 +115,26 @@ export function useOpenLink(threadId?: ThreadId) {
       ) {
         await nativeApi.ensureNativeApi().preview.open({
           threadId: owner,
-          url: target.href,
+          url: await resolvePreviewUrl(environmentId, target.href),
           colorScheme: settings.previewDefaults.colorScheme,
         });
         useRightPanelStore.getState().open(owner, "preview");
         return;
       }
+      // A localhost link from a remote thread names a server on that host: forward it first.
+      const href = await resolvePreviewUrl(environmentId, target.href).catch((cause: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: cause instanceof Error ? cause.message : "The remote server could not be opened.",
+        });
+        return undefined;
+      });
+      if (!href) return;
       if (!window.desktopBridge) {
-        window.open(target.href, "_blank", "noopener,noreferrer");
+        window.open(href, "_blank", "noopener,noreferrer");
         return;
       }
-      await window.desktopBridge.openExternal(target.href);
+      await window.desktopBridge.openExternal(href);
     },
     [
       settings.linkOpenTarget,

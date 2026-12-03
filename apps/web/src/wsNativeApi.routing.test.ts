@@ -100,6 +100,25 @@ describe("environment routing", () => {
     );
   });
 
+  it("keeps preview sessions local for remote threads and lists servers on the remote", async () => {
+    const { api } = await setup({
+      threads: [{ id: "remote-thread", projectId: "remote-project", environmentId: REMOTE }],
+    });
+    await api.preview.open({ threadId: "remote-thread" } as never);
+    expect(localRequest).toHaveBeenCalledWith(
+      WS_METHODS.previewOpen,
+      { threadId: "remote-thread" },
+      undefined,
+    );
+    await api.preview.listLocalServers({}, REMOTE);
+    expect(remoteRequest).toHaveBeenCalledWith(WS_METHODS.previewListLocalServers, {}, undefined);
+    expect(remoteRequest).not.toHaveBeenCalledWith(
+      WS_METHODS.previewOpen,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
   it("refuses mutations on offline rows and actions remotes cannot run", async () => {
     const { api } = await setup({
       threads: [
