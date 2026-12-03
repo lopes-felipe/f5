@@ -84,10 +84,43 @@ const UNSCANNED_REBUILDABLE_DIRECTORIES: ReadonlySet<string> = new Set(["node_mo
 /** Directory entries read per build directory before it counts as unchecked. */
 const PROTECTED_FILE_SCAN_LIMIT = 200_000;
 
+/** A clone (`.git`) or a bare repository, judged by the names a directory holds. */
+function namesRepository(names: ReadonlySet<string>): boolean {
+  return names.has(".git") || (names.has("head") && names.has("objects") && names.has("refs"));
+}
+
+async function isRepositoryDirectory(directory: string): Promise<boolean> {
+  const names = new Set((await FS.readdir(directory)).map((name) => name.toLowerCase()));
+  return namesRepository(names);
+}
+
 /**
- * Whether a build directory holds a protected local file, or cannot be
- * checked: too large, unreadable, or not a plain directory inside the
- * checkout. Links are not followed, as removal does not follow them.
+ * Installed packages are not read in full, but a package folder that is a Git clone (a linked
+ * or hand-cloned dependency) holds work that is not the registry's. Checks the folder itself,
+ * each package and each scoped package, without descending further. Links are not followed.
+ */
+async function nodeModulesHoldsRepository(directory: string): Promise<boolean> {
+  if (await isRepositoryDirectory(directory)) return true;
+  for (const child of await FS.readdir(directory, { withFileTypes: true })) {
+    if (!child.isDirectory()) continue;
+    const packagePath = Path.join(directory, child.name);
+    if (child.name.startsWith("@")) {
+      for (const scoped of await FS.readdir(packagePath, { withFileTypes: true }))
+        if (
+          scoped.isDirectory() &&
+          (await isRepositoryDirectory(Path.join(packagePath, scoped.name)))
+        )
+          return true;
+    } else if (await isRepositoryDirectory(packagePath)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a build directory holds a protected local file or a nested Git
+ * repository, or cannot be checked: too large, unreadable, or not a plain
+ * directory inside the checkout. Links are not followed, as removal does not
+ * follow them.
  */
 async function holdsProtectedLocalFile(root: string, entry: string): Promise<boolean> {
   const target = Path.resolve(root, entry);
@@ -97,15 +130,24 @@ async function holdsProtectedLocalFile(root: string, entry: string): Promise<boo
     const stat = await FS.lstat(target);
     // A file or a link trusted by its name alone holds nothing to look into.
     if (!stat.isDirectory()) return false;
+    if (UNSCANNED_REBUILDABLE_DIRECTORIES.has(Path.basename(target)))
+      return await nodeModulesHoldsRepository(target);
     let read = 0;
     const pending = [target];
     for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+      const names = new Set<string>();
       for (const child of await FS.readdir(directory, { withFileTypes: true })) {
         if (++read > PROTECTED_FILE_SCAN_LIMIT) return true;
         if (isProtectedLocalFile(child.name)) return true;
-        if (child.isDirectory() && !UNSCANNED_REBUILDABLE_DIRECTORIES.has(child.name))
-          pending.push(Path.join(directory, child.name));
+        names.add(child.name.toLowerCase());
+        if (!child.isDirectory()) continue;
+        const childPath = Path.join(directory, child.name);
+        if (!UNSCANNED_REBUILDABLE_DIRECTORIES.has(child.name)) pending.push(childPath);
+        else if (await nodeModulesHoldsRepository(childPath)) return true;
       }
+      // A nested Git repository (a clone or a bare repository) is not build output, and
+      // Git status does not report one inside an ignored directory.
+      if (namesRepository(names)) return true;
     }
     return false;
   } catch (error) {
@@ -129,8 +171,6 @@ export async function blockingIgnoredEntriesOnDisk(
     await Promise.all(
       entries.map(async (entry) => {
         if (refused.has(entry) || !entry.endsWith("/")) return null;
-        const name = entry.replace(/\/+$/, "").split("/").pop() ?? "";
-        if (UNSCANNED_REBUILDABLE_DIRECTORIES.has(name)) return null;
         return (await holdsProtectedLocalFile(root, entry)) ? entry : null;
       }),
     )

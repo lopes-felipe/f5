@@ -11,11 +11,24 @@ import {
   WORKSPACE_FILE_TREE_ENTRY_LIMIT_OPTIONS,
   buildAppSettingsPatch,
 } from "../../../appSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+
+const selectGeneralSettings = pickSettings([
+  "confirmThreadDelete",
+  "openFileLinksInPanel",
+  "quitShortcutMode",
+  "sidebarOlderThreadDays",
+  "sidebarThreadPreviewCount",
+  "tasksPanelAutoOpen",
+  "timestampFormat",
+  "windowTitleDetail",
+  "workspaceFileTreeEntryLimit",
+]);
 
 export { GENERAL_SETTINGS_DESCRIPTORS } from "./GeneralSettings.descriptors";
 
@@ -47,7 +60,9 @@ const TIME_AND_TITLE_KEYS = ["timestampFormat", "windowTitleDetail"] as const;
 const SAFETY_KEYS = ["confirmThreadDelete"] as const;
 
 export function GeneralSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGeneralSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
 
   return (
     <>

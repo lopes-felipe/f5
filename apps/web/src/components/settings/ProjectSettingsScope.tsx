@@ -6,7 +6,7 @@ import { ThreadSettlementFields } from "./ThreadSettlementSettings";
 import { pickPreferredModel } from "@t3tools/shared/model";
 import { useComputerStatus, computerSettingsCanEnable } from "../../hooks/useComputerStatus";
 import { RememberedComputerApps } from "./RememberedComputerApps";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { selectServerProviders, serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { WorktreeCleanupRulesEditor } from "./WorktreeCleanupRulesEditor";
 import { WorktreeDisposablePathsEditor } from "./WorktreeDisposablePathsEditor";
 import {
@@ -49,13 +49,14 @@ import { useStore } from "../../store";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
 import { McpServersSettings } from "./McpServersSettings";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { useClaudeSubagentSettings } from "./useClaudeSubagentSettings";
 import { BRANCH_PREFIX_HELP } from "./branchPrefixHelp";
+import { ClaudeSubagentControls } from "./ClaudeSubagentControls";
 import {
-  ClaudeSubagentControls,
   RUNTIME_MODE_LABELS,
   THREAD_TITLE_INSTRUCTIONS_HINT,
   THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
-} from "./categories/ThreadsSettings";
+} from "./threadsSettingsShared";
 import { useCommitOnBlur } from "../../hooks/useCommitOnBlur";
 
 export function SettingsScopePicker({
@@ -332,8 +333,9 @@ function OverrideBadge({
 /** Project page card that clears every override for the project. */
 export function ProjectOverridesResetCard() {
   const { save, saving, overrides } = useProjectScope();
+  const { selectedProjectId } = useSettingsRouteContext();
   const { selectedProjectHasClaudeOverride, updateSelectedProjectClaudeSettings } =
-    useSettingsRouteContext();
+    useClaudeSubagentSettings(selectedProjectId);
   // Keys from a newer version have no badge on any page, so they are not counted.
   const count =
     Object.keys(overrides).filter(isKnownProjectOverrideKey).length +
@@ -366,8 +368,8 @@ export function ProjectOverridesResetCard() {
 
 export function ProjectProviderControls() {
   const { projectId, settings, overrides, saving, set } = useProjectScope();
-  const config = useQuery(serverConfigQueryOptions());
-  const providers = projectProviderSnapshots(config.data?.providers ?? [], settings, projectId);
+  const config = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
+  const providers = projectProviderSnapshots(config.data ?? [], settings, projectId);
   return (
     <SettingsCard
       title="Providers"
@@ -414,13 +416,13 @@ export function ProjectProviderControls() {
 export function ProjectThreadsOverrides() {
   const { settings, sources, saving, set, badge, projectId } = useProjectScope();
   const client = useQueryClient();
+  const { selectedProjectId, updateSelectedProjectMetadata, projectMetadataPending } =
+    useSettingsRouteContext();
   const {
     selectedProjectClaudeSettings,
     selectedProjectHasClaudeOverride,
     updateSelectedProjectClaudeSettings,
-    updateSelectedProjectMetadata,
-    projectMetadataPending,
-  } = useSettingsRouteContext();
+  } = useClaudeSubagentSettings(selectedProjectId);
   return (
     <fieldset disabled={saving} className="min-w-0 space-y-6">
       <SettingsCard
@@ -692,8 +694,11 @@ export function ProjectBrowserOverrides() {
 
 export function ProjectGitOverrides() {
   const { settings, overrides, saving, set, badge } = useProjectScope();
-  const providerQuery = useQuery(serverConfigQueryOptions());
-  const providers = (providerQuery.data?.providers ?? []).filter((provider) => provider.enabled);
+  const providerQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProviders,
+  });
+  const providers = (providerQuery.data ?? []).filter((provider) => provider.enabled);
   return (
     <fieldset disabled={saving} className="min-w-0 space-y-6">
       <SettingsCard title="Worktrees">

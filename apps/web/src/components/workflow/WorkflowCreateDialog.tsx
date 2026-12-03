@@ -61,7 +61,10 @@ import {
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from "../ComposerPromptEditor";
 import { ProjectPicker } from "../ProjectPicker";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  selectServerProvidersAndSettings,
+} from "../../lib/serverReactQuery";
 import { cn } from "../../lib/utils";
 import { fieldSurfaceClassName } from "../ui/input";
 import {
@@ -267,7 +270,10 @@ interface WorkflowCreateDialogProps {
 export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const navigate = useNavigate();
   const { settings } = useAppSettings();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProvidersAndSettings,
+  });
   const { resolvedTheme } = useTheme();
   const keybindings = useServerKeybindings();
   const project = useStore(

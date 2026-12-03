@@ -1,0 +1,140 @@
+import { ORCHESTRATION_WS_METHODS, WS_METHODS } from "@t3tools/contracts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const localRequest = vi.fn<(...args: Array<unknown>) => Promise<unknown>>();
+const remoteRequest = vi.fn<(...args: Array<unknown>) => Promise<unknown>>();
+const release = vi.fn();
+const retainEnvironment = vi.fn((_id: string) => ({
+  ready: Promise.resolve({ request: remoteRequest }),
+  release,
+}));
+
+vi.mock("./wsTransport", () => ({
+  // Mirrors WsTransport.request: the environment router may claim a call before it goes local.
+  WsTransport: class MockWsTransport {
+    constructor(
+      _url: unknown,
+      private readonly environment?: {
+        routeRequest?: (method: string, params: unknown, options: unknown) => unknown;
+      },
+    ) {}
+    request = (method: string, params?: unknown, options?: unknown) =>
+      this.environment?.routeRequest?.(method, params, options) ??
+      localRequest(method, params, options);
+    subscribe = () => () => {};
+    getLatestPush() {
+      return null;
+    }
+  },
+}));
+
+vi.mock("./environmentConnections", () => ({
+  observeEnvironmentRows: () => {},
+  resetEnvironmentConnections: () => {},
+  retainEnvironment: (id: string) => retainEnvironment(id),
+}));
+
+const REMOTE = "a".repeat(32);
+
+async function setup(
+  rows: {
+    threads?: Array<Record<string, unknown>>;
+    projects?: Array<Record<string, unknown>>;
+  } = {},
+) {
+  const { useStore } = await import("./store");
+  useStore.setState({
+    environmentSequences: { [REMOTE]: 1 },
+    projects: (rows.projects ?? []) as never,
+    threads: (rows.threads ?? []) as never,
+  });
+  const { createWsNativeApi } = await import("./wsNativeApi");
+  return { api: createWsNativeApi() };
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  localRequest.mockReset().mockResolvedValue("local");
+  remoteRequest.mockReset().mockResolvedValue("remote");
+  release.mockReset();
+  retainEnvironment.mockClear();
+});
+
+describe("environment routing", () => {
+  it("routes an explicit environment id remotely and strips it from the body", async () => {
+    const { api } = await setup();
+    await api.projects.listEntries({ cwd: "/home/user/repo", environmentId: REMOTE });
+    expect(retainEnvironment).toHaveBeenCalledWith(REMOTE);
+    expect(remoteRequest).toHaveBeenCalledWith(
+      WS_METHODS.projectsListEntries,
+      { cwd: "/home/user/repo" },
+      undefined,
+    );
+    expect(localRequest).not.toHaveBeenCalledWith(
+      WS_METHODS.projectsListEntries,
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("looks up a thread's environment and keeps unknown ids local", async () => {
+    const { api } = await setup({
+      threads: [{ id: "remote-thread", projectId: "remote-project", environmentId: REMOTE }],
+    });
+    await api.terminal.close({ threadId: "remote-thread", terminalId: "default" } as never);
+    expect(remoteRequest).toHaveBeenCalledWith(
+      WS_METHODS.terminalClose,
+      expect.objectContaining({ threadId: "remote-thread" }),
+      undefined,
+    );
+    remoteRequest.mockClear();
+    await api.terminal.close({ threadId: "unknown-thread", terminalId: "default" } as never);
+    expect(remoteRequest).not.toHaveBeenCalled();
+    expect(localRequest).toHaveBeenCalledWith(
+      WS_METHODS.terminalClose,
+      expect.objectContaining({ threadId: "unknown-thread" }),
+      undefined,
+    );
+  });
+
+  it("refuses mutations on offline rows and actions remotes cannot run", async () => {
+    const { api } = await setup({
+      threads: [
+        {
+          id: "offline-thread",
+          projectId: "remote-project",
+          environmentId: REMOTE,
+          offlineAt: "2026-12-01T00:00:00.000Z",
+        },
+        { id: "online-thread", projectId: "remote-project", environmentId: REMOTE },
+      ],
+    });
+    await expect(
+      api.terminal.close({ threadId: "offline-thread", terminalId: "default" } as never),
+    ).rejects.toThrow(/Reconnect to this remote environment/);
+    await expect(
+      api.orchestration.dispatchCommand({
+        type: "workflow.start",
+        threadId: "online-thread",
+      } as never),
+    ).rejects.toThrow(/unavailable on remote environments/);
+    expect(remoteRequest).not.toHaveBeenCalledWith(
+      ORCHESTRATION_WS_METHODS.dispatchCommand,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("asks for an environment when a path belongs to more than one", async () => {
+    const { api } = await setup({
+      projects: [
+        { id: "local-project", cwd: "/srv/repo", environmentId: "local" },
+        { id: "remote-project", cwd: "/srv/repo", environmentId: REMOTE },
+      ],
+    });
+    await expect(api.projects.listEntries({ cwd: "/srv/repo/src" } as never)).rejects.toThrow(
+      /Select the workspace environment/,
+    );
+  });
+});

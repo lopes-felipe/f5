@@ -148,6 +148,8 @@ export interface RunDoctorInput {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly appVersion?: string;
+  /** Remote environment rows, present only when the feature is enabled for this profile. */
+  readonly remoteEnvironmentChecks?: () => Promise<ReadonlyArray<DoctorCheck>>;
 }
 
 export interface RedactedSupportBundle {
@@ -155,6 +157,8 @@ export interface RedactedSupportBundle {
   readonly exportedAt: string;
   readonly doctor: ServerDoctorReport;
   readonly serverHealth?: ServerHealth | null;
+  /** Remote environment records (no credentials) and their last status transitions. */
+  readonly remoteEnvironments?: { readonly records: unknown; readonly transitions: unknown };
 }
 
 export function formatBytesCompact(bytes: number): string {
@@ -550,6 +554,19 @@ export async function runDoctorDiagnostics(input: RunDoctorInput): Promise<Serve
     });
   }
 
+  if (input.remoteEnvironmentChecks) {
+    // Remote rows carry names and failure reasons; scrub them like every other check.
+    const remote = await input.remoteEnvironmentChecks().catch(() => []);
+    checks.push(
+      ...remote.map((check) => ({
+        ...check,
+        title: redactDiagnosticText(check.title),
+        summary: redactDiagnosticText(check.summary),
+        ...(check.hint ? { hint: redactDiagnosticText(check.hint) } : {}),
+      })),
+    );
+  }
+
   // 2. Database integrity, WAL size, migrations & damage markers
   const [dbSize, walSize, damageMarkerSize, recoveryCount] = await Promise.all([
     fileSizeIfExists(input.dbPath),
@@ -804,12 +821,14 @@ export function buildRedactedSupportBundle(input: {
   readonly report: ServerDoctorReport;
   readonly serverHealth?: ServerHealth | null;
   readonly exportedAt?: string;
+  readonly remoteEnvironments?: RedactedSupportBundle["remoteEnvironments"];
 }): RedactedSupportBundle {
   return {
     schemaVersion: 1,
     exportedAt: input.exportedAt ?? new Date().toISOString(),
     doctor: input.report,
     ...(input.serverHealth !== undefined ? { serverHealth: input.serverHealth } : {}),
+    ...(input.remoteEnvironments ? { remoteEnvironments: input.remoteEnvironments } : {}),
   };
 }
 

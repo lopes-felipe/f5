@@ -28,14 +28,39 @@ import { cacheRuntime, leaseRuntimeArchive, resolveRuntimePin } from "./runtimeP
 
 export type RemoteState = Pick<
   RemoteEnvironmentView,
-  "status" | "reason" | "version" | "platform" | "activeTurns" | "bytesReceived" | "bytesTotal"
+  | "status"
+  | "reason"
+  | "outcomeClass"
+  | "installed"
+  | "version"
+  | "platform"
+  | "activeTurns"
+  | "bytesReceived"
+  | "bytesTotal"
 >;
 export class RemoteRouteError extends Error {
   constructor(readonly state: RemoteState) {
     super(state.reason ?? "Remote environment unavailable.");
   }
 }
-const refused = (reason: string) => new RemoteRouteError({ status: "refused", reason });
+/** Stop and uninstall found no runtime on the host; the RPC reports it instead of succeeding. */
+export class RemoteNothingInstalledError extends Error {
+  readonly outcomeClass = "not-installed" as const;
+  constructor() {
+    super("No F5 runtime is installed on this host.");
+  }
+}
+/** A transport failure that is not a refusal: unreachable, stopped or dropped hosts. */
+export class RemoteTransportError extends Error {
+  readonly outcomeClass: RemoteOutcomeClass;
+  constructor(message: string, outcomeClass: RemoteOutcomeClass = "transport") {
+    super(message);
+    this.outcomeClass = outcomeClass;
+  }
+}
+export type RemoteOutcomeClass = NonNullable<RemoteEnvironmentView["outcomeClass"]>;
+const refused = (reason: string, outcomeClass: RemoteOutcomeClass) =>
+  new RemoteRouteError({ status: "refused", reason, outcomeClass });
 const runtimeCommand = (args: readonly string[]) => [
   "sh",
   "-c",
@@ -49,7 +74,7 @@ function descriptor(raw: string) {
   try {
     item = JSON.parse(raw);
   } catch {
-    throw refused("The installed F5 runtime did not return a server descriptor.");
+    throw refused("The installed F5 runtime did not return a server descriptor.", "runtime");
   }
   if (
     !item ||
@@ -73,7 +98,7 @@ function descriptor(raw: string) {
     !Number.isSafeInteger(item.activeTurns) ||
     item.activeTurns < 0
   )
-    throw refused("The host returned an invalid F5 server descriptor.");
+    throw refused("The host returned an invalid F5 server descriptor.", "runtime");
   assertSshSocketPath(item.socket, "remote");
   return {
     environmentId: EnvironmentId.makeUnsafe(item.environmentId),
@@ -88,7 +113,8 @@ function descriptor(raw: string) {
 
 function probe(socket: string, token: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const error = () => reject(new Error("The private SSH forward could not reach F5."));
+    const error = () =>
+      reject(new RemoteTransportError("The private SSH forward could not reach F5.", "forward"));
     const req = request(
       {
         socketPath: socket,
@@ -112,7 +138,7 @@ function probe(socket: string, token: string, signal: AbortSignal) {
               value.required === true
             )
               resolve();
-            else reject(refused("F5 did not authenticate the private SSH forward."));
+            else reject(refused("F5 did not authenticate the private SSH forward.", "forward"));
           } catch {
             error();
           }
@@ -127,6 +153,12 @@ export interface RemoteConnection {
   readonly descriptor: ReturnType<typeof descriptor>;
   readonly socket: string;
   readonly lost: Promise<void>;
+  /**
+   * Proves the SSH transport still carries traffic. A master can outlive a dead TCP path
+   * after sleep, so this runs a short mux command; on failure it ends the master so `lost`
+   * settles immediately instead of after the ServerAlive window.
+   */
+  check(): Promise<boolean>;
   stopServer(): Promise<void>;
   installLatest(): Promise<void>;
   uninstall(): Promise<void>;
@@ -145,7 +177,7 @@ export async function connectSshRoute(input: {
   runtime?: { resolve: typeof resolveRuntimePin; cache: typeof cacheRuntime };
 }): Promise<RemoteConnection | undefined> {
   const route = input.record.routes.find((entry) => entry.kind === "ssh");
-  if (!route?.host) throw refused("This remote has no supported SSH route.");
+  if (!route?.host) throw refused("This remote has no supported SSH route.", "transport");
   const host = route.host;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([input.signal, lifetime.signal]);
@@ -167,23 +199,32 @@ export async function connectSshRoute(input: {
     });
   const detail = (result: ProcessRunResult): Error => {
     if (/host key verification failed|identification has changed/i.test(result.stderr))
-      return refused(sshHostKeyRefusal(host));
+      return refused(sshHostKeyRefusal(host), "host-key");
     if (/permission denied|authentication failed|http (401|403)|not logged in/i.test(result.stderr))
       return refused(
         "F5 runs SSH where sign-in prompts cannot appear. Refresh the login in a terminal, then retry.",
+        "auth",
       );
-    return new Error("The SSH connection failed or the host is unavailable.");
+    return new RemoteTransportError("The SSH connection failed or the host is unavailable.");
   };
   let policy: ReturnType<typeof resolveSshHostPolicy>;
   try {
     const detected = await run(["-V"]);
     assertOpenSshVersion(detected.stderr || detected.stdout);
-    const setup = await run(sshResolveArgs(host));
-    if (setup.code !== 0) throw detail(setup);
+  } catch (error) {
+    throw refused(error instanceof Error ? error.message : "SSH is unavailable.", "openssh");
+  }
+  const setup = await run(sshResolveArgs(host));
+  if (setup.code !== 0)
+    // `ssh -G` reads only the local configuration, so this is a config or alias problem.
+    throw refused(
+      `SSH could not read the configuration for ${host}. Run \`ssh -G ${host}\` in a terminal to see why.`,
+      "transport",
+    );
+  try {
     policy = resolveSshHostPolicy(setup.stdout, route.allowUnverifiedHostKey);
   } catch (error) {
-    if (error instanceof RemoteRouteError) throw error;
-    throw refused(error instanceof Error ? error.message : "SSH setup failed.");
+    throw refused(error instanceof Error ? error.message : "SSH setup failed.", "host-key");
   }
   const { directory, control, forward } = await prepareSshSocketDirectory(
     input.installationRoot,
@@ -221,18 +262,28 @@ export async function connectSshRoute(input: {
     }
     const outcome = completed as ProcessRunResult | Error | undefined;
     if (outcome && !(outcome instanceof Error)) throw detail(outcome);
-    throw new Error("The SSH control connection did not become ready.");
+    throw new RemoteTransportError("The SSH control connection did not become ready.");
   };
   const command = (args: readonly string[], stdin?: Buffer | string, timeout?: number) =>
     run(sshMuxArgs(host, control, args), stdin, timeout);
   const requireResult = (result: ProcessRunResult, message: string) => {
-    if (result.code !== 0 || result.stdoutTruncated)
-      throw result.code === 255 ? detail(result) : new Error(message);
+    if (result.code !== 0 || result.stdoutTruncated) {
+      if (result.code === 255) throw detail(result);
+      if (result.timedOut)
+        throw new RemoteTransportError("The remote host stopped responding over SSH.");
+      // The bootstrap refuses unsupported hosts before printing a status.
+      if (/requires Linux with glibc|requires ARM64 or x64/u.test(result.stderr))
+        throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.", "platform");
+      throw refused(message, "runtime");
+    }
     return result.stdout.trim();
   };
   let hold: ReturnType<typeof spawn> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  // Once set, a late wake probe must not touch the control path: a reconnect reuses it.
+  let closing = false;
   const close = async () => {
+    closing = true;
     clearInterval(heartbeat);
     hold?.stdin?.end();
     await run(ctl("exit"), undefined, 2000, new AbortController().signal).catch(() => undefined);
@@ -261,15 +312,17 @@ export async function connectSshRoute(input: {
     try {
       installed = JSON.parse(report);
     } catch {
-      throw refused("The SSH bootstrap did not return a runtime status.");
+      throw refused("The SSH bootstrap did not return a runtime status.", "runtime");
     }
     if (installed.platform !== "linux-arm64" && installed.platform !== "linux-x64")
-      throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.");
+      throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.", "platform");
+    input.onState({ status: "connecting", installed: installed.version !== null });
     const target = installed.platform;
     const verifyIdentity = (environmentId: unknown) => {
       if (input.record.pinnedEnvironmentId && input.record.pinnedEnvironmentId !== environmentId)
         throw refused(
           "This host now answers as a different F5 environment. Forget the identity to reconnect.",
+          "identity",
         );
     };
     verifyIdentity(installed.environmentId);
@@ -347,14 +400,15 @@ export async function connectSshRoute(input: {
       }
     };
     const stopServer = async () => {
-      if (installed.version === null) return;
+      if (installed.version === null) throw new RemoteNothingInstalledError();
       requireResult(
         await command(runtimeCommand(["stop"]), undefined, 20_000),
         "The managed remote server could not stop.",
       );
     };
     const uninstall = async () => {
-      await stopServer();
+      // Without a runtime the bootstrap still removes any staged residue under ~/.f5/remote.
+      if (installed.version !== null) await stopServer();
       requireResult(
         await boot(["uninstall"], undefined, 60_000),
         "The remote runtime could not uninstall.",
@@ -389,6 +443,8 @@ export async function connectSshRoute(input: {
     }
     if (server.protocolVersion !== F5_PROTOCOL_VERSION)
       throw new RemoteRouteError({
+        outcomeClass: "version",
+        installed: true,
         status:
           server.protocolVersion < F5_PROTOCOL_VERSION ? "update-required" : "client-outdated",
         reason:
@@ -401,7 +457,8 @@ export async function connectSshRoute(input: {
       });
     await fs.rm(forward, { force: true });
     const forwarded = await run(sshForwardArgs(host, control, forward, server.socket));
-    if (forwarded.code !== 0) throw new Error("The SSH Unix-socket forward could not be opened.");
+    if (forwarded.code !== 0)
+      throw new RemoteTransportError("The SSH Unix-socket forward could not be opened.", "forward");
     await probe(forward, server.token, signal);
     {
       const holdArgs = input.record.keepRunning === false ? ["hold"] : ["hold", "--persistent"];
@@ -424,6 +481,27 @@ export async function connectSshRoute(input: {
         () => undefined,
       ),
       stopServer,
+      check: async () => {
+        const probeOnce = (timeout: number) =>
+          command(["true"], undefined, timeout).then(
+            (result) => result.code === 0 && !result.timedOut,
+            () => false,
+          );
+        // Right after wake the network may not be back yet, and a slow login shell can exceed
+        // one probe. Retry once after a grace period before ending a master that may be fine.
+        let alive = await probeOnce(5000);
+        if (!alive && !closing && !lifetime.signal.aborted) {
+          await delay(3000, undefined, { signal: lifetime.signal }).catch(() => undefined);
+          alive = closing || lifetime.signal.aborted ? false : await probeOnce(10_000);
+        }
+        if (!alive && !closing && !lifetime.signal.aborted) {
+          await run(ctl("exit"), undefined, 2000, new AbortController().signal).catch(
+            () => undefined,
+          );
+          lifetime.abort();
+        }
+        return alive;
+      },
       installLatest,
       uninstall,
       close,

@@ -67,7 +67,7 @@ describe("appearance settings", () => {
       chatContentWidth: "wide",
     });
 
-    expect(style.getPropertyValue("--chat-content-max-width")).toBe("72rem");
+    expect(style.getPropertyValue("--chat-content-width-setting")).toBe("72rem");
     expect(style.fontSize).toBe("1.125em");
     expect(style.getPropertyValue("--font-sans")).toBe(`"Inter", ${DEFAULT_UI_FONT_STACK}`);
     expect(style.getPropertyValue("--font-mono")).toBe(
@@ -78,11 +78,11 @@ describe("appearance settings", () => {
     expect(style.getPropertyValue("--diffs-font-family")).toContain("JetBrains Mono");
   });
 
-  it("falls back to the comfortable chat width for unknown values", () => {
-    expect(normalizeAppearanceSettings({}).chatContentWidth).toBe("comfortable");
+  it("falls back to the fluid chat width for unknown values", () => {
+    expect(normalizeAppearanceSettings({}).chatContentWidth).toBe("auto");
     expect(
       normalizeAppearanceSettings({ chatContentWidth: "huge" as never }).chatContentWidth,
-    ).toBe("comfortable");
+    ).toBe("auto");
     expect(normalizeAppearanceSettings({ chatContentWidth: "narrow" }).chatContentWidth).toBe(
       "narrow",
     );

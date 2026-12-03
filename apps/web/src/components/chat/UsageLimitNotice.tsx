@@ -325,7 +325,10 @@ export function UsageLimitNotice({
                 disabled={busy}
                 onCheckedChange={(checked) =>
                   void run(() =>
-                    updateSettings({ autoResumeUsageLimitedThreads: checked }).then(() => {}),
+                    updateSettings(
+                      { autoResumeUsageLimitedThreads: checked },
+                      { reportErrors: false },
+                    ).then(() => {}),
                   )
                 }
               >

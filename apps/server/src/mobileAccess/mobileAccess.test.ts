@@ -47,7 +47,8 @@ const requestId = "mobile-fixture-approval";
 const questionId = "mobile-fixture-question";
 const address = process.env.F5_MOBILE_FIXTURE_ADDRESS ?? "127.0.0.1";
 const identityFile = process.env.F5_MOBILE_FIXTURE_INFO;
-const simulatorWaitMs = 12 * 60_000;
+// CI starts this fixture before installing the app and starting Maestro's driver.
+const simulatorWaitMs = 15 * 60_000;
 const mainToken = "desktop-only-fixture-token";
 
 function port(

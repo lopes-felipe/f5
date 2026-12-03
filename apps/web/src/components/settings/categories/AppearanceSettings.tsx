@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import {
-  CHAT_CONTENT_MAX_WIDTH,
+  CHAT_CONTENT_WIDTH_HINTS,
   CHAT_CONTENT_WIDTH_LABELS,
   CHAT_CONTENT_WIDTH_OPTIONS,
   CHAT_FONT_SIZE_MAX,
@@ -26,9 +26,23 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { AppIconPicker } from "../AppIconPicker";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { ThemeSettings } from "../ThemeSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+import { useTheme } from "../../../hooks/useTheme";
 
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
+
+const selectAppearanceSettings = pickSettings([
+  "chatContentWidth",
+  "chatFontFamily",
+  "chatFontSize",
+  "diffColorPalette",
+  "mathRenderingEnabled",
+  "monoFontFamily",
+  "terminalFontSize",
+  "uiFontFamily",
+  "uiFontSize",
+]);
 
 const THEME_OPTIONS = [
   {
@@ -215,8 +229,10 @@ const FONT_SETTING_KEYS = [
 ] as const;
 
 export function AppearanceSettings() {
-  const { theme, setTheme, resolvedTheme, settings, defaults, updateSettings } =
-    useSettingsRouteContext();
+  const { theme, setTheme, resolvedTheme } = useTheme();
+  const settings = useSettings(selectAppearanceSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const fontsDifferFromDefaults = FONT_SETTING_KEYS.some((key) => settings[key] !== defaults[key]);
 
   return (
@@ -371,12 +387,12 @@ export function AppearanceSettings() {
         <div className="mb-4">
           <h2 className="text-sm font-medium text-foreground">Conversation width</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Maximum width of messages and the composer. Narrow columns are easier to scan; wide
-            columns fit more code and tables.
+            Maximum width of the conversation. Auto grows with the window. Text always stays at a
+            readable line length while code, diffs, tables and tool output use the extra width.
           </p>
         </div>
         <div
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+          className="grid grid-cols-2 gap-2 sm:grid-cols-5"
           role="radiogroup"
           aria-label="Conversation width"
         >
@@ -397,7 +413,7 @@ export function AppearanceSettings() {
                 onClick={() => updateSettings({ chatContentWidth: option })}
               >
                 <span className="text-sm font-medium">{CHAT_CONTENT_WIDTH_LABELS[option]}</span>
-                <span className="text-xs tabular-nums">{CHAT_CONTENT_MAX_WIDTH[option]}</span>
+                <span className="text-xs tabular-nums">{CHAT_CONTENT_WIDTH_HINTS[option]}</span>
               </button>
             );
           })}
