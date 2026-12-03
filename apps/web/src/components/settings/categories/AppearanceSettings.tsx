@@ -42,6 +42,7 @@ const selectAppearanceSettings = pickSettings([
   "terminalFontSize",
   "uiFontFamily",
   "uiFontSize",
+  "wideScreenGutters",
 ]);
 
 const THEME_OPTIONS = [
