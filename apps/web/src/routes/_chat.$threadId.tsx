@@ -23,6 +23,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { useRemoteThreadConnection } from "../hooks/useRemoteThreadConnection";
 import { environmentAllows } from "../environmentCapabilities";
