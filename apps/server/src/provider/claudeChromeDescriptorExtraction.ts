@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 
 /**
@@ -128,6 +129,13 @@ function parseStringArray(anchor: string, body: string): string[] {
 export async function extractClaudeChromeDescriptor(
   source: DescriptorSource,
 ): Promise<ExtractedClaudeChromeDescriptor> {
+  return (await readClaudeChromeDescriptor(source)).descriptor;
+}
+
+async function readClaudeChromeDescriptor(
+  source: DescriptorSource,
+  extraAnchors: ReadonlyArray<string> = [],
+) {
   const markers = [...(await scanOffsets(source, CHUNK_MARKERS)).values()].flat();
   if (!markers.length) throw new DescriptorAnchorError(CHUNK_MARKER, "missing");
   const regionStart = Math.min(...markers);
@@ -143,6 +151,7 @@ export async function extractClaudeChromeDescriptor(
       NATIVE_HOST_LAUNCH,
       MCP_CONFIG,
       NATIVE_MESSAGING_PATH,
+      ...extraAnchors,
     ],
     regionStart,
   );
@@ -270,16 +279,21 @@ export async function extractClaudeChromeDescriptor(
   const byId = new Map(browsers.map((browser) => [browser.id, browser]));
 
   return {
-    cliVersion,
-    hostName: hosts[0]!,
-    hostDescription: "Claude Code Browser Extension Native Host",
-    allowedOrigins,
-    wrapperPath: [wrapperDirectory[1]!, wrapperFile[2]!],
-    wrapperHeader,
-    nativeHostArgs: ["--chrome-native-host"],
-    mcpServerName: "claude-in-chrome",
-    mcpArgs: ["--claude-in-chrome-mcp"],
-    browsers: orders[0]!.map((id) => byId.get(id)!),
+    descriptor: {
+      cliVersion,
+      hostName: hosts[0]!,
+      hostDescription: "Claude Code Browser Extension Native Host",
+      allowedOrigins,
+      wrapperPath: [wrapperDirectory[1]!, wrapperFile[2]!],
+      wrapperHeader,
+      nativeHostArgs: ["--chrome-native-host"],
+      mcpServerName: "claude-in-chrome",
+      mcpArgs: ["--claude-in-chrome-mcp"],
+      browsers: orders[0]!.map((id) => byId.get(id)!),
+    } satisfies ExtractedClaudeChromeDescriptor,
+    offsets,
+    tableWindow,
+    manifestWindow,
   };
 }
 
@@ -298,25 +312,50 @@ const WINDOWS_WRAPPER_HEADER = "\nREM Chrome native host wrapper script\n";
 const WINDOWS_MANIFEST_DIRECTORY = '"ChromeNativeHost"';
 const WINDOWS_REGISTRY_WRITE = '"reg",["add",';
 
+function parseJsonLiteral(anchor: string, literal: string): unknown {
+  try {
+    return JSON.parse(literal) as unknown;
+  } catch {
+    throw new DescriptorAnchorError(anchor, "malformed");
+  }
+}
+
+function parseLiteralStringArray(anchor: string, body: string): string[] {
+  const value = parseJsonLiteral(anchor, "[" + body + "]");
+  if (!Array.isArray(value) || !value.length || !value.every((part) => typeof part === "string"))
+    throw new DescriptorAnchorError(anchor, "malformed");
+  return value;
+}
+
 /** Extracts setup facts for the Windows feasibility probe. No runtime reads this descriptor. */
 export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSource) {
-  const common = await extractClaudeChromeDescriptor(source);
-  const markers = [...(await scanOffsets(source, CHUNK_MARKERS)).values()].flat();
-  const offsets = await scanOffsets(
-    source,
-    [
-      WINDOWS_WRAPPER_HEADER,
-      WINDOWS_MANIFEST_DIRECTORY,
-      WINDOWS_REGISTRY_WRITE,
-      NATIVE_MESSAGING_PATH,
-    ],
-    Math.min(...markers),
-  );
+  const {
+    descriptor: common,
+    offsets,
+    tableWindow,
+    manifestWindow,
+  } = await readClaudeChromeDescriptor(source, [
+    WINDOWS_WRAPPER_HEADER,
+    WINDOWS_MANIFEST_DIRECTORY,
+    WINDOWS_REGISTRY_WRITE,
+  ]);
+
+  // The pinned Windows artifact appends an empty spread. A dynamic origin would make
+  // the reported permissions incomplete, so only accept literal origins and that no-op.
+  const originsLiteral =
+    /allowed_origins:\[((?:"chrome-extension:\/\/[a-p]{32}\/",)*"chrome-extension:\/\/[a-p]{32}\/")(?:,\.\.\.\[\])?\]/.exec(
+      manifestWindow,
+    )?.[1];
+  if (!originsLiteral)
+    throw new DescriptorAnchorError(ALLOWED_ORIGINS, "malformed", "non-literal origin");
+  const allowedOrigins = parseLiteralStringArray(ALLOWED_ORIGINS, originsLiteral);
+  if (new Set(allowedOrigins).size !== allowedOrigins.length)
+    throw new DescriptorAnchorError(ALLOWED_ORIGINS, "duplicated");
 
   const wrapperOffset = exactlyOne(offsets, WINDOWS_WRAPPER_HEADER);
   const wrapper = await text(source, wrapperOffset - 512, 1024);
   const batchPath =
-    /([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),"chrome-native-host\.bat"\):\1\(\2,"chrome-native-host"\)/.exec(
+    /([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)\([A-Za-z_$][\w$]*\(\),"([a-z-]+)"\),[A-Za-z_$][\w$]*=[^?;,]+\?\2\(\1,"([a-z-]+\.bat)"\):\2\(\1,"chrome-native-host"\)/.exec(
       wrapper,
     );
   // Match the complete Windows template, including its argument escaping and LF terminator.
@@ -329,7 +368,7 @@ export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSou
   const manifestOffset = exactlyOne(offsets, WINDOWS_MANIFEST_DIRECTORY);
   const manifest = await text(source, manifestOffset - 256, 512);
   if (
-    !/\.APPDATA\|\|([A-Za-z_$][\w$]*)\([A-Za-z_$][\w$]*,"AppData","Local"\);return\[\1\([A-Za-z_$][\w$]*,"Claude Code","ChromeNativeHost"\)\]/.test(
+    !/([A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\.APPDATA\|\|([A-Za-z_$][\w$]*)\([A-Za-z_$][\w$]*,"AppData","Local"\);return\[\2\(\1,"Claude Code","ChromeNativeHost"\)\]/.test(
       manifest,
     )
   )
@@ -344,11 +383,8 @@ export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSou
   )
     throw new DescriptorAnchorError(WINDOWS_REGISTRY_WRITE, "malformed");
 
-  const paths = offsets.get(NATIVE_MESSAGING_PATH)!;
-  const tableStart = paths[0]! - 512;
-  const table = await text(source, tableStart, paths.at(-1)! - tableStart + 4096);
   const entries = [
-    ...table.matchAll(
+    ...tableWindow.matchAll(
       /([a-z]+):\{name:"[^"]+",macos:\{[^}]+\},linux:\{[^}]+\},windows:\{dataPath:\[([^\]]+)\],registryKey:("(?:[^"\\]|\\.)*")(,useRoaming:!0)?(?:,appPathsExe:"([a-z]+\.exe)")?\}\}/g,
     ),
   ];
@@ -361,14 +397,23 @@ export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSou
         id,
       );
     const [, , profilePathLiteral, registryKeyLiteral, useRoaming, appPathsExe] = matches[0]!;
-    const registryKey = JSON.parse(registryKeyLiteral!) as string;
-    if (!/^HKCU\\Software\\(?:[A-Za-z0-9 -]+\\)+NativeMessagingHosts$/.test(registryKey))
+    const registryKey = parseJsonLiteral("Windows browser registry root", registryKeyLiteral!);
+    if (
+      typeof registryKey !== "string" ||
+      !/^HKCU\\Software\\(?:[A-Za-z0-9 -]+\\)+NativeMessagingHosts$/.test(registryKey)
+    )
       throw new DescriptorAnchorError("Windows browser registry root", "malformed", id);
+    const profileDirectory = parseLiteralStringArray(
+      "Windows browser profile directory",
+      profilePathLiteral!,
+    );
+    if (profileDirectory.some((part) => !/^[A-Za-z0-9](?:[A-Za-z0-9 -]*[A-Za-z0-9])?$/.test(part)))
+      throw new DescriptorAnchorError("Windows browser profile directory", "malformed", id);
     return {
       id,
       name,
       registryKey,
-      profileDirectory: parseStringArray("Windows browser profile directory", profilePathLiteral!),
+      profileDirectory,
       appData: useRoaming ? "roaming" : "local",
       ...(appPathsExe ? { appPathsExe } : {}),
     };
@@ -383,8 +428,8 @@ export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSou
     cliVersion: common.cliVersion,
     hostName: common.hostName,
     hostDescription: common.hostDescription,
-    allowedOrigins: common.allowedOrigins,
-    wrapperPath: [common.wrapperPath[0]!, "chrome-native-host.bat"],
+    allowedOrigins,
+    wrapperPath: [batchPath[3]!, batchPath[4]!],
     wrapperHeader: batch[1]!.trimEnd().split("\n"),
     wrapperLineEnding: "LF",
     wrapperArgumentEscaping: "double-quoted, percent doubled",
@@ -393,10 +438,25 @@ export async function extractClaudeChromeWindowsDescriptor(source: DescriptorSou
       homeFallback: ["AppData", "Local"],
       path: ["Claude Code", "ChromeNativeHost", common.hostName + ".json"],
     },
-    registryWrite: { hive: "HKCU", type: "REG_SZ", value: "default", view: "provider-default" },
+    registryWrite: {
+      type: "REG_SZ",
+      value: "default",
+      view: "provider-default",
+      // The command shape and browser table are static observations. The probe has
+      // not established which key and manifest arguments the installer uses.
+      bindings: "unverified",
+    },
     nativeHostArgs: common.nativeHostArgs,
     mcpServerName: common.mcpServerName,
     mcpArgs: common.mcpArgs,
     browsers,
   } as const;
+}
+
+export async function measureClaudeChromeWindowsArtifact(handle: FileHandle) {
+  const descriptor = await extractClaudeChromeWindowsDescriptor(await fileDescriptorSource(handle));
+  const sha256 = createHash("sha256");
+  for await (const chunk of handle.createReadStream({ start: 0, autoClose: false }))
+    sha256.update(chunk);
+  return { executableSha256: sha256.digest("hex"), descriptor };
 }

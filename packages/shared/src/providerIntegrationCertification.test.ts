@@ -235,10 +235,10 @@ describe("provider integration certification records", () => {
       "architecture",
     );
     expect(integrationUnavailableDetail("claude-chrome", "win32", "x64", [certified])).toContain(
-      "registration recovery",
+      "with Claude Code",
     );
     expect(integrationUnavailableDetail("codex-chrome", "win32", "x64")).toContain(
-      "independent browser-runtime stop",
+      "with the ChatGPT app",
     );
     expect(
       integrationUnavailableDetail("claude-chrome", "darwin", "arm64", [
@@ -246,6 +246,16 @@ describe("provider integration certification records", () => {
       ]),
     ).toContain("withdrawn");
   });
+
+  it.each(["claude-chrome", "codex-chrome"] as const)(
+    "reports the current Windows validation target for %s on ARM64",
+    (integration) => {
+      expect(isIntegrationCertified(integration, "win32", "arm64")).toBe(false);
+      expect(integrationUnavailableDetail(integration, "win32", "arm64")).toContain(
+        "Windows 11 x64",
+      );
+    },
+  );
 
   it("keeps Chrome unavailable if macOS-shaped evidence is copied to a Windows record", () => {
     expect(

@@ -25,8 +25,11 @@ directory at `chrome\chrome-native-host.bat`. The template uses LF and double-qu
 each argument after doubling percent signs. The native host manifest is
 `%APPDATA%\Claude Code\ChromeNativeHost\com.anthropic.claude_code_browser_extension.json`.
 If `APPDATA` is unset, the artifact falls back to `AppData\Local` below the user's
-home. The installer calls `reg add` for the default `REG_SZ` value with no explicit
-registry view, appending the host name to these roots in its configured browser order.
+home. The fallback and redirected AppData are outside the planned validation target.
+The artifact contains a `reg add` command for a default `REG_SZ` value with no
+explicit registry view. Its browser table lists these roots in the configured order.
+The probe leaves the command's key and manifest bindings unverified. The table is
+insufficient as a registration recovery write set.
 
 | Browser  | Registry root under `HKCU\Software`                |
 | -------- | -------------------------------------------------- |
@@ -45,7 +48,10 @@ terminal Claude process still require measurement. The Windows job prerequisites
 exact recovery of existing registrations also require validation.
 
 To remeasure the descriptor after installing the pinned dependencies, run this on
-Windows x64. It reads the executable and prints a descriptor and digest.
+Windows x64. It reads the executable and prints a descriptor and digest. The output
+labels its target as an expectation and leaves executable identity unverified,
+including with an explicit `--binary`. The package integrity and Authenticode
+results above came from a separate artifact inspection.
 
 ```powershell
 bun apps/server/scripts/generate-claude-chrome-descriptor.ts --windows-probe
@@ -80,7 +86,13 @@ demonstrated.
 | Startup, stop, recovery, and signed-in fixture action       | Pending                  | Pending                  |
 | Packaged F5 validation                                      | Pending                  | Pending                  |
 
-No Chrome profile or credentials were read for this investigation. No registration or
-installed application was changed. The Windows x64 server unit suite exercises the
-read-only Claude extraction against the bundled SDK. This check does not supply live
-certification evidence.
+The normal and on-demand Windows x64 server unit jobs compare the bundled executable's
+digest and full read-only descriptor with the
+[reviewed fixture](../../apps/server/src/provider/fixtures/claude-chrome-win32-x64-sdk-0.3.326.json).
+The fixture captures static measurements. Live certification requires a clean
+attended run and a separate packaged build.
+
+The initial feasibility PR passed formatting, lint, typecheck, upstream ledger
+validation, focused tests, Windows Rust tests, and desktop and helper builds locally.
+The local full suite reported failures. Hosted CI passed the Windows server shards,
+Windows build, and Ubuntu exhaustive Git matrix. [Initial CI run](https://github.com/lopes-felipe/f5/actions/runs/47031154284)

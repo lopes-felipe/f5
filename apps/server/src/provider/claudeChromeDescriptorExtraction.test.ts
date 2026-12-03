@@ -7,10 +7,11 @@ import {
   bufferSource,
   extractClaudeChromeDescriptor,
   extractClaudeChromeWindowsDescriptor,
-  fileDescriptorSource,
+  measureClaudeChromeWindowsArtifact,
   scanOffsets,
 } from "./claudeChromeDescriptorExtraction";
 import { resolveBundledClaudeExecutable } from "./claudeSdkExecutable";
+import windowsArtifact from "./fixtures/claude-chrome-win32-x64-sdk-0.3.326.json";
 
 const ORIGIN = "chrome-extension://fcoeoabgfenejglbffodgkkbkcdhcgfn/";
 const banner = (version: string) =>
@@ -157,7 +158,7 @@ describe("Claude in Chrome Windows descriptor extraction", () => {
   const extract = (value: string) =>
     extractClaudeChromeWindowsDescriptor(bufferSource(Buffer.from(value, "latin1")));
 
-  it("measures the wrapper, manifest and full ordered registry write set", async () => {
+  it("measures the wrapper, manifest location, and ordered browser registry table", async () => {
     const descriptor = await extract(winBinary());
     expect(descriptor.wrapperPath).toEqual(["chrome", "chrome-native-host.bat"]);
     expect(descriptor.wrapperLineEnding).toBe("LF");
@@ -167,10 +168,10 @@ describe("Claude in Chrome Windows descriptor extraction", () => {
       "com.anthropic.claude_code_browser_extension.json",
     ]);
     expect(descriptor.registryWrite).toEqual({
-      hive: "HKCU",
       type: "REG_SZ",
       value: "default",
       view: "provider-default",
+      bindings: "unverified",
     });
     expect(descriptor.browsers.map(({ id }) => id)).toEqual(["chrome", "brave"]);
   });
@@ -181,26 +182,36 @@ describe("Claude in Chrome Windows descriptor extraction", () => {
     ['"ChromeNativeHost"', '"Unknown"', "missing"],
     ['"ChromeNativeHost"', '"ChromeNativeHost"+"ChromeNativeHost"', "duplicated"],
     ["BraveSoftware\\\\Brave-Browser", "Google\\\\Chrome", "inconsistent"],
+    ['dataPath:["User Data"]', 'dataPath:["User Data",extraDirectory]', "malformed"],
+    ['dataPath:["User Data"]', 'dataPath:["User Data",1]', "malformed"],
+    [`"${ORIGIN}"]`, `"${ORIGIN}",...otherOrigins]`, "malformed"],
   ])("fails closed on drift from %s", async (literal, replacement, problem) => {
     await expect(extract(winBinary().replace(literal, replacement))).rejects.toMatchObject({
       problem,
     });
   });
 
+  it.each([
+    ['"add",key', '"add",foreignKey'],
+    ['"/d",path', '"/d",differentManifest'],
+  ])("does not attest changed registry arguments at %s", async (literal, replacement) => {
+    const original = winBinary();
+    const changed = original.replace(literal, replacement);
+    expect(changed).not.toBe(original);
+    expect((await extract(changed)).registryWrite.bindings).toBe("unverified");
+  });
+
+  it("reads the Windows wrapper filename from the Windows branch", async () => {
+    const changed = winBinary().replace("chrome-native-host.bat", "alternate-host.bat");
+    expect((await extract(changed)).wrapperPath).toEqual(["chrome", "alternate-host.bat"]);
+  });
+
   it.runIf(process.platform === "win32" && process.arch === "x64")(
-    "extracts the Windows setup descriptor from the bundled x64 SDK executable",
+    "matches the reviewed setup descriptor and digest for the bundled Windows x64 SDK",
     async () => {
       const artifact = await open(resolveBundledClaudeExecutable(), "r");
       try {
-        const descriptor = await extractClaudeChromeWindowsDescriptor(
-          await fileDescriptorSource(artifact),
-        );
-        expect(descriptor.browsers.map(({ id }) => id)).toContain("chrome");
-        expect(descriptor.browsers.find(({ id }) => id === "chrome")?.registryKey).toBe(
-          "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts",
-        );
-        expect(descriptor.nativeHostArgs).toEqual(["--chrome-native-host"]);
-        expect(descriptor.mcpArgs).toEqual(["--claude-in-chrome-mcp"]);
+        expect(await measureClaudeChromeWindowsArtifact(artifact)).toEqual(windowsArtifact);
       } finally {
         await artifact.close();
       }

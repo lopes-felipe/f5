@@ -2,7 +2,7 @@ import "../../index.css";
 import { it, expect, vi, beforeEach } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_UNIFIED_SETTINGS, type ChromeReadiness } from "@t3tools/contracts";
 import { BrowserSettings } from "./BrowserSettings";
 const api = vi.hoisted(() => ({
   list: vi.fn(),
@@ -17,14 +17,10 @@ const api = vi.hoisted(() => ({
 const nativeApi = vi.hoisted(() => ({
   chrome: {
     listTransactions: async () => [],
-    getReadiness: async ({ providerInstanceId }: { providerInstanceId: string }) => ({
-      providerInstanceId,
-      provider: "claude" as const,
-      eligibility: "off" as const,
-      checkedAt: "2026-10-22T00:00:00.000Z",
-    }),
+    getReadiness: vi.fn<(input: { providerInstanceId: string }) => Promise<ChromeReadiness>>(),
   },
 }));
+const chromeSettings = vi.hoisted(() => ({ codexEnabled: false, updateSettings: vi.fn() }));
 vi.mock("../../nativeApi", () => ({
   readNativeApi: () => nativeApi,
 }));
@@ -33,14 +29,22 @@ vi.mock("../../hooks/useSettings", () => ({
     ...DEFAULT_UNIFIED_SETTINGS,
     linkOpenTarget: "system",
     enableAgentBrowserAccess: true,
+    enableCodexChrome: chromeSettings.codexEnabled,
     previewDefaults: { zoomFactor: 1, muted: false, colorScheme: "system" },
     snapShotEnabled: false,
     snapShotShortcut: "Alt+Shift+Command+S",
   }),
-  useUpdateSettings: () => ({ updateSettings: vi.fn() }),
+  useUpdateSettings: () => ({ updateSettings: chromeSettings.updateSettings }),
 }));
 beforeEach(() => {
   vi.clearAllMocks();
+  chromeSettings.codexEnabled = false;
+  nativeApi.chrome.getReadiness.mockImplementation(async ({ providerInstanceId }) => ({
+    providerInstanceId,
+    provider: "claude",
+    eligibility: "off",
+    checkedAt: "2026-10-22T00:00:00.000Z",
+  }));
   api.select.mockResolvedValue(undefined);
   api.cancel.mockResolvedValue(undefined);
   api.list.mockResolvedValue([
@@ -87,4 +91,33 @@ it("shows staged import progress and permits cancellation without touching the t
   await page.getByRole("button", { name: "Cancel import" }).click();
   expect(api.cancel).toHaveBeenCalledWith("job");
   expect(api.delete).not.toHaveBeenCalled();
+});
+
+it("shows a closed Chrome gate without macOS instructions and permits turning off a saved setting", async () => {
+  chromeSettings.codexEnabled = true;
+  nativeApi.chrome.getReadiness.mockImplementation(async ({ providerInstanceId }) => {
+    const codex = providerInstanceId === "codex";
+    return {
+      providerInstanceId,
+      provider: codex ? "codex" : "claude",
+      eligibility: codex ? "unavailable" : "off",
+      certificationUnavailable: true,
+      reason: `${codex ? "Codex" : "Claude"} Chrome control is unavailable in F5 on Windows.`,
+      checkedAt: "2026-10-22T00:00:00.000Z",
+    };
+  });
+  await render(<BrowserSettings />);
+  await expect.element(page.getByText(/Claude Chrome control is unavailable/)).toBeVisible();
+  await expect.element(page.getByText(/Codex Chrome control is unavailable/)).toBeVisible();
+  await expect
+    .element(page.getByText(/Claude creates native-messaging folders/))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByText(/Codex runs the browser runtime itself/))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("switch", { name: "Let Claude use Google Chrome" }))
+    .toBeDisabled();
+  await page.getByRole("switch", { name: "Let Codex use Google Chrome" }).click();
+  expect(chromeSettings.updateSettings).toHaveBeenCalledWith({ enableCodexChrome: false });
 });

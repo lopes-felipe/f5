@@ -14,7 +14,6 @@
  * launches the CLI.
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readCodeSignature } from "@t3tools/shared/codeSignature";
@@ -25,8 +24,8 @@ import {
 import {
   CLAUDE_CHROME_BROWSER_BUNDLE_IDS,
   extractClaudeChromeDescriptor,
-  extractClaudeChromeWindowsDescriptor,
   fileDescriptorSource,
+  measureClaudeChromeWindowsArtifact,
 } from "../src/provider/claudeChromeDescriptorExtraction";
 import {
   claudeRecordWithFloors,
@@ -55,45 +54,27 @@ if (
   throw new Error(
     "--windows-probe only measures a Windows x64 artifact and cannot change records.",
   );
+const binaryOverride = argument("--binary");
 const binary = await realpath(
-  argument("--binary") ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
+  binaryOverride ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
 );
 const platformPackage = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
-const manifest = JSON.parse(await readFile(join(dirname(binary), "package.json"), "utf8")) as {
-  name: string;
-  version: string;
-};
-const sdkVersion = manifest.version;
-if (windowsProbe && manifest.name !== platformPackage)
-  throw new Error("The executable is not in the expected Windows SDK platform package.");
 const pinned = (
   JSON.parse(await readFile(join(root, "apps/server/package.json"), "utf8")) as {
     dependencies: Record<string, string>;
   }
 ).dependencies["@anthropic-ai/claude-agent-sdk"];
-if (sdkVersion !== pinned)
-  throw new Error(
-    `Bundled ${platformPackage} ${sdkVersion} does not match the pinned SDK ${pinned}.`,
-  );
 
-const handle = await open(binary, "r");
 if (windowsProbe) {
+  const handle = await open(binary, "r");
   try {
-    const descriptor = await extractClaudeChromeWindowsDescriptor(
-      await fileDescriptorSource(handle),
-    );
-    const sha256 = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ start: 0, autoClose: false }))
-      sha256.update(chunk);
     console.log(
       JSON.stringify(
         {
-          platform,
-          arch,
-          platformPackage,
-          sdkVersion,
-          executableSha256: sha256.digest("hex"),
-          descriptor,
+          source: binaryOverride === undefined ? "bundled-sdk-resolution" : "explicit-file",
+          expectedTarget: { platform, arch, platformPackage, sdkVersion: pinned },
+          identityVerification: "unverified",
+          ...(await measureClaudeChromeWindowsArtifact(handle)),
         },
         null,
         2,
@@ -105,6 +86,15 @@ if (windowsProbe) {
   process.exit(0);
 }
 
+const { version: sdkVersion } = JSON.parse(
+  await readFile(join(dirname(binary), "package.json"), "utf8"),
+) as { version: string };
+if (sdkVersion !== pinned)
+  throw new Error(
+    `Bundled ${platformPackage} ${sdkVersion} does not match the pinned SDK ${pinned}.`,
+  );
+
+const handle = await open(binary, "r");
 let descriptor;
 try {
   descriptor = await extractClaudeChromeDescriptor(await fileDescriptorSource(handle));
