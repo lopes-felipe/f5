@@ -363,8 +363,6 @@ function ThreadTitleInstructionsField() {
   );
 }
 
-
-
 function ClaudeSubagentSettings() {
   const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useClaudeSubagentSettings();
   const changed =

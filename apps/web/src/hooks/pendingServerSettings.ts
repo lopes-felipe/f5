@@ -75,7 +75,10 @@ export function redactServerSettingsPatch(patch: ServerSettingsPatch): ServerSet
           if (!secret || !config || !config[secret.field]) return [id, instance];
           return [
             id,
-            { ...instance, config: { ...config, [secret.field]: "", [secret.redactedField]: true } },
+            {
+              ...instance,
+              config: { ...config, [secret.field]: "", [secret.redactedField]: true },
+            },
           ];
         }),
       ),
