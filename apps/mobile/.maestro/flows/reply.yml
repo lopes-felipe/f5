@@ -2,7 +2,9 @@ appId: io.github.lopesfelipe.f5.mobile
 ---
 # Replies in the open fixture thread. The fixture's provider accepts the turn, and the fixture
 # checks the message reached the host. The text matches mobileAccess.test.ts.
-- tapOn: "Reply"
+# By id: iOS labels the field "Reply Reply" (its label plus its placeholder).
+- tapOn:
+    id: "composer-input"
 - inputText: "Fixture reply from iPhone"
 - tapOn:
     text: "^Send$"
