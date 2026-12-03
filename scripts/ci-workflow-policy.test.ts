@@ -1,5 +1,16 @@
-import { globSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { inventories } from "./ci-test-summary.ts";
@@ -378,8 +389,104 @@ describe("CI workflow policy", () => {
     expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
       group: "ios-companion-${{ github.ref }}",
       // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
-      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+      // Running main runs are never cancelled: one may be about to save the native app
+      // cache. (A newer pending main run still replaces an older pending one.)
+      "cancel-in-progress":
+        "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
     });
+  });
+  it("runs the iOS companion on main too, so pull requests reuse main's native app", () => {
+    const ios = readWorkflow("mobile-ios.yml");
+    const on = ios.on as {
+      pull_request: { paths: string[] };
+      push: { branches: string[]; paths: string[] };
+      schedule: { cron: string }[];
+      workflow_dispatch: { inputs: { rebuild: { type: string; default: boolean } } };
+    };
+    expect(on.push.branches).toEqual(["main"]);
+    expect(on.push.paths).toEqual(on.pull_request.paths);
+    // Everything hashed into the cache key, and the app icon (a native input), triggers.
+    for (const path of ["scripts/ci-ios-rebundle.ts", "patches/**", "assets/icon.png"])
+      expect(on.pull_request.paths, path).toContain(path);
+    // The weekly run reseeds main's cache right after the key rolls at Monday 00:00 UTC.
+    expect(on.schedule).toEqual([{ cron: "23 0 * * 1" }]);
+    // A dispatch can discard a bad cached app; only that job may delete caches, and the
+    // simulator still runs when it is skipped.
+    expect(on.workflow_dispatch.inputs.rebuild).toMatchObject({ type: "boolean", default: false });
+    const discard = ios.jobs["discard-cache"]!;
+    expect(discard.if).toBe("github.event_name == 'workflow_dispatch' && inputs.rebuild");
+    expect(discard.permissions).toEqual({ actions: "write" });
+    expect(discard.steps!.at(-1)!.run).toContain("gh cache delete");
+    expect(ios.permissions).toEqual({ contents: "read" });
+    const simulator = ios.jobs.simulator!;
+    expect(simulator.needs).toBe("discard-cache");
+    expect(simulator.if).toBe("${{ !cancelled() && needs.discard-cache.result != 'failure' }}");
+    expect(simulator.permissions).toBeUndefined();
+    const steps = simulator.steps!;
+    const named = (name: string) => {
+      const index = steps.findIndex((step) => step.name === name);
+      expect(index, name).toBeGreaterThanOrEqual(0);
+      return { index, step: steps[index]! };
+    };
+    const fingerprint = named("Fingerprint the native app").step;
+    expect(fingerprint.run).toContain("fingerprint:generate --platform ios");
+    expect(fingerprint.run).toContain("xcodebuild -version");
+    expect(fingerprint.run).toContain("date -u +%G-W%V");
+    // The fingerprint's default preset skips the app version, which Info.plist embeds.
+    expect(fingerprint.run).toContain("jq -er .version apps/mobile/package.json");
+    expect(fingerprint.run).toMatch(/\$week-\$version-\$fingerprint/);
+    for (const input of [".github/workflows/mobile-ios.yml", "scripts/ci-ios-rebundle.ts"])
+      expect(fingerprint.env?.INPUTS_HASH).toContain(`'${input}'`);
+    expect(fingerprint.env?.INPUTS_HASH).toContain("'patches/**'");
+    const cacheAction = steps.find((step) => step.uses?.startsWith("actions/cache/restore@"))!;
+    const pin = cacheAction.uses!.split("@")[1];
+    expect(pin).toMatch(/^[0-9a-f]{40}$/);
+    const restore = named("Restore the cached native app");
+    const build = named("Generate and build the iOS app");
+    const check = named("Rebundle the fresh app and check it against Xcode");
+    const rebundle = named("Rebundle JavaScript into the cached app");
+    const smoke = named("Pair and respond to an existing approval");
+    const save = named("Save the native app");
+    expect(restore.step.uses).toBe(`actions/cache/restore@${pin}`);
+    expect(save.step.uses).toBe(`actions/cache/save@${pin}`);
+    expect(save.step.with).toEqual(restore.step.with);
+    expect(restore.step.with?.key).toBe("${{ steps.native.outputs.key }}");
+    // A full build rebundles its own app as a hit would; the smoke launches that copy,
+    // and only a copy that passed is cached.
+    const miss = "steps.native-cache.outputs.cache-hit != 'true'";
+    for (const { step } of [build, check, save]) expect(step.if).toBe(miss);
+    expect(check.step.run).toContain("node scripts/ci-ios-rebundle.ts --verify");
+    expect(check.step.run).toContain('"$RUNNER_TEMP/f5-ios-native"');
+    expect(rebundle.step.if).toBe("steps.native-cache.outputs.cache-hit == 'true'");
+    expect(build.index).toBeLessThan(check.index);
+    expect(smoke.index).toBeLessThan(save.index);
+    expect(named("Install the release build on an iPhone simulator").step.run).toContain(
+      '"$RUNNER_TEMP/f5-ios-native/F5.app"',
+    );
+    // Maestro downloads before dependencies install. The simulator boots only after the
+    // app exists: a first boot alongside setup slowed the whole job about fivefold.
+    const setup = steps.findIndex((step) => step.uses === "./.github/actions/setup");
+    const maestro = named("Start downloading Maestro").step;
+    expect(named("Start downloading Maestro").index).toBeLessThan(setup);
+    const boot = named("Boot an iPhone simulator");
+    expect(boot.index).toBeGreaterThan(rebundle.index);
+    expect(boot.step.run).toContain('xcrun simctl bootstatus "$udid" -b');
+    // Background groups record failures too, despite the step's errexit, and a stalled
+    // download times out before the wait step gives up.
+    expect(maestro.run).toContain("set +e");
+    expect(maestro.run).toContain("--max-time 240");
+    // The fixture waits a limited time for the phone, so it starts once the simulator is up.
+    // It starts after the install, so a slow install doesn't use up its window.
+    const fixture = named("Start the approval fixture");
+    expect(fixture.index).toBe(named("Install the release build on an iPhone simulator").index + 1);
+    expect(fixture.index).toBe(boot.index + 2);
+    expect(fixture.step.run).toContain("|| status=$?");
+    expect(smoke.step.run).toContain("f5-phone-fixture.status");
+    expect(smoke.step.run).toContain("seq 1 300");
+    expect(named("Upload simulator smoke diagnostics").step.if).toBe("failure()");
+    const stop = named("Stop the approval fixture");
+    expect(stop.step.if).toBe("always()");
+    expect(stop.index).toBe(steps.length - 1);
   });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
@@ -615,8 +722,10 @@ describe("CI workflow policy", () => {
     expect(action.inputs["cache-layout"].default).toBe("split");
     const steps = action.runs.steps as {
       name?: string;
+      if?: string;
+      uses?: string;
       run?: string;
-      with?: { path: string; key: string };
+      with?: { path: string; key: string; "restore-keys"?: string };
     }[];
     expect(steps.find((step) => step.name === "Install dependencies")!.run).toBe(
       "node scripts/retry-install.ts",
@@ -629,9 +738,17 @@ describe("CI workflow policy", () => {
     expect(electron.key).toContain("runner.os");
     expect(electron.key).toContain("runner.arch");
     expect(electron.path).not.toContain(".bun");
-    expect(steps.find((step) => step.name === "Restore Bun packages")!.with!.path).toBe(
-      "~/.bun/install/cache",
+    const bun = steps.find((step) => step.name === "Restore Bun packages")!;
+    const readOnly = steps.find((step) => step.name === "Restore Bun packages (read-only)")!;
+    expect(bun.with!.path).toBe("~/.bun/install/cache");
+    // Only non-PR runs save the Bun cache; pull requests restore the same key read-only.
+    expect(bun.uses).toMatch(/^actions\/cache@[0-9a-f]{40}$/);
+    expect(bun.if).toContain("github.event_name != 'pull_request'");
+    expect(readOnly.uses).toBe(bun.uses!.replace("actions/cache@", "actions/cache/restore@"));
+    expect(readOnly.if).toBe(
+      bun.if!.replace("github.event_name != 'pull_request'", "github.event_name == 'pull_request'"),
     );
+    expect(readOnly.with).toEqual(bun.with);
   });
   it("rejects a job missing from CI result", () => {
     const jobs = structuredClone(workflow.jobs);
@@ -759,5 +876,176 @@ describe("flake workflows", () => {
     expect(runs).toContain('command=(bun run --cwd "$package" test "$target")');
     expect(runs).not.toContain("bash -c");
     expect(job.env).toMatchObject({ FILTER: "${{ inputs.filter }}" });
+  });
+});
+
+describe("desktop release signing", () => {
+  const AZURE_KEYS = [
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
+    "AZURE_CLIENT_SECRET",
+    "AZURE_TRUSTED_SIGNING_PUBLISHER_NAME",
+    "AZURE_TRUSTED_SIGNING_ENDPOINT",
+    "AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME",
+    "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME",
+  ];
+  const steps = (
+    parse(
+      readFileSync(
+        new URL("../.github/actions/release-desktop/action.yml", import.meta.url),
+        "utf8",
+      ),
+    ) as { runs: { steps: NonNullable<Job["steps"]> } }
+  ).runs.steps;
+  const step = (name: string) => steps.find((candidate) => candidate.name === name)!;
+  const windowsPackage = step("Package Windows desktop");
+
+  it("signs macOS always and verifies Windows only when it was signed", () => {
+    expect(step("Package signed macOS desktop").run).toContain(" --signed ");
+    expect(windowsPackage.id).toBe("windows-package");
+    expect(windowsPackage.env).toEqual(
+      Object.fromEntries(
+        ["ALLOW_UNSIGNED", ...AZURE_KEYS].map((key) => [key, `\${{ env.${key} }}`]),
+      ),
+    );
+    const verify = step("Verify Windows distribution");
+    expect(verify.if).toBe(
+      "inputs.platform == 'win' && steps.windows-package.outputs.signed == 'true'",
+    );
+    expect(verify.env).toEqual({
+      AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: "${{ env.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}",
+    });
+  });
+
+  it("passes the signing inputs only to the packaging action", () => {
+    const desktop = readWorkflow("release-desktop.yml").jobs.package!;
+    expect(desktop.environment).toBe("release");
+    const packaging = desktop.steps!.filter(
+      (candidate) => candidate.uses === "./.github/actions/release-desktop",
+    );
+    expect(packaging).toHaveLength(1);
+    expect(packaging[0]!.env).toMatchObject({
+      ...Object.fromEntries(AZURE_KEYS.map((key) => [key, `\${{ secrets.${key} }}`])),
+      ALLOW_UNSIGNED: "${{ vars.F5_WINDOWS_ALLOW_UNSIGNED }}",
+    });
+    const elsewhere = JSON.stringify([
+      desktop.env,
+      desktop.steps!.filter((candidate) => candidate !== packaging[0]),
+    ]);
+    expect(elsewhere).not.toMatch(/AZURE_|F5_WINDOWS_ALLOW_UNSIGNED|ALLOW_UNSIGNED/);
+  });
+
+  // Runs the step's script with a stub `node` that records the packaging arguments.
+  const runPackage = (env: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "f5-win-package-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "node"), `#!/bin/sh\necho "$*" > "${join(dir, "args")}"\n`, {
+        mode: 0o755,
+      });
+      for (const file of ["output", "summary"]) writeFileSync(join(dir, file), "");
+      const result = spawnSync("bash", ["-eo", "pipefail", "-c", windowsPackage.run!], {
+        encoding: "utf8",
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: join(dir, "output"),
+          GITHUB_STEP_SUMMARY: join(dir, "summary"),
+          PLATFORM: "win",
+          ARCH: "x64",
+          TARGET: "nsis",
+          VERSION: "0.1.15",
+          ...env,
+        },
+      });
+      const read = (file: string) =>
+        existsSync(join(dir, file)) ? readFileSync(join(dir, file), "utf8") : "";
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        args: read("args"),
+        output: read("output"),
+        summary: read("summary"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const allKeys = Object.fromEntries(AZURE_KEYS.map((key) => [key, "value"]));
+
+  it.skipIf(process.platform === "win32")("signs when every Azure value is configured", () => {
+    const run = runPackage(allKeys);
+    expect(run.status).toBe(0);
+    expect(run.args).toContain("--signed");
+    expect(run.output).toBe("signed=true\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "packages with identical arguments apart from --signed",
+    () => {
+      const signed = runPackage(allKeys).args.trim().split(" ");
+      const unsigned = runPackage({ ALLOW_UNSIGNED: "true" }).args.trim().split(" ");
+      expect(unsigned).not.toContain("--signed");
+      expect(signed.filter((arg) => arg !== "--signed")).toEqual(unsigned);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("treats a whitespace-only value as missing", () => {
+    const run = runPackage({ ...allKeys, AZURE_CLIENT_SECRET: " \t" });
+    expect(run.status).toBe(1);
+    expect(run.args).toBe("");
+    expect(run.stdout).toContain(
+      "::error::Missing Windows release signing configuration (AZURE_CLIENT_SECRET)",
+    );
+    const bridged = runPackage({ AZURE_TENANT_ID: "  ", ALLOW_UNSIGNED: "true" });
+    expect(bridged.status).toBe(0);
+    expect(bridged.output).toBe("signed=false\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "builds unsigned only when the bridge is set and no Azure value exists",
+    () => {
+      const run = runPackage({ ALLOW_UNSIGNED: "true" });
+      expect(run.status).toBe(0);
+      expect(run.args).not.toContain("--signed");
+      expect(run.args).toContain("--build-version 0.1.15");
+      expect(run.output).toBe("signed=false\n");
+      expect(run.stdout).toContain(
+        "::warning::Building Windows installer unsigned (F5_WINDOWS_ALLOW_UNSIGNED)",
+      );
+      expect(run.summary).toContain("unsigned");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("fails closed without signing or the bridge", () => {
+    for (const env of [{}, { ALLOW_UNSIGNED: "false" }, { ALLOW_UNSIGNED: "TRUE" }]) {
+      const run = runPackage(env);
+      expect(run.status).toBe(1);
+      expect(run.args).toBe("");
+      expect(run.output).toBe("");
+      expect(run.stdout).toContain(
+        `::error::Missing Windows release signing configuration (${AZURE_KEYS.join(" ")})`,
+      );
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("rejects partial signing configuration", () => {
+    const run = runPackage({ ...allKeys, AZURE_CLIENT_SECRET: "" });
+    expect(run.status).toBe(1);
+    expect(run.args).toBe("");
+    expect(run.stdout).toContain(
+      "::error::Missing Windows release signing configuration (AZURE_CLIENT_SECRET)",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")("refuses the bridge once any Azure value exists", () => {
+    for (const env of [allKeys, { AZURE_TENANT_ID: "value" }]) {
+      const run = runPackage({ ...env, ALLOW_UNSIGNED: "true" });
+      expect(run.status).toBe(1);
+      expect(run.args).toBe("");
+      expect(run.stdout).toContain(
+        "::error::Windows signing is configured; delete F5_WINDOWS_ALLOW_UNSIGNED at every scope (release environment, repository, organization)",
+      );
+    }
   });
 });

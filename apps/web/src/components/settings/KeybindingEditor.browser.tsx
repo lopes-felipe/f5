@@ -1,7 +1,8 @@
 import "../../index.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { NativeApi, ServerKeybindingMutationResult } from "@t3tools/contracts";
+import type { NativeApi, ServerConfig, ServerKeybindingMutationResult } from "@t3tools/contracts";
+import { serverQueryKeys } from "../../lib/serverReactQuery";
 import { page } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
@@ -38,13 +39,14 @@ function mutationResult(): ServerKeybindingMutationResult {
   };
 }
 
-function renderEditor(overrides: Partial<SettingsRouteValue> = {}) {
+function renderEditor() {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
     },
   });
-  const value = {
+  // The editor reads keybindings from the server config query.
+  queryClient.setQueryData(serverQueryKeys.config(), {
     keybindings: [
       {
         command: "terminal.toggle",
@@ -70,10 +72,8 @@ function renderEditor(overrides: Partial<SettingsRouteValue> = {}) {
       },
     ],
     customKeybindings: [{ key: "mod+j", command: "terminal.toggle" }],
-    keybindingConflicts: [],
-    projects: [],
-    ...overrides,
-  } as unknown as SettingsRouteValue;
+  } as unknown as ServerConfig);
+  const value = { projects: [] } as unknown as SettingsRouteValue;
 
   return render(
     <QueryClientProvider client={queryClient}>
@@ -184,7 +184,11 @@ describe("KeybindingEditor", () => {
   });
 
   it("submits exact update and reset RPCs", async () => {
-    updateKeybinding.mockResolvedValue(mutationResult());
+    // The editor shows the saved result, so the update keeps a custom row for Reset all.
+    updateKeybinding.mockResolvedValue({
+      ...mutationResult(),
+      customKeybindings: [{ key: "mod+t", command: "terminal.toggle" }],
+    });
     resetKeybindings.mockResolvedValue(mutationResult());
     nativeApiRef.current = {
       server: {

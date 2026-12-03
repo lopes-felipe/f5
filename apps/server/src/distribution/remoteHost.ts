@@ -161,7 +161,10 @@ export function waitForRemoteHoldEnd(input: Readable, silenceMs: number): Promis
   });
 }
 
-export async function runRemoteHostCommand(args: readonly string[]): Promise<void> {
+export async function runRemoteHostCommand(
+  args: readonly string[],
+  environment: { readonly home?: string } = {},
+): Promise<void> {
   const [action, output] = args;
   if (
     !(
@@ -181,7 +184,7 @@ export async function runRemoteHostCommand(args: readonly string[]): Promise<voi
   )
     throw new Error("Remote host commands require Linux ARM64 or x64 with glibc.");
 
-  const base = path.join(homedir(), ".f5");
+  const base = path.join(environment.home ?? homedir(), ".f5");
   const root = path.join(base, "remote");
   const cli = path.join(root, "cli");
   const state = path.join(root, "state");

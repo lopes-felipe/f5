@@ -12,11 +12,43 @@ import {
 import { useServerCapability } from "../../../protocolState";
 import { isElectron } from "../../../env";
 import { DisplayProfileSelector } from "../DisplayProfileSelector";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+
+const selectConversationSettings = pickSettings([
+  "alwaysExpandAgentCommandTranscripts",
+  "collapseCompletedWorkLogs",
+  "compactChatLayout",
+  "composerCollapseOnScroll",
+  "composerRichTextEnabled",
+  "diffFileDefaultState",
+  "diffWordWrap",
+  "enableAssistantStreaming",
+  "expandMcpToolCallCardsByDefault",
+  "expandMcpToolCalls",
+  "expandWorkflowThreadsByDefault",
+  "htmlRenderInteractivity",
+  "keepEarlierTurnWork",
+  "keepRunningThreadsSynced",
+  "loadRemoteImagesInChat",
+  "persistentUsageLimits",
+  "proactivePanelsEnabled",
+  "runtimeWarningVisibility",
+  "screenReaderAnnouncements",
+  "sendShortcut",
+  "showAgentCommandTranscripts",
+  "showFileChangeDiffsInline",
+  "showPromptCacheIndicator",
+  "showProviderRuntimeMetadata",
+  "showReasoningExpanded",
+  "timelineFollowMotion",
+  "workLogFilter",
+  "workLogMode",
+]);
 
 export { CONVERSATION_SETTINGS_DESCRIPTORS } from "./ConversationSettings.descriptors";
 
@@ -104,7 +136,9 @@ function RestoreDefaultsButton({ onClick }: { readonly onClick: () => void }) {
 
 export function ConversationSettings() {
   const composerRedesign = useServerCapability("composer-redesign");
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectConversationSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const defaultDisplaySettings = parsePersistedAppSettings(null);
   const activityChanged =
     hasSettingsChanges(WORK_LOG_KEYS, settings, defaults) ||

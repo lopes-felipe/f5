@@ -56,5 +56,6 @@ it("names an invalid ACP field and adds the instance after correction", async ()
         }),
       }),
     }),
+    { reportErrors: false },
   );
 });

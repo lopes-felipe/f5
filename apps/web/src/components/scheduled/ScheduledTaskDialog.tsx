@@ -31,7 +31,7 @@ import { useStore } from "../../store";
 import { selectThreadById, useOrderedThreadIds, useThreadSummary } from "../../threadSelectors";
 import { useShallow } from "zustand/react/shallow";
 import { useSettings } from "../../hooks/useSettings";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerProviders } from "../../lib/serverReactQuery";
 import { gitBranchesQueryOptions } from "../../lib/gitReactQuery";
 import { getModelPreferences } from "../../modelPreferencesStore";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -177,13 +177,13 @@ export function ScheduledTaskDialog(props: {
     ),
   );
   const project = useStore((s) => s.projects.find((p) => p.id === projectId));
-  const config = useQuery(serverConfigQueryOptions());
+  const config = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
   const settings = useSettings(undefined, projectId);
   const projectSettings = useQuery(projectSettingsQueryOptions(projectId));
   const branches = useQuery(
     gitBranchesQueryOptions({ cwd: project?.cwd ?? null, autoRefresh: false }),
   );
-  const providers = useMemo(() => config.data?.providers ?? [], [config.data]);
+  const providers = useMemo(() => config.data ?? [], [config.data]);
   const loading = !project || !config.data || branches.isPending || projectSettings.isPending;
   const loadError = config.error ?? projectSettings.error;
 

@@ -608,6 +608,7 @@ const ThreadTerminalDrawer = lazy(() => import("./ThreadTerminalDrawer"));
 // The composer dock floats inside the conversation; the nearest area wins.
 const CONVERSATION_WORKSPACE_AREA = workspaceAreaProps("conversation", 1, "Conversation");
 const COMPOSER_WORKSPACE_AREA = workspaceAreaProps("composer", 2, "Message input");
+const CHAT_PANE_STYLE = { containerType: "inline-size" } as const;
 
 type NativeApiClient = NonNullable<ReturnType<typeof readNativeApi>>;
 type PendingTurnDispatch = PendingTurnDispatchState;
@@ -8635,6 +8636,10 @@ export default memo(function ChatView({
         <div
           ref={quoteRootRef}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
+          // The chat pane is the container the fluid column width (`cqi`) resolves
+          // against, so banners, the timeline and the composer share one width.
+          style={CHAT_PANE_STYLE}
+          data-chat-pane=""
           data-chat-view-thread-id={threadId}
           {...testRenderCountProps}
           onDragEnter={onComposerDragEnter}

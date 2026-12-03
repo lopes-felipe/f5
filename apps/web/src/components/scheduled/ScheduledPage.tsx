@@ -13,7 +13,7 @@ import { NativeSelect } from "../ui/select";
 import { describeSchedule } from "@t3tools/shared/cronSchedule";
 import { ensureNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
-import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { type UnifiedWebSettings, useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { scheduledQueryKey, scheduledTasksQueryOptions } from "../../lib/scheduledTasksQuery";
 import { Button } from "../ui/button";
 import { ScheduledTaskDialog } from "./ScheduledTaskDialog";
@@ -23,6 +23,9 @@ import { SettingsCard, SettingsRow } from "../settings/SettingsCard";
 import { isElectron } from "../../env";
 import { requestNotificationPermission, useNotificationPermissionState } from "../../notifications";
 
+function selectScheduledTasks(settings: UnifiedWebSettings) {
+  return settings.scheduledTasks;
+}
 function scheduleSummary(task: ScheduledTask) {
   try {
     return describeSchedule(task.cron, task.timezone);
@@ -106,7 +109,7 @@ export function ScheduledPage({
   const creationProjectId =
     filterProject?.id ?? (unknownFilter ? undefined : projectChoices(projects)[0]?.id);
   const permission = useNotificationPermissionState();
-  const settings = useSettings();
+  const scheduledTasks = useSettings(selectScheduledTasks);
   const { updateSettings } = useUpdateSettings();
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -146,11 +149,14 @@ export function ScheduledPage({
           control={
             <Switch
               aria-label="Scheduler enabled"
-              checked={settings.scheduledTasks.enabled}
+              checked={scheduledTasks.enabled}
               disabled={busy}
               onCheckedChange={(enabled) =>
                 void run(() =>
-                  updateSettings({ scheduledTasks: { ...settings.scheduledTasks, enabled } }),
+                  updateSettings(
+                    { scheduledTasks: { ...scheduledTasks, enabled } },
+                    { reportErrors: false },
+                  ),
                 )
               }
             />
@@ -166,15 +172,16 @@ export function ScheduledPage({
               type="number"
               min={1}
               max={10}
-              value={settings.scheduledTasks.maxConcurrentRuns}
+              value={scheduledTasks.maxConcurrentRuns}
               disabled={busy}
               onChange={(e) => {
                 const cap = Number(e.target.value);
                 if (Number.isInteger(cap) && cap >= 1 && cap <= 10)
                   void run(() =>
-                    updateSettings({
-                      scheduledTasks: { ...settings.scheduledTasks, maxConcurrentRuns: cap },
-                    }),
+                    updateSettings(
+                      { scheduledTasks: { ...scheduledTasks, maxConcurrentRuns: cap } },
+                      { reportErrors: false },
+                    ),
                   );
               }}
             />
@@ -311,7 +318,7 @@ export function ScheduledPage({
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={busy || !settings.scheduledTasks.enabled}
+                disabled={busy || !scheduledTasks.enabled}
                 onClick={() =>
                   void run(() =>
                     ensureNativeApi().scheduledTasks.runNow({

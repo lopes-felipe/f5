@@ -3166,7 +3166,9 @@ function UserMessageRowContent(props: {
   const hasSnapshots = userImages.some((image) => image.source === "snapshot");
   const collage = userImages.length > 1 && !hasSnapshots;
   return (
-    <div className="group/user-message flex flex-col items-end">
+    // Kept on the prose measure so prompts line up with the replies they start,
+    // even when tool output and code use the wider column.
+    <div className="group/user-message flex max-w-(--chat-prose-max-width) flex-col items-end">
       {row.userInput ? (
         // The answer turn keeps its user row, and with it revert, fork and turn navigation.
         <div className="w-full" data-slot="user-message-answer">
