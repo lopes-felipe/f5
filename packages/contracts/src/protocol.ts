@@ -3,8 +3,48 @@ import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
 export const F5_PROTOCOL_VERSION = 55;
+/**
+ * Oldest client protocol this server still accepts. Raise it when a server change stops older
+ * clients from decoding pushes or responses, or removes or tightens a request they send.
+ * `bun scripts/check-protocol-compat.ts` enforces this; see docs/protocol-compatibility.md.
+ */
+export const F5_PROTOCOL_MIN_CLIENT = 55;
+/**
+ * Oldest server protocol this client still accepts on remote environments. Raise it when this
+ * client can no longer decode what an older server sends. Local servers always match exactly.
+ */
+export const F5_PROTOCOL_MIN_SERVER = 55;
 export const F5_PROTOCOL_HEADER = "X-F5-Protocol";
 export const F5_PROTOCOL_QUERY = "protocol";
+/** Carries the client's F5_PROTOCOL_MIN_SERVER so a server can refuse a client it is too old for. */
+export const F5_PROTOCOL_MIN_SERVER_QUERY = "minServerProtocol";
+export const F5_PROTOCOL_MIN_SERVER_HEADER = "X-F5-Min-Server-Protocol";
+/** Protocol headers and values every private HTTP mutation sends; the CORS allowlist uses it. */
+export const F5_PROTOCOL_REQUEST_HEADERS: Readonly<Record<string, string>> = {
+  [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION),
+  [F5_PROTOCOL_MIN_SERVER_HEADER]: String(F5_PROTOCOL_MIN_SERVER),
+};
+
+/**
+ * The first protocol version that serves a method. Unlisted methods exist at every protocol
+ * inside the window. Clients refuse to send a listed method to an older remote server.
+ */
+export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {};
+
+/** Whether a client and server at these protocols can talk inside the compatibility window. */
+/**
+ * Whether a client and server can talk. A server that reports no minimum client protocol
+ * predates the window and accepts only its own protocol.
+ */
+export function protocolsCompatible(input: {
+  readonly client: number;
+  readonly clientMinServer: number;
+  readonly server: number;
+  readonly serverMinClient: number | undefined;
+}): boolean {
+  if (input.serverMinClient === undefined) return input.client === input.server;
+  return input.client >= input.serverMinClient && input.server >= input.clientMinServer;
+}
 export const F5_UPGRADE_REQUIRED_CLOSE_CODE = 4426;
 export const F5_UPGRADE_REQUIRED_MESSAGE = "F5 was updated. Reload to continue.";
 
@@ -25,6 +65,8 @@ export type ProviderSendLimits = typeof ProviderSendLimits.Type;
 
 export const ServerBootstrap = Schema.Struct({
   protocolVersion: NonNegativeInt,
+  /** Oldest client protocol the server accepts; absent on servers older than the window. */
+  minClientProtocolVersion: Schema.optional(NonNegativeInt),
   update: Schema.optional(
     Schema.Struct({
       id: Schema.String,

@@ -4,14 +4,23 @@ import {
   noteWsSynchronizationError,
 } from "./wsConnectionState";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
-import { F5_PROTOCOL_VERSION, F5_UPGRADE_REQUIRED_CLOSE_CODE } from "@t3tools/contracts";
+import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_VERSION,
+  F5_UPGRADE_REQUIRED_CLOSE_CODE,
+} from "@t3tools/contracts";
 import {
   getProtocolState,
   getServerSendLimits,
   resetProtocolStateForTests,
   protocolFetch,
 } from "./protocolState";
-import { ORCHESTRATION_WS_METHODS, WS_CHANNELS, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_CHANNELS,
+  WS_METHOD_SINCE_PROTOCOL,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_UPDATE_TIMEOUT_MS } from "@t3tools/shared/providerUpdate";
 
@@ -25,6 +34,7 @@ import {
   isQueryRetryable,
   jitterReconnectDelay,
   ORPHAN_RELEASE_GRACE_MS,
+  REMOTE_PROTOCOL_REJECTED_MESSAGE,
   UnconfirmedSubmissionError,
   WsRequestError,
   WsTransport,
@@ -888,6 +898,97 @@ it.each([undefined, { ...serverBootstrapFixture, protocolVersion: F5_PROTOCOL_VE
   },
 );
 
+it("accepts a remote environment's server inside the window but keeps local exact", () => {
+  const welcome = (protocolVersion: number, minClientProtocolVersion?: number) =>
+    JSON.stringify({
+      type: "push",
+      sequence: 1,
+      channel: WS_CHANNELS.serverWelcome,
+      data: {
+        cwd: "/repo",
+        projectName: "repo",
+        bootstrap: {
+          ...serverBootstrapFixture,
+          protocolVersion,
+          ...(minClientProtocolVersion === undefined ? {} : { minClientProtocolVersion }),
+        },
+      },
+    });
+  const remote = new WsTransport("ws://localhost:3020/", { id: "a".repeat(32) });
+  const remoteSocket = getSocket();
+  expect(new URL(remoteSocket.url).pathname).toBe("/env/" + "a".repeat(32) + "/");
+  expect(new URL(remoteSocket.url).searchParams.get("minServerProtocol")).toBe(
+    String(F5_PROTOCOL_MIN_SERVER),
+  );
+  remoteSocket.open();
+  // A newer remote that still accepts this client stays open and reports its protocol.
+  remoteSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2, F5_PROTOCOL_VERSION));
+  expect(remoteSocket.readyState).toBe(MockWebSocket.OPEN);
+  expect(remote.serverProtocolVersion).toBe(F5_PROTOCOL_VERSION + 2);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  remote.dispose();
+
+  const refused = new WsTransport("ws://localhost:3020/", { id: "b".repeat(32) });
+  const refusedSocket = getSocket();
+  refusedSocket.open();
+  refusedSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2));
+  expect(refusedSocket.readyState).toBe(MockWebSocket.CLOSED);
+  // A remote mismatch never asks the local renderer to reload.
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  refused.dispose();
+
+  // A pre-window remote reports no floor and accepts only its own protocol, even when it sits
+  // inside this client's window.
+  const preWindow = new WsTransport("ws://localhost:3020/", { id: "c".repeat(32) });
+  const rejected = vi.fn();
+  preWindow.onProtocolRejected(rejected);
+  const preWindowSocket = getSocket();
+  preWindowSocket.open();
+  const pending = preWindow.request("server.probe", {}, { timeoutMs: null });
+  const failed = expect(pending).rejects.toThrow(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindowSocket.serverMessage(welcome(F5_PROTOCOL_VERSION - 1));
+  expect(preWindowSocket.readyState).toBe(MockWebSocket.CLOSED);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindow.dispose();
+  return failed;
+});
+
+it("refuses a method the remote runtime predates on every remote request", async () => {
+  const since = WS_METHOD_SINCE_PROTOCOL as Record<string, number>;
+  since["test.newMethod"] = F5_PROTOCOL_VERSION + 1;
+  try {
+    const remote = new WsTransport("ws://localhost:3020/", {
+      id: "e".repeat(32),
+      name: () => "build box",
+    });
+    const socket = getSocket();
+    socket.open();
+    await expect(remote.request("test.newMethod", {})).rejects.toThrow(
+      "Update the runtime on build box to use this feature.",
+    );
+    expect(socket.sent).toHaveLength(0);
+    remote.dispose();
+  } finally {
+    delete since["test.newMethod"];
+  }
+});
+
+it("stops reconnecting a remote that closes with the protocol refusal code", () => {
+  const remote = new WsTransport("ws://localhost:3020/", { id: "d".repeat(32) });
+  const rejected = vi.fn();
+  remote.onProtocolRejected(rejected);
+  const socket = getSocket();
+  socket.open();
+  socket.close(F5_UPGRADE_REQUIRED_CLOSE_CODE);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("online"));
+  vi.advanceTimersByTime(60_000);
+  expect(sockets).toHaveLength(1);
+  remote.dispose();
+});
+
 it.each([
   "/ws?token=secret",
   "./ws?token=secret",
@@ -896,6 +997,7 @@ it.each([
 ])("resolves %s and preserves authentication on reconnect", (input) => {
   const expected = new URL(input, window.location.href);
   expected.searchParams.set("protocol", String(F5_PROTOCOL_VERSION));
+  expected.searchParams.set("minServerProtocol", String(F5_PROTOCOL_MIN_SERVER));
   const transport = new WsTransport(input);
   expect(getSocket().url).toBe(expected.href);
   getSocket().open();

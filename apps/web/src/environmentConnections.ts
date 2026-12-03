@@ -213,7 +213,10 @@ export function ensureEnvironmentConnection(id: string, local: WsTransport): Pro
       }
       if (entries.get(id) !== entry) throw new Error("Remote connection was cancelled.");
       return new Promise<WsTransport>((resolve, reject) => {
-        const transport = new WsTransport(undefined, { id });
+        const transport = new WsTransport(undefined, {
+          id,
+          name: () => records.get(id)?.name,
+        });
         entry.transport = transport;
         entry.connecting = false;
         const timer = setTimeout(() => {
@@ -221,6 +224,13 @@ export function ensureEnvironmentConnection(id: string, local: WsTransport): Pro
           disposeEnvironment(id);
           markEnvironmentOffline(id);
         }, 30_000);
+        // A protocol refusal will not resolve by waiting; fail now with the reason.
+        transport.onProtocolRejected((message) => {
+          clearTimeout(timer);
+          reject(new Error(message));
+          disposeEnvironment(id);
+          markEnvironmentOffline(id);
+        });
         const router = createOrchestrationEventRouter({
           api: {
             readSnapshot: async () => {
