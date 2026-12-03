@@ -42,6 +42,7 @@ export function cleanupDeletedThread(threadId: ThreadId): Promise<void> {
     panels.proactiveDiffTurnIdByThreadId[threadId] ||
     panels.proactivePullRequestKeyByThreadId[threadId] ||
     panels.pendingProactiveDiffNavigationByThreadId[threadId] ||
+    panels.autoDockByThreadId[threadId] ||
     panels.tabMenuThreadId === threadId ||
     panels.closedHistory.some((entry) => entry.threadId === threadId)
   )
@@ -82,6 +83,7 @@ export async function cleanupDeletedThreadsFromSnapshot(
     ...Object.keys(panels.proactiveDiffTurnIdByThreadId),
     ...Object.keys(panels.proactivePullRequestKeyByThreadId),
     ...Object.keys(panels.pendingProactiveDiffNavigationByThreadId),
+    ...Object.keys(panels.autoDockByThreadId),
     ...(panels.tabMenuThreadId ? [panels.tabMenuThreadId] : []),
     ...panels.closedHistory.map((entry) => entry.threadId),
     ...Object.keys(useTerminalStateStore.getState().terminalStateByThreadId),

@@ -41,6 +41,7 @@ const ACCESSIBILITY_KEYS = [
 ] as const;
 
 const selectAppearanceSettings = pickSettings([
+  "autoDockPanels",
   "chatContentWidth",
   "chatFontFamily",
   "chatFontSize",
@@ -443,6 +444,7 @@ export function AppearanceSettings() {
         description="How F5 uses the space beside the conversation on large displays."
       >
         <SettingsRow
+          settingId="appearance.wide-gutters"
           title="Use the side space"
           description="When there is room, show a turn outline on the left and move the browser, computer and task status cards to the right, off the transcript."
           control={
@@ -451,6 +453,20 @@ export function AppearanceSettings() {
               checked={settings.wideScreenGutters}
               onCheckedChange={(checked) => {
                 void updateSettings({ wideScreenGutters: checked });
+              }}
+            />
+          }
+        />
+        <SettingsRow
+          settingId="appearance.auto-dock"
+          title="Dock a panel automatically"
+          description="On windows at least 2400px wide, open Plan (or the latest changes) beside the conversation when no panel is open. Closing or changing a panel in a thread turns this off for that thread until F5 restarts."
+          control={
+            <Switch
+              aria-label="Dock a panel automatically"
+              checked={settings.autoDockPanels}
+              onCheckedChange={(checked) => {
+                void updateSettings({ autoDockPanels: checked });
               }}
             />
           }
