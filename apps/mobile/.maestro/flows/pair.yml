@@ -1,6 +1,11 @@
 appId: io.github.lopesfelipe.f5.mobile
 ---
 # Welcome → scan sheet → manual entry → confirmation.
+# A cold release build on a hosted simulator can take well over a minute before XCTest sees the
+# welcome screen, past tapOn's own wait.
+- extendedWaitUntil:
+    visible: "Pair a phone"
+    timeout: 180000
 - tapOn: "Pair a phone"
 - tapOn: "Enter code manually"
 - tapOn:
