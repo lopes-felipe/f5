@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { proxyEnvironmentHttp, proxyEnvironmentUpgrade } from "./gateway";
 import type { RemoteEnvironments } from "./RemoteEnvironments";
 
@@ -94,6 +94,89 @@ it.skipIf(process.platform === "win32")(
     } finally {
       client?.terminate();
       for (const peer of remoteWs.clients) peer.terminate();
+      await Promise.all(
+        [local, upstream].map(
+          (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+        ),
+      );
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "refuses disallowed routes, redirects and disconnected remotes and releases every stream",
+  async () => {
+    const directory = await mkdtemp("/tmp/f5-env-gateway-");
+    const file = join(directory, "fwd");
+    const id = "b".repeat(32);
+    const offline = "c".repeat(32);
+    let upstreamHits = 0;
+    let releases = 0;
+    const upstream = createServer((request, response) => {
+      upstreamHits++;
+      if (request.url === "/attachments/redirect") {
+        response.writeHead(302, { Location: "http://evil.example/" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.end("ok");
+    });
+    const route = {
+      route: (candidate: string) =>
+        candidate === id
+          ? {
+              status: 200,
+              socket: file,
+              token: "remote-token",
+              release: () => {
+                releases++;
+              },
+            }
+          : candidate === offline
+            ? { status: 503 }
+            : { status: 404 },
+    } as unknown as RemoteEnvironments;
+    const local = createServer((req, res) =>
+      proxyEnvironmentHttp(route, req, res, new URL(req.url!, "http://localhost")),
+    );
+    local.on("upgrade", (req, stream, head) =>
+      proxyEnvironmentUpgrade(route, req, stream, head, new URL(req.url!, "http://localhost")),
+    );
+    try {
+      upstream.listen(file);
+      await once(upstream, "listening");
+      local.listen(0, "127.0.0.1");
+      await once(local, "listening");
+      const base = "http://127.0.0.1:" + (local.address() as { port: number }).port + "/env/";
+      expect((await fetch(base + offline + "/attachments/a")).status).toBe(503);
+      expect((await fetch(base + "d".repeat(32) + "/attachments/a")).status).toBe(404);
+      expect((await fetch(base + "not-an-id/attachments/a")).status).toBe(404);
+      expect((await fetch(base + id + "/api/anything")).status).toBe(404);
+      expect((await fetch(base + id + "/attachments/a", { method: "DELETE" })).status).toBe(404);
+      expect(
+        (await fetch(base + id + "/attachments/a", { method: "POST", body: "x" })).status,
+      ).toBe(404);
+      expect(upstreamHits).toBe(0);
+      expect(
+        (await fetch(base + id + "/attachments/redirect", { redirect: "manual" })).status,
+      ).toBe(502);
+      const ok = await fetch(base + id + "/attachments/a");
+      expect(await ok.text()).toBe("ok");
+      expect(upstreamHits).toBe(2);
+      await vi.waitFor(() => expect(releases).toBe(2));
+      for (const [path, status] of [
+        [offline + "/", 503],
+        [id + "/not-root", 404],
+      ] as const) {
+        const ws = new WebSocket(base.replace("http:", "ws:") + path);
+        const [, response] = await once(ws, "unexpected-response");
+        expect(response.statusCode).toBe(status);
+        ws.on("error", () => {});
+        ws.terminate();
+      }
+    } finally {
       await Promise.all(
         [local, upstream].map(
           (server) => new Promise<void>((resolve) => server.close(() => resolve())),

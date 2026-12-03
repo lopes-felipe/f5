@@ -1,4 +1,9 @@
-import { type EditorId, type ServerRuntimeReadiness, WS_METHODS } from "@t3tools/contracts";
+import {
+  type DoctorCheck,
+  type EditorId,
+  type ServerRuntimeReadiness,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { isDoNotTrackSet } from "@t3tools/shared/doNotTrack";
 import { publicOtlpConfiguration, resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { Effect, Option, Struct } from "effect";
@@ -85,6 +90,7 @@ export interface ServerMetaRouteDependencies {
     { readonly orchestrationEngine: Pick<OrchestrationEngineShape, "getReadModel"> },
     RouteRequestError
   >;
+  readonly remoteEnvironmentChecks?: () => Promise<ReadonlyArray<DoctorCheck>>;
 }
 
 const withoutTag = <Body extends { readonly _tag: string }>(body: Body) =>
@@ -115,6 +121,7 @@ export const serverMetaRoutes = ({
   computerAutomationBroker,
   getProjectSkillSyncServiceIfReady,
   runtime,
+  remoteEnvironmentChecks,
 }: ServerMetaRouteDependencies): RouteTable<ServerMetaMethod, never, Error> => {
   /** Provider inventory routes: map a project id to its workspace root; paths never come from the browser. */
   const resolveProviderInventoryProjectRoot = (projectId: string | undefined) =>
@@ -265,6 +272,7 @@ export const serverMetaRoutes = ({
             trustedProxyCount: serverConfig.trustedProxies?.length ?? 0,
             liveProviders: providers,
             inspectSqlite: async () => sqliteResult,
+            ...(remoteEnvironmentChecks ? { remoteEnvironmentChecks } : {}),
           }),
         );
       }),

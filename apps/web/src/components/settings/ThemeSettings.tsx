@@ -19,12 +19,16 @@ import {
 import { exportThemeDefinition, importThemeFile } from "../../vscodeThemeImport";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { useSettingsRouteContext } from "./SettingsRouteContext";
 import { ThemeEditorPanel } from "./ThemeEditorPanel";
 import { ThemePreviewCircles } from "./ThemePreviewCircles";
+import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
+
+const selectThemeSettings = pickSettings(["customThemes", "environmentThemes", "themeId"]);
 
 export function ThemeSettings({ variant }: { readonly variant: ThemeVariant }) {
-  const { settings, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectThemeSettings);
+  const { updateSettings } = useUpdateSettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState<ThemeDefinitionV1 | null>(null);
   const [dragging, setDragging] = useState(false);

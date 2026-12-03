@@ -34,6 +34,23 @@ export const RemoteEnvironmentUpdate = Schema.Struct({
   settings: RemoteEnvironmentSettings,
   forgetIdentity: Schema.optionalKey(Schema.Boolean),
 });
+/** Why the last connection attempt ended; never contains host output or secrets. */
+export const RemoteEnvironmentOutcomeClass = Schema.Literals([
+  "host-key",
+  "auth",
+  "platform",
+  "glibc",
+  "disk",
+  "openssh",
+  "forward",
+  "transport",
+  "version",
+  "identity",
+  "runtime",
+  "not-installed",
+]);
+export type RemoteEnvironmentOutcomeClass = typeof RemoteEnvironmentOutcomeClass.Type;
+
 export const RemoteEnvironmentView = Schema.Struct({
   ...RemoteEnvironmentRecord.fields,
   status: Schema.Literals([
@@ -47,6 +64,10 @@ export const RemoteEnvironmentView = Schema.Struct({
     "error",
   ]),
   reason: Schema.optionalKey(Schema.String),
+  outcomeClass: Schema.optionalKey(RemoteEnvironmentOutcomeClass),
+  /** False once the host reported no installed runtime; absent while unknown. */
+  installed: Schema.optionalKey(Schema.Boolean),
+  lastConnectedAt: Schema.optionalKey(Schema.String),
   version: Schema.optionalKey(Schema.String),
   platform: Schema.optionalKey(Schema.String),
   activeTurns: Schema.optionalKey(Schema.Number),

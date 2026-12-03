@@ -25,6 +25,8 @@ export interface CiJob {
 }
 interface WorkflowJob {
   name?: string;
+  /** Usually a string, but YAML parses an unquoted `if: true` as a boolean. */
+  if?: unknown;
   "runs-on"?: string;
   needs?: string[];
   strategy?: { matrix?: Record<string, readonly (string | number)[]> };
@@ -44,14 +46,38 @@ export function selectReleaseCiRun(runs: readonly CiRun[], sha: string): CiRun {
   return latest;
 }
 
+/**
+ * A job's `if` with any `${{ }}` wrapper removed and whitespace collapsed. Non-string
+ * values (YAML booleans) are returned unchanged.
+ */
+export function jobCondition(job: WorkflowJob): unknown {
+  if (typeof job.if !== "string") return job.if;
+  return job.if
+    .trim()
+    .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1")
+    .replaceAll(/\s+/g, " ");
+}
+/**
+ * A job that only runs on pull requests, such as the flake burn-in. Release sources are
+ * qualified on main push runs, where it is always skipped. Only the exact condition
+ * counts, so any other expression keeps the job required.
+ */
+function pullRequestOnly(job: WorkflowJob): boolean {
+  return jobCondition(job) === "github.event_name == 'pull_request'";
+}
 /** Derive validation coverage from CI result and the platforms shipped by this release. */
 export function requiredReleaseCiJobs(workflow: CiWorkflow, profile: ReleaseProfile): string[] {
   const platforms = releaseProfilePlatforms(profile);
   const required = workflow.jobs["ci-result"]?.needs;
   if (!required?.length) throw new Error("CI result must enumerate its validation jobs.");
+  const exempt = required.filter((id) => workflow.jobs[id] && pullRequestOnly(workflow.jobs[id]));
+  if (exempt.length === required.length)
+    throw new Error("CI result must need at least one job that runs on main pushes.");
   return [...required, "ci-result"].flatMap((id) => {
     const job = workflow.jobs[id];
     if (!job) throw new Error(`Missing CI validation job: ${id}`);
+    // The aggregate itself is never exempt: a skipped CI result would gate nothing.
+    if (id !== "ci-result" && pullRequestOnly(job)) return [];
     if (job["runs-on"]?.startsWith("macos") && !platforms.includes("mac")) return [];
     if (job["runs-on"]?.startsWith("windows") && !platforms.includes("win")) return [];
     const name = job.name ?? id,

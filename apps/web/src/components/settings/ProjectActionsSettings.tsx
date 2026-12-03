@@ -13,10 +13,12 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { useSettingsKeybindings } from "./useSettingsKeybindings";
 
 /** Settings → Project card for adding, editing, and removing a project's actions. */
 export function ProjectActionsSettings() {
-  const { selectedProject, keybindings } = useSettingsRouteContext();
+  const { selectedProject } = useSettingsRouteContext();
+  const { keybindings } = useSettingsKeybindings();
   const { addScript, updateScript, deleteScript } = useProjectScriptMutations(selectedProject);
   const [editingScript, setEditingScript] = useState<ProjectScript | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);

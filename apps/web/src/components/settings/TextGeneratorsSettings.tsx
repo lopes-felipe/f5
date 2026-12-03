@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { textGeneratorRequestUrl } from "@t3tools/shared/serverSettings";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -22,6 +23,11 @@ import { Input } from "../ui/input";
 import { NativeSelect } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingsCard } from "./SettingsCard";
+
+const selectTextGeneratorSettings = pickSettings([
+  "textGenerationModelSelection",
+  "textGenerators",
+]);
 
 const presets = {
   OpenAI: ["openaiCompatible", "https://api.openai.com/v1"],
@@ -60,8 +66,8 @@ type DialogTarget =
   | { readonly mode: "edit"; readonly id: ProviderInstanceId };
 
 export function TextGeneratorsSettings() {
-  const settings = useSettings();
-  const { updateSettings } = useUpdateSettings();
+  const settings = useSettings(selectTextGeneratorSettings);
+  const { updateSettings, updateServerSettingsWith } = useUpdateSettings();
   const [dialogOpen, setDialogOpen] = useState(false);
   // Kept after close so the popup keeps its content during the exit animation.
   const [target, setTarget] = useState<DialogTarget>({ mode: "add" });
@@ -75,17 +81,17 @@ export function TextGeneratorsSettings() {
     setDialogOpen(true);
   };
 
-  const remove = (id: string) => {
-    const rest = Object.fromEntries(
-      Object.entries(settings.textGenerators).filter(([key]) => key !== id),
-    );
-    void updateSettings({
-      textGenerators: rest,
-      ...(defaultId === id
+  // Each write builds the full map from the settings it applies to (see
+  // `ServerSettingsEdit`), so a failed earlier write is never carried by a later one.
+  const remove = (id: string) =>
+    void updateServerSettingsWith((current) => ({
+      textGenerators: Object.fromEntries(
+        Object.entries(current.textGenerators).filter(([key]) => key !== id),
+      ),
+      ...(current.textGenerationModelSelection.instanceId === id
         ? { textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection }
         : {}),
-    });
-  };
+    }));
 
   const editing = target.mode === "edit" ? settings.textGenerators[target.id] : undefined;
   const editingId = target.mode === "edit" && editing ? target.id : null;
@@ -174,11 +180,16 @@ export function TextGeneratorsSettings() {
                     checked={generator.enabled}
                     aria-label={`Enable ${generator.label}`}
                     onCheckedChange={(checked) =>
-                      void updateSettings({
-                        textGenerators: {
-                          ...settings.textGenerators,
-                          [id]: { ...generator, enabled: Boolean(checked) },
-                        },
+                      void updateServerSettingsWith((current) => {
+                        const entry = current.textGenerators[id as ProviderInstanceId];
+                        return entry
+                          ? {
+                              textGenerators: {
+                                ...current.textGenerators,
+                                [id]: { ...entry, enabled: Boolean(checked) },
+                              },
+                            }
+                          : {};
                       })
                     }
                   />
@@ -195,9 +206,10 @@ export function TextGeneratorsSettings() {
             editingId={editingId}
             initial={editing ?? presetDraft("OpenAI")}
             onSave={async (id, config) => {
-              await updateSettings({
-                textGenerators: { ...settings.textGenerators, [id]: config },
-              });
+              await updateServerSettingsWith(
+                (current) => ({ textGenerators: { ...current.textGenerators, [id]: config } }),
+                { reportErrors: false },
+              );
               setDialogOpen(false);
             }}
             onCancel={() => setDialogOpen(false)}

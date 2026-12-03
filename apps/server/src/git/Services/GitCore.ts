@@ -355,6 +355,15 @@ export interface GitCoreShape extends MoveSnapshotOperations {
   ) => Effect.Effect<GitPushResult, GitCommandError>;
 
   /**
+   * Where `pushCurrentBranch` would push the checked-out branch: the remote and the branch
+   * name on it. Null with no remote, or when a plain `git push` lets Git pick.
+   */
+  readonly resolvePushTarget: (
+    cwd: string,
+    current: { readonly branch: string; readonly hasUpstream: boolean },
+  ) => Effect.Effect<{ remoteName: string; branchName: string } | null, GitCommandError>;
+
+  /**
    * Collect commit/diff context between base branch and current HEAD.
    */
   readonly readRangeContext: (

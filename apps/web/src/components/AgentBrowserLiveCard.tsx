@@ -105,7 +105,7 @@ export function AgentBrowserLiveCard(props: { readonly threadId: ThreadId }) {
   };
   return (
     <div
-      className="mx-auto mt-2 flex w-full max-w-3xl items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs"
+      className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs"
       data-testid="agent-browser-live-card"
     >
       {activity.thumbnailDataUrl ? (
