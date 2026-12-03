@@ -77,6 +77,24 @@ and independent stop boundary still require measurement. The installed artifacts
 provide a candidate for the attended probe. An upstream incompatibility has yet to be
 demonstrated.
 
+## Read-only Windows registry probe
+
+In the disposable account, run the checkout's Windows helper for each native host
+before and after the provider setup. It reads Chrome Stable's default registry value
+in both views of each hive. The report distinguishes an absent key, an absent default,
+an unreadable slot, an unsupported or malformed value, and a decoded path. It preserves
+the registry type and original bytes in base64 for comparison.
+[Chrome native messaging lookup](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+
+```powershell
+cargo run --locked --manifest-path apps/desktop/native/windows/Cargo.toml -- --chrome-registry-inspect com.anthropic.claude_code_browser_extension
+cargo run --locked --manifest-path apps/desktop/native/windows/Cargo.toml -- --chrome-registry-inspect com.openai.codexextension
+```
+
+The result lists candidate slots in Chrome's default lookup order. Policy, manifest
+and executable identity, effective profile routing, and the live extension connection
+need separate checks. Keep reports containing local paths in the test environment.
+
 ## Validation status
 
 | Check                                                       | Claude                   | Codex                    |
