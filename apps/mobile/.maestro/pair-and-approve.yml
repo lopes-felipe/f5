@@ -1,7 +1,8 @@
 appId: io.github.lopesfelipe.f5.mobile
 ---
 # Runs against the server's paired approval fixture. Order matters: the fixture stops once the
-# question is dismissed, so every flow that needs the host runs before question.yml.
+# approval, question, reply and new conversation have all reached the host, so new-conversation.yml
+# runs last.
 - launchApp
 - runFlow: flows/pair.yml
 - runFlow: flows/browse.yml
@@ -14,3 +15,12 @@ appId: io.github.lopesfelipe.f5.mobile
 - runFlow: flows/queue.yml
 - runFlow: flows/approval.yml
 - runFlow: flows/question.yml
+- runFlow: flows/reply.yml
+# Back to the Inbox with the edge swipe; the thread is pushed above the tabs.
+- swipe:
+    start: "1%,50%"
+    end: "90%,50%"
+- extendedWaitUntil:
+    visible: "Needs you|All clear|Running|Recent"
+    timeout: 10000
+- runFlow: flows/new-conversation.yml

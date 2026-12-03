@@ -140,6 +140,7 @@ export default function NewConversation() {
           <InsetItem index={index} count={projects.length}>
             <Pressable
               accessibilityRole="button"
+              testID={"new-conversation-project-" + item.id}
               onPress={() => {
                 haptic.selection();
                 setProjectId(item.id);

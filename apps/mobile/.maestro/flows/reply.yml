@@ -1,0 +1,29 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Replies in the open fixture thread. The fixture's provider accepts the turn, and the fixture
+# checks the message reached the host. The text matches mobileAccess.test.ts.
+# By id: iOS labels the field "Reply Reply" (its label plus its placeholder).
+- tapOn:
+    id: "composer-input"
+- inputText: "Fixture reply from iPhone"
+- tapOn:
+    text: "^Send$"
+    enabled: true
+    retryTapIfNoChange: true
+# Send stays disabled from the moment the send is saved, and Stop replaces it while the turn
+# runs: either way the reply has left the composer.
+- extendedWaitUntil:
+    notVisible:
+      id: "composer-send"
+      enabled: true
+    timeout: 20000
+# The host's receipt clears the composer, so the text left on screen is the timeline's.
+- extendedWaitUntil:
+    notVisible:
+      id: "composer-input"
+      text: "Fixture reply from iPhone"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "Fixture reply from iPhone"
+    timeout: 20000
+# The keyboard stays up; the caller's back swipe pops the thread and dismisses it.

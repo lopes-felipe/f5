@@ -1,0 +1,44 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Inbox → New conversation → fixture project → first message. The sheet opens the new thread
+# once the host starts it; the fixture checks the message reached the host. The text matches
+# mobileAccess.test.ts.
+- tapOn: "New conversation"
+# The row's label also carries its "Active …" caption, and the Inbox behind the sheet shows the
+# project name too, so the row is picked by id.
+- extendedWaitUntil:
+    visible:
+      id: "new-conversation-project-mobile-fixture-project"
+    timeout: 15000
+- tapOn:
+    id: "new-conversation-project-mobile-fixture-project"
+- extendedWaitUntil:
+    visible:
+      id: "new-conversation-message"
+    timeout: 15000
+- tapOn:
+    id: "new-conversation-message"
+- inputText: "Fixture conversation from iPhone"
+# The multiline field has no dismiss key, and iOS hideKeyboard falls back to taps that can land on
+# Start (or give up). A tap on the caption above the field dismisses the keyboard instead: the
+# scroll view lets untouched taps through.
+- tapOn: "Runs in the project checkout."
+- tapOn:
+    id: "new-conversation-start"
+    enabled: true
+    retryTapIfNoChange: true
+# The sheet goes once the host started the conversation; a saved but unconfirmed attempt keeps
+# it open with Check and Retry.
+- extendedWaitUntil:
+    notVisible:
+      id: "new-conversation-message"
+    timeout: 25000
+# Only the thread screen has the reply composer; it shows a spinner while the thread loads. (Its
+# Send button gives way to Stop while the new turn runs, so the input is the stable marker.)
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "Fixture conversation from iPhone"
+    timeout: 20000
