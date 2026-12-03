@@ -1,5 +1,9 @@
 import type { UnifiedWebSettings } from "../../hooks/useSettings";
-import type { SettingsCategory } from "./settingsCategories";
+import {
+  SETTINGS_DESTINATION_LABELS,
+  type SettingsCategory,
+  type SettingsItemDestination,
+} from "./settingsRouting";
 
 /**
  * Which settings scope renders the item: the global pages, the project-scope
@@ -42,11 +46,6 @@ export interface SettingsItemBinding {
   readonly invert?: boolean;
 }
 
-export interface SettingsItemDestination {
-  readonly to: "/system" | "/archive" | "/usage";
-  readonly search?: Readonly<Record<string, string>>;
-}
-
 export function settingsItemTier(descriptor: Pick<SettingsItemDescriptor, "tier">) {
   return descriptor.tier ?? "basic";
 }
@@ -84,7 +83,9 @@ export function searchSettingsItems(
       const normalizedDescription = normalizeSearchText(descriptor.description);
       const normalizedKeywords = descriptor.keywords.map(normalizeSearchText);
       const normalizedCategory = normalizeSearchText(
-        categoryLabels?.[descriptor.category] ?? descriptor.category,
+        descriptor.destination
+          ? SETTINGS_DESTINATION_LABELS[descriptor.destination.to]
+          : (categoryLabels?.[descriptor.category] ?? descriptor.category),
       );
       const searchable = [
         normalizedLabel,

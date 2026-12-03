@@ -136,6 +136,7 @@ export function BudgetSection(props: {
   const monthEnd = usage ? formatDay(usage.window.endMs - 1, usage.window.timeZone) : null;
   return (
     <UsageSection
+      id="usage-monthly-budget"
       title="Monthly budget"
       description={`${monthName} · all providers and projects`}
       actions={

@@ -8,6 +8,7 @@ export const PROVIDERS_SETTINGS_DESCRIPTORS = [
     description:
       "Manage provider runtimes and each instance's binary, home directory, launch arguments, and models.",
     keywords: [
+      "providers",
       "codex",
       "claude",
       "cursor",

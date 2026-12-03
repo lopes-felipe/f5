@@ -1,43 +1,52 @@
-import { Stack, useRouter } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import * as Network from "expo-network";
-import * as Notifications from "expo-notifications";
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, StatusBar, StyleSheet, View } from "react-native";
+import { useEffect } from "react";
+import { AppState } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { loadAppPreferences } from "../src/core/appPreferences";
+import { loadCrashReports } from "../src/core/crashReports";
+import { prunePhotoFiles } from "../src/core/photoFiles";
 import { useMobileModel } from "../src/core/model";
+import { installSnapshotCache, restoreSnapshot } from "../src/core/snapshotCache";
 import { mobileSync } from "../src/core/sync";
+import { useStackOptions } from "../src/design/navigation";
+import { ToastHost } from "../src/design/primitives";
+import { ThemeProvider } from "../src/design/theme";
+import { useNotifications } from "../src/features/notifications/useNotifications";
+import { CoveredScreen, ScreenCover, useAppLock } from "../src/features/security/AppLock";
 import {
-  pushAvailable,
-  registerNotificationActions,
-  registerPushToken,
-} from "../src/notifications";
-import {
-  answerNotification,
-  saveNotificationDraft,
-  targetFromNotification,
-} from "../src/core/notificationActions";
-import { colors } from "../src/ui";
+  installCrashCapture,
+  RouteErrorBoundary,
+  setCrashRoute,
+} from "../src/features/shared/ErrorBoundary";
+import { useHostThemeSync } from "../src/features/settings/useHostThemeSync";
+import { useNativeBridge } from "../src/native/useNativeBridge";
 
-export default function RootLayout() {
-  const router = useRouter();
-  const loaded = useMobileModel((state) => state.loaded);
-  const active = useMobileModel((state) => state.active);
+export { RouteErrorBoundary as ErrorBoundary };
+
+installCrashCapture();
+
+function useLifecycle() {
   const status = useMobileModel((state) => state.status);
-  const serverId = useMobileModel((state) => state.server?.serverId);
-  const info = useMobileModel((state) => state.info);
+  const active = useMobileModel((state) => state.active);
   const selected = useMobileModel((state) => state.selected);
-  const recentResponses = useRef(new Set<string>());
-  const answering = useRef(false);
-  const [sendingAction, setSendingAction] = useState(false);
-
   useEffect(() => {
+    // Only the background pauses sync: Face ID prompts and Control Center make F5 inactive, and an
+    // approval confirmed with Face ID still needs the connection.
     const app = AppState.addEventListener("change", (state) =>
-      mobileSync.active(state === "active"),
+      mobileSync.active(state !== "background"),
     );
-    if (AppState.currentState) mobileSync.active(AppState.currentState === "active");
-    void mobileSync.load();
-    void registerNotificationActions().catch(() => {});
+    if (AppState.currentState) mobileSync.active(AppState.currentState !== "background");
+    void loadAppPreferences();
+    void loadCrashReports();
+    void prunePhotoFiles();
+    installSnapshotCache();
+    void mobileSync.load().then(() => {
+      const serverId = useMobileModel.getState().server?.serverId;
+      if (serverId) void restoreSnapshot(serverId);
+    });
     const network = Network.addNetworkStateListener((state) => {
       if (state.isConnected) mobileSync.networkChanged();
     });
@@ -46,147 +55,97 @@ export default function RootLayout() {
       network.remove();
     };
   }, []);
-
-  useEffect(() => {
-    if (!loaded || !pushAvailable) return;
-    function open(response: Notifications.NotificationResponse) {
-      const request = response.notification.request;
-      const data = targetFromNotification(request);
-      const server = useMobileModel.getState().server;
-      if (!server || data?.serverId !== server.serverId) return;
-      const key = request.identifier + ":" + response.actionIdentifier;
-      if (recentResponses.current.has(key)) return;
-      if (recentResponses.current.size >= 32)
-        recentResponses.current.delete(recentResponses.current.values().next().value!);
-      recentResponses.current.add(key);
-      Notifications.clearLastNotificationResponse();
-      const showThread = () =>
-        router.navigate({
-          pathname: "/thread/[serverId]/[threadId]",
-          params: { serverId: server.serverId, threadId: data.threadId },
-        });
-      if (response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER) {
-        showThread();
-        return;
-      }
-      const isCurrent = () => {
-        const paired = useMobileModel.getState().server;
-        return paired?.serverId === server.serverId && paired.deviceId === server.deviceId;
-      };
-      const preserveDraft = () => {
-        const answer = response.userText?.trim();
-        if (
-          response.actionIdentifier === "F5_ANSWER" &&
-          data.kind === "input" &&
-          data.requestId &&
-          answer &&
-          answer.length <= 8000
-        ) {
-          const saved = saveNotificationDraft(
-            server.deviceId,
-            data.threadId,
-            data.requestId,
-            answer,
-          );
-          if (!saved) {
-            Alert.alert(
-              "Answer was not saved",
-              "Your lock-screen reply drafts are full. Enter this answer in the conversation.",
-            );
-          }
-          return saved;
-        }
-        return true;
-      };
-      if (answering.current) {
-        preserveDraft();
-        showThread();
-        if (response.actionIdentifier === "F5_DENY")
-          Alert.alert(
-            "Deny was not sent",
-            "Another response is sending. Deny this request in the conversation.",
-          );
-        return;
-      }
-      answering.current = true;
-      setSendingAction(true);
-      void answerNotification(
-        server,
-        data,
-        response.actionIdentifier,
-        request.content.body,
-        response.userText,
-        isCurrent,
-      )
-        .then((result) => {
-          if (!isCurrent()) return;
-          const saved = result !== "open" || preserveDraft();
-          showThread();
-          if (result === "open" && saved)
-            Alert.alert("Open to answer", "Check the current request before answering again.");
-          if (result === "stale")
-            Alert.alert("Request unavailable", "It may have been answered on another device.");
-        })
-        .finally(() => {
-          answering.current = false;
-          setSendingAction(false);
-        });
-    }
-    const subscription = Notifications.addNotificationResponseReceivedListener(open);
-    const previous = Notifications.getLastNotificationResponse();
-    if (previous) open(previous);
-    return () => subscription.remove();
-  }, [loaded, router, serverId]);
-
-  useEffect(() => {
-    if (active && info && status === "ready" && pushAvailable)
-      void registerPushToken().catch(() => {});
-  }, [active, info, status]);
-
   useEffect(() => {
     if (status !== "ready" || !active) return;
     void mobileSync.presence();
     const timer = setInterval(() => void mobileSync.presence(), 10_000);
     return () => clearInterval(timer);
   }, [active, selected, status]);
+}
 
+function Navigator() {
+  const options = useStackOptions();
+  const pathname = usePathname();
+  useEffect(() => setCrashRoute(pathname), [pathname]);
+  useLifecycle();
+  useAppLock();
+  useNotifications();
+  useHostThemeSync();
+  useNativeBridge();
+  return (
+    <>
+      <Stack
+        screenOptions={options}
+        screenLayout={({ children, options: screen }) => (
+          <CoveredScreen presentation={screen.presentation}>{children}</CoveredScreen>
+        )}
+      >
+        <Stack.Screen name="index" options={{ headerShown: false, animation: "none" }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, animation: "none" }} />
+        <Stack.Screen name="welcome" options={{ headerShown: false, animation: "fade" }} />
+        <Stack.Screen
+          name="pair"
+          options={{ presentation: "modal", title: "Pair with your host", headerLargeTitle: false }}
+        />
+        <Stack.Screen
+          name="new-conversation"
+          options={{
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.65, 1],
+            sheetGrabberVisible: true,
+            sheetCornerRadius: 16,
+            title: "New conversation",
+          }}
+        />
+        <Stack.Screen name="thread/[serverId]/[threadId]/index" options={{ title: "" }} />
+        <Stack.Screen
+          name="thread/[serverId]/[threadId]/queue"
+          options={{
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.55, 1],
+            sheetGrabberVisible: true,
+            sheetCornerRadius: 16,
+            title: "Turn queue",
+          }}
+        />
+        <Stack.Screen
+          name="thread/[serverId]/[threadId]/review"
+          options={{ presentation: "modal", title: "Changes" }}
+        />
+        <Stack.Screen
+          name="thread/[serverId]/[threadId]/request/[requestId]"
+          options={{
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.6, 1],
+            sheetGrabberVisible: true,
+            sheetCornerRadius: 16,
+            title: "",
+          }}
+        />
+        <Stack.Screen
+          name="thread/[serverId]/[threadId]/page/[attachmentId]"
+          options={{ presentation: "fullScreenModal", title: "" }}
+        />
+        <Stack.Screen
+          name="share/[id]"
+          options={{ presentation: "formSheet", sheetAllowedDetents: [0.6], title: "Shared to F5" }}
+        />
+      </Stack>
+      <ToastHost />
+      <ScreenCover />
+    </>
+  );
+}
+
+export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <StatusBar barStyle="light-content" />
-        <Stack
-          screenOptions={{
-            headerStyle: { backgroundColor: colors.background },
-            headerTintColor: colors.accent,
-            contentStyle: { backgroundColor: colors.background },
-          }}
-        >
-          <Stack.Screen name="index" options={{ title: "F5" }} />
-          <Stack.Screen name="pair" options={{ title: "Pair a phone" }} />
-          <Stack.Screen name="settings" options={{ title: "Settings" }} />
-          <Stack.Screen name="diagnostics" options={{ title: "Connection checks" }} />
-          <Stack.Screen name="new-conversation" options={{ title: "New conversation" }} />
-          <Stack.Screen name="thread/[serverId]/[threadId]" options={{ title: "Conversation" }} />
-        </Stack>
-        {sendingAction && active && (
-          <View
-            style={[
-              StyleSheet.absoluteFill,
-              { justifyContent: "center", backgroundColor: colors.background },
-            ]}
-          >
-            <ActivityIndicator
-              accessibilityLabel="Sending notification response"
-              color={colors.accent}
-            />
-          </View>
-        )}
-        {!active && (
-          <View
-            accessibilityElementsHidden
-            style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}
-          />
-        )}
+        <KeyboardProvider>
+          <ThemeProvider>
+            <Navigator />
+          </ThemeProvider>
+        </KeyboardProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

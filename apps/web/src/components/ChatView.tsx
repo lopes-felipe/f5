@@ -8362,8 +8362,8 @@ export default memo(function ChatView({
           status={diskSpaceStatus}
           onOpenStorage={() => {
             void navigate({
-              to: "/settings",
-              search: { category: "storage", item: "storage.overview" },
+              to: "/system",
+              search: { tab: "storage" },
             });
           }}
         />

@@ -1,6 +1,5 @@
-import { DiagnosticsSettings } from "../DiagnosticsSettings";
-import { DoctorDiagnosticsSettings } from "../DoctorDiagnosticsSettings";
-import { KeepAwakeSettings } from "../KeepAwakeSettings";
+import { LinkSettings } from "../BrowserSettings";
+import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
 import {
   SIDEBAR_OLDER_THREAD_DAYS_OPTIONS,
   type SidebarOlderThreadDays,
@@ -303,7 +302,6 @@ export function GeneralSettings() {
               </Select>
             }
           />
-          <KeepAwakeSettings />
         </SettingsCard>
       )}
 
@@ -337,8 +335,8 @@ export function GeneralSettings() {
           }
         />
       </SettingsCard>
-      <DiagnosticsSettings />
-      <DoctorDiagnosticsSettings />
+      <LinkSettings />
+      <SnoozePresetsSettings />
     </>
   );
 }

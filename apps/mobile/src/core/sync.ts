@@ -20,7 +20,8 @@ import {
   type Detail,
 } from "./model";
 import type { PairedServer } from "./pairing";
-import { readPairedServer, writePairedServer } from "./storage";
+import { withActiveHost, withoutHost } from "./hosts";
+import { readPairedServers, writePairedServers } from "./storage";
 import {
   clearReplyDrafts,
   pruneReplyDrafts,
@@ -110,14 +111,16 @@ function abortDiagnostic() {
   controller?.abort();
 }
 
+/** The revoked host is removed; other paired hosts stay saved so Welcome can switch to one. */
 async function revoke() {
-  const deviceId = get().server?.deviceId;
+  const server = get().server;
+  const servers = server ? withoutHost(get().servers, server.serverId) : get().servers;
   identityGeneration++;
   abortDiagnostic();
   stop(false);
-  set({ ...initialModel, loaded: true, active: get().active, status: "revoked" });
-  if (deviceId) void clearReplyDrafts(deviceId).catch(() => {});
-  await writePairedServer(null).catch(() => {});
+  set({ ...initialModel, loaded: true, active: get().active, servers, status: "revoked" });
+  if (server) void clearReplyDrafts(server.deviceId).catch(() => {});
+  await writePairedServers(servers).catch(() => {});
 }
 
 function scheduleRetry(wait: number) {
@@ -137,7 +140,7 @@ function disconnected(link: Link, error: unknown, slow = false) {
   const reason =
     error instanceof MobileConnectionError ? error : new MobileConnectionError("offline");
   stop();
-  set({ stale: true, status: reason.state });
+  set({ refreshing: true, status: reason.state });
   if (reason.state === "revoked") {
     void revoke();
     return;
@@ -158,7 +161,7 @@ async function start() {
   const { active, server } = get();
   if (!active || !server || current || diagnostic || pairingWrite !== undefined) return;
   if (retryAt > Date.now()) {
-    set({ status: "rate-limited", stale: true });
+    set({ status: "rate-limited", refreshing: true });
     scheduleRetry(0);
     return;
   }
@@ -175,7 +178,7 @@ async function start() {
     historyRevision: 0,
   };
   current = link;
-  set({ status: "connecting", stale: true, syncTimedOut: false });
+  set({ status: "connecting", refreshing: true, syncTimedOut: false });
   try {
     const socket = await connectMobile(server, link.controller.signal, {
       push: (channel, body) => receive(link, channel, body),
@@ -217,7 +220,7 @@ function invalidate(link: Link) {
   resume = undefined;
   link.batches = [];
   link.renew = true;
-  set({ stale: true });
+  set({ refreshing: true });
   if (link.refresh) return;
   link.refresh = setTimeout(() => {
     link.refresh = undefined;
@@ -251,7 +254,7 @@ async function settling<T>(
     await delay(wait);
     wait = Math.min(wait * 2, 1000);
   } while (owns(link, selection));
-  if (owns(link, selection)) set({ syncTimedOut: true, stale: true });
+  if (owns(link, selection)) set({ syncTimedOut: true, refreshing: true });
   return undefined;
 }
 
@@ -359,7 +362,7 @@ async function hydrate(link: Link, allowResume: boolean) {
   link.batches = [];
   link.renew = false;
   link.synchronizing = true;
-  set({ stale: true, status: "syncing", syncTimedOut: false });
+  set({ refreshing: true, status: "syncing", syncTimedOut: false });
   try {
     const incarnation = socket.welcome.backendIncarnation;
     const point = allowResume && resume?.incarnation === incarnation ? resume : null;
@@ -447,7 +450,7 @@ async function processBatches(link: Link) {
       }
       if (flushHistory) link.historyRevision++;
       if (projectChanged || threadIds.size || tailRequired) {
-        set({ stale: true });
+        set({ refreshing: true });
         resume = undefined;
         const [shell, tail] = await Promise.all([
           projectChanged || threadIds.size
@@ -471,7 +474,7 @@ async function processBatches(link: Link) {
       incarnation: link.socket.welcome.backendIncarnation,
       selected: link.selectionId,
     };
-    set({ status: "ready", stale: false, syncTimedOut: false });
+    set({ status: "ready", refreshing: false, syncTimedOut: false });
   } catch (error) {
     if (owns(link, selection)) disconnected(link, error);
   } finally {
@@ -494,10 +497,11 @@ export const mobileSync = {
   load() {
     loaded ??= (async () => {
       const identity = identityGeneration;
-      const server = await readPairedServer().catch(() => null);
+      const servers = await readPairedServers().catch(() => []);
+      const server = servers[0] ?? null;
       if (identity !== identityGeneration) return;
-      void pruneReplyDrafts(server?.deviceId).catch(() => {});
-      set({ server, loaded: true });
+      void pruneReplyDrafts(servers.map(({ deviceId }) => deviceId)).catch(() => {});
+      set({ server, servers, loaded: true });
       if (server)
         void readThreadVisits(server.deviceId)
           .then((visits) => {
@@ -511,8 +515,23 @@ export const mobileSync = {
     })();
     return loaded;
   },
+  /**
+   * Connects to `server`, a new pairing or a saved host, and keeps the other paired hosts. `null`
+   * forgets the active host and moves to the next saved one, if any. Drafts are deleted only for a
+   * pairing that ends: a forgotten host, or an older pairing the same host replaced.
+   */
   async setServer(server: PairedServer | null) {
-    const priorDevice = get().server?.deviceId;
+    const prior = get().server;
+    const saved = get().servers;
+    const servers = server
+      ? withActiveHost(saved, server)
+      : prior
+        ? withoutHost(saved, prior.serverId)
+        : saved;
+    const next = server ?? servers[0] ?? null;
+    const ended = saved.filter(
+      (host) => !servers.some(({ deviceId }) => deviceId === host.deviceId),
+    );
     const generation = ++identityGeneration;
     pairingWrite = generation;
     abortDiagnostic();
@@ -520,18 +539,30 @@ export const mobileSync = {
     retryAt = 0;
     failures = 0;
     fastSlowRetry = true;
+    // A saved host keeps its visits on disk; a new pairing starts from none.
+    const returning = next !== null && saved.some(({ deviceId }) => deviceId === next.deviceId);
     try {
-      await writePairedServer(server);
+      await writePairedServers(servers);
       if (identityGeneration === generation) {
         set({
           ...initialModel,
           loaded: true,
           active: get().active,
-          server,
-          visits: server ? {} : null,
+          server: next,
+          servers,
+          visits: next && !returning ? {} : null,
         });
-        if (priorDevice && priorDevice !== server?.deviceId)
-          void clearReplyDrafts(priorDevice).catch(() => {});
+        for (const host of ended) void clearReplyDrafts(host.deviceId).catch(() => {});
+        if (next && returning)
+          void readThreadVisits(next.deviceId)
+            .then((visits) => {
+              if (identityGeneration !== generation) return;
+              set(({ visits: current }) => ({ visits: { ...visits, ...current } }));
+              initializeVisits();
+            })
+            .catch(() => {
+              if (identityGeneration === generation) set({ visits: {} });
+            });
       }
     } finally {
       if (pairingWrite === generation) {
@@ -545,7 +576,7 @@ export const mobileSync = {
     const link = current;
     if (link?.socket && !link.paused) {
       link.paused = true;
-      set({ status: "syncing", stale: true });
+      set({ status: "syncing", refreshing: true });
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         link.socket.rpc("unregisterPush", {}).catch(() => {}),
@@ -557,9 +588,15 @@ export const mobileSync = {
     }
     if (get().server === server) await mobileSync.setServer(null);
   },
+  /** Connects to another paired host. Its drafts, visits and offline copy are kept. */
+  async switchServer(serverId: string) {
+    const server = get().servers.find((host) => host.serverId === serverId);
+    if (!server || get().server?.serverId === serverId) return;
+    await mobileSync.setServer(server);
+  },
   active(active: boolean) {
     if (get().active === active) return;
-    set({ active, stale: true });
+    set({ active, refreshing: true });
     if (active) {
       stop();
       void start();
@@ -583,12 +620,12 @@ export const mobileSync = {
   },
   select(threadId: string | null) {
     if (get().selected === threadId) return;
-    set({ selected: threadId, stale: true });
+    set({ selected: threadId, refreshing: true });
     if (current) void hydrate(current, true);
   },
   visit(threadId: string) {
-    const { server, selected, stale, status } = get();
-    if (!server || selected !== threadId || stale || status !== "ready") return;
+    const { server, selected, refreshing, status } = get();
+    if (!server || selected !== threadId || refreshing || status !== "ready") return;
     const at = get().shell?.threads.find(({ id }) => id === threadId)?.latestTurn?.completedAt;
     if (!at) return;
     set(({ visits }) => ({ visits: { ...visits, [threadId]: at } }));
@@ -631,7 +668,7 @@ export const mobileSync = {
       controller.signal.throwIfAborted();
       if (owner !== identityGeneration) throw new MobileRpcError("stale-action");
       stop();
-      set({ status: "syncing", stale: true });
+      set({ status: "syncing", refreshing: true });
       const report = await run(server, controller.signal);
       controller.signal.throwIfAborted();
       if (report.retryAt !== undefined) retryAt = Math.max(retryAt, report.retryAt);
@@ -648,7 +685,9 @@ export const mobileSync = {
   async rpc<M extends Call>(method: M, body: Body<M>, action = false): Promise<unknown> {
     const link = current;
     const state = get();
-    if (!link?.socket || link.paused || (action && (state.stale || state.status !== "ready")))
+    // A background refresh never blocks an action: the host checks revisions and request ids and
+    // answers `stale-action` when what the phone showed is out of date.
+    if (!link?.socket || link.paused || (action && state.status !== "ready"))
       throw new MobileRpcError("starting");
     const selection = link.selection;
     try {
@@ -668,15 +707,8 @@ export const mobileSync = {
   },
   async uploadReplyImage(threadId: string, bytes: ArrayBuffer) {
     const link = current;
-    const { server, selected, stale, status } = get();
-    if (
-      !link?.socket ||
-      !server ||
-      link.paused ||
-      selected !== threadId ||
-      stale ||
-      status !== "ready"
-    )
+    const { server, selected, status } = get();
+    if (!link?.socket || !server || link.paused || selected !== threadId || status !== "ready")
       throw new MobileRpcError("starting");
     const selection = link.selection;
     try {
@@ -705,7 +737,7 @@ export const mobileSync = {
   async history(threadId: string) {
     const link = current;
     const cursor = get().details.get(threadId)?.cursor;
-    if (!link?.socket || link.selectionId !== threadId || !cursor || get().stale) return;
+    if (!link?.socket || link.selectionId !== threadId || !cursor || get().refreshing) return;
     const selection = link.selection;
     const revision = link.historyRevision;
     const page = decodeHistory(

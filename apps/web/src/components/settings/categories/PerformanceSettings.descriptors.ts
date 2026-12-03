@@ -25,7 +25,11 @@ const items = [
     "Diagnose performance",
     "Record a CPU profile or export resource samples.",
   ],
-  ["performance.controls", "Resource controls", "Manage agent priority, idle stops, and history."],
+  [
+    "performance.controls",
+    "Resource limits",
+    "Manage agent priority, idle stops, memory stops and resource history.",
+  ],
 ] as const;
 
 export const PERFORMANCE_SETTINGS_DESCRIPTORS: readonly SettingsItemDescriptor[] = items.map(

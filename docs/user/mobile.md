@@ -2,28 +2,36 @@
 
 The iPhone companion uses iOS 17 or later. Agents, projects, and files stay on the F5 host. Closing the app or losing the connection leaves turns running on the host.
 
-The iPhone app supports pairing, live conversations, approvals, questions, text replies, and APNs notifications. Text replies require an F5 host that supports the mobile composer.
+The iPhone app has four tabs: **Inbox**, **Conversations**, **Workflows** (when the host runs workflows), and **Settings**. It supports pairing, live conversations, approvals, questions, replies with photos, the turn queue, change review, and APNs notifications. It follows the system light or dark appearance, or the one chosen in **Settings → Appearance**. Features marked as needing a newer host appear once the host supports them.
 
 ## Pair a phone
 
 1. Connect the F5 host and iPhone to the same Tailscale network. For a Linux VM profile, connect the VM itself.
 2. Open **Settings → Phone access** from F5 desktop or the web UI served by the host. Turn on **Allow paired phones**. If F5 found Tailscale without its CLI, confirm the detected address against Tailscale.
 3. Choose **Pair a phone**. Open F5 on the phone and scan the QR code, or enter the displayed origin and ten-character code. Check the address on the confirmation sheet. Each code expires after five minutes and works once.
-4. Allow local-network access if iOS asks. Open **Needs you** to see pending approvals and questions, including requests that arrived before pairing. Open a conversation to follow the agent or respond to a supported request.
+4. Allow local-network access if iOS asks. Open **Inbox** to see pending approvals and questions, including requests that arrived before pairing. Open a conversation to follow the agent or respond to a supported request.
 
 Phone access binds to the Tailscale interface and starts with port 37730. F5 saves the selected port for the profile. Keep Tailscale connected on the phone before pairing or reconnecting. Use MagicDNS when available and use the numeric origin shown for the host while Tailscale is active. If iOS denies local-network access, allow it in iOS Settings before retrying.
 
+To use more than one host, choose **Settings → Add host** and pair it the same way. The phone keeps up to five hosts and connects to one at a time. Tap a host in **Settings → Hosts** to switch. Notifications arrive from every paired host, and tapping one switches to its host. Each host keeps its own drafts and offline copy.
+
 Turn Phone access off to disconnect phones temporarily. Choose **Revoke** beside a paired device to invalidate its token and force it to pair again. **Forget server** on the phone deletes its local credentials. A restored host profile receives a fresh identity and requires new pairing. Upload the APNs private key again to resume notifications after a restore.
 
-Use **New conversation** on Home to send a first text message in an existing project checkout. Review the model and access mode from the host before sending. Long-press a conversation to settle, snooze, or archive it. The phone tracks unread completions using visits on this device.
+**Inbox** sorts conversations into **Needs you**, **Running**, **Ready for review**, and **Recent**. Swipe a row left, or long-press it, to settle, snooze, or archive it. **Conversations** groups every conversation by project, with search and Active, Settled, Snoozed, and Archived filters. The phone tracks unread completions using visits on this device.
+
+Use **New conversation** to send a first message in an existing project checkout. Pick the project, choose **Plan** or **Build**, and review the model and access mode from the host before sending.
+
+The phone keeps a copy of the last 20 conversations it showed, so it opens instantly and stays readable offline. Actions wait for the connection. The copy is excluded from backups, protected by iOS Data Protection, and deleted when you forget the host or the host revokes the phone.
 
 ## Reply from the phone
 
-Open an existing conversation and write a text reply. The app saves the draft on your phone. For a running turn, choose **Send options** and then **Queue next** to add the reply to the end of the host queue. Choose **Steer now** when the running provider session supports it. **Stop turn** targets the turn shown on the phone. A paused host queue stays paused.
+Open an existing conversation and write a reply. The app saves the draft on your phone. While a turn runs, the send button queues the reply at the end of the host queue; long-press it to choose **Steer now** when the running provider session supports it. With an empty composer the button becomes **Stop turn**, which targets the turn shown on the phone. A paused host queue stays paused. Pending approvals and questions stay pinned above the composer.
+
+The header shows the model, **Plan** or **Build**, and the access mode. With a host that supports it, tap them to change the conversation's settings; raising access asks for Face ID. The **⋯** menu opens the turn queue, where you can edit, reorder, send now, or cancel queued turns and pause the queue, and **Review changes**, which shows the latest turn's or the whole conversation's diff.
 
 If the app loses the send response, it checks the host for the reply when it reconnects. Use **Check outcome** to check again or **Retry send** to retry the saved request.
 
-Choose **Take photo** or **Choose photo** to attach an image. Choose **Implement plan** to start a Build turn for the displayed proposal.
+Choose **+** and then **Take photo** or **Choose photo** to attach an image. Choose **Implement plan** to start a Build turn for the displayed proposal.
 
 ## HTML pages on the phone
 
@@ -36,9 +44,15 @@ and recently shown pages stay cached while you scroll. MCP apps and interactive 
 stay on the desktop; a page whose buttons message the agent says so on its card. This needs a new iPhone build, since it adds a
 native web view.
 
+## Security and diagnostics
+
+**Settings → Security** can lock F5 with Face ID on launch and after time in the background, and can ask for Face ID before each approval. Raising a conversation's access always asks.
+
+If the app crashes, it keeps the last 20 reports on the phone without message content. Open **Settings → Crash reports** to share one or send it to the host log.
+
 ## Apple setup and TestFlight
 
-Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.
+Create explicit iOS App IDs for `io.github.lopesfelipe.f5.mobile` and, if needed, `io.github.lopesfelipe.f5.mobile.dev`. Enable Push Notifications on each ID. `F5_IOS_PERSONAL_TEAM=1` builds without push and the time-sensitive entitlement. Create an iOS app record for the production bundle ID in App Store Connect and configure automatic signing for the team. The desktop Developer ID certificate is separate.
 
 Set `ASC_TEAM_ID` on the repository’s `testflight` GitHub environment. Add `ASC_KEY_ID`, `ASC_ISSUER_ID`, and the App Store Connect API private key in `ASC_KEY_P8` as environment secrets. Set the variable `ASC_BETA_GROUP_ID` to the internal TestFlight group's ID. Run **Upload iOS build to TestFlight** from the default branch. After App Store Connect processes the build, the workflow adds it to that group. Once the repository variable `F5_TESTFLIGHT_AUTOMATION` is `on`, a 30-minute schedule builds published host betas with iPhone changes automatically. See [TestFlight](../release.md#testflight).
 
@@ -78,4 +92,7 @@ Use a TestFlight build and host version that both include these features. Check 
 - Attach a photo captured on the phone and a 10 MB HEIC from the photo library. Confirm that the host receives each photo and that image-only replies show an attachment marker on the phone.
 - Open a completed proposed plan and choose **Implement plan**. The host should start a Build turn linked to that plan with the same access mode.
 - Start a conversation in an existing project. Confirm that it uses the project checkout and that the host starts one turn. Change the project default before sending from a previously opened phone screen and verify that F5 asks you to review the new defaults while keeping the text.
-- Test Home actions, command output, large text, and VoiceOver on a long conversation. In Settings, verify that notification toggles persist and lock-screen notifications hide project and conversation names until previews are enabled.
+- Test Inbox swipe and long-press actions, command output, light and dark mode, Dynamic Type at the largest accessibility size, and VoiceOver on a long conversation. Check that controls stay enabled through a tool-heavy turn and that dragging the conversation down dismisses the keyboard.
+- Launch F5 in airplane mode and check that the cached conversations open read-only. Lock F5 with Face ID and confirm an approval with it.
+- Check that notifications group by conversation and that the badge matches **Needs you**.
+- In Settings, verify that notification toggles persist and lock-screen notifications hide project and conversation names until previews are enabled.

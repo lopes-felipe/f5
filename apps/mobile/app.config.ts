@@ -23,6 +23,8 @@ const config: ExpoConfig = {
       ? {
           entitlements: {
             "aps-environment": development ? "development" : "production",
+            // Approvals and questions break through Focus; personal teams can't sign this.
+            "com.apple.developer.usernotifications.time-sensitive": true,
           },
         }
       : {}),
@@ -58,6 +60,20 @@ const config: ExpoConfig = {
       },
     ],
     ["expo-build-properties", { ios: { deploymentTarget: "17.0" } }],
+    [
+      "expo-font",
+      {
+        // Registered by PostScript name: JetBrainsMono-Regular, JetBrainsMono-Medium.
+        fonts: [
+          "node_modules/@expo-google-fonts/jetbrains-mono/400Regular/JetBrainsMono_400Regular.ttf",
+          "node_modules/@expo-google-fonts/jetbrains-mono/500Medium/JetBrainsMono_500Medium.ttf",
+        ],
+      },
+    ],
+    [
+      "expo-local-authentication",
+      { faceIDPermission: "Unlock F5 and confirm approvals with Face ID." },
+    ],
     ...(push ? ["expo-notifications"] : []),
     "./plugins/withPushEntitlement.cjs",
     "./plugins/withDraftBackupExclusion.cjs",

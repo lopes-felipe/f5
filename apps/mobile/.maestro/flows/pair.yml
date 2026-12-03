@@ -1,0 +1,28 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Welcome → scan sheet → manual entry → confirmation.
+# A cold release build on a hosted simulator can take well over a minute before XCTest sees the
+# welcome screen, past tapOn's own wait.
+- extendedWaitUntil:
+    visible: "Pair a phone"
+    timeout: 180000
+- tapOn: "Pair a phone"
+- tapOn: "Enter code manually"
+- tapOn:
+    id: "phone-pair-origin"
+- inputText: ${F5_ORIGIN}
+- tapOn:
+    id: "phone-pair-code"
+- inputText: ${F5_CODE}
+# The code field has no dismiss key, and iOS hideKeyboard can give up ("Couldn't hide the
+# keyboard"). A tap on the instructions dismisses it: the scroll view lets untouched taps through.
+- tapOn: "On your host, open Settings.*"
+- tapOn: "Review pairing"
+- assertVisible: "Confirm pairing"
+- tapOn: "Confirm and pair"
+- tapOn:
+    text: "Allow"
+    optional: true
+- extendedWaitUntil:
+    visible: "Needs you"
+    timeout: 25000

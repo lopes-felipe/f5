@@ -7,5 +7,12 @@
     "types": ["node", "react"],
     "noEmit": true
   },
-  "include": ["index.ts", "app.config.ts", "app/**/*.tsx", "src/**/*.ts", "src/**/*.tsx"]
+  "include": [
+    "index.ts",
+    "app.config.ts",
+    "app/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    ".maestro/**/*.ts"
+  ]
 }
