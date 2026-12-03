@@ -1,14 +1,21 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
-import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { selectServerDiagnostics, serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
+
+const selectDiagnosticsSettings = pickSettings(["observability"]);
 
 export function DiagnosticsSettings() {
-  const { settings, updateSettings } = useSettingsRouteContext();
-  const config = useQuery(serverConfigQueryOptions());
+  const settings = useSettings(selectDiagnosticsSettings);
+  const { updateSettings } = useUpdateSettings();
+  const diagnostics = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerDiagnostics,
+  }).data;
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const headers = settings.observability.otlpHeaders ?? [];
@@ -19,7 +26,7 @@ export function DiagnosticsSettings() {
     >
       {(["traces", "metrics"] as const).map((kind) => {
         const key = kind === "traces" ? "otlpTracesUrl" : "otlpMetricsUrl";
-        const effective = config.data?.diagnostics?.[kind];
+        const effective = diagnostics?.[kind];
         return (
           <SettingsRow
             key={kind}

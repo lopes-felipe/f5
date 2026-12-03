@@ -114,6 +114,8 @@ interface PendingDefaultBranchAction {
   includesCommit: boolean;
   commitMessage?: string;
   forcePushOnlyProgress: boolean;
+  /** Nothing was committable when the user chose this push; continuing must only push. */
+  pushOnly: boolean;
   onConfirmed?: () => void;
   filePaths?: string[];
 }
@@ -643,6 +645,7 @@ function RepositoryGitActionsControl({
       isDefaultBranchOverride,
       progressToastId,
       filePaths,
+      pushOnly,
     }: {
       action: GitStackedAction;
       commitMessage?: string;
@@ -654,6 +657,7 @@ function RepositoryGitActionsControl({
       isDefaultBranchOverride?: boolean;
       progressToastId?: GitActionToastId;
       filePaths?: string[];
+      pushOnly?: boolean;
     }) => {
       const actionStatus = statusOverride ?? gitStatusForActions;
       const actionBranch = actionStatus?.branch ?? null;
@@ -661,6 +665,13 @@ function RepositoryGitActionsControl({
         isDefaultBranchOverride ?? (featureBranch ? false : isDefaultBranch);
       const includesCommit =
         !forcePushOnlyProgress && (action === "commit" || !!actionStatus?.hasWorkingTreeChanges);
+      // A push chosen with nothing to commit stays a push: files that change before it runs
+      // (for example while the default-branch dialog is open) must not be committed with it.
+      // The flag is kept apart from the file selection so a feature-branch continuation can
+      // still resolve the files when the user picks it.
+      const isPushOnly =
+        action !== "commit" && (pushOnly ?? (filePaths === undefined && !includesCommit));
+      const resolvedFilePaths = filePaths ?? (isPushOnly ? [] : undefined);
       if (
         !skipDefaultBranchPrompt &&
         requiresDefaultBranchConfirmation(action, actionIsDefaultBranch) &&
@@ -675,6 +686,7 @@ function RepositoryGitActionsControl({
           includesCommit,
           ...(commitMessage ? { commitMessage } : {}),
           forcePushOnlyProgress,
+          pushOnly: isPushOnly,
           ...(onConfirmed ? { onConfirmed } : {}),
           ...(filePaths ? { filePaths } : {}),
         });
@@ -686,7 +698,7 @@ function RepositoryGitActionsControl({
         action,
         hasCustomCommitMessage: !!commitMessage?.trim(),
         hasWorkingTreeChanges: !!actionStatus?.hasWorkingTreeChanges,
-        forcePushOnly: forcePushOnlyProgress,
+        forcePushOnly: forcePushOnlyProgress || isPushOnly,
         featureBranch,
       });
       const actionId = randomUUID();
@@ -726,8 +738,8 @@ function RepositoryGitActionsControl({
         action,
         ...(commitMessage ? { commitMessage } : {}),
         ...(featureBranch ? { featureBranch } : {}),
-        ...(filePaths
-          ? { filePaths }
+        ...(resolvedFilePaths
+          ? { filePaths: resolvedFilePaths }
           : nestedScopes.length > 0
             ? { filePaths: (gitStatusForActions?.workingTree.files ?? []).map((file) => file.path) }
             : {}),
@@ -890,13 +902,14 @@ function RepositoryGitActionsControl({
 
   const continuePendingDefaultBranchAction = useCallback(() => {
     if (!pendingDefaultBranchAction) return;
-    const { action, commitMessage, forcePushOnlyProgress, onConfirmed, filePaths } =
+    const { action, commitMessage, forcePushOnlyProgress, pushOnly, onConfirmed, filePaths } =
       pendingDefaultBranchAction;
     setPendingDefaultBranchAction(null);
     void runGitActionWithToast({
       action,
       ...(commitMessage ? { commitMessage } : {}),
       forcePushOnlyProgress,
+      pushOnly,
       ...(onConfirmed ? { onConfirmed } : {}),
       ...(filePaths ? { filePaths } : {}),
       skipDefaultBranchPrompt: true,
@@ -910,6 +923,7 @@ function RepositoryGitActionsControl({
       forcePushOnlyProgress?: boolean;
       onConfirmed?: () => void;
       filePaths?: string[];
+      pushOnly?: boolean;
     }) => {
       void runGitActionWithToast({
         ...actionParams,
@@ -922,13 +936,15 @@ function RepositoryGitActionsControl({
 
   const checkoutFeatureBranchAndContinuePendingAction = useCallback(() => {
     if (!pendingDefaultBranchAction) return;
-    const { action, commitMessage, forcePushOnlyProgress, onConfirmed, filePaths } =
-      pendingDefaultBranchAction;
+    const { action, commitMessage, onConfirmed, filePaths } = pendingDefaultBranchAction;
     setPendingDefaultBranchAction(null);
+    // A feature branch needs changes to commit: resolve them now instead of reusing the
+    // push-only choice, which would leave the new branch nothing to commit.
     checkoutNewBranchAndRunAction({
       action,
       ...(commitMessage ? { commitMessage } : {}),
-      forcePushOnlyProgress,
+      forcePushOnlyProgress: false,
+      pushOnly: false,
       ...(onConfirmed ? { onConfirmed } : {}),
       ...(filePaths ? { filePaths } : {}),
     });

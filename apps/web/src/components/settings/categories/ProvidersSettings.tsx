@@ -14,7 +14,12 @@ import { useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 
 import { useSettingsRouteContext } from "../SettingsRouteContext";
-import { useSettings as useUnifiedSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import {
+  type UnifiedWebSettings,
+  useSettings as useUnifiedSettings,
+  useUpdateSettings,
+} from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions, serverQueryKeys } from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
 import { Button } from "../../ui/button";
@@ -70,13 +75,31 @@ interface ProviderInstanceRow {
   readonly isDirty?: boolean;
 }
 
+const EMPTY_LIVE_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+const selectLiveProviders = (config: { readonly providers: ReadonlyArray<ServerProvider> }) =>
+  config.providers;
+
+const selectProvidersPageSettings = pickSettings([
+  "dismissedProviderUpdateAdvisories",
+  "enableProviderUpdateChecks",
+  "enableRemoteModelManifest",
+  "favorites",
+  "providerInstances",
+  "providerModelPreferences",
+  "providers",
+  "textGenerationModelSelection",
+]);
+
 export function ProvidersSettings() {
-  const unifiedSettings = useUnifiedSettings();
+  const unifiedSettings = useUnifiedSettings(selectProvidersPageSettings);
   const readLatestSettings = useStableCallback(() => unifiedSettings);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
   const queryClient = useQueryClient();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const liveProviders = serverConfigQuery.data?.providers ?? [];
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectLiveProviders,
+  });
+  const liveProviders = serverConfigQuery.data ?? EMPTY_LIVE_PROVIDERS;
   const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
   const { focusedProviderInstanceId, focusedProviderInstanceProjectId } = useSettingsRouteContext();
   const [openInstanceDetails, setOpenInstanceDetails] = useState<Record<string, boolean>>({});
@@ -183,6 +206,8 @@ export function ProvidersSettings() {
     next: ProviderInstanceConfig,
     options?: {
       readonly textGenerationModelSelection?: ServerSettings["textGenerationModelSelection"];
+      /** False when the caller reports a failed save itself. */
+      readonly reportErrors?: boolean;
     },
   ) =>
     updateUnifiedSettings(
@@ -194,6 +219,7 @@ export function ProvidersSettings() {
         isDefault: row.isDefault,
         textGenerationModelSelection: options?.textGenerationModelSelection,
       }),
+      { reportErrors: options?.reportErrors ?? true },
     );
 
   const confirmRemoval = async (question: string, turnsOff = false) => {
@@ -534,7 +560,10 @@ export function ProvidersSettings() {
 
       <TextGeneratorsSettings />
 
-      <LegacyProviderOverridesCard rows={providerInstanceRows} onMove={updateProviderInstance} />
+      <LegacyProviderOverridesCard
+        rows={providerInstanceRows}
+        onMove={(row, next) => updateProviderInstance(row, next, { reportErrors: false })}
+      />
 
       <AddProviderInstanceDialog
         open={isAddInstanceDialogOpen}
@@ -544,9 +573,17 @@ export function ProvidersSettings() {
   );
 }
 
-type ClientSettingsPatch = Parameters<
-  ReturnType<typeof useSettingsRouteContext>["updateSettings"]
->[0];
+type ClientSettingsPatch = Partial<UnifiedWebSettings>;
+
+const selectLegacyProviderSettings = pickSettings([
+  "claudeBinaryPath",
+  "claudeLaunchArgs",
+  "codexBinaryPath",
+  "codexHomePath",
+  "customClaudeModels",
+  "customCodexModels",
+  "customGrokModels",
+]);
 
 interface LegacyProviderEntry {
   readonly driver: ProviderDriverKind;
@@ -593,7 +630,9 @@ function LegacyProviderOverridesCard({
   readonly rows: ReadonlyArray<ProviderInstanceRow>;
   readonly onMove: (row: ProviderInstanceRow, next: ProviderInstanceConfig) => Promise<void>;
 }) {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useUnifiedSettings(selectLegacyProviderSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const [movingDriver, setMovingDriver] = useState<ProviderDriverKind | null>(null);
   const entries: LegacyProviderEntry[] = [
     {

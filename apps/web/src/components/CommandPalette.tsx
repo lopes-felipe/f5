@@ -26,7 +26,8 @@ import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
 import { MODEL_FAVORITE_SAVE_EVENT } from "../favoritePresets";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { preloadAppRoute } from "../hooks/usePreloadRouteOnIntent";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -313,6 +314,7 @@ function OpenCommandPaletteDialog(props: {
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const router = useRouter();
   const setOpen = useCommandPaletteStore((store) => store.setOpen);
   const openIntent = useCommandPaletteStore((store) => store.openIntent);
   const clearOpenIntent = useCommandPaletteStore((store) => store.clearOpenIntent);
@@ -1686,6 +1688,10 @@ function OpenCommandPaletteDialog(props: {
         virtualized
         onItemHighlighted={(value, eventDetails) => {
           setHighlightedItemValue(typeof value === "string" ? value : null);
+          // Settings is a heavy route: start loading it while "Open settings" is highlighted.
+          if (value === "action:settings") {
+            preloadAppRoute(router, "/settings");
+          }
           const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
           if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
             scrollCommandPaletteRowIntoView(resultListRef.current, rowIndex);

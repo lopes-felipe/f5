@@ -331,7 +331,10 @@ export function useGitAuthorDraft() {
     setSaving(true);
     setError("");
     try {
-      await updateSettings({ gitAuthorName: trimmed.name, gitAuthorEmail: trimmed.email });
+      await updateSettings(
+        { gitAuthorName: trimmed.name, gitAuthorEmail: trimmed.email },
+        { reportErrors: false },
+      );
       return true;
     } catch (cause) {
       setError(errorMessage(cause));

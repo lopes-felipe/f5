@@ -125,9 +125,10 @@ it("uses settings switches for global and individual enablement", async () => {
   await setup();
   await expect.element(page.getByRole("switch", { name: "Scheduler enabled" })).toBeChecked();
   await page.getByRole("switch", { name: "Scheduler enabled" }).click();
-  expect(mocks.update).toHaveBeenCalledWith({
-    scheduledTasks: { ...DEFAULT_UNIFIED_SETTINGS.scheduledTasks, enabled: false },
-  });
+  expect(mocks.update).toHaveBeenCalledWith(
+    { scheduledTasks: { ...DEFAULT_UNIFIED_SETTINGS.scheduledTasks, enabled: false } },
+    { reportErrors: false },
+  );
   await page.getByRole("switch", { name: "Enable Daily check" }).click();
   expect(mocks.setEnabled).toHaveBeenCalledWith({ id: "task", expectedVersion: 4, enabled: true });
   await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();

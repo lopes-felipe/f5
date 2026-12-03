@@ -1,6 +1,7 @@
 import "../../index.css";
 
-import { useMemo } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -10,10 +11,7 @@ import {
   DISPLAY_PROFILE_PRESETS,
   getDisplayProfile,
   parsePersistedAppSettings,
-  useAppSettings,
 } from "../../appSettings";
-import { SettingsRouteContext } from "./SettingsRouteContext";
-import type { SettingsRouteValue } from "./useSettingsRouteState";
 import { ConversationSettings as DisplaySettings } from "./categories/ConversationSettings";
 
 const APP_SETTINGS_STORAGE_KEY = "t3code:app-settings:v1";
@@ -53,21 +51,14 @@ async function selectLabeledOption(ariaLabel: string, optionLabel: string) {
 }
 
 function DisplaySettingsHarness() {
-  const { settings, defaults, updateSettings } = useAppSettings();
-  const value = useMemo(
-    () =>
-      ({
-        settings,
-        defaults,
-        updateSettings,
-      }) as unknown as SettingsRouteValue,
-    [defaults, settings, updateSettings],
+  // The page reads settings itself; it only needs a query client for the server half.
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   );
-
   return (
-    <SettingsRouteContext.Provider value={value}>
+    <QueryClientProvider client={queryClient}>
       <DisplaySettings />
-    </SettingsRouteContext.Provider>
+    </QueryClientProvider>
   );
 }
 

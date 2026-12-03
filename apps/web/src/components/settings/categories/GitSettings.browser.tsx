@@ -3,7 +3,6 @@ import { render } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
-import { AppSettingsSchema } from "../../../appSettings";
 import { serverQueryKeys } from "../../../lib/serverReactQuery";
 import { toastManager } from "../../ui/toast";
 import { GitSettings } from "./GitSettings";
@@ -12,19 +11,18 @@ const mocks = vi.hoisted(() => ({ update: vi.fn(), updateLocal: vi.fn() }));
 vi.mock("../../../nativeApi", () => ({
   ensureNativeApi: () => ({ server: { updateSettings: mocks.update } }),
 }));
-vi.mock("../../../hooks/useSettings", () => ({
-  useSettings: (select?: (settings: typeof DEFAULT_UNIFIED_SETTINGS) => unknown) =>
-    select ? select(DEFAULT_UNIFIED_SETTINGS) : DEFAULT_UNIFIED_SETTINGS,
-  useUpdateSettings: () => ({ updateSettings: mocks.updateLocal }),
-}));
-vi.mock("../SettingsRouteContext", () => ({
-  useSettingsRouteContext: () => ({
-    settings: AppSettingsSchema.makeUnsafe({ enableGitStatusAutoRefresh: true }),
-    defaults: AppSettingsSchema.makeUnsafe({}),
-    updateSettings: mocks.updateLocal,
-    gitTextGenerationModelOptions: [],
-  }),
-}));
+vi.mock("../../../hooks/useSettings", async () => {
+  const { AppSettingsSchema } = await import("../../../appSettings");
+  const settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    ...AppSettingsSchema.makeUnsafe({ enableGitStatusAutoRefresh: true }),
+  };
+  return {
+    useSettings: (select?: (value: typeof settings) => unknown) =>
+      select ? select(settings) : settings,
+    useUpdateSettings: () => ({ updateSettings: mocks.updateLocal }),
+  };
+});
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
   Link: () => null,
