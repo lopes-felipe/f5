@@ -177,9 +177,16 @@ it("disconnects after the idle period unless the remote stays connected", async 
   });
   await service.connect(a.id);
   await service.connect(b.id);
-  await vi.waitFor(() => expect(idle.connection.close).toHaveBeenCalled());
+  // The idle close waits for the in-flight index refresh (a disk write) before the status
+  // changes, so wait for the status instead of sleeping a fixed time a loaded runner outlasts.
+  await vi.waitFor(
+    () => expect(service.list().map((row) => row.status)).toEqual(["disconnected", "connected"]),
+    { timeout: 5_000 },
+  );
+  expect(idle.connection.close).toHaveBeenCalled();
+  // Several more idle periods pass, and the pinned remote stays connected.
   await new Promise((resolve) => setTimeout(resolve, 60));
-  expect(service.list().map((row) => row.status)).toEqual(["disconnected", "connected"]);
+  expect(service.list()[1]?.status).toBe("connected");
   expect(pinned.connection.close).not.toHaveBeenCalled();
 });
 
