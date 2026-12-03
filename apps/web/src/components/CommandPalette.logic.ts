@@ -28,6 +28,8 @@ export interface CommandPaletteItem {
   readonly statusPill?: ThreadStatusPill | null;
   readonly icon: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  /** A secondary button at the end of the row, such as "Open in Settings". */
+  readonly trailingAction?: { readonly label: string; readonly run: () => void };
 }
 
 export interface CommandPaletteActionItem extends CommandPaletteItem {

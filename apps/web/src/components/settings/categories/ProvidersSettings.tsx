@@ -32,7 +32,7 @@ import { withInstanceFavoriteModels } from "../../../favoritePresets";
 import { AddProviderInstanceDialog } from "../AddProviderInstanceDialog";
 import { ProviderInstanceCard } from "../ProviderInstanceCard";
 import { getDriverOption } from "../providerDriverMeta";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsCard, SettingsRow, useSettingAdornments } from "../SettingsCard";
 import {
   buildProviderInstanceUpdatePatch,
   mergeLegacyProviderOverrides,
@@ -91,6 +91,7 @@ const selectProvidersPageSettings = pickSettings([
 ]);
 
 export function ProvidersSettings() {
+  const updateChecksAdornments = useSettingAdornments("providers.updates");
   const unifiedSettings = useUnifiedSettings(selectProvidersPageSettings);
   const readLatestSettings = useStableCallback(() => unifiedSettings);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
@@ -395,16 +396,21 @@ export function ProvidersSettings() {
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3">
+        <div
+          className="group/setting-row flex items-center justify-between gap-4 border-b border-border px-5 py-3"
+          data-settings-search-target="providers.updates"
+        >
           <div>
             <p className="text-sm font-medium text-foreground">
               Automatically check for provider updates
+              {updateChecksAdornments.dot}
             </p>
             <p className="text-xs text-muted-foreground">
               Periodically check installed provider CLIs for newer versions.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {updateChecksAdornments.reset}
             <Button size="xs" variant="outline" onClick={checkNow} disabled={isCheckingUpdates}>
               {isCheckingUpdates ? "Checking…" : "Check now"}
             </Button>

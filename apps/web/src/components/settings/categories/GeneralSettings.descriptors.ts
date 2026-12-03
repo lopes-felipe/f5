@@ -44,6 +44,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.sidebar-preview"],
+    binding: { key: "sidebarThreadPreviewCount" },
     label: "Sidebar thread preview count",
     description: "Set how many threads appear before Show more.",
     keywords: ["sidebar", "threads", "limit"],
@@ -51,6 +52,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.sidebar-older-threads"],
+    binding: { key: "sidebarOlderThreadDays" },
     label: "Fold idle sidebar threads",
     description: "Fold threads idle for a number of days into an older row.",
     keywords: ["sidebar", "threads", "older", "idle", "age", "fold", "collapse"],
@@ -58,6 +60,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.task-sidebar"],
+    binding: { key: "tasksPanelAutoOpen" },
     label: "Open task sidebar automatically",
     description: "Show task and plan sidebars when a thread starts tracking steps.",
     keywords: ["tasks", "plan", "panel", "auto open"],
@@ -65,6 +68,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.file-tree-limit"],
+    binding: { key: "workspaceFileTreeEntryLimit" },
     label: "File tree entry limit",
     description: "Set the maximum number of entries loaded in the Files panel.",
     keywords: ["files", "explorer", "performance"],
@@ -72,6 +76,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.file-links"],
+    binding: { key: "openFileLinksInPanel" },
     label: "Open file links in code panel",
     description: "Open file links inside F5 instead of an external editor.",
     keywords: ["files", "editor", "preview"],
@@ -79,6 +84,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.timestamp-format"],
+    binding: { key: "timestampFormat" },
     label: "Timestamp format",
     description: "Choose system, 12-hour, or 24-hour timestamps.",
     keywords: ["time", "clock", "locale"],
@@ -86,6 +92,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.window-title"],
+    binding: { key: "windowTitleDetail" },
     label: "Window title",
     description: "Show the project name or the thread title in window and tab titles.",
     keywords: ["title", "screen share", "privacy", "tab"],
@@ -93,6 +100,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.quit-shortcut"],
+    binding: { key: "quitShortcutMode" },
     label: "Quit shortcut",
     description: "Hold the quit shortcut, press twice, or quit immediately.",
     keywords: ["desktop", "preferences"],
@@ -100,6 +108,7 @@ export const GENERAL_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["general.confirm-delete"],
+    binding: { key: "confirmThreadDelete" },
     label: "Confirm thread deletion",
     description: "Ask before deleting a thread and its chat history.",
     keywords: ["safety", "delete", "destructive", "confirmation"],

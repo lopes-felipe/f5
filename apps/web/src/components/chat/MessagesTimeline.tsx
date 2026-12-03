@@ -99,9 +99,12 @@ import {
   allowsTurnFileFallback,
   countFileChangeEntriesByTurn,
   resolveActiveTurnRailIndex,
+  pairTurnRailAnswers,
+  resolveGutterFeature,
   resolveTimelineTurnRailHasPersistentGutter,
   resolveTimelineTurnRailHitStripWidth,
   sampleTimelineMinimapRowIndices,
+  TURN_OUTLINE_MIN_GUTTER,
   summarizeWorkGroup,
   summarizeWorkGroupIssues,
   applyWorkLogFilterToEntry,
@@ -126,6 +129,7 @@ import {
   isFreshTailRow,
   type FreshTailRowState,
 } from "./MessagesTimeline.logic";
+import { TimelineTurnOutline } from "./TimelineTurnOutline";
 import { TimelineTurnRail } from "./TimelineTurnRail";
 import { createPortal } from "react-dom";
 import {
@@ -206,6 +210,11 @@ import { WorkGroupRowContent } from "./workLog/WorkGroupRowContent";
 export { changedFilesForPreview, toolWorkEntryHeading };
 export { preloadInlineDiffComponents } from "./workLog/lazyInlineDiff";
 export type { ChatDiffContext } from "./timelineRowContext";
+/** Space beside the conversation column inside the timeline, in px. */
+export interface TimelineGutters {
+  readonly left: number;
+  readonly right: number;
+}
 export interface MessagesTimelineEmptyState {
   projectName: string | null;
   envMode: "local" | "worktree";
@@ -345,6 +354,13 @@ interface MessagesTimelineProps {
   markdownCwd: string | undefined;
   resolvedTheme: "light" | "dark";
   timestampFormat: TimestampFormat;
+  /** Lets wide panes show the turn outline in the left gutter. */
+  wideScreenGutters?: boolean | undefined;
+  /**
+   * Measured space beside the conversation column, in px. `right` already
+   * excludes the scroll minimap strip. Fires only when a value changes.
+   */
+  onGuttersChange?: ((gutters: TimelineGutters) => void) | undefined;
   workspaceRoot: string | undefined;
   expandedCommandExecutions: Record<string, boolean>;
   onToggleCommandExecution: (commandExecutionId: string) => void;
@@ -518,6 +534,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   markdownCwd,
   resolvedTheme,
   timestampFormat,
+  wideScreenGutters = false,
+  onGuttersChange,
   workspaceRoot,
   expandedCommandExecutions,
   onToggleCommandExecution,
@@ -862,6 +880,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const [turnRailHitStripWidth, setTurnRailHitStripWidth] = useState(0);
   const [userRailHasPersistentGutter, setUserRailHasPersistentGutter] = useState(false);
   const [userRailHitStripWidth, setUserRailHitStripWidth] = useState(0);
+  const [turnOutlineFits, setTurnOutlineFits] = useState(false);
+  const onGuttersChangeRef = useRef(onGuttersChange);
+  onGuttersChangeRef.current = onGuttersChange;
+  const wideScreenGuttersRef = useRef(wideScreenGutters);
+  wideScreenGuttersRef.current = wideScreenGutters;
+  const reportedGuttersRef = useRef<TimelineGutters | null>(null);
 
   // Rows of the running turn. Recomputed per row change, but the scan stops at
   // the turn's boundary, so a long history adds no work while streaming.
@@ -1128,13 +1152,54 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     [cancelGlide, listRef, onIsAtEndChange],
   );
 
+  const measureTurnRailGutterRef = useRef<() => void>(() => {});
+  const observedColumnRef = useRef<{ column: HTMLElement; observer: ResizeObserver } | null>(null);
+  useEffect(
+    () => () => {
+      observedColumnRef.current?.observer.disconnect();
+      observedColumnRef.current = null;
+    },
+    [],
+  );
   const measureTurnRailGutter = useCallback(() => {
     const node = listRef.current?.getScrollableNode?.();
     if (!(node instanceof HTMLElement)) return;
+    const pane = node.closest<HTMLElement>("[data-chat-pane]");
+    const applyGutters = (gutters: TimelineGutters) => {
+      // Widths flow to gutter overlays through CSS, not React state: a panel
+      // opening animates them every frame and must not re-render the timeline.
+      pane?.style.setProperty("--chat-left-gutter", `${gutters.left}px`);
+      pane?.style.setProperty("--chat-right-gutter", `${gutters.right}px`);
+      // Track the threshold only while the outline is enabled, so a crossing
+      // never re-renders the timeline for a feature that is off.
+      setTurnOutlineFits((current) =>
+        wideScreenGuttersRef.current
+          ? resolveGutterFeature(gutters.left, current, TURN_OUTLINE_MIN_GUTTER)
+          : false,
+      );
+      const reported = reportedGuttersRef.current;
+      if (reported?.left !== gutters.left || reported.right !== gutters.right) {
+        reportedGuttersRef.current = gutters;
+        onGuttersChangeRef.current?.(gutters);
+      }
+    };
     // Measure rendered geometry so scrollbars, responsive padding, and zoom
     // cannot make the hit target overlap the content column.
     const column = node.querySelector<HTMLElement>('[data-timeline-root="true"]');
-    if (!column) return;
+    if (!column) {
+      // Nothing to measure (empty or loading thread): drop the gutters rather
+      // than keep values from a wider pane.
+      applyGutters({ left: 0, right: 0 });
+      return;
+    }
+    // The column can change width without the scroller resizing (a width
+    // setting or font size change), so watch it too.
+    if (observedColumnRef.current?.column !== column && typeof ResizeObserver !== "undefined") {
+      observedColumnRef.current?.observer.disconnect();
+      const observer = new ResizeObserver(() => measureTurnRailGutterRef.current());
+      observer.observe(column);
+      observedColumnRef.current = { column, observer };
+    }
     const gutterPx = column.getBoundingClientRect().left - node.getBoundingClientRect().left;
     // Keep the existing scroll minimap's 20px strip clear on the far right.
     const rightGutterPx =
@@ -1159,7 +1224,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const next = resolveTimelineTurnRailHitStripWidth(rightGutterPx);
       return current === next ? current : next;
     });
+    applyGutters({
+      left: Math.max(0, Math.floor(gutterPx)),
+      right: Math.max(0, Math.floor(rightGutterPx)),
+    });
   }, [listRef]);
+  measureTurnRailGutterRef.current = measureTurnRailGutter;
 
   const disclosurePinsEndRef = useRef(false);
   const endSettleFrameRef = useRef<number | null>(null);
@@ -1583,6 +1653,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           historyLoadControllerRef.current = null;
       });
   }, [onLoadOlderHistory]);
+
+  // Re-evaluate the threshold when the setting changes, without waiting for a resize.
+  useEffect(() => {
+    measureTurnRailGutter();
+  }, [measureTurnRailGutter, wideScreenGutters]);
+  const showTurnOutline = wideScreenGutters && turnOutlineFits && turnRailItems.length > 0;
+  const turnOutlineAnswers = useMemo(
+    () => (showTurnOutline ? pairTurnRailAnswers(turnRailItems, assistantRailItems) : []),
+    [assistantRailItems, showTurnOutline, turnRailItems],
+  );
 
   const forwardOverlayWheel = useCallback(
     (event: WheelEvent) => {
@@ -2108,7 +2188,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       )
     : null;
 
-  if (!hasMessages && !isWorking && !loading) {
+  const showsEmptyState = !hasMessages && !isWorking && !loading;
+  // The empty state has no list to measure: report no gutters rather than
+  // leave the last thread's values (and its gutter cards) in place.
+  useEffect(() => {
+    if (!showsEmptyState) return;
+    const reported = reportedGuttersRef.current;
+    if (reported?.left === 0 && reported.right === 0) return;
+    reportedGuttersRef.current = { left: 0, right: 0 };
+    setTurnOutlineFits(false);
+    onGuttersChangeRef.current?.({ left: 0, right: 0 });
+  }, [showsEmptyState]);
+
+  if (showsEmptyState) {
     // Render the header slot above the empty-state message so that any
     // ThreadTasksPanel passed in by ChatView still shows on threads that have
     // tasks but no timeline rows yet (e.g. freshly loaded detail before the
@@ -2231,7 +2323,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onWheel={forwardOverlayWheel}
             />
           ) : null}
-          {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+          {/* The outline lists the same prompts, so it replaces this rail too;
+          that also keeps the rail's preview from opening under the right
+          gutter's cards, which only appear alongside the outline. */}
+          {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS && !showTurnOutline ? (
             <TimelineTurnRail
               items={turnRailItems}
               side="right"
@@ -2243,7 +2338,22 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onWheel={forwardOverlayWheel}
             />
           ) : null}
-          {assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+          {showTurnOutline ? (
+            <TimelineTurnOutline
+              items={turnRailItems}
+              answers={turnOutlineAnswers}
+              activeIndex={turnRailActiveTickIndex}
+              timestampFormat={timestampFormat}
+              isWorking={isWorking}
+              hasOlderHistory={hasOlderHistory}
+              isLoadingOlderHistory={isLoadingOlderHistory}
+              hasHistoryLoadError={hasHistoryLoadError}
+              onSelect={selectNavigationTurn}
+              onLoadOlderHistory={onLoadOlderHistory ? loadOlderHistoryFromNavigation : undefined}
+              onRetryOlderHistory={onRetryOlderHistory}
+              onWheel={forwardOverlayWheel}
+            />
+          ) : assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
             <TimelineTurnRail
               items={assistantRailItems}
               side="left"

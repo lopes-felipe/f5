@@ -158,6 +158,7 @@ export function ConversationSettings() {
         }
       >
         <SettingsRow
+          settingId="conversation.persistent-usage-limits"
           title="Keep usage limits visible"
           description="Keep the selected provider's 5-hour and weekly limits and this thread's context usage above the composer."
           control={
@@ -169,6 +170,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.send-shortcut"
           title="Send shortcut"
           description="Shift+Enter always inserts a new line."
           control={
@@ -193,6 +195,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.composer-editor"
           title="Rich text editor"
           description="Style Markdown while keeping its source editable. Turn off for plain text."
           control={
@@ -205,6 +208,7 @@ export function ConversationSettings() {
         />
         {composerRedesign && (
           <SettingsRow
+            settingId="conversation.composer-collapse"
             title="Collapse composer while scrolling"
             description="Make room for the conversation when you scroll. Typing or clicking the editor expands it; leaving the editor never collapses it."
             control={
@@ -217,6 +221,7 @@ export function ConversationSettings() {
           />
         )}
         <SettingsRow
+          settingId="conversation.compact-layout"
           title="Compact chat layout"
           description="Show tasks, queued turns and non-critical notices as chips above the composer, and runtime info in the header."
           control={
@@ -249,6 +254,7 @@ export function ConversationSettings() {
         }
       >
         <SettingsRow
+          settingId="conversation.streaming"
           title="Stream assistant messages"
           description="Show token-by-token output while a response is in progress."
           control={
@@ -262,6 +268,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.follow-motion"
           title="Scroll to new messages"
           description="Glide smoothly to new content, or jump instantly. Reduce Motion always jumps."
           control={
@@ -288,6 +295,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.remote-images"
           title="Load remote images in chat"
           description="Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it."
           control={
@@ -299,6 +307,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.interactive-html-pages"
           title="Interactive HTML pages"
           description="Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display."
           control={
@@ -312,6 +321,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.word-wrap"
           title="Wrap long code and table lines"
           description="Wrap chat code blocks, tables, diffs, and file previews instead of scrolling sideways."
           control={
@@ -323,6 +333,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.diff-default"
           title="Default diff file state"
           description="Whether files in a diff start expanded, collapsed, or sized automatically."
           control={
@@ -366,6 +377,7 @@ export function ConversationSettings() {
         <div className="space-y-4">
           <div>
             <SettingsRow
+              settingId="conversation.screen-reader-announcements"
               title="Screen reader announcements"
               description="Status only reads turn transitions. Status and messages also reads finished messages during a turn. Everything adds the agent's current step. This setting applies to this device."
               control={
@@ -395,6 +407,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.work-log-detail"
               title="Work log detail level"
               description="Essential hides successful hooks and reviews. Diagnostics shows the full activity history."
               control={
@@ -418,6 +431,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.work-log-category"
               title="Work log category"
               description="The category every chat's work log starts on. Each chat can switch its own from the work log header."
               control={
@@ -441,6 +455,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.work-log-earlier-turns"
               title="Keep earlier turns' work"
               description="Show reads, searches and tool calls from finished turns, not only their edits. Finished turns still collapse when “Collapse finished work logs” is on."
               control={
@@ -457,6 +472,7 @@ export function ConversationSettings() {
 
           <DisplayProfileSelector settings={settings} updateSettings={updateSettings}>
             <SettingsRow
+              settingId="conversation.workflow-expand"
               title="Auto-expand workflows in sidebar"
               description="Show subthreads nested under each workflow without clicking to open."
               control={
@@ -470,6 +486,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.command-output"
               title="Show command output in thread"
               description="Display the commands agents run and their output inline. When off, only a summary appears in the work log."
               control={
@@ -483,6 +500,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.command-expand"
               title="Auto-expand command output"
               description={`Open command output automatically instead of requiring a click.${
                 !settings.showAgentCommandTranscripts
@@ -501,6 +519,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.mcp-details"
               title="Show MCP tool call details"
               description="Display inputs and results as expandable cards. When off, only the server and tool name appear."
               control={
@@ -514,6 +533,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.mcp-expand"
               title="Auto-expand MCP cards"
               description={`Open MCP cards automatically when they appear.${
                 !settings.expandMcpToolCalls ? " Enable “Show MCP tool call details” first." : ""
@@ -530,6 +550,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.reasoning"
               title="Auto-expand reasoning"
               description="Show the model's thinking inline instead of collapsed, including thoughts between tool calls."
               control={
@@ -543,6 +564,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.collapse-work-logs"
               title="Collapse finished work logs"
               description="Fold a turn's tool calls into a one-line summary once you send the next message. The latest turn always stays open."
               control={
@@ -556,6 +578,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.prompt-cache"
               title="Show prompt cache misses"
               description="Flag replies whose turn re-sent most of its context instead of reading it from the provider's cache, and show the thread's cache history in the context meter."
               control={
@@ -569,6 +592,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.proactive-panels"
               title="Proactive panels"
               description="Open linked pull requests and completed turn diffs in the side panel. Your manual panel choices take priority."
               control={
@@ -582,6 +606,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.running-thread-sync"
               title="Keep running threads synced"
               description="On desktop, keep active conversations ready to open without a message-sync flash. Uses additional memory for running threads."
               control={
@@ -596,6 +621,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.inline-diffs"
               title="Show file diffs inline"
               description="Display the full diff for each file change. When off, only the file name and line counts appear."
               control={
@@ -609,6 +635,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.runtime-warnings"
               title="Runtime warnings"
               description="Choose how much detail to show for runtime warnings from providers."
               control={
@@ -635,6 +662,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.provider-metadata"
               title="Show provider metadata"
               description="Display the active model, CLI version, and session details above the thread."
               control={

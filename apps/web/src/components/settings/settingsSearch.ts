@@ -1,3 +1,4 @@
+import type { UnifiedWebSettings } from "../../hooks/useSettings";
 import type { SettingsCategory } from "./settingsCategories";
 
 /**
@@ -15,6 +16,39 @@ export interface SettingsItemDescriptor {
   readonly targetSelector: string;
   /** Defaults to "global". */
   readonly scope?: SettingsItemScope;
+  /**
+   * "advanced" items render in their page's collapsed Advanced section. Search, the
+   * command palette and the Changed filter include them. Defaults to "basic".
+   */
+  readonly tier?: SettingsItemTier;
+  /**
+   * The top-level setting the item's control writes. It drives the modified dot, the
+   * reset button and the Changed filter, and lets the palette toggle booleans.
+   */
+  readonly binding?: SettingsItemBinding;
+  /** Set for items that live outside Settings: search navigates there instead. */
+  readonly destination?: SettingsItemDestination;
+}
+
+export type SettingsItemTier = "basic" | "advanced";
+
+export interface SettingsItemBinding {
+  /** A top-level key; the store (local or server) follows from the key. */
+  readonly key: keyof UnifiedWebSettings;
+  /**
+   * For a boolean shown negated (the row says "on" when the stored value is false), so the
+   * palette shows and writes the state the row shows.
+   */
+  readonly invert?: boolean;
+}
+
+export interface SettingsItemDestination {
+  readonly to: "/system" | "/archive" | "/usage";
+  readonly search?: Readonly<Record<string, string>>;
+}
+
+export function settingsItemTier(descriptor: Pick<SettingsItemDescriptor, "tier">) {
+  return descriptor.tier ?? "basic";
 }
 
 export function settingsItemVisibleInScope(
@@ -37,7 +71,7 @@ function normalizeSearchText(value: string): string {
 export function searchSettingsItems(
   descriptors: ReadonlyArray<SettingsItemDescriptor>,
   query: string,
-  limit = 24,
+  limit = 40,
   categoryLabels?: Readonly<Record<SettingsCategory, string>>,
 ): SettingsItemDescriptor[] {
   const normalizedQuery = normalizeSearchText(query);

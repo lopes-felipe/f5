@@ -108,6 +108,7 @@ function NewThreadDefaults() {
       }
     >
       <SettingsRow
+        settingId="threads.default-permissions"
         title="Default permissions"
         description="What agents may do without asking first."
         control={
@@ -131,6 +132,7 @@ function NewThreadDefaults() {
         }
       />
       <SettingsRow
+        settingId="threads.default-workspace"
         title="Default workspace"
         description="Whether new threads run in the project folder or in a new git worktree."
         control={
@@ -152,6 +154,7 @@ function NewThreadDefaults() {
         }
       />
       <SettingsRow
+        settingId="threads.follow-up"
         title="Follow-up behavior"
         description="What sending a message does while a turn is running."
         control={
@@ -194,6 +197,7 @@ function RuntimeSettings() {
       description="What happens to running turns when F5 restarts or a provider limit is hit."
     >
       <SettingsRow
+        settingId="threads.keep-awake"
         title="Keep the server awake while agents work"
         description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
         control={
@@ -207,6 +211,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.resume-turns"
         title="Resume active turns after restart"
         description="Continue turns that were running when the app restarted."
         control={
@@ -220,6 +225,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.auto-continue"
         title="Auto-continue after usage limits"
         description="When a Codex or Claude usage limit stops a thread, send continue automatically after the limit resets."
         control={
@@ -233,6 +239,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.usage-sampling"
         title="Sample account limits in the background"
         description="Periodically read account limits, even with the Usage page closed, to keep quota history and forecasts. Off: limits refresh only while you view them."
         control={

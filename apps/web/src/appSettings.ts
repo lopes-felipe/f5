@@ -445,6 +445,11 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(CHAT_CONTENT_WIDTH_DEFAULT)),
     Schema.withDecodingDefault(() => CHAT_CONTENT_WIDTH_DEFAULT),
   ),
+  // Wide panes put the turn outline and status cards in the space beside the column.
+  wideScreenGutters: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
   // Set once the old implicit default (Comfortable) has moved to Auto, so a
   // later explicit Comfortable choice is kept. parsePersistedAppSettings owns it.
   chatContentWidthAutoMigrated: Schema.Boolean.pipe(

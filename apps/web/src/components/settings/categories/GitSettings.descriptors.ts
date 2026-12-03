@@ -4,6 +4,7 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 export const GIT_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["git.shell-merge-requests"],
+    binding: { key: "autoLinkShellCreatedMergeRequests" },
     label: "Link shell-created GitLab merge requests",
     description: "Opt in to linking merge requests created by agents with glab.",
     keywords: ["gitlab", "glab", "merge request", "automatic", "link"],
@@ -11,6 +12,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.merge-agent-credits"],
+    binding: { key: "removeAgentCreditsOnMerge" },
     label: "Remove agent credits when merging",
     description:
       "Remove recognized agent attribution from GitHub merge messages, keeping human co-authors.",
@@ -33,6 +35,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.submodules"],
+    binding: { key: "worktreeSubmodules" },
     label: "Worktree submodules",
     description: "Choose which git submodules a new worktree checks out.",
     keywords: ["submodule", "recursive", "worktree", "checkout"],
@@ -54,6 +57,8 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.status-refresh"],
+    // Unbound: the switch writes the interval (0 is off) and the flag is derived from it, so
+    // the interval descriptor below carries the changed dot, Reset and Changed entry.
     label: "Auto-refresh git status",
     description: "Control background repository status refreshes.",
     keywords: ["git", "polling", "interval"],
@@ -61,6 +66,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.status-refresh-interval"],
+    binding: { key: "gitStatusAutoRefreshIntervalSeconds" },
     label: "Git refresh interval",
     description: "Set the number of seconds between git status refreshes.",
     keywords: ["git", "polling", "seconds"],
@@ -68,10 +74,19 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.auto-pull"],
+    binding: { key: "autoPullDefaultBranch" },
     label: "Auto-pull default branches",
     description: "Fast-forward clean default-branch checkouts in the background.",
     keywords: ["git", "pull", "fetch", "main", "fast-forward", "sync"],
     targetSelector: '[aria-label="Auto-pull default branches"]',
+  },
+  {
+    ...SETTINGS_ITEM_ROUTES["git.settlement"],
+    label: "Thread settlement",
+    description:
+      "Keep completed work without archiving it: settle threads when their PRs resolve or they go idle.",
+    keywords: ["settle", "merged", "closed", "archive", "done", "cleanup"],
+    targetSelector: '[data-settings-search-target="git.settlement"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.text-model"],
@@ -89,6 +104,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.merge-method"],
+    binding: { key: "prHubDefaultMergeMethod" },
     label: "Default PR merge method",
     description: "Choose the default merge method for pull requests.",
     keywords: ["github", "squash", "rebase", "pull request"],

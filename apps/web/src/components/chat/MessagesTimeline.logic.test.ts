@@ -294,6 +294,8 @@ import {
   resolveActiveTurnRailIndex,
   resolveCodexCollaborationHeading,
   resolveCodexCollaborationStatusLabel,
+  pairTurnRailAnswers,
+  resolveGutterFeature,
   resolveTimelineTurnRailHasPersistentGutter,
   resolveTimelineTurnRailHeightStyle,
   resolveTimelineTurnRailHitStripWidth,
@@ -597,6 +599,39 @@ describe("timeline turn rail", () => {
       { id: "a0", assistantText: "Earlier turn" },
       { id: "t1", assistantText: "Finished without a reply" },
     ]);
+  });
+
+  it("shows gutter features with hysteresis so a resize across the threshold cannot flicker", () => {
+    // Off: needs the full threshold.
+    expect(resolveGutterFeature(279, false, 280)).toBe(false);
+    expect(resolveGutterFeature(280, false, 280)).toBe(true);
+    // On: stays until 24px below it.
+    expect(resolveGutterFeature(260, true, 280)).toBe(true);
+    expect(resolveGutterFeature(256, true, 280)).toBe(true);
+    expect(resolveGutterFeature(255, true, 280)).toBe(false);
+    expect(resolveGutterFeature(Number.NaN, true, 280)).toBe(false);
+    expect(resolveGutterFeature(Number.POSITIVE_INFINITY, false, 280)).toBe(false);
+  });
+
+  it("pairs each outline turn with its answer, or none while it has not answered", () => {
+    const item = (id: string, rowIndex: number) => ({
+      id,
+      rowIndex,
+      createdAt: null,
+      userText: null,
+      assistantText: id,
+    });
+    const turns = [item("u0", 0), item("u1", 4), item("u2", 9)];
+    // u0 answered twice (the later one wins), u1 never, u2 once.
+    const answers = [item("a0", 2), item("a0b", 3), item("a2", 11)];
+    expect(pairTurnRailAnswers(turns, answers).map((answer) => answer?.id ?? null)).toEqual([
+      "a0b",
+      null,
+      "a2",
+    ]);
+    // An answer from before the first loaded prompt belongs to no turn.
+    expect(pairTurnRailAnswers([item("u5", 5)], [item("a-old", 1)])).toEqual([null]);
+    expect(pairTurnRailAnswers([], answers)).toEqual([]);
   });
 
   it("resolves measured gutter geometry", () => {
