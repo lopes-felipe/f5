@@ -15,7 +15,9 @@ import { environmentAllows, environmentForThreadId } from "../environmentCapabil
 import { localPathBridge } from "../localPathBridge";
 import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { downloadAsset } from "../lib/downloadAsset";
-import { remoteLoopbackTarget, resolvePreviewUrl } from "../remotePreview";
+// remotePreview reaches the WebSocket client, and every rendered link calls this hook, so it is
+// loaded only once a remote thread opens a link.
+const loadRemotePreview = () => import("../remotePreview");
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);
 /** Web builds always use the system browser. Preview URLs require a current thread. */
@@ -113,9 +115,14 @@ export function useOpenLink(threadId?: ThreadId) {
         owner !== undefined &&
         ["http:", "https:"].includes(target.protocol);
       const remote = environmentId !== LOCAL_ENVIRONMENT_ID;
+      const remotePreview = remote ? await loadRemotePreview() : undefined;
       // A forward listens on the computer running F5. A browser on another device would open
       // its own loopback instead, so only the desktop app opens servers on remote hosts.
-      if (remote && !window.desktopBridge && remoteLoopbackTarget(target.href)) {
+      if (
+        remotePreview &&
+        !window.desktopBridge &&
+        remotePreview.remoteLoopbackTarget(target.href)
+      ) {
         toastManager.add({
           type: "info",
           title: "Open servers on remote hosts from the F5 desktop app.",
@@ -126,20 +133,18 @@ export function useOpenLink(threadId?: ThreadId) {
       // Both openers resolve here, so a refusal (disconnected, privileged port, forward cap)
       // always reaches the user.
       // Local links open without waiting, in the same task as the click.
-      const href = !remote
+      const href = !remotePreview
         ? target.href
-        : await resolvePreviewUrl(
-            environmentId,
-            target.href,
-            inAppPreview ? "preview" : "external",
-          ).catch((cause: unknown) => {
-            toastManager.add({
-              type: "error",
-              title:
-                cause instanceof Error ? cause.message : "The remote server could not be opened.",
+        : await remotePreview
+            .resolvePreviewUrl(environmentId, target.href, inAppPreview ? "preview" : "external")
+            .catch((cause: unknown) => {
+              toastManager.add({
+                type: "error",
+                title:
+                  cause instanceof Error ? cause.message : "The remote server could not be opened.",
+              });
+              return undefined;
             });
-            return undefined;
-          });
       if (!href) return;
       if (inAppPreview && owner) {
         await nativeApi.ensureNativeApi().preview.open({
