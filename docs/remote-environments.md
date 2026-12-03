@@ -58,7 +58,7 @@ provider CLIs on a remote; install them there yourself.
   login ends, and at the latest a minute after the CLI's 10-minute login timeout, even if
   the window that started it closed. It is separate from preview forwards and is not listed
   with them. If the port is busy here, F5 cancels the login and says so; free the port or
-  use device code. A runtime older than protocol 57 cannot do this; update it or use device
+  use device code. A runtime older than protocol 58 cannot do this; update it or use device
   code.
 - Claude's browser sign-in ends with a code on the provider's page. Paste it under
   **Reply to the prompt**.
