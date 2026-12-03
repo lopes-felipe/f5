@@ -36,8 +36,10 @@ import {
   UI_FONT_SIZE_MIN,
   CHAT_CONTENT_WIDTH_DEFAULT,
   CHAT_CONTENT_WIDTH_OPTIONS,
+  type ChatContentWidth,
   clampFontSize,
   normalizeAppearanceSettings,
+  normalizeChatContentWidth,
   normalizeFontFamilyPreference,
 } from "./appearanceSettings";
 import { DEFAULT_THEME_ID } from "./themePalette";
@@ -173,6 +175,8 @@ type PersistedAppSettingsValue = Record<string, unknown> & {
   readonly terminalFontSize?: unknown;
   readonly themeId?: unknown;
   readonly themePaletteVersion?: unknown;
+  readonly chatContentWidth?: unknown;
+  readonly chatContentWidthAutoMigrated?: unknown;
   readonly customThemes?: unknown;
   collapseCompletedWorkLogs?: unknown;
 };
@@ -440,6 +444,12 @@ export const AppSettingsSchema = Schema.Struct({
   chatContentWidth: Schema.Literals(CHAT_CONTENT_WIDTH_OPTIONS).pipe(
     Schema.withConstructorDefault(() => Option.some(CHAT_CONTENT_WIDTH_DEFAULT)),
     Schema.withDecodingDefault(() => CHAT_CONTENT_WIDTH_DEFAULT),
+  ),
+  // Set once the old implicit default (Comfortable) has moved to Auto, so a
+  // later explicit Comfortable choice is kept. parsePersistedAppSettings owns it.
+  chatContentWidthAutoMigrated: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
   ),
   // Browsers only: the desktop app keeps one choice for every profile (see `appIcon.ts`).
   appIcon: AppIconId.pipe(
@@ -941,6 +951,21 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
   };
 }
 
+/**
+ * Comfortable used to be the default, so a stored Comfortable (or no value)
+ * moves to Auto exactly once. Unknown values fall back on their own instead
+ * of failing the whole decode.
+ */
+function migrateChatContentWidth(parsed: PersistedAppSettingsValue): ChatContentWidth {
+  if (
+    parsed.chatContentWidthAutoMigrated !== true &&
+    (parsed.chatContentWidth === undefined || parsed.chatContentWidth === "comfortable")
+  ) {
+    return "auto";
+  }
+  return normalizeChatContentWidth(parsed.chatContentWidth);
+}
+
 export function parsePersistedAppSettings(value: string | null): AppSettings {
   if (!value) {
     return DEFAULT_APP_SETTINGS;
@@ -985,6 +1010,8 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
           ? DEFAULT_THEME_ID
           : runtimeMetadataMigrated.themeId,
       themePaletteVersion: CURRENT_THEME_PALETTE_VERSION,
+      chatContentWidth: migrateChatContentWidth(parsed),
+      chatContentWidthAutoMigrated: true,
     };
     const collapseCompletedWorkLogs = migrateCollapseCompletedWorkLogs(runtimeMetadataMigrated);
     if (collapseCompletedWorkLogs !== undefined) {

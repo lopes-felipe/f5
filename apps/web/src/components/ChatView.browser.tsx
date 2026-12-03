@@ -13480,4 +13480,119 @@ describe("ChatView timeline (full app)", () => {
       }
     });
   });
+
+  describe("fluid conversation column", () => {
+    const LATEST_ASSISTANT_ID = "msg-assistant-21" as MessageId;
+    const LONG_CODE_LINE = `const fluidColumnProbe = ${JSON.stringify("x".repeat(320))};`;
+    const LONG_PARAGRAPH = Array.from(
+      { length: 40 },
+      (_, index) => `fluid column sentence ${index} keeps running text readable`,
+    ).join(" ");
+
+    function createSnapshotWithWideAssistantReply(): OrchestrationReadModel {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: "msg-user-fluid-column" as MessageId,
+        targetText: "fluid column",
+      });
+      const markdown = [LONG_PARAGRAPH, "", "```ts", LONG_CODE_LINE, "```"].join("\n");
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === THREAD_ID
+            ? Object.assign({}, thread, {
+                messages: thread.messages.map((message) =>
+                  message.id === LATEST_ASSISTANT_ID
+                    ? createAssistantMessage({
+                        id: LATEST_ASSISTANT_ID,
+                        text: markdown,
+                        offsetSeconds: 200,
+                      })
+                    : message,
+                ),
+              })
+            : thread,
+        ),
+      };
+    }
+
+    async function measureFluidColumn() {
+      await waitForTimelineScrollToSettle();
+      const paragraph = await waitForElement(
+        () =>
+          Array.from(document.querySelectorAll<HTMLElement>(".chat-markdown > p")).find((node) =>
+            node.textContent?.includes("fluid column sentence 0"),
+          ) ?? null,
+        "The long assistant paragraph must render.",
+      );
+      const markdown = paragraph.closest<HTMLElement>(".chat-markdown")!;
+      const codeBlock = Array.from(markdown.children).find(
+        (child) => child !== paragraph && child.textContent?.includes("fluidColumnProbe"),
+      ) as HTMLElement | undefined;
+      expect(codeBlock, "The code block must be a direct markdown child.").toBeTruthy();
+      const timelineRoot = paragraph.closest<HTMLElement>('[data-timeline-root="true"]')!;
+      const gutters = timelineRoot.parentElement!;
+      const guttersStyle = getComputedStyle(gutters);
+      const available =
+        gutters.clientWidth -
+        Number.parseFloat(guttersStyle.paddingLeft) -
+        Number.parseFloat(guttersStyle.paddingRight);
+      const pane = timelineRoot.closest<HTMLElement>("[data-chat-pane]")!;
+      return {
+        paneWidth: pane.getBoundingClientRect().width,
+        available,
+        column: timelineRoot.getBoundingClientRect().width,
+        paragraph: paragraph.getBoundingClientRect().width,
+        code: codeBlock!.getBoundingClientRect().width,
+        markdown: markdown.getBoundingClientRect().width,
+      };
+    }
+
+    it("grows with the pane on wide windows while prose keeps a readable measure", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const sizes = await measureFluidColumn();
+            const expected = Math.min(
+              sizes.available,
+              Math.max(56 * 16, Math.min(sizes.paneWidth * 0.82, 100 * 16)),
+            );
+            expect(Math.abs(sizes.column - expected)).toBeLessThanOrEqual(1);
+            expect(sizes.column).toBeGreaterThan(56 * 16);
+            // 60 × the 14px chat font: the paragraph stops at the prose measure...
+            expect(sizes.paragraph).toBeLessThanOrEqual(14 * 60 + 0.5);
+            // ...while the code block keeps the full markdown width.
+            expect(Math.abs(sizes.code - sizes.markdown)).toBeLessThanOrEqual(1);
+            expect(sizes.code).toBeGreaterThan(sizes.paragraph + 100);
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("keeps the comfortable column on laptop-width windows", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "laptop", width: 1_280, height: 900 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const sizes = await measureFluidColumn();
+            expect(sizes.column).toBeLessThanOrEqual(56 * 16 + 0.5);
+            expect(sizes.paragraph).toBeLessThanOrEqual(14 * 60 + 0.5);
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1_280);
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+  });
 });

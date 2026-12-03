@@ -301,7 +301,13 @@
   color-scheme: light;
   --radius: 0.75rem;
   --app-header-height: 52px;
-  --chat-content-max-width: 56rem;
+  /* Pre-hydration fallback; applyAppearanceSettings writes the chosen preset. */
+  --chat-content-width-setting: clamp(56rem, 82cqi, 100rem);
+  --chat-content-max-width: var(--chat-content-width-setting);
+  --chat-prose-max-width: min(
+    var(--chat-content-max-width),
+    calc(var(--f5-chat-font-size, 14px) * 60)
+  );
   --duration-fast: 120ms;
   --duration-base: 180ms;
   /* Pre-hydration fallbacks; applyThemePalette writes the derived values. */
@@ -450,6 +456,45 @@ body,
   font-size: var(--f5-chat-font-size);
 }
 
+/*
+ * Conversation column widths. Registered as lengths so each declaration
+ * resolves once: inside the chat pane, `cqi` means the pane (not any nested
+ * container such as the composer footer), and the value can transition.
+ */
+@property --chat-content-max-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 56rem;
+}
+
+@property --chat-prose-max-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 52.5rem;
+}
+
+/*
+ * Re-resolve the preset against the pane (ChatView's root container); an
+ * embedded side chat is its own pane. Outside any pane, `cqi` falls back to
+ * small-viewport units.
+ */
+[data-chat-pane] > * {
+  --chat-content-max-width: var(--chat-content-width-setting);
+  /* Readable measure for prose; code, tool output and media use the full column. */
+  --chat-prose-max-width: min(
+    var(--chat-content-max-width),
+    calc(var(--f5-chat-font-size, 14px) * 60)
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-chat-width-animating] [data-chat-pane] > * {
+    transition:
+      --chat-content-max-width 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      --chat-prose-max-width 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+
 @media (max-width: 39.999rem) and (pointer: coarse) {
   .composer-editor-surface {
     font-size: max(var(--f5-chat-font-size), 16px);
@@ -534,6 +579,31 @@ label:has(> select#reasoning-effort) select {
   min-width: 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/*
+ * Two-tier column: running text keeps a readable measure while code blocks,
+ * tables, math, diagrams, images and embedded frames use the full width.
+ */
+.chat-markdown
+  > :where(
+    p,
+    ul,
+    ol,
+    dl,
+    blockquote,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    hr,
+    details,
+    .chat-markdown-alert,
+    .chat-markdown-raw
+  ) {
+  max-width: var(--chat-prose-max-width);
 }
 
 .chat-markdown > :first-child {
