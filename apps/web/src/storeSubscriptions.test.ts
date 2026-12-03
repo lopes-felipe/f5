@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SOURCE_ROOT = import.meta.dirname;
@@ -55,7 +55,8 @@ function wholeConfigReads(source: string): Array<{ index: number; text: string }
 
 function wholeConfigOffenders(): string[] {
   return sourceFiles(SOURCE_ROOT).flatMap((path) => {
-    const file = relative(SOURCE_ROOT, path);
+    // Allow-list keys use "/" on every platform.
+    const file = relative(SOURCE_ROOT, path).split(sep).join("/");
     const source = readFileSync(path, "utf8");
     const allowed = WHOLE_CONFIG_ALLOWED.get(file);
     return wholeConfigReads(source)

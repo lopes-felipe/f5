@@ -17,9 +17,7 @@ export function CodexAccountSecurityNotice({
     enabled: false,
     select: selectServerProviders,
   });
-  const version = config.data?.find(
-    (provider) => provider.instanceId === instanceId,
-  )?.version;
+  const version = config.data?.find((provider) => provider.instanceId === instanceId)?.version;
   const query = useQuery({
     queryKey: ["codex-account-security", instanceId, identity],
     queryFn: async () => {
