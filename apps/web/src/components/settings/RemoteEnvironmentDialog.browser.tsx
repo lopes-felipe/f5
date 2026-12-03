@@ -55,8 +55,18 @@ it("tests an alias, asks for host-key consent inline and saves without navigatin
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect.element(page.getByText("Fix it in a terminal:")).toBeVisible();
   await expect.element(page.getByText("ssh devbox", { exact: true })).toBeVisible();
+  // Each check speaks its status, since the icons are hidden from assistive technology.
+  expect(document.querySelector('[data-check="host-key"]')?.textContent).toContain(
+    "Host key: Failed",
+  );
+  expect(document.querySelector('[data-check="sign-in"]')?.textContent).toContain(
+    "Non-interactive sign-in: Skipped",
+  );
+  // The server refuses this alias without consent, so it cannot be saved yet.
+  await expect.element(page.getByRole("button", { name: "Add remote" })).toBeDisabled();
   const consent = page.getByRole("switch", { name: "Allow an unverified host key" });
   await consent.click();
+  await expect.element(page.getByRole("button", { name: "Add remote" })).toBeEnabled();
   // Changing consent invalidates the earlier result.
   await expect.element(page.getByText("Fix it in a terminal:")).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Test connection" }).click();
@@ -136,6 +146,55 @@ it("ignores a test result that arrives after the host changed and reads aliases 
       request.mock.calls.filter(([method]) => method === WS_METHODS.environmentsSuggestHosts),
     ).toHaveLength(2),
   );
+});
+
+it("keeps a save that finishes after Cancel out of the next dialog session", async () => {
+  const answers: Array<{ resolve: (row: unknown) => void; reject: (error: Error) => void }> = [];
+  request.mockImplementation(async (method, input) => {
+    if (method === WS_METHODS.environmentsSuggestHosts) return { hosts: [] };
+    if (method === WS_METHODS.environmentsAdd)
+      return new Promise((resolve, reject) =>
+        answers.push({
+          resolve: () => resolve({ id: "c".repeat(32), ...(input as object) }),
+          reject,
+        }),
+      );
+    throw new Error("unexpected " + method);
+  });
+  const onSaved = vi.fn();
+  const onOpenChange = vi.fn();
+  const screen = await render(
+    <RemoteEnvironmentDialog open onOpenChange={onOpenChange} onSaved={onSaved} />,
+  );
+  await page.getByRole("combobox", { name: "SSH host" }).fill("first");
+  await page.getByRole("button", { name: "Add remote" }).click();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  // Cancel while the save runs, then start adding another remote.
+  await screen.rerender(
+    <RemoteEnvironmentDialog open={false} onOpenChange={onOpenChange} onSaved={onSaved} />,
+  );
+  await screen.rerender(
+    <RemoteEnvironmentDialog open onOpenChange={onOpenChange} onSaved={onSaved} />,
+  );
+  await page.getByRole("combobox", { name: "SSH host" }).fill("second");
+  await expect.element(page.getByRole("button", { name: "Add remote" })).toBeEnabled();
+  answers[0]!.reject(new Error("first failed"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(page.getByRole("alert").query()).toBeNull();
+  await page.getByRole("button", { name: "Add remote" }).click();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  await screen.rerender(
+    <RemoteEnvironmentDialog open={false} onOpenChange={onOpenChange} onSaved={onSaved} />,
+  );
+  await screen.rerender(
+    <RemoteEnvironmentDialog open onOpenChange={onOpenChange} onSaved={onSaved} />,
+  );
+  answers[1]!.resolve(undefined);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The old success neither closes the new session nor reports into it.
+  expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  expect(onSaved).not.toHaveBeenCalled();
+  await expect.element(page.getByRole("combobox", { name: "SSH host" })).toHaveValue("");
 });
 
 it("keeps the dialog open with the error when saving fails", async () => {

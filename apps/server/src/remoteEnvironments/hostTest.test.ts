@@ -202,6 +202,97 @@ it("needs no space or pin on an up-to-date host and marks estimates without a pi
   expect(offline.checks.at(-1)?.detail).toContain("(estimated)");
 });
 
+it("fails the host-key check, not sign-in, when ssh -G cannot read the config", async () => {
+  const result = await testRemoteHost({
+    ...base,
+    host: "vm",
+    connector: async () => {
+      const error = new RemoteRouteError({
+        status: "refused",
+        outcomeClass: "transport",
+        reason: "SSH could not read the configuration for vm.",
+      });
+      error.configUnreadable = true;
+      throw error;
+    },
+  });
+  expect(result.checks.map((check) => [check.id, check.status])).toEqual([
+    ["openssh", "ok"],
+    ["host-key", "fail"],
+    ["sign-in", "skipped"],
+    ["platform", "skipped"],
+    ["glibc", "skipped"],
+    ["disk", "skipped"],
+    ["runtime", "skipped"],
+  ]);
+  expect(result.command).toBe("ssh vm");
+});
+
+it("propagates a cancel during the pin lookup and never starts one after the deadline", async () => {
+  const status: BootstrapStatus = {
+    platform: "linux-x64",
+    version: null,
+    environmentId: null,
+    freeKb: 1024 * 1024,
+    layers: [],
+  };
+  const controller = new AbortController();
+  const pending = testRemoteHost({
+    ...base,
+    host: "devbox",
+    signal: controller.signal,
+    resolvePin: () => {
+      controller.abort(new Error("shutdown"));
+      return new Promise(() => {});
+    },
+    connector: reporting(status),
+  });
+  await expect(pending).rejects.toThrow("shutdown");
+  // The connector reports, then outlives the deadline while SSH cleans up.
+  const resolvePin = vi.fn(async () => pin());
+  const late = await testRemoteHost({
+    ...base,
+    host: "devbox",
+    timeoutMs: 5,
+    resolvePin,
+    connector: async (input) => {
+      input.onTest?.(status);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return undefined;
+    },
+  });
+  expect(resolvePin).not.toHaveBeenCalled();
+  expect(late.checks.at(-1)?.detail).toContain("(estimated)");
+});
+
+it("checks an older runtime against the full archive, warning when the app layer may fit", async () => {
+  const older = (freeKb: number, layers: readonly string[]) =>
+    testRemoteHost({
+      ...base,
+      host: "devbox",
+      resolvePin: pin,
+      connector: reporting({
+        platform: "linux-x64",
+        version: "0.0.1",
+        environmentId: null,
+        freeKb,
+        layers,
+      }),
+    }).then((result) => result.checks.find((check) => check.id === "disk"));
+  // No base layer: only the full archive can install, about 550 MB for a 100 MB pin.
+  expect(await older(200 * 1024, [])).toMatchObject({
+    status: "fail",
+    detail: "200 MB free; about 550 MB needed",
+  });
+  // A base layer may let an upload send only the app layer, so it warns instead.
+  expect(await older(200 * 1024, ["base"])).toMatchObject({
+    status: "warn",
+    detail: "200 MB free; about 550 MB needed, unless only the app layer is uploaded",
+  });
+  expect(await older(10 * 1024, ["base"])).toMatchObject({ status: "fail" });
+  expect(await older(600 * 1024, [])).toMatchObject({ status: "ok" });
+});
+
 it("suggests concrete Host aliases from the config and its includes", async () => {
   const home = await mkdtemp(join(tmpdir(), "f5-ssh-config-"));
   roots.push(home);
@@ -217,11 +308,23 @@ it("suggests concrete Host aliases from the config and its includes", async () =
       "Host *",
       "  ServerAliveInterval 30",
       "Include config", // A cycle is visited once.
+      // A "#" inside quotes is part of the path, and only the first "=" ends the keyword.
+      'Include "extra/team #1.conf" # trailing comment',
+      "Include=extra/team=work.conf",
     ].join("\n"),
   );
   await writeFile(join(home, ".ssh", "config.d", "work.conf"), "host=arm-vm\nHost x86-vm # note\n");
   await writeFile(join(home, ".ssh", "config.d", "ignored.txt"), "Host not-included\n");
+  await mkdir(join(home, ".ssh", "extra"), { recursive: true });
+  await writeFile(join(home, ".ssh", "extra", "team #1.conf"), "Host hash-vm\n");
+  await writeFile(join(home, ".ssh", "extra", "team=work.conf"), "Host equals-vm\n");
   // A quoted alias with a space can never reach ssh through F5, so it is not offered.
-  expect(await suggestSshHosts(home)).toEqual(["arm-vm", "devbox", "x86-vm"]);
+  expect(await suggestSshHosts(home)).toEqual([
+    "arm-vm",
+    "devbox",
+    "equals-vm",
+    "hash-vm",
+    "x86-vm",
+  ]);
   expect(await suggestSshHosts(join(home, "absent"))).toEqual([]);
 });

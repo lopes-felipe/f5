@@ -50,6 +50,8 @@ export type RemoteState = Pick<
 export class RemoteRouteError extends Error {
   /** The alias disables host-key checking; connecting needs explicit consent for it. */
   hostKeyConsentRequired = false;
+  /** `ssh -G` failed, so the host-key policy was never read and sign-in never ran. */
+  configUnreadable = false;
   constructor(readonly state: RemoteState) {
     super(state.reason ?? "Remote environment unavailable.");
   }
@@ -444,12 +446,15 @@ export async function connectSshRoute(input: {
     throw refused(error instanceof Error ? error.message : "SSH is unavailable.", "openssh");
   }
   const setup = await run(sshResolveArgs(host));
-  if (setup.code !== 0)
+  if (setup.code !== 0) {
     // `ssh -G` reads only the local configuration, so this is a config or alias problem.
-    throw refused(
+    const failure = refused(
       `SSH could not read the configuration for ${host}. Run \`ssh -G ${host}\` in a terminal to see why.`,
       "transport",
     );
+    failure.configUnreadable = true;
+    throw failure;
+  }
   try {
     policy = resolveSshHostPolicy(setup.stdout, route.allowUnverifiedHostKey);
   } catch (error) {

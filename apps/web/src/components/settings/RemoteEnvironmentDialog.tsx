@@ -37,6 +37,14 @@ const CHECK_LABELS: Record<Check["id"], string> = {
   runtime: "F5 runtime",
 };
 
+/** Spoken in place of the status icon, which is hidden from assistive technology. */
+const STATUS_LABELS: Record<Check["status"], string> = {
+  ok: "Passed",
+  fail: "Failed",
+  warn: "Warning",
+  skipped: "Skipped",
+};
+
 /** Aliases from ~/.ssh/config, read each time the dialog opens so new aliases show up. */
 function hostSuggestions(): Promise<readonly string[]> {
   return remoteEnvironmentRequest<{ hosts: readonly string[] }>(
@@ -66,6 +74,7 @@ function CheckRow({ check }: { readonly check: Check }) {
         <span className={check.status === "skipped" ? "text-muted-foreground" : undefined}>
           {CHECK_LABELS[check.id]}
         </span>
+        <span className="sr-only">: {STATUS_LABELS[check.status]}</span>
         {check.detail ? (
           <span className="block text-ui text-muted-foreground">{check.detail}</span>
         ) : null}
@@ -99,6 +108,8 @@ export function RemoteEnvironmentDialog({
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [installSource, setInstallSource] = useState<"" | "auto" | "upload">("");
   const [consent, setConsent] = useState(false);
+  // The alias a test found to need host-key consent; it cannot be saved without it.
+  const [consentRequiredFor, setConsentRequiredFor] = useState<string | null>(null);
   const [hosts, setHosts] = useState<readonly string[]>([]);
   const [test, setTest] = useState<RemoteEnvironmentTestResult | null>(null);
   const [testing, setTesting] = useState(false);
@@ -107,6 +118,9 @@ export function RemoteEnvironmentDialog({
   // Bumped whenever a running test's answer stops describing the form: another host, another
   // consent setting, or another dialog session. Late answers with an old token are dropped.
   const testToken = useRef(0);
+  // Bumped per dialog session, so a save that finishes after Cancel or a row switch cannot
+  // close, or show its error in, the dialog that replaced it.
+  const session = useRef(0);
   const invalidateTest = () => {
     testToken.current++;
     setTest(null);
@@ -124,6 +138,8 @@ export function RemoteEnvironmentDialog({
     setAutoUpdate(editing?.autoUpdate !== "off");
     setInstallSource(editing?.installSource ?? "");
     setConsent(ssh?.allowUnverifiedHostKey ?? false);
+    setConsentRequiredFor(null);
+    setSaving(false);
     setError("");
     let cancelled = false;
     void hostSuggestions().then((result) => {
@@ -131,16 +147,20 @@ export function RemoteEnvironmentDialog({
     });
     return () => {
       cancelled = true;
-      // Closing or switching rows also ends interest in a running test.
+      // Closing or switching rows also ends interest in a running test or save.
       testToken.current++;
+      session.current++;
     };
   }, [open, editing?.id]); // Reset only when the dialog opens or switches rows.
 
   const trimmedHost = host.trim();
-  const showConsent = consent || Boolean(test?.hostKeyConsentRequired);
+  const consentRequired = consentRequiredFor !== null && consentRequiredFor === trimmedHost;
+  const missingConsent = consentRequired && !consent;
+  const showConsent = consent || consentRequired || Boolean(test?.hostKeyConsentRequired);
   const changeHost = (value: string) => {
     setHost(value);
     invalidateTest();
+    setConsentRequiredFor(null);
     // Consent belongs to the alias it was given for; another alias needs it again.
     setConsent(Boolean(ssh?.allowUnverifiedHostKey) && value.trim() === ssh?.host);
     if (!nameEdited) setName(value.trim());
@@ -157,7 +177,10 @@ export function RemoteEnvironmentDialog({
           ...(consent ? { allowUnverifiedHostKey: true } : {}),
         },
       );
-      if (token === testToken.current) setTest(result);
+      if (token === testToken.current) {
+        setTest(result);
+        if (result.hostKeyConsentRequired) setConsentRequiredFor(trimmedHost);
+      }
     } catch (cause) {
       if (token === testToken.current)
         setError(cause instanceof Error ? cause.message : "The connection test failed.");
@@ -166,6 +189,9 @@ export function RemoteEnvironmentDialog({
     }
   };
   const save = async () => {
+    // The server refuses this alias without consent, so saving it would only fail later.
+    if (missingConsent) return;
+    const current = session.current;
     const routes = editing?.routes ?? [];
     const index = routes.findIndex((route) => route.kind === "ssh");
     const route = {
@@ -195,12 +221,14 @@ export function RemoteEnvironmentDialog({
             WS_METHODS.environmentsAdd,
             settings,
           );
+      if (current !== session.current) return;
       onSaved?.(saved);
       onOpenChange(false);
     } catch (cause) {
+      if (current !== session.current) return;
       setError(cause instanceof Error ? cause.message : "The remote could not be saved.");
     } finally {
-      setSaving(false);
+      if (current === session.current) setSaving(false);
     }
   };
 
@@ -371,7 +399,7 @@ export function RemoteEnvironmentDialog({
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={!trimmedHost || saving}>
+            <Button type="submit" size="sm" disabled={!trimmedHost || saving || missingConsent}>
               {saving ? <Spinner className="size-3.5" /> : null}
               {editing ? "Save" : "Add remote"}
             </Button>

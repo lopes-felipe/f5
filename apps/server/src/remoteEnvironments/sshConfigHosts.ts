@@ -15,6 +15,18 @@ function words(line: string): string[] {
   return result;
 }
 
+/** Drop a `#` comment that starts a line or follows whitespace, outside double quotes. */
+function stripComment(line: string): string {
+  let quoted = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (char === '"') quoted = !quoted;
+    else if (char === "#" && !quoted && (index === 0 || /\s/u.test(line[index - 1]!)))
+      return line.slice(0, index);
+  }
+  return line;
+}
+
 function patternToRegExp(pattern: string): RegExp {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
   return new RegExp(`^${escaped.replaceAll("*", ".*").replaceAll("?", ".")}$`, "u");
@@ -50,9 +62,10 @@ export async function suggestSshHosts(home = os.homedir()): Promise<string[]> {
     if (!stat?.isFile() || stat.size > MAX_FILE_BYTES) return;
     const text = await fs.readFile(file, "utf8").catch(() => "");
     for (const raw of text.split(/\r?\n/u)) {
-      const line = raw.replace(/(^|\s)#.*$/u, "").trim();
+      const line = stripComment(raw).trim();
       if (!line) continue;
-      const [keyword, ...rest] = words(line.replace(/^(\S+)\s*=\s*/u, "$1 "));
+      // `Keyword=value` ends the keyword at the first "=", so later ones stay in the value.
+      const [keyword, ...rest] = words(line.replace(/^([^\s=]+)\s*=\s*/u, "$1 "));
       switch (keyword?.toLowerCase()) {
         case "host":
           for (const pattern of rest)

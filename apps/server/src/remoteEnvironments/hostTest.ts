@@ -54,12 +54,15 @@ function outcomeOf(error: unknown): RemoteOutcomeClass {
   return "runtime";
 }
 
-const untilAborted = <A>(promise: Promise<A>, signal: AbortSignal): Promise<A> =>
+/** Start `run` unless `signal` already fired; an abort stops waiting but still observes it. */
+const untilAborted = <A>(run: () => Promise<A>, signal: AbortSignal): Promise<A> =>
   new Promise<A>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
     const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    run()
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
   });
 
 /**
@@ -108,7 +111,11 @@ export async function testRemoteHost(input: {
   } catch (error) {
     if (input.signal?.aborted) throw error;
     const outcome = outcomeOf(error);
-    const failed = CHECK_FOR_OUTCOME[outcome] ?? "runtime";
+    // An unreadable config stops before the host-key policy, the first check that reads it.
+    const failed =
+      error instanceof RemoteRouteError && error.configUnreadable
+        ? "host-key"
+        : (CHECK_FOR_OUTCOME[outcome] ?? "runtime");
     const index = ORDER.indexOf(failed);
     const detail = deadline.aborted
       ? "The checks did not finish within a minute."
@@ -136,26 +143,39 @@ export async function testRemoteHost(input: {
   // An up-to-date host transfers nothing, so it needs neither the pin nor free space.
   const pin = upToDate
     ? undefined
-    : await untilAborted((input.resolvePin ?? resolveRuntimePin)(report.platform), signal).catch(
-        () => undefined,
-      );
+    : await untilAborted(
+        () => (input.resolvePin ?? resolveRuntimePin)(report.platform),
+        signal,
+      ).catch((error: unknown) => {
+        // Cancelling is not an unresolvable pin; only a deadline or lookup failure estimates.
+        if (input.signal?.aborted) throw error;
+        return undefined;
+      });
   const archiveBytes = pin?.size ?? FALLBACK_ARCHIVE_BYTES;
   const estimate = pin ? "" : " (estimated)";
-  const needed = upToDate
-    ? 0
-    : report.version === null
-      ? requiredInstallBytes(archiveBytes, archiveBytes * 3)
-      : requiredInstallBytes(archiveBytes / 4, archiveBytes / 2);
+  // A download on the host, or an upload to a host without the matching base layer, installs
+  // the full archive. Only an upload that reuses a base layer sends the app layer alone, and
+  // which happens is decided at connect time, so the full requirement is what the test checks.
+  const needed = upToDate ? 0 : requiredInstallBytes(archiveBytes, archiveBytes * 3);
+  const appOnly =
+    !upToDate && report.version !== null && report.layers.length > 0
+      ? requiredInstallBytes(archiveBytes / 4, archiveBytes / 2)
+      : undefined;
   const free = report.freeKb === undefined ? undefined : report.freeKb * 1024;
   const disk: Check =
     free === undefined
       ? { id: "disk", status: "ok", detail: "Free space unknown" }
       : free < needed
         ? {
-            // Without a pin the requirement is only an estimate, so it warns instead of failing.
+            // Without a pin, or when an app-layer update may still fit, the requirement is
+            // uncertain, so it warns instead of failing.
             id: "disk",
-            status: pin ? "fail" : "warn",
-            detail: `${megabytes(free)} free; about ${megabytes(needed)} needed${estimate}`,
+            status: pin && (appOnly === undefined || free < appOnly) ? "fail" : "warn",
+            detail:
+              `${megabytes(free)} free; about ${megabytes(needed)} needed${estimate}` +
+              (appOnly !== undefined && free >= appOnly
+                ? ", unless only the app layer is uploaded"
+                : ""),
           }
         : { id: "disk", status: "ok", detail: `${megabytes(free)} free` };
   const runtime: Check =
