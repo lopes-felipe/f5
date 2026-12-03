@@ -29,8 +29,8 @@
     }
   },
   "scripts": {
-    "dev": "node node_modules/tsdown/dist/run.mjs src/index.ts --format esm,cjs --dts --watch --clean",
-    "build": "node node_modules/tsdown/dist/run.mjs src/index.ts --format esm,cjs --dts --clean",
+    "dev": "node --max-old-space-size=8192 node_modules/tsdown/dist/run.mjs src/index.ts --format esm,cjs --dts --watch --clean",
+    "build": "node --max-old-space-size=8192 node_modules/tsdown/dist/run.mjs src/index.ts --format esm,cjs --dts --clean",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "node node_modules/vitest/vitest.mjs run"
   },
