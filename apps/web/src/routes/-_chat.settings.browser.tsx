@@ -1123,7 +1123,9 @@ describe("settings route", () => {
       // Picking the same, still-routed result again shows the rows again.
       await page.getByRole("combobox", { name: "Search settings" }).fill("excluded repositories");
       await results.getByRole("option", { name: /Excluded repositories/ }).click();
-      await vi.waitFor(() => expect(getCategoryPanelText("git")).toContain("Excluded repositories"));
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("git")).toContain("Excluded repositories"),
+      );
       await expect.element(toggle).toBeChecked();
     } finally {
       await screen.unmount();
@@ -1135,7 +1137,9 @@ describe("settings route", () => {
     try {
       await vi.waitFor(() => {
         expect(getCategoryPanelText("chat")).toContain("Auto-expand reasoning");
-        expect(document.activeElement?.closest('[data-settings-search-target="conversation.reasoning"]')).not.toBeNull();
+        expect(
+          document.activeElement?.closest('[data-settings-search-target="conversation.reasoning"]'),
+        ).not.toBeNull();
       });
       expect(getCategoryPanelText("chat")).not.toContain("Show individual settings");
     } finally {

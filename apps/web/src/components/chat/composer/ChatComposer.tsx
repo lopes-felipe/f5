@@ -68,7 +68,6 @@ import { useFreshSessionStore } from "../../../freshSessionStore";
 import { contextUsageSummaryLine, type ComposerTokenUsage } from "./contextMeter.logic";
 import { composerSendShortcutLabel } from "./sendShortcut";
 import { isMacPlatform } from "~/lib/utils";
-import { useReducedMotion } from "../../../hooks/useReducedMotion";
 
 /** Stamped on composer popups while expanded; one object so open popups don't re-render. */
 const EXPANDED_POPUP_OWNER_ATTRIBUTES = { [EXPANDED_COMPOSER_ATTRIBUTE]: "true" } as const;
@@ -320,10 +319,9 @@ export function ChatComposer({
   // Opt-in redesign: a resting composer collapses on timeline scroll. Never
   // while something needs the editor (errors, menus, drafts being prepared,
   // approvals, questions, the plan follow-up, an expanded editor).
-  // Collapsing on scroll replaced its opt-out setting; reduced motion keeps it still.
-  const reducedMotion = useReducedMotion();
+  // Under reduced motion the collapse still happens but snaps, with no transitions.
   const { collapsed, expand } = useComposerScrollCollapse({
-    enabled: redesignEnabled && sendControls.isServerThread && !reducedMotion,
+    enabled: redesignEnabled && sendControls.isServerThread,
     threadId,
     blocked:
       expanded ||

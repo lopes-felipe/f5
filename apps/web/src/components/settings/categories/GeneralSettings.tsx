@@ -274,37 +274,37 @@ export function GeneralSettings() {
       {typeof window !== "undefined" && window.desktopBridge && (
         // Its only row is advanced, so the whole card hides with it.
         <SettingsAdvancedGate settingId="general.quit-shortcut">
-        <SettingsCard title="Desktop">
-          <SettingsRow
-            settingId="general.quit-shortcut"
-            title="Quit shortcut"
-            description="How the quit shortcut confirms before closing the app."
-            control={
-              <Select
-                value={settings.quitShortcutMode}
-                onValueChange={(value) => {
-                  if (value === "hold" || value === "double-click" || value === "direct")
-                    updateSettings({ quitShortcutMode: value });
-                }}
-              >
-                <SelectTrigger className="w-56" aria-label="Quit shortcut">
-                  <SelectValue>
-                    {settings.quitShortcutMode === "hold"
-                      ? "Hold or press twice"
-                      : settings.quitShortcutMode === "double-click"
-                        ? "Press twice"
-                        : "Quit immediately"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end">
-                  <SelectItem value="hold">Hold or press twice</SelectItem>
-                  <SelectItem value="double-click">Press twice</SelectItem>
-                  <SelectItem value="direct">Quit immediately</SelectItem>
-                </SelectPopup>
-              </Select>
-            }
-          />
-        </SettingsCard>
+          <SettingsCard title="Desktop">
+            <SettingsRow
+              settingId="general.quit-shortcut"
+              title="Quit shortcut"
+              description="How the quit shortcut confirms before closing the app."
+              control={
+                <Select
+                  value={settings.quitShortcutMode}
+                  onValueChange={(value) => {
+                    if (value === "hold" || value === "double-click" || value === "direct")
+                      updateSettings({ quitShortcutMode: value });
+                  }}
+                >
+                  <SelectTrigger className="w-56" aria-label="Quit shortcut">
+                    <SelectValue>
+                      {settings.quitShortcutMode === "hold"
+                        ? "Hold or press twice"
+                        : settings.quitShortcutMode === "double-click"
+                          ? "Press twice"
+                          : "Quit immediately"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end">
+                    <SelectItem value="hold">Hold or press twice</SelectItem>
+                    <SelectItem value="double-click">Press twice</SelectItem>
+                    <SelectItem value="direct">Quit immediately</SelectItem>
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          </SettingsCard>
         </SettingsAdvancedGate>
       )}
 

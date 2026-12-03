@@ -22,7 +22,12 @@ import {
   serverQueryKeys,
 } from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
-import { SettingsAdvancedGate, SettingsCard, SettingsRow, useSettingHiddenAsAdvanced } from "../SettingsCard";
+import {
+  SettingsAdvancedGate,
+  SettingsCard,
+  SettingsRow,
+  useSettingHiddenAsAdvanced,
+} from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { IntervalSecondsField } from "../IntervalSecondsField";

@@ -82,10 +82,7 @@ const DESKTOP_ONLY_ITEM_IDS: ReadonlySet<string> = new Set([
   "browser.snapshot",
 ]);
 
-const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
-  "environments",
-  "accounts",
-]);
+const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set(["environments", "accounts"]);
 
 /** Global items bound to a setting: the ones the Changed filter and nav badges count. */
 const BOUND_GLOBAL_DESCRIPTORS = SETTINGS_ITEM_DESCRIPTORS.filter(
