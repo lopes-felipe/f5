@@ -28,6 +28,7 @@ import {
   ProjectToolsOverrides,
 } from "./ProjectSettingsScope";
 import type { ProjectId } from "@t3tools/contracts";
+import { requestIdle } from "../../lib/requestIdle";
 import { cn } from "../../lib/utils";
 import { SectionLabel } from "../ui/section-label";
 import { resolveSettingsSearchShortcut } from "./settingsSearchShortcut";
@@ -172,15 +173,6 @@ const ProjectCategoryContent = memo(function ProjectCategoryContent({
       return null;
   }
 });
-
-function requestIdle(callback: () => void): () => void {
-  if (typeof window.requestIdleCallback === "function") {
-    const handle = window.requestIdleCallback(callback, { timeout: 5_000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const handle = window.setTimeout(callback, 1_000);
-  return () => window.clearTimeout(handle);
-}
 
 const SETTINGS_HIGHLIGHT_CLASSES = [
   "ring-2",

@@ -3,6 +3,7 @@ import { ScheduledNotificationController } from "../components/scheduled/Schedul
 import { WorktreeRemovalDialogHost } from "../components/WorktreeRemovalDialogHost";
 import { BrowserOpenRequestCard } from "../components/BrowserOpenRequestCard";
 import { ComputerAccessInbox } from "../components/ComputerAccessCard";
+import { useIdlePreloadAppRoutes } from "../hooks/usePreloadRouteOnIntent";
 import { useServerUpdateOutcome } from "../hooks/useServerUpdateOutcome";
 import { useSnapShotRouting } from "../hooks/useSnapShotRouting";
 import { useDesktopLinkRouting } from "../hooks/useDesktopLinkRouting";
@@ -82,6 +83,7 @@ function ChatRouteLayout() {
   useDesktopLinkRouting();
   useSnapShotRouting();
   useServerUpdateOutcome();
+  useIdlePreloadAppRoutes();
   // The location is read when the menu action fires, so navigation does not re-render the layout.
   const router = useRouter();
   const navigate = useNavigate();

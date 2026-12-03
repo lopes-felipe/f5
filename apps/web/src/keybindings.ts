@@ -12,7 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { evaluateWhenNode, formatShortcutLabel } from "@t3tools/shared/keybindings";
 import { useQuery } from "@tanstack/react-query";
-import { serverConfigQueryOptions } from "./lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerKeybindings } from "./lib/serverReactQuery";
 import { isMacPlatform } from "./lib/utils";
 import { WORKING_RIBBON_STAGE_SELECTOR } from "./lib/workingRibbon";
 
@@ -109,8 +109,11 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
 }
 
 export function useServerKeybindings(): ResolvedKeybindingsConfig {
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  return serverConfigQuery.data?.keybindings ?? EMPTY_KEYBINDINGS;
+  const { data: keybindings } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerKeybindings,
+  });
+  return keybindings ?? EMPTY_KEYBINDINGS;
 }
 
 function matchesWhenClause(
