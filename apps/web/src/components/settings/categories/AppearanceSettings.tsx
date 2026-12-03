@@ -134,45 +134,45 @@ function FontFamilyField({
         <div className="flex w-full shrink-0 items-start gap-1 sm:w-64">
           {adornments.reset}
           <div className="min-w-0 flex-1">
-          <Input
-            ref={inputRef}
-            nativeInput
-            aria-label={ariaLabel}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${datalistId}-error` : undefined}
-            list={datalistId}
-            placeholder="System default"
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setError(null);
-            }}
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                inputRef.current?.blur();
-              } else if (event.key === "Escape") {
-                setDraft(value);
+            <Input
+              ref={inputRef}
+              nativeInput
+              aria-label={ariaLabel}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${datalistId}-error` : undefined}
+              list={datalistId}
+              placeholder="System default"
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
                 setError(null);
-                inputRef.current?.blur();
-              }
-            }}
-          />
-          <datalist id={datalistId}>
-            {curatedFamilies.map((family) => (
-              <option key={family} value={family} />
-            ))}
-          </datalist>
-          {error ? (
-            <p id={`${datalistId}-error`} className="mt-1 text-xs text-destructive-foreground">
-              {error}
-            </p>
-          ) : (
-            <p className="mt-1 text-xs text-muted-foreground">
-              Choose a suggestion or enter up to four fallback families.
-            </p>
-          )}
+              }}
+              onBlur={commit}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  inputRef.current?.blur();
+                } else if (event.key === "Escape") {
+                  setDraft(value);
+                  setError(null);
+                  inputRef.current?.blur();
+                }
+              }}
+            />
+            <datalist id={datalistId}>
+              {curatedFamilies.map((family) => (
+                <option key={family} value={family} />
+              ))}
+            </datalist>
+            {error ? (
+              <p id={`${datalistId}-error`} className="mt-1 text-xs text-destructive-foreground">
+                {error}
+              </p>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Choose a suggestion or enter up to four fallback families.
+              </p>
+            )}
           </div>
         </div>
       </div>

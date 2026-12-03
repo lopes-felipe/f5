@@ -6,7 +6,10 @@ import { DEFAULT_UNIFIED_WEB_SETTINGS } from "../hooks/settingsSelection";
 import { type UnifiedWebSettings, useSettings, useUpdateSettings } from "../hooks/useSettings";
 import { isMacPlatform } from "../lib/utils";
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette.logic";
-import { settingToggleAvailable, useSettingsItemVisibility } from "./settings/settingsItemVisibility";
+import {
+  settingToggleAvailable,
+  useSettingsItemVisibility,
+} from "./settings/settingsItemVisibility";
 import type { SettingsItemDescriptor } from "./settings/settingsSearch";
 
 type SettingsRegistryModule = typeof import("./settings/settingsCategories");

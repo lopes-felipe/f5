@@ -515,102 +515,104 @@ export function SettingsLayout({
                     className="relative mb-3 flex flex-col gap-2 lg:shrink-0"
                   >
                     <div className="relative">
-                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      ref={searchInputRef}
-                      nativeInput
-                      type="search"
-                      size="sm"
-                      value={searchQuery}
-                      onChange={(event) => {
-                        setSearchQuery(event.currentTarget.value);
-                        setActiveSearchResultIndex(0);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape" && isSearching) {
-                          event.preventDefault();
-                          clearSearch();
-                          return;
-                        }
-                        if (searchResults.length === 0) return;
-                        if (event.key === "ArrowDown") {
-                          event.preventDefault();
-                          setActiveSearchResultIndex((index) => (index + 1) % searchResults.length);
-                          return;
-                        }
-                        if (event.key === "ArrowUp") {
-                          event.preventDefault();
-                          setActiveSearchResultIndex(
-                            (index) => (index - 1 + searchResults.length) % searchResults.length,
-                          );
-                          return;
-                        }
-                        if (event.key === "Enter") {
-                          const result = searchResults[activeSearchResultIndex];
-                          if (!result) return;
-                          event.preventDefault();
-                          selectSearchResult(result.id);
-                        }
-                      }}
-                      aria-label="Search settings"
-                      placeholder="Search settings"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded={isSearching && searchResults.length > 0}
-                      aria-controls={
-                        isSearching && searchResults.length > 0
-                          ? "settings-search-results"
-                          : undefined
-                      }
-                      aria-activedescendant={
-                        isSearching && searchResults[activeSearchResultIndex]
-                          ? `settings-search-result-${searchResults[activeSearchResultIndex].id}`
-                          : undefined
-                      }
-                      className="[&_input]:px-8"
-                    />
-                    {isSearching ? (
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="Clear settings search"
-                        className="absolute top-1/2 right-1 z-10 size-5 -translate-y-1/2"
-                        onClick={() => {
-                          clearSearch();
-                          searchInputRef.current?.focus();
-                        }}
-                      >
-                        <XIcon className="size-3" />
-                      </Button>
-                    ) : (
-                      <kbd
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border bg-muted px-1 py-0.5 font-mono text-2xs leading-none text-muted-foreground"
-                      >
-                        /
-                      </kbd>
-                    )}
-                    </div>
-                  {scope === "global" && (modifiedItems.length > 0 || changedOnly) ? (
-                    <div>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant={changedOnly ? "secondary" : "outline"}
-                        aria-pressed={changedOnly}
-                        onClick={() => {
-                          setChangedOnly((value) => !value);
+                      <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        ref={searchInputRef}
+                        nativeInput
+                        type="search"
+                        size="sm"
+                        value={searchQuery}
+                        onChange={(event) => {
+                          setSearchQuery(event.currentTarget.value);
                           setActiveSearchResultIndex(0);
                         }}
-                      >
-                        Changed
-                        <span className="tabular-nums text-muted-foreground">
-                          {modifiedItems.length}
-                        </span>
-                      </Button>
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape" && isSearching) {
+                            event.preventDefault();
+                            clearSearch();
+                            return;
+                          }
+                          if (searchResults.length === 0) return;
+                          if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            setActiveSearchResultIndex(
+                              (index) => (index + 1) % searchResults.length,
+                            );
+                            return;
+                          }
+                          if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            setActiveSearchResultIndex(
+                              (index) => (index - 1 + searchResults.length) % searchResults.length,
+                            );
+                            return;
+                          }
+                          if (event.key === "Enter") {
+                            const result = searchResults[activeSearchResultIndex];
+                            if (!result) return;
+                            event.preventDefault();
+                            selectSearchResult(result.id);
+                          }
+                        }}
+                        aria-label="Search settings"
+                        placeholder="Search settings"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={isSearching && searchResults.length > 0}
+                        aria-controls={
+                          isSearching && searchResults.length > 0
+                            ? "settings-search-results"
+                            : undefined
+                        }
+                        aria-activedescendant={
+                          isSearching && searchResults[activeSearchResultIndex]
+                            ? `settings-search-result-${searchResults[activeSearchResultIndex].id}`
+                            : undefined
+                        }
+                        className="[&_input]:px-8"
+                      />
+                      {isSearching ? (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label="Clear settings search"
+                          className="absolute top-1/2 right-1 z-10 size-5 -translate-y-1/2"
+                          onClick={() => {
+                            clearSearch();
+                            searchInputRef.current?.focus();
+                          }}
+                        >
+                          <XIcon className="size-3" />
+                        </Button>
+                      ) : (
+                        <kbd
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border bg-muted px-1 py-0.5 font-mono text-2xs leading-none text-muted-foreground"
+                        >
+                          /
+                        </kbd>
+                      )}
                     </div>
-                  ) : null}
+                    {scope === "global" && (modifiedItems.length > 0 || changedOnly) ? (
+                      <div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={changedOnly ? "secondary" : "outline"}
+                          aria-pressed={changedOnly}
+                          onClick={() => {
+                            setChangedOnly((value) => !value);
+                            setActiveSearchResultIndex(0);
+                          }}
+                        >
+                          Changed
+                          <span className="tabular-nums text-muted-foreground">
+                            {modifiedItems.length}
+                          </span>
+                        </Button>
+                      </div>
+                    ) : null}
                     <span className="sr-only" aria-live="polite" role="status">
                       {isSearching
                         ? searchResults.length > 0
