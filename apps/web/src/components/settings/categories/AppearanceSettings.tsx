@@ -33,6 +33,7 @@ import { useTheme } from "../../../hooks/useTheme";
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
 
 const selectAppearanceSettings = pickSettings([
+  "autoDockPanels",
   "chatContentWidth",
   "chatFontFamily",
   "chatFontSize",
