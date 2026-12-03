@@ -80,7 +80,11 @@ export function BrowserCapabilityChip(props: {
  * Shown in the chat while an agent drives a preview the user is not looking at: a live
  * thumbnail, what it is doing, and controls to watch or take over.
  */
-export function AgentBrowserLiveCard(props: { readonly threadId: ThreadId }) {
+export function AgentBrowserLiveCard(props: {
+  readonly threadId: ThreadId;
+  /** `gutter` stacks the card for the narrow column beside a wide conversation. */
+  readonly placement?: "inline" | "gutter";
+}) {
   const activity = useAgentBrowserActivityStore(
     (store) => store.byThreadId[String(props.threadId)],
   );
@@ -103,23 +107,38 @@ export function AgentBrowserLiveCard(props: { readonly threadId: ThreadId }) {
   const setPaused = (paused: boolean) => {
     void pausePreviewThread(props.threadId, paused).catch(() => undefined);
   };
+  const gutter = props.placement === "gutter";
   return (
     <div
-      className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs"
+      className={cn(
+        "flex w-full rounded-lg border border-border bg-card text-sm shadow-xs",
+        gutter
+          ? "flex-wrap items-center gap-2 p-2.5"
+          : "mx-auto mt-2 max-w-(--chat-content-max-width) items-center gap-3 px-3 py-2",
+      )}
       data-testid="agent-browser-live-card"
+      data-placement={gutter ? "gutter" : "inline"}
     >
       {activity.thumbnailDataUrl ? (
         <img
           src={activity.thumbnailDataUrl}
           alt="Live preview thumbnail"
-          className="h-12 w-20 shrink-0 rounded border border-border object-cover object-top"
+          className={cn(
+            "shrink-0 rounded border border-border object-cover object-top",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
         />
       ) : (
-        <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded border border-border bg-muted">
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded border border-border bg-muted",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
+        >
           <BotIcon className="size-4 text-muted-foreground" />
         </div>
       )}
-      <div className="min-w-0 flex-1">
+      <div className={cn("min-w-0", gutter ? "basis-full" : "flex-1")}>
         <p className="truncate font-medium" aria-live="polite">
           {describeAgentBrowserAction(activity)}
         </p>

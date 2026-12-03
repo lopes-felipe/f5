@@ -42,6 +42,7 @@ const selectAppearanceSettings = pickSettings([
   "terminalFontSize",
   "uiFontFamily",
   "uiFontSize",
+  "wideScreenGutters",
 ]);
 
 const THEME_OPTIONS = [
@@ -444,6 +445,25 @@ export function AppearanceSettings() {
             );
           })}
         </div>
+      </SettingsCard>
+
+      <SettingsCard
+        title="Wide windows"
+        description="How F5 uses the space beside the conversation on large displays."
+      >
+        <SettingsRow
+          title="Use the side space"
+          description="When there is room, show a turn outline on the left and move the browser, computer and task status cards to the right, off the transcript."
+          control={
+            <Switch
+              aria-label="Use the side space"
+              checked={settings.wideScreenGutters}
+              onCheckedChange={(checked) => {
+                void updateSettings({ wideScreenGutters: checked });
+              }}
+            />
+          }
+        />
       </SettingsCard>
 
       <SettingsCard title="Diffs" description="Colors used for added and removed lines.">
