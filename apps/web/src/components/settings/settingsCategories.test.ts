@@ -251,9 +251,7 @@ describe("resolveSettingsSearch", () => {
   it("labels and indexes items that left Settings by where they live now", () => {
     const budget = getSettingsItemDescriptor("usage.monthly-budget")!;
     expect(settingsItemPageLabel(budget)).toBe("Usage");
-    expect(settingsItemPageLabel(getSettingsItemDescriptor("general.keep-awake")!)).toBe(
-      "Agents",
-    );
+    expect(settingsItemPageLabel(getSettingsItemDescriptor("general.keep-awake")!)).toBe("Agents");
     // Searching a page name no longer returns items that only sit on it as a placeholder.
     expect(filterSettingsItems("about").some((item) => item.destination)).toBe(false);
     expect(filterSettingsItems("system status").length).toBeGreaterThan(0);

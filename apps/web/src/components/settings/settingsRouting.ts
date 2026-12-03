@@ -120,13 +120,12 @@ export const EXTERNAL_SETTINGS_CATEGORY_DESTINATIONS: Readonly<
 };
 
 /** Where items that moved out of Settings now live, as shown in search and the palette. */
-export const SETTINGS_DESTINATION_LABELS: Readonly<
-  Record<SettingsItemDestination["to"], string>
-> = {
-  "/system": "System status",
-  "/archive": "Archive",
-  "/usage": "Usage",
-};
+export const SETTINGS_DESTINATION_LABELS: Readonly<Record<SettingsItemDestination["to"], string>> =
+  {
+    "/system": "System status",
+    "/archive": "Archive",
+    "/usage": "Usage",
+  };
 
 /** The page an item belongs to: its Settings page, or where it lives outside Settings. */
 export function settingsItemPageLabel(item: {
