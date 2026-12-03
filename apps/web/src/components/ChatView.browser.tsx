@@ -9014,7 +9014,15 @@ describe("ChatView timeline (full app)", () => {
       await userEvent.keyboard("c");
       await expect.element(editor).toHaveTextContent(/^\/compac$/);
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
-      await editor.fill("");
+      // Clearing can leave a character when fill's select-all lands before the editor settles
+      // its selection, so clear until the editor is empty.
+      await vi.waitFor(
+        async () => {
+          await editor.fill("");
+          expect(editor.element().textContent).toBe("");
+        },
+        { timeout: 8_000, interval: 100 },
+      );
       await expect.element(compact).not.toBeInTheDocument();
       await editor.fill("/compa");
       await expect.element(compact).toBeVisible();
