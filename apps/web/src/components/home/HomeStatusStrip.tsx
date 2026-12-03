@@ -90,6 +90,7 @@ export function HomeStatusStrip(props: {
           testId="home-strip-prs"
           tone="warning"
           title={`${prsNeedingYou.toLocaleString()} pull requests need you`}
+          preloadPath="/pull-requests"
           onClick={() => void navigate({ to: "/pull-requests" })}
         >
           <HomeStripValue>{formatCompactCount(prsNeedingYou)}</HomeStripValue>{" "}
@@ -100,6 +101,7 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-upstream"
           title={`${upstream.inbox.toLocaleString()} upstream topics to review`}
+          preloadPath="/upstream"
           onClick={() => void navigate({ to: "/upstream" })}
         >
           <HomeStripValue>{formatCompactCount(upstream.inbox)}</HomeStripValue> upstream to review
@@ -108,6 +110,7 @@ export function HomeStatusStrip(props: {
       {nextRunAt ? (
         <HomeStripChip
           testId="home-strip-scheduled"
+          preloadPath="/scheduled"
           onClick={() => void navigate({ to: "/scheduled" })}
         >
           Next scheduled{" "}
@@ -121,6 +124,7 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-resources"
           tone="warning"
+          preloadPath="/settings"
           onClick={() =>
             void navigate({
               to: "/settings",
@@ -135,6 +139,7 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-disk"
           tone={diskSpace.level === "critical" ? "error" : "warning"}
+          preloadPath="/settings"
           title={
             diskSpace.level === "critical"
               ? "Disk almost full: new turns are held. Open Storage to free up space."

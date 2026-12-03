@@ -264,23 +264,48 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             const capturedHead = yield* resolveHeadCommit(input.cwd);
             const headExists = capturedHead !== null;
             // An ignored workspace is a normal outcome, so settle it before any index work.
-            // Pass the path as an argument: outside a repository Git exits before reading
-            // stdin, and a late stdin write then fails with an unhandled EPIPE.
-            const ignoreCheck = yield* executeCapture({
+            // The working-tree root is never ignored. A subdirectory is probed as
+            // "../<name>" rather than ".", because Git adds a trailing slash to "." that a
+            // blank or whitespace-only ignore line (such as a CRLF blank line) matches.
+            const prefixResult = yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: ["check-ignore", "--no-index", "--", "."],
+              args: ["rev-parse", "--show-prefix"],
               allowNonZeroExit: true,
             });
-            if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+            if (prefixResult.code !== 0) {
               return yield* new GitCommandError({
                 operation,
-                command: "git check-ignore",
+                command: "git rev-parse --show-prefix",
                 cwd: input.cwd,
-                detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                detail: prefixResult.stderr.trim() || "git rev-parse --show-prefix failed.",
               });
             }
-            const workspaceIgnored = ignoreCheck.code === 0 && ignoreCheck.stdout.trim() === ".";
+            const workspacePrefix = prefixResult.stdout.replace(/\n$/u, "");
+            const workspaceProbe =
+              workspacePrefix === ""
+                ? null
+                : `../${workspacePrefix.replace(/\/$/u, "").split("/").at(-1)}`;
+            let workspaceIgnored = false;
+            if (workspaceProbe !== null) {
+              // Pass the path as an argument: outside a repository Git exits before reading
+              // stdin, and a late stdin write then fails with an unhandled EPIPE.
+              const ignoreCheck = yield* executeCapture({
+                operation,
+                cwd: input.cwd,
+                args: ["check-ignore", "--no-index", "--", workspaceProbe],
+                allowNonZeroExit: true,
+              });
+              if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+                return yield* new GitCommandError({
+                  operation,
+                  command: "git check-ignore",
+                  cwd: input.cwd,
+                  detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                });
+              }
+              workspaceIgnored = ignoreCheck.code === 0;
+            }
             // HEAD omits staged-only paths. Seed just this workspace's additions so
             // unrelated staged changes elsewhere in the repository stay out.
             const ignoredAdditions = workspaceIgnored

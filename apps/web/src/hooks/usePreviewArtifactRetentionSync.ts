@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
+import type { ServerConfig } from "@t3tools/contracts";
+
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
+
+function selectRetentionDays(config: ServerConfig): number | null | undefined {
+  return config.settings?.storageCleanup.previewArtifactRetentionDays;
+}
 
 /**
  * Pushes `storageCleanup.previewArtifactRetentionDays` to the desktop preview
@@ -9,8 +15,7 @@ import { serverConfigQueryOptions } from "../lib/serverReactQuery";
  * first would expire artifacts a longer configured retention still keeps.
  */
 export function usePreviewArtifactRetentionSync(): void {
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const days = serverConfigQuery.data?.settings?.storageCleanup.previewArtifactRetentionDays;
+  const { data: days } = useQuery({ ...serverConfigQueryOptions(), select: selectRetentionDays });
   const sentRef = useRef<number | null | undefined>(undefined);
 
   useEffect(() => {

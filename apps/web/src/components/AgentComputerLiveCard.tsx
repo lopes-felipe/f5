@@ -192,7 +192,7 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     if (!latest && !actions?.length) return null;
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-3xl items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
         data-testid="computer-access-summary"
       >
         <MonitorIcon className="size-3.5 shrink-0" />
@@ -209,7 +209,7 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   if (idleChrome) {
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-3xl flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
         data-testid="computer-idle-strip"
       >
         <MonitorIcon className="size-3.5 shrink-0" />
@@ -247,7 +247,7 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   return (
     <div
       className={cn(
-        "mx-auto mt-2 flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
+        "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
         paused && "border-warning/50",
       )}
       data-testid="computer-live-card"

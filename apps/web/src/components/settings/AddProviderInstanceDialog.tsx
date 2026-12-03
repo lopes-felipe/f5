@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { AccentColorPicker } from "./AccentColorPicker";
@@ -30,6 +31,8 @@ import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS, type DriverOption } from "./providerDriverMeta";
+
+const selectProviderInstanceSettings = pickSettings(["providerInstances"]);
 
 /**
  * Normalize a user-provided label into a slug suffix for the instance id.
@@ -97,7 +100,7 @@ interface AddProviderInstanceDialogProps {
 }
 
 export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderInstanceDialogProps) {
-  const settings = useSettings();
+  const settings = useSettings(selectProviderInstanceSettings);
   const { updateSettings } = useUpdateSettings();
 
   const [wizardStep, setWizardStep] = useState(0);
@@ -222,7 +225,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
       [brandedId]: nextInstance,
     };
     try {
-      await updateSettings({ providerInstances: nextMap });
+      await updateSettings({ providerInstances: nextMap }, { reportErrors: false });
       toastManager.add({
         type: "success",
         title: "Provider instance added",

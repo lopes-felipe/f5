@@ -20,7 +20,15 @@ import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { ServerHealthSettings } from "../ServerHealthSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { pickSettings } from "../../../hooks/settingsSelection";
+
+const selectPerformanceSettings = pickSettings([
+  "agentIdleStopMinutes",
+  "agentMemoryStopGiB",
+  "agentProcessPriority",
+  "resourceHistoryLogging",
+]);
 
 const cpu = (value: number | null | undefined) => (value == null ? "n/a" : value.toFixed(1) + "%");
 const bytes = (value: number | null | undefined) => (value == null ? "n/a" : formatByteSize(value));
@@ -357,7 +365,8 @@ function ActivityRows({ rows }: { rows: readonly ResourceActivityRow[] }) {
 }
 
 function ResourceControls({ canSetMemoryStop }: { canSetMemoryStop: boolean }) {
-  const { settings, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectPerformanceSettings);
+  const { updateSettings } = useUpdateSettings();
   const choices = (values: readonly number[], value: number | null) =>
     value !== null && !values.includes(value) ? [...values, value].sort((a, b) => a - b) : values;
   const inputClass = "rounded-md border border-border bg-background px-2 py-1 text-ui";

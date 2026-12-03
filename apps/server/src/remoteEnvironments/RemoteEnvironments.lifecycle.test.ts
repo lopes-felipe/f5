@@ -1,0 +1,433 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EnvironmentId, F5_PROTOCOL_VERSION, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { RemoteEnvironmentView } from "@t3tools/contracts";
+import { afterEach, expect, it, vi } from "vitest";
+import { RemoteEnvironments, type RemoteEnvironmentEvent } from "./RemoteEnvironments";
+import {
+  RemoteNothingInstalledError,
+  RemoteRouteError,
+  RemoteTransportError,
+  type RemoteConnection,
+  type connectSshRoute,
+} from "./sshRoute";
+
+type Index = NonNullable<RemoteEnvironmentView["index"]>;
+type ConnectInput = Parameters<typeof connectSshRoute>[0];
+const ENVIRONMENT = "00000000-0000-4000-8000-000000000001";
+const TOKEN = "f".repeat(64);
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function fakeConnection(environmentId = ENVIRONMENT) {
+  let lose!: () => void;
+  const lost = new Promise<void>((resolve) => {
+    lose = resolve;
+  });
+  const connection: RemoteConnection = {
+    descriptor: {
+      environmentId: EnvironmentId.makeUnsafe(environmentId),
+      version: "1.0.0",
+      protocolVersion: F5_PROTOCOL_VERSION,
+      socket: "/tmp/f5-test.sock",
+      token: TOKEN,
+      platform: "linux-arm64",
+      activeTurns: 0,
+    },
+    socket: "/tmp/f5-test.sock",
+    lost,
+    check: vi.fn(async () => true),
+    stopServer: vi.fn(async () => {}),
+    installLatest: vi.fn(async () => {}),
+    uninstall: vi.fn(async () => {}),
+    close: vi.fn(async () => {
+      lose();
+    }),
+  };
+  return { connection, lose };
+}
+
+function index(active: boolean): Index {
+  return {
+    updatedAt: new Date().toISOString(),
+    projects: [
+      {
+        id: ProjectId.makeUnsafe("project-1"),
+        name: "repo",
+        cwd: "/home/user/repo",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    threads: [
+      {
+        id: ThreadId.makeUnsafe("thread-1"),
+        projectId: ProjectId.makeUnsafe("project-1"),
+        title: "Fix the build",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        active,
+      },
+    ],
+  };
+}
+
+async function setup(
+  options: Partial<ConstructorParameters<typeof RemoteEnvironments>[0]> & {
+    connector: (input: ConnectInput) => Promise<RemoteConnection | undefined>;
+  },
+) {
+  const directory = await mkdtemp(join(tmpdir(), "f5-environments-"));
+  const events: RemoteEnvironmentEvent[] = [];
+  const base = {
+    stateDir: directory,
+    installationRoot: directory,
+    profileId: "default",
+    publish: () => {},
+    observe: (event: RemoteEnvironmentEvent) => events.push(event),
+    readIndex: async () => ({ index: index(false), providers: ["codex"] }),
+    retryDelaysMs: [1, 1, 1, 1, 1],
+    ...options,
+  };
+  const service = new RemoteEnvironments(
+    base as ConstructorParameters<typeof RemoteEnvironments>[0],
+  );
+  cleanups.push(async () => {
+    await service.close();
+    await rm(directory, { force: true, recursive: true });
+  });
+  await service.load();
+  return { service, directory, events, base };
+}
+
+it("retries a lost in-use transport five times, then settles disconnected", async () => {
+  const first = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockRejectedValue(new RemoteTransportError("unreachable"));
+  const { service, events } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const route = service.route(id, () => {});
+  expect(route.status).toBe(200);
+  first.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({
+      status: "disconnected",
+      reason: "SSH reconnect attempts exhausted.",
+      outcomeClass: "transport",
+    }),
+  );
+  expect(connector).toHaveBeenCalledTimes(6);
+  expect(events.filter((event) => event.kind === "retry").map((event) => event.attempt)).toEqual([
+    1, 2, 3, 4, 5,
+  ]);
+});
+
+it("never retries after a refusal", async () => {
+  const first = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockRejectedValue(
+      new RemoteRouteError({ status: "refused", reason: "sign in", outcomeClass: "auth" }),
+    );
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  service.route(id, () => {});
+  first.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({ status: "refused", outcomeClass: "auth" }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(connector).toHaveBeenCalledTimes(2);
+});
+
+it("reports a failed first connect once and leaves retry to the user", async () => {
+  const connector = vi.fn(async () => {
+    throw new RemoteTransportError("The SSH connection failed or the host is unavailable.");
+  });
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(connector).toHaveBeenCalledOnce();
+  expect(service.list()[0]).toMatchObject({ status: "error", outcomeClass: "transport" });
+});
+
+it("disconnects after the idle period unless the remote stays connected", async () => {
+  const idle = fakeConnection();
+  const pinned = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(idle.connection)
+    .mockResolvedValueOnce(pinned.connection);
+  const { service } = await setup({ connector, idleMs: 20 });
+  const a = await service.add({ name: "idle", routes: [{ kind: "ssh", host: "idle" }] });
+  const b = await service.add({
+    name: "pinned",
+    routes: [{ kind: "ssh", host: "pinned" }],
+    stayConnected: true,
+  });
+  await service.connect(a.id);
+  await service.connect(b.id);
+  await vi.waitFor(() => expect(idle.connection.close).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(service.list().map((row) => row.status)).toEqual(["disconnected", "connected"]);
+  expect(pinned.connection.close).not.toHaveBeenCalled();
+});
+
+it("keeps a session-bound remote connected while a turn runs, then disconnects", async () => {
+  const live = fakeConnection();
+  let active = true;
+  const { service } = await setup({
+    connector: async () => live.connection,
+    idleMs: 20,
+    readIndex: async () => ({ index: index(active), providers: [] }),
+  });
+  const { id } = await service.add({
+    name: "bound",
+    routes: [{ kind: "ssh", host: "bound" }],
+    keepRunning: false,
+  });
+  await service.connect(id);
+  // The turn count arrives with the index refresh after connect, not with the connect itself,
+  // so wait for it instead of sleeping a fixed time that a loaded runner can outlast.
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({ status: "connected", activeTurns: 1 }),
+  );
+  // Several idle periods pass with the turn still running, and the remote stays connected.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(service.list()[0]).toMatchObject({ status: "connected", activeTurns: 1 });
+  expect(live.connection.close).not.toHaveBeenCalled();
+  active = false;
+  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("disconnected"));
+});
+
+it("serves the persisted index offline after a restart", async () => {
+  const live = fakeConnection();
+  const { service, base } = await setup({ connector: async () => live.connection });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await vi.waitFor(() => expect(service.list()[0]?.index?.threads).toHaveLength(1));
+  await service.disconnect(id);
+  const restarted = new RemoteEnvironments({
+    ...(base as ConstructorParameters<typeof RemoteEnvironments>[0]),
+    connector: vi.fn(),
+  });
+  await restarted.load();
+  try {
+    expect(restarted.list()[0]).toMatchObject({
+      status: "disconnected",
+      index: { threads: [{ title: "Fix the build", active: false }] },
+    });
+  } finally {
+    await restarted.close();
+  }
+});
+
+it("pins the identity, refuses a mismatch and reconnects after forgetting it", async () => {
+  const pins: Array<string | undefined> = [];
+  let mismatch = false;
+  const connector = vi.fn(async (input: ConnectInput) => {
+    pins.push(input.record.pinnedEnvironmentId);
+    if (mismatch && input.record.pinnedEnvironmentId)
+      throw new RemoteRouteError({
+        status: "refused",
+        reason: "different environment",
+        outcomeClass: "identity",
+      });
+    return fakeConnection(mismatch ? "00000000-0000-4000-8000-000000000002" : ENVIRONMENT)
+      .connection;
+  });
+  const { service } = await setup({ connector });
+  const added = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(added.id);
+  expect(service.list()[0]?.pinnedEnvironmentId).toBe(ENVIRONMENT);
+  await service.disconnect(added.id);
+  mismatch = true;
+  await service.connect(added.id);
+  expect(service.list()[0]).toMatchObject({ status: "refused", outcomeClass: "identity" });
+  const { id: _id, pinnedEnvironmentId: _pin, ...settings } = service.list()[0]!;
+  await service.update(added.id, { name: settings.name, routes: settings.routes }, true);
+  await service.connect(added.id);
+  expect(pins).toEqual([undefined, ENVIRONMENT, undefined]);
+  expect(service.list()[0]).toMatchObject({
+    status: "connected",
+    pinnedEnvironmentId: "00000000-0000-4000-8000-000000000002",
+  });
+});
+
+it("uninstalls in order, clears the pin and index, and requires the typed name", async () => {
+  const actions: Array<string | undefined> = [];
+  const { service, directory } = await setup({
+    connector: async (input) => {
+      actions.push(input.action);
+      return input.action === "uninstall" ? undefined : fakeConnection().connection;
+    },
+  });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await vi.waitFor(() => expect(service.list()[0]?.index).toBeDefined());
+  await expect(service.uninstall(id, "wrong")).rejects.toThrow(/Type the current/);
+  await service.uninstall(id, "host");
+  expect(actions).toEqual([undefined, "uninstall"]);
+  const row = service.list()[0]!;
+  expect(row).toMatchObject({ status: "disconnected", installed: false });
+  expect(row.pinnedEnvironmentId).toBeUndefined();
+  expect(row.index).toBeUndefined();
+  await expect(readFile(join(directory, "remote", id, "index.json"))).rejects.toThrow();
+});
+
+it("reports stop on a host without a runtime instead of succeeding", async () => {
+  const { service } = await setup({
+    connector: async () => {
+      throw new RemoteNothingInstalledError();
+    },
+  });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await expect(service.connect(id, "stop")).rejects.toBeInstanceOf(RemoteNothingInstalledError);
+  expect(service.list()[0]).toMatchObject({
+    status: "disconnected",
+    installed: false,
+    outcomeClass: "not-installed",
+  });
+});
+
+it("checks every live transport when the process wakes from sleep", async () => {
+  const live = fakeConnection();
+  let offset = 0;
+  const { service, events } = await setup({
+    connector: async () => live.connection,
+    now: () => Date.now() + offset,
+    wakeIntervalMs: 10,
+    wakeDriftMs: 500,
+  });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  offset += 5000;
+  await vi.waitFor(() => expect(live.connection.check).toHaveBeenCalled());
+  expect(events.some((event) => event.kind === "wake" && event.checked === 1)).toBe(true);
+});
+
+it("records secret-free transitions and persists them for support bundles", async () => {
+  const live = fakeConnection();
+  const { service, directory, events } = await setup({ connector: async () => live.connection });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "alias" }] });
+  await service.connect(id);
+  await service.close();
+  const transitions = service.transitions();
+  expect(transitions.map((entry) => entry.status)).toEqual(["connecting", "connected"]);
+  expect(transitions[1]).toMatchObject({ id, host: "alias", action: "connect", attempt: 0 });
+  const persisted = await readFile(join(directory, "remote", "transitions.json"), "utf8");
+  expect(JSON.parse(persisted)).toHaveLength(2);
+  expect(persisted).not.toContain(TOKEN);
+  expect(JSON.stringify(events)).not.toContain(TOKEN);
+  expect(service.list()[0]?.lastConnectedAt).toEqual(expect.any(String));
+});
+
+it("treats a connected remote as installed, even right after a first install", async () => {
+  const live = fakeConnection();
+  const { service } = await setup({
+    connector: async (input) => {
+      input.onState({ status: "connecting", installed: false });
+      return live.connection;
+    },
+  });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  expect(service.list()[0]).toMatchObject({ status: "connected", installed: true });
+  // Pointing the record at another host forgets what was known about the old one.
+  await service.update(id, { name: "host", routes: [{ kind: "ssh", host: "other" }] });
+  expect(service.list()[0]?.installed).toBeUndefined();
+  expect(service.list()[0]?.lastConnectedAt).toBeUndefined();
+});
+
+it("settles an idle remote that loses its transport without a failure class", async () => {
+  const live = fakeConnection();
+  const { service } = await setup({ connector: async () => live.connection });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  live.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]).toMatchObject({
+      status: "disconnected",
+      reason: "SSH connection closed.",
+    }),
+  );
+  expect(service.list()[0]?.outcomeClass).toBeUndefined();
+  // The loss is not attributed to the connect attempt that ended long before.
+  expect(service.transitions().at(-1)).toMatchObject({ attempt: 0, durationMs: 0 });
+});
+
+it("records each failed retry, ends the attempt when it settles and hides raw error text", async () => {
+  const first = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockRejectedValueOnce(new Error("EACCES: open '/Users/alice/.f5/x'"))
+    .mockRejectedValue(new RemoteTransportError("unreachable"));
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  service.route(id, () => {});
+  first.lose();
+  await vi.waitFor(() =>
+    expect(service.list()[0]?.reason).toBe("SSH reconnect attempts exhausted."),
+  );
+  const failures = service
+    .transitions()
+    .filter((entry) => entry.status === "connecting" && entry.outcomeClass);
+  expect(failures.length).toBeGreaterThanOrEqual(4);
+  expect(failures[0]).toMatchObject({
+    outcomeClass: "runtime",
+    reason: "The remote connection failed. The server log has details.",
+  });
+  expect(JSON.stringify(service.transitions())).not.toContain("/Users/alice");
+});
+
+it("keeps the last connected time across a restart and sets it only on connect", async () => {
+  const live = fakeConnection();
+  let now = Date.parse("2026-12-01T10:00:00.000Z");
+  const first = await setup({ connector: async () => live.connection, now: () => now });
+  const { id } = await first.service.add({
+    name: "host",
+    routes: [{ kind: "ssh", host: "host" }],
+  });
+  await first.service.connect(id);
+  now += 60_000;
+  // A later state update while connected (an index refresh) keeps the original time.
+  await first.service.disconnect(id);
+  await first.service.close();
+  const second = await setup({
+    connector: async () => live.connection,
+    stateDir: first.directory,
+    installationRoot: first.directory,
+  });
+  expect(second.service.list()[0]?.lastConnectedAt).toBe("2026-12-01T10:00:00.000Z");
+});
+
+it("reports open gateway streams as one total and ignores late releases of old connections", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service, events } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const old = service.route(id, () => {});
+  await service.disconnect(id);
+  await service.connect(id);
+  const live = service.route(id, () => {});
+  const before = events.filter((event) => event.kind === "gateway").length;
+  if (old.status === 200) old.release();
+  expect(events.filter((event) => event.kind === "gateway")).toHaveLength(before);
+  expect(events.filter((event) => event.kind === "gateway").at(-1)).toMatchObject({ streams: 1 });
+  if (live.status === 200) live.release();
+});

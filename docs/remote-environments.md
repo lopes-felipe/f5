@@ -33,6 +33,20 @@ connections. Update an older runtime from Environments.
 | Connection      | On demand, with a ten-minute idle disconnect and at most five reconnect attempts after a connection loss in use.        |
 | Removal         | Remove clears the profile's record. Uninstall stops the managed runtime and removes its state from the host.            |
 
+## Diagnose a connection
+
+- **Settings → Diagnostics → System health check** lists the OpenSSH version, whether an SSH agent socket is
+  available, and each remote's last state, outcome class, last connection time and
+  versions.
+- The server log records every status change with the remote id, SSH alias, action,
+  attempt, duration and an outcome class (`host-key`, `auth`, `platform`, `glibc`, `disk`,
+  `openssh`, `forward`, `transport`, `version`, `identity`, `runtime`, `not-installed`).
+  It never records the remote token, the server descriptor or archive URLs.
+- `f5 doctor --bundle <file>` adds the profile's remote records and the last 100
+  transitions, kept in `<state>/remote/transitions.json`.
+- After a laptop sleeps, the backend notices the late timer tick and checks each live
+  SSH transport right away instead of waiting for the SSH keepalive to expire.
+
 Users on different workstations who connect as the same remote OS user share that
 host environment. The backend keeps the remote token in memory and the offline
 index contains project and thread metadata.

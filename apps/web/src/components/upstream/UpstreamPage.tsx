@@ -19,7 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { resolveShortcutCommand, useServerKeybindings } from "../../keybindings";
 import { projectSettingsQueryOptions } from "../../lib/projectSettingsQuery";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerProviders } from "../../lib/serverReactQuery";
 import {
   hasStaleTopicPages,
   invalidateUpstreamPorts,
@@ -166,8 +166,8 @@ export function UpstreamPage(props: {
     () => (overviewQueuedTopicIds ? new Set<string>(overviewQueuedTopicIds) : null),
     [overviewQueuedTopicIds],
   );
-  const serverConfig = useQuery(serverConfigQueryOptions());
-  const providers = serverConfig.data?.providers ?? [];
+  const serverConfig = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
+  const providers = serverConfig.data ?? [];
   const projectSettings = useQuery({
     ...projectSettingsQueryOptions(projectId ?? ("" as ProjectId)),
     enabled: projectId !== null,
