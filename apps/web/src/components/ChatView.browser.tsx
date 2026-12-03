@@ -11,6 +11,7 @@ function quotedAssistantText(prompt: string) {
     .join("\n");
 }
 import { F5_THREAD_REFERENCE_MIME, writeThreadReferenceDrag } from "../lib/threadReferenceDrag";
+import { endPanelTabDrag, readActivePanelTabDrag, startPanelTabDrag } from "../lib/panelTabDrag";
 import { promptLinkScheme } from "./promptLinks/copyPromptLink";
 import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -13972,6 +13973,205 @@ describe("ChatView timeline (full app)", () => {
       } finally {
         await mounted.cleanup();
       }
+    });
+
+    describe("split thread view", () => {
+      const OTHER_ID = ThreadId.makeUnsafe("thread-split-other");
+      const OTHER_TITLE = "Other conversation";
+
+      function createSplitSnapshot(): OrchestrationReadModel {
+        const snapshot = createSnapshotForTargetUser({
+          targetMessageId: MessageId.makeUnsafe("split-main-message"),
+          targetText: "Main conversation",
+        });
+        const source = snapshot.threads[0]!;
+        const other = {
+          ...source,
+          id: OTHER_ID,
+          title: OTHER_TITLE,
+          messages: [],
+          activities: [],
+          session: null,
+          latestTurn: null,
+        };
+        return { ...snapshot, threads: [...snapshot.threads, other] };
+      }
+
+      const mainTranscript = () =>
+        document.querySelector<HTMLElement>(
+          `[data-chat-view-thread-id="${THREAD_ID}"] [data-composer-dock-host]`,
+        );
+
+      function dispatchDrag(
+        type: "dragover" | "drop",
+        target: HTMLElement,
+        dataTransfer: DataTransfer,
+        horizontalFraction: number,
+      ): DragEvent {
+        const rect = target.getBoundingClientRect();
+        const event = new DragEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+          clientX: rect.left + rect.width * horizontalFraction,
+          clientY: rect.top + rect.height / 3,
+        });
+        // Dispatch on a timeline descendant, as the pointer would be.
+        const inner =
+          target.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]') ?? target;
+        inner.dispatchEvent(event);
+        return event;
+      }
+
+      it("opens a thread beside at half the width and swaps when its tab is dragged back", async () => {
+        const mounted = await mountChatView({
+          viewport: { name: "desktop-wide", width: 1_920, height: 1_000 },
+          snapshot: createSplitSnapshot(),
+        });
+        try {
+          await waitForTimelineScrollToSettle();
+          useRightPanelStore.getState().openThreadBeside(THREAD_ID, OTHER_ID, OTHER_TITLE);
+          await waitForElement(
+            () => document.querySelector<HTMLElement>(`[data-chat-view-thread-id="${OTHER_ID}"]`),
+            "The other thread must render as an embedded conversation.",
+          );
+          await vi.waitFor(
+            () => {
+              const panel = document.querySelector<HTMLElement>('[data-right-panel-split="true"]');
+              expect(panel, "The inline panel must be in split mode.").toBeTruthy();
+              const inset = panel!.previousElementSibling as HTMLElement;
+              const panelWidth = panel!.getBoundingClientRect().width;
+              const insetWidth = inset.getBoundingClientRect().width;
+              expect(Math.abs(panelWidth - insetWidth)).toBeLessThanOrEqual(2);
+            },
+            { timeout: 8_000, interval: 50 },
+          );
+
+          // The tab follows a rename of the thread it shows.
+          useStore.setState((state) => ({
+            threads: state.threads.map((thread) =>
+              thread.id === OTHER_ID ? { ...thread, title: "Renamed conversation" } : thread,
+            ),
+          }));
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector('[aria-label="Close Renamed conversation"]'),
+            ).toBeTruthy(),
+          );
+
+          // Drag the thread's tab back onto the main transcript: "Make main".
+          const transfer = new DataTransfer();
+          startPanelTabDrag(transfer, `thread:${OTHER_ID}`);
+          const transcript = mainTranscript()!;
+          // Near the panel (a tab reorder overshooting): offered, not droppable.
+          expect(dispatchDrag("dragover", transcript, transfer, 0.8).defaultPrevented).toBe(false);
+          const makeMain = await waitForElement(
+            () =>
+              document.querySelector<HTMLElement>('[data-testid="thread-split-drop-make-main"]'),
+            "Dragging a thread tab over the main transcript must offer Make main.",
+          );
+          expect(makeMain.dataset.dropSide).toBe("right");
+          const over = dispatchDrag("dragover", transcript, transfer, 0.2);
+          expect(over.defaultPrevented).toBe(true);
+          dispatchDrag("drop", transcript, transfer, 0.2);
+          // The drop ends the drag session itself: the tab unmounts on the swap.
+          expect(readActivePanelTabDrag()).toBeNull();
+          await vi.waitFor(
+            () => expect(mounted.router.state.location.pathname).toBe(`/${OTHER_ID}`),
+            { timeout: 8_000, interval: 50 },
+          );
+          const swapped = selectThreadRightPanelState(
+            useRightPanelStore.getState().byThreadId,
+            OTHER_ID,
+          );
+          expect(swapped.activeSurfaceId).toBe(`thread:${THREAD_ID}`);
+        } finally {
+          endPanelTabDrag();
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
+          await mounted.cleanup();
+        }
+      });
+
+      it("opens a sidebar thread dragged onto the transcript's right half", async () => {
+        const mounted = await mountChatView({
+          viewport: { name: "desktop-wide", width: 1_920, height: 1_000 },
+          snapshot: createSplitSnapshot(),
+        });
+        const panel = () =>
+          selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+        try {
+          await waitForTimelineScrollToSettle();
+          const transcript = mainTranscript()!;
+          const transfer = new DataTransfer();
+          expect(
+            writeThreadReferenceDrag(transfer, [{ threadId: OTHER_ID, title: OTHER_TITLE }]),
+          ).toBe(true);
+
+          // Left half: a hint, and the drop is not accepted.
+          const left = dispatchDrag("dragover", transcript, transfer, 0.2);
+          expect(left.defaultPrevented).toBe(false);
+          const zone = await waitForElement(
+            () => document.querySelector<HTMLElement>('[data-testid="thread-split-drop-zone"]'),
+            "Dragging a thread over the transcript must show the split zone.",
+          );
+          expect(zone.dataset.dropSide).toBe("left");
+          dispatchDrag("drop", transcript, transfer, 0.2);
+          expect(panel().isOpen).toBe(false);
+
+          // The composer keeps claiming the drag as a reference: no split there.
+          const editor = document.querySelector<HTMLElement>(
+            `[data-chat-view-thread-id="${THREAD_ID}"] [data-testid="composer-editor"]`,
+          )!;
+          const editorRect = editor.getBoundingClientRect();
+          for (const type of ["dragover", "drop"] as const) {
+            editor.dispatchEvent(
+              new DragEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: transfer,
+                clientX: editorRect.right - 8,
+                clientY: editorRect.top + editorRect.height / 2,
+              }),
+            );
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          expect(panel().isOpen).toBe(false);
+          expect(document.querySelector('[data-testid="thread-split-drop-zone"]')).toBeNull();
+
+          // Right half: the drop opens the thread beside.
+          const right = dispatchDrag("dragover", transcript, transfer, 0.8);
+          expect(right.defaultPrevented).toBe(true);
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector<HTMLElement>('[data-testid="thread-split-drop-zone"]')?.dataset
+                .dropSide,
+            ).toBe("right"),
+          );
+          dispatchDrag("drop", transcript, transfer, 0.8);
+          await vi.waitFor(() => {
+            expect(panel().isOpen).toBe(true);
+            expect(panel().activeSurfaceId).toBe(`thread:${OTHER_ID}`);
+          });
+          expect(document.querySelector('[data-testid="thread-split-drop-zone"]')).toBeNull();
+
+          // The main thread itself never splits.
+          const self = new DataTransfer();
+          writeThreadReferenceDrag(self, [{ threadId: THREAD_ID, title: "Main" }]);
+          expect(dispatchDrag("dragover", transcript, self, 0.8).defaultPrevented).toBe(false);
+        } finally {
+          window.dispatchEvent(new DragEvent("dragend"));
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
+          await mounted.cleanup();
+        }
+      });
     });
 
     it("keeps the status cards inline when the side space setting is off", async () => {

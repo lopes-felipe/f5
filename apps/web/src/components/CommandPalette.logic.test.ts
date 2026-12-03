@@ -314,6 +314,21 @@ describe("buildNestedSearchItems", () => {
     expect(search("choose theme:", false)[0]?.[1]).toHaveLength(3);
   });
 
+  it("keeps an excluded submenu's options out of the root search", () => {
+    const beside = {
+      ...newThreadIn,
+      value: "action:open-thread-beside",
+      title: "Open thread beside...",
+      groups: [{ value: "threads", label: "Threads", items: [action("beside:a", "Roadmap")] }],
+    };
+    expect(buildNestedSearchItems([beside], "roadmap").map((item) => item.title)).toEqual([
+      "Open thread beside Roadmap",
+    ]);
+    expect(
+      buildNestedSearchItems([{ ...beside, excludeFromNestedSearch: true }], "roadmap"),
+    ).toEqual([]);
+  });
+
   it("falls back to the full search from a submenu with no match", () => {
     expect(search("f5", true)).toEqual([["Projects", ["f5"]]]);
     expect(search("add project", true)).toEqual([["Actions", ["Add project"]]]);

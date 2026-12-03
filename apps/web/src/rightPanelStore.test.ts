@@ -8,6 +8,7 @@ import {
 
 import {
   type ThreadRightPanelState,
+  isThreadSurface,
   selectSurfaceHeaderState,
   selectFilePreviewVisible,
   selectThreadRightPanelState,
@@ -16,6 +17,7 @@ import {
 
 const THREAD_A = ThreadId.makeUnsafe("thread-a");
 const THREAD_B = ThreadId.makeUnsafe("thread-b");
+const THREAD_C = ThreadId.makeUnsafe("thread-c");
 
 describe("rightPanelStore", () => {
   it("gives the editor shortcut only to an open active file surface", () => {
@@ -126,6 +128,97 @@ describe("rightPanelStore", () => {
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_B),
     ).toMatchObject({ isOpen: true, activeSurfaceId: "pr:github:o/r#1" });
+  });
+
+  it("opens another thread beside the main one, once, and never the main thread itself", () => {
+    const panels = useRightPanelStore.getState();
+    panels.openThreadBeside(THREAD_A, THREAD_B, "Thread B");
+    panels.openThreadBeside(THREAD_A, THREAD_B, "Thread B");
+    panels.openThreadBeside(THREAD_A, THREAD_A, "Thread A");
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_A);
+    expect(panel.isOpen).toBe(true);
+    expect(panel.surfaces).toEqual([
+      { id: `thread:${THREAD_B}`, kind: "thread", threadId: THREAD_B, title: "Thread B" },
+    ]);
+    expect(isThreadSurface(panel.surfaces[0])).toBe(true);
+    // Opening beside is a user choice, so a later auto-dock never overrides it.
+    expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_A]).toBeGreaterThan(0);
+  });
+
+  it("swaps the main thread with the thread beside it", () => {
+    const panels = useRightPanelStore.getState();
+    panels.open(THREAD_A, "files");
+    panels.openThreadBeside(THREAD_A, THREAD_B, "Thread B");
+    const mainA = { title: "Thread A", sideChatOf: null };
+    expect(panels.makeMainThread(THREAD_A, "files", mainA)).toBeNull();
+    expect(panels.makeMainThread(THREAD_A, `thread:${THREAD_B}`, mainA)).toBe(THREAD_B);
+    const state = useRightPanelStore.getState();
+    const oldMain = selectThreadRightPanelState(state.byThreadId, THREAD_A);
+    expect(oldMain.surfaces.map((surface) => surface.id)).toEqual(["files"]);
+    expect(oldMain.activeSurfaceId).toBe("files");
+    const newMain = selectThreadRightPanelState(state.byThreadId, THREAD_B);
+    expect(newMain).toMatchObject({ isOpen: true, activeSurfaceId: `thread:${THREAD_A}` });
+    expect(newMain.surfaces).toEqual([
+      { id: `thread:${THREAD_A}`, kind: "thread", threadId: THREAD_A, title: "Thread A" },
+    ]);
+  });
+
+  it("keeps a side chat a side chat through a Make main round trip", () => {
+    const panels = useRightPanelStore.getState();
+    // Parent A has side chat B. Make B main: A opens beside B as a thread.
+    panels.openSideChat(THREAD_A, THREAD_B, "Side B");
+    expect(
+      panels.makeMainThread(THREAD_A, `side:${THREAD_B}`, { title: "Parent A", sideChatOf: null }),
+    ).toBe(THREAD_B);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_B).surfaces,
+    ).toEqual([
+      { id: `thread:${THREAD_A}`, kind: "thread", threadId: THREAD_A, title: "Parent A" },
+    ]);
+    // Make A main again: B returns to A's panel as its side chat, not a thread.
+    expect(
+      panels.makeMainThread(THREAD_B, `thread:${THREAD_A}`, {
+        title: "Side B",
+        sideChatOf: THREAD_A,
+      }),
+    ).toBe(THREAD_A);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_A).surfaces,
+    ).toEqual([{ id: `side:${THREAD_B}`, kind: "side-chat", threadId: THREAD_B, title: "Side B" }]);
+    // Opening the same thread as the other kind replaces the tab, never doubles it.
+    panels.openThreadBeside(THREAD_A, THREAD_B, "Side B");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_A).surfaces.map(
+        (surface) => surface.id,
+      ),
+    ).toEqual([`thread:${THREAD_B}`]);
+    panels.openSideChat(THREAD_A, THREAD_B, "Side B");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_A).surfaces.map(
+        (surface) => surface.id,
+      ),
+    ).toEqual([`side:${THREAD_B}`]);
+  });
+
+  it("drops a deleted thread from every panel that shows it beside another", () => {
+    const panels = useRightPanelStore.getState();
+    panels.open(THREAD_A, "files");
+    panels.openThreadBeside(THREAD_A, THREAD_B, "Thread B");
+    panels.closeSurface(THREAD_A, "files");
+    panels.open(THREAD_A, "files");
+    // A closed split tab sits in history too.
+    panels.openThreadBeside(THREAD_C, THREAD_B, "Thread B");
+    panels.closeSurface(THREAD_C, `thread:${THREAD_B}`);
+    panels.removeThread(THREAD_B);
+    const state = useRightPanelStore.getState();
+    const panelA = selectThreadRightPanelState(state.byThreadId, THREAD_A);
+    expect(panelA.surfaces.map((surface) => surface.id)).toEqual(["files"]);
+    expect(panelA.activeSurfaceId).toBe("files");
+    expect(
+      state.closedHistory.some(
+        (entry) => isThreadSurface(entry.surface) && entry.surface.threadId === THREAD_B,
+      ),
+    ).toBe(false);
   });
 
   it("never auto-docks over an open panel", () => {

@@ -1,20 +1,23 @@
 import { MessageSquareIcon, MessageSquarePlusIcon } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { ThreadId } from "@t3tools/contracts";
 import { useStore } from "../../../store";
 import { openNewSideChat } from "../../../lib/sideChats";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { MenuItem, MenuSeparator } from "../../ui/menu";
+import { EmbeddedChatContext } from "../embeddedChatContext";
 import { toastManager } from "../../ui/toast";
 
 export function SideChatMenuItems({ threadId }: { threadId: ThreadId }) {
   const [busy, setBusy] = useState(false);
+  const embedded = useContext(EmbeddedChatContext);
   const parent = useStore((state) => state.threads.find((thread) => thread.id === threadId));
   const children = useStore(
     useShallow((state) => state.threads.filter((thread) => thread.sideChatOf === threadId)),
   );
-  if (!parent || parent.sideChatOf) return null;
+  // Embedded, a new side chat's tab would land in a panel nobody sees.
+  if (!parent || parent.sideChatOf || embedded) return null;
   return (
     <>
       <MenuSeparator />

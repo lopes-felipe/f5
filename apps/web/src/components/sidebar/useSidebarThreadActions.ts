@@ -5,7 +5,7 @@ import {
 } from "@t3tools/shared/threadWorkspace";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { applyBulkThreadAction } from "../../bulkThreadActions";
 import {
@@ -34,6 +34,7 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { isMacPlatform } from "../../lib/utils";
 import { readNativeApi } from "../../nativeApi";
 import { normalizeLocalPath } from "../../localPathBridge";
+import { openThreadBeside } from "../../lib/splitThreads";
 import { useStore } from "../../store";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { Project, ThreadListItem } from "../../types";
@@ -79,6 +80,9 @@ export function useSidebarThreadActions(input: {
 }) {
   const { projects, threads, routeThreadId, activeThread, activeDraftThread, confirmThreadDelete } =
     input;
+  // Read by the Option-click handler, so switching threads doesn't re-render every row.
+  const routeThreadIdRef = useRef(routeThreadId);
+  routeThreadIdRef.current = routeThreadId;
   const navigate = useNavigate();
   const createProjectBackedDraftThread = useCreateProjectBackedDraftThread();
   const startScratchThread = useStartScratchThread();
@@ -441,6 +445,16 @@ export function useSidebarThreadActions(input: {
       const isModClick = isMac ? event.metaKey : event.ctrlKey;
       const isShiftClick = event.shiftKey;
       const isDraft = options?.isDraft === true;
+
+      // Option/Alt-click opens the thread beside the current one (split view);
+      // Cmd/Ctrl-click stays multi-select.
+      // Read through refs so switching threads doesn't re-render every row.
+      if (!isDraft && event.altKey && !isModClick && !isShiftClick) {
+        if (openThreadBeside(routeThreadIdRef.current, threadId)) {
+          event.preventDefault();
+          return;
+        }
+      }
 
       if (!isDraft && isModClick) {
         event.preventDefault();
