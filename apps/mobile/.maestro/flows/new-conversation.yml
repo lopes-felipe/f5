@@ -19,13 +19,14 @@ appId: io.github.lopesfelipe.f5.mobile
 - tapOn:
     id: "new-conversation-message"
 - inputText: "Fixture conversation from iPhone"
-- hideKeyboard
-# The multiline field has no dismiss key, so iOS hideKeyboard falls back to taps that can land on
-# Start and begin the conversation already. The waits below check it started either way.
+# The multiline field has no dismiss key, and iOS hideKeyboard falls back to taps that can land on
+# Start (or give up). A tap on the caption above the field dismisses the keyboard instead: the
+# scroll view lets untouched taps through.
+- tapOn: "Runs in the project checkout."
 - tapOn:
     id: "new-conversation-start"
     enabled: true
-    optional: true
+    retryTapIfNoChange: true
 # The sheet goes once the host started the conversation; a saved but unconfirmed attempt keeps
 # it open with Check and Retry.
 - extendedWaitUntil:

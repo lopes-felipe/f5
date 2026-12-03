@@ -26,4 +26,4 @@ appId: io.github.lopesfelipe.f5.mobile
 - extendedWaitUntil:
     visible: "Fixture reply from iPhone"
     timeout: 20000
-- hideKeyboard
+# The keyboard stays up; the caller's back swipe pops the thread and dismisses it.
