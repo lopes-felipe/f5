@@ -26,7 +26,7 @@ import {
   CLAUDE_CHROME_BROWSER_BUNDLE_IDS,
   extractClaudeChromeDescriptor,
   extractClaudeChromeWindowsDescriptor,
-  type DescriptorSource,
+  fileDescriptorSource,
 } from "../src/provider/claudeChromeDescriptorExtraction";
 import {
   claudeRecordWithFloors,
@@ -77,18 +77,11 @@ if (sdkVersion !== pinned)
   );
 
 const handle = await open(binary, "r");
-const size = (await handle.stat()).size;
-const source: DescriptorSource = {
-  size,
-  read: async (offset, length) => {
-    const buffer = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-    return buffer.subarray(0, bytesRead);
-  },
-};
 if (windowsProbe) {
   try {
-    const descriptor = await extractClaudeChromeWindowsDescriptor(source);
+    const descriptor = await extractClaudeChromeWindowsDescriptor(
+      await fileDescriptorSource(handle),
+    );
     const sha256 = createHash("sha256");
     for await (const chunk of handle.createReadStream({ start: 0, autoClose: false }))
       sha256.update(chunk);
@@ -114,7 +107,7 @@ if (windowsProbe) {
 
 let descriptor;
 try {
-  descriptor = await extractClaudeChromeDescriptor(source);
+  descriptor = await extractClaudeChromeDescriptor(await fileDescriptorSource(handle));
 } finally {
   await handle.close();
 }

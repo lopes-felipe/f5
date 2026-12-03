@@ -1,3 +1,5 @@
+import type { FileHandle } from "node:fs/promises";
+
 /**
  * Static Claude in Chrome descriptor extraction from the shipped Claude CLI. The CLI is a
  * Bun single-file executable: its JavaScript chunks follow the bytecode section, each
@@ -45,6 +47,18 @@ export function bufferSource(buffer: Buffer): DescriptorSource {
     size: buffer.length,
     read: async (offset, length) =>
       buffer.subarray(offset, Math.min(buffer.length, offset + length)),
+  };
+}
+
+export async function fileDescriptorSource(handle: FileHandle): Promise<DescriptorSource> {
+  const size = (await handle.stat()).size;
+  return {
+    size,
+    read: async (offset, length) => {
+      const buffer = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      return buffer.subarray(0, bytesRead);
+    },
   };
 }
 

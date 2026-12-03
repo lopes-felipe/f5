@@ -1,4 +1,4 @@
-import { openAsBlob } from "node:fs";
+import { open } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   CHUNK_MARKER,
@@ -7,6 +7,7 @@ import {
   bufferSource,
   extractClaudeChromeDescriptor,
   extractClaudeChromeWindowsDescriptor,
+  fileDescriptorSource,
   scanOffsets,
 } from "./claudeChromeDescriptorExtraction";
 import { resolveBundledClaudeExecutable } from "./claudeSdkExecutable";
@@ -189,18 +190,20 @@ describe("Claude in Chrome Windows descriptor extraction", () => {
   it.runIf(process.platform === "win32" && process.arch === "x64")(
     "extracts the Windows setup descriptor from the bundled x64 SDK executable",
     async () => {
-      const artifact = await openAsBlob(resolveBundledClaudeExecutable());
-      const descriptor = await extractClaudeChromeWindowsDescriptor({
-        size: artifact.size,
-        read: async (offset, length) =>
-          Buffer.from(await artifact.slice(offset, offset + length).arrayBuffer()),
-      });
-      expect(descriptor.browsers.map(({ id }) => id)).toContain("chrome");
-      expect(descriptor.browsers.find(({ id }) => id === "chrome")?.registryKey).toBe(
-        "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts",
-      );
-      expect(descriptor.nativeHostArgs).toEqual(["--chrome-native-host"]);
-      expect(descriptor.mcpArgs).toEqual(["--claude-in-chrome-mcp"]);
+      const artifact = await open(resolveBundledClaudeExecutable(), "r");
+      try {
+        const descriptor = await extractClaudeChromeWindowsDescriptor(
+          await fileDescriptorSource(artifact),
+        );
+        expect(descriptor.browsers.map(({ id }) => id)).toContain("chrome");
+        expect(descriptor.browsers.find(({ id }) => id === "chrome")?.registryKey).toBe(
+          "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts",
+        );
+        expect(descriptor.nativeHostArgs).toEqual(["--chrome-native-host"]);
+        expect(descriptor.mcpArgs).toEqual(["--claude-in-chrome-mcp"]);
+      } finally {
+        await artifact.close();
+      }
     },
     30_000,
   );
