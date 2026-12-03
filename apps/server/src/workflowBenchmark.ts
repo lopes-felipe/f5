@@ -149,18 +149,25 @@ export function benchmarkDeliveryRows(
         ) AS conflicting
       FROM deliveries d
       JOIN projection_threads p ON p.thread_id = d.threadId AND p.project_id = ${projectId}
-      ${
-        outputsOnly
-          ? sql`WHERE EXISTS (SELECT 1 FROM workflow_benchmark_outputs o
-        WHERE o.run_kind = ${input.runKind} AND o.workflow_id = ${input.workflowId}
-          AND o.task_id = json_extract(d.attribution, '$.taskId') AND o.turn_id = d.turnId
-          AND o.thread_id = d.threadId)`
-          : sql``
-      }
     )
     ${
       pageOffset === undefined
-        ? sql``
+        ? outputsOnly
+          ? sql`
+      , origins AS (
+        SELECT *, MIN(orderId) OVER (PARTITION BY taskId, originId) AS firstOrder FROM scoped
+      ), ranked AS (
+        SELECT *, DENSE_RANK() OVER (PARTITION BY taskId ORDER BY firstOrder) AS attemptNumber
+        FROM origins
+      ), outputs AS (
+        SELECT r.* FROM ranked r WHERE EXISTS (
+          SELECT 1 FROM workflow_benchmark_outputs o
+          WHERE o.run_kind = ${input.runKind} AND o.workflow_id = ${input.workflowId}
+            AND o.task_id = r.taskId AND o.turn_id = r.turnId AND o.thread_id = r.threadId
+        )
+      )
+    `
+          : sql``
         : sql`
       , origins AS (
         SELECT *, MIN(orderId) OVER (PARTITION BY taskId, originId) AS firstOrder FROM scoped
@@ -188,7 +195,7 @@ export function benchmarkDeliveryRows(
     `
     }
     SELECT d.*, f.turn_id AS factId, f.model AS factModel, f.provider_name AS factProvider,
-      ${pageOffset === undefined ? sql`NULL AS attemptNumber, NULL AS pageCount, NULL AS pageAttempts` : sql`metadata.*`},
+      ${pageOffset === undefined ? sql`${outputsOnly ? sql`d.attemptNumber` : sql`NULL`} AS attemptNumber, NULL AS pageCount, NULL AS pageAttempts` : sql`metadata.*`},
       m.model AS effectiveModel, m.rerouted, COALESCE(f.recorded_at, f.completed_at) AS recordedAt,
       f.input_tokens AS input, f.output_tokens AS output, f.cache_read_tokens AS cacheRead,
       f.cache_write_tokens AS cacheWrite, f.total_tokens AS tokens, f.provider_cost_usd AS cost,
@@ -202,7 +209,7 @@ export function benchmarkDeliveryRows(
           AND NOT EXISTS (SELECT 1 FROM provider_turn_deliveries next
             WHERE next.command_id = q.command_id AND next.state = 'accepted')
       ) AS pausedContinuation
-    FROM ${pageOffset === undefined ? sql`scoped d` : sql`metadata LEFT JOIN page d ON 1 = 1`}
+    FROM ${pageOffset === undefined ? (outputsOnly ? sql`outputs d` : sql`scoped d`) : sql`metadata LEFT JOIN page d ON 1 = 1`}
     LEFT JOIN projection_turns AS t ON t.thread_id = d.threadId AND t.turn_id = d.turnId
     LEFT JOIN projection_turn_usage_facts AS f ON f.turn_id = d.turnId AND f.thread_id = d.threadId
       AND f.project_id = ${projectId}
@@ -405,7 +412,14 @@ export function getWorkflowBenchmark(
       run.projectId,
       historicalPartial ? phaseTasks : [],
       select.kind === "turns"
-        ? { taskIds: phaseTasks.map((task) => task.id), pageOffset: select.offset ?? 0 }
+        ? {
+            taskIds: phaseTasks.flatMap(({ id }) =>
+              select.phase === "revision"
+                ? [id, id.replace(/^revision-/, "revision-condense-")]
+                : [id],
+            ),
+            pageOffset: select.offset ?? 0,
+          }
         : { outputsOnly: select.kind === "findings" },
     );
     const aliases = resolveModelAliases(settings.usageModelAliases);
@@ -681,6 +695,7 @@ export function getWorkflowBenchmark(
         (attribution.findingRefs?.length ?? 0) > 0 &&
         turn.turnId &&
         turn.threadId &&
+        turn.usage.pending === 0 &&
         turn.status !== "Reverted" &&
         turn.status !== "running" &&
         outputByTurn.get(workflowTurnKey(turn.threadId, turn.turnId))?.coverage !== "structured"

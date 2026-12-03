@@ -2329,8 +2329,7 @@ export function runtimeEventToActivities(
       const report =
         event.provider === "claudeAgent" &&
         event.payload.status === "completed" &&
-        summary?.includes("f5-findings-v1") &&
-        summary.length <= 8_000
+        summary?.includes("f5-findings-v1")
           ? parseWorkflowFindingOutput(summary, "findings")
           : null;
       return [

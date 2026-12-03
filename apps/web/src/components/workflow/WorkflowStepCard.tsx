@@ -217,6 +217,7 @@ export function WorkflowStepCard(props: {
     <Link
       to="/$threadId"
       params={{ threadId: step.threadId }}
+      data-benchmark-thread-link
       data-slot="workflow-step"
       data-step-state={step.state}
       className={className}

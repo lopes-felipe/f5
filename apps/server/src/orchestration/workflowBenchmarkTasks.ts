@@ -77,6 +77,7 @@ export function benchmarkPhase(taskId: string): WorkflowBenchmarkPhase | null {
 }
 
 export function benchmarkOutputKind(taskId: string): "findings" | "dispositions" | null {
+  if (taskId.startsWith("revision-condense-")) return null;
   switch (benchmarkPhase(taskId)) {
     case "reviews":
     case "code-review":
@@ -101,6 +102,7 @@ export function benchmarkRole(taskId: string): string {
     return `Reviewer ${suffix}`;
   }
   if (taskId.startsWith("author-")) return `Author ${suffix}`;
+  if (taskId.startsWith("revision-condense-")) return `Condense ${suffix}`;
   if (taskId.startsWith("revision-")) return `Revision ${suffix}`;
   if (taskId.startsWith("investigator-")) return `Investigator ${suffix}`;
   const phase = benchmarkPhase(taskId);

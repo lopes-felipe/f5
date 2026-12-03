@@ -21,6 +21,10 @@ import {
 
 import { ProviderTurnDeliveryRepository } from "./Services/ProviderTurnDeliveryRepository.ts";
 import type { ProviderTurnDeliveryOutcome } from "./Services/ProviderTurnDeliveryWorker.ts";
+import {
+  workflowReportArtifacts,
+  type WithWorkflowReportArtifacts,
+} from "./workflowSharedUtils.ts";
 
 /** Continuations can finish a stage, but an unrelated prompt on its thread cannot. */
 export const makeWorkflowDeliveryOriginResolver = Effect.gen(function* () {
@@ -158,15 +162,35 @@ export const makeWorkflowStageDispatchResolver = Effect.gen(function* () {
 /** A shared thread can move on before delivery acceptance reaches the workflow. */
 export const makeWorkflowStageThreadResolver = Effect.gen(function* () {
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const attachStructuredReports = (thread: OrchestrationThread & WithWorkflowReportArtifacts) =>
+    Effect.gen(function* () {
+      if (sqlOption._tag === "None" || thread.latestTurn?.state !== "completed") return thread;
+      const artifacts = yield* sqlOption.value<{ readonly key: string; readonly rank: number }>`
+        SELECT artifact_kind || ':' || artifact_id AS key,
+          CASE WHEN metadata_json IS NULL OR metadata_json = '[]' THEN 1 ELSE 2 END AS rank
+        FROM workflow_benchmark_artifacts
+        WHERE thread_id = ${thread.id} AND turn_id = ${thread.latestTurn.turnId}
+          AND kind = 'findings' AND coverage = 'structured'
+      `;
+      return artifacts.length
+        ? {
+            ...thread,
+            [workflowReportArtifacts]: new Map([
+              ...(thread[workflowReportArtifacts] ?? []),
+              ...artifacts.map(({ key, rank }) => [key, rank] as const),
+            ]),
+          }
+        : thread;
+    }).pipe(bestEffortBenchmark("read structured review artifacts", thread));
   return (
-    thread: OrchestrationThread | undefined,
+    thread: (OrchestrationThread & WithWorkflowReportArtifacts) | undefined,
     dispatch: WorkflowStageDispatchTurn,
     pinnedMessageId?: string | null,
     pinnedPlanId?: string | null,
   ) =>
     Effect.gen(function* () {
       if (!thread || dispatch.kind === "pending") return undefined;
-      if (dispatch.kind === "any") return thread;
+      if (dispatch.kind === "any") return yield* attachStructuredReports(thread);
       if (
         dispatch.turnId === thread.latestTurn?.turnId &&
         (pinnedMessageId === undefined ||
@@ -177,7 +201,7 @@ export const makeWorkflowStageThreadResolver = Effect.gen(function* () {
           thread.latestTurn.state === "completed" &&
           thread.latestTurn.processingQuiescedAt === null
           ? undefined
-          : thread;
+          : yield* attachStructuredReports(thread);
       }
       if (sqlOption._tag === "None") return undefined;
       const sql = sqlOption.value;
@@ -221,7 +245,7 @@ export const makeWorkflowStageThreadResolver = Effect.gen(function* () {
           AND (${pinnedPlanId ?? null} IS NULL OR plan_id = ${pinnedPlanId ?? null})
         ORDER BY created_at DESC, plan_id DESC LIMIT 1
       `;
-      return {
+      return yield* attachStructuredReports({
         ...thread,
         latestTurn: turn,
         messages: [
@@ -246,7 +270,7 @@ export const makeWorkflowStageThreadResolver = Effect.gen(function* () {
             implementationThreadId: null,
           })),
         ],
-      } satisfies OrchestrationThread;
+      });
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Workflow stage output lookup failed", {

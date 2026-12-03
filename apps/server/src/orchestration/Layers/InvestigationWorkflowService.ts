@@ -1244,7 +1244,9 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         )) ||
           (investigation.investigator.investigationStatus === "completed" &&
             (investigation.investigator.investigationTurnId === null ||
-              investigation.investigator.investigationMessageId === null)))
+              (investigation.investigator.investigationTurnId === completedTurn.turnId &&
+                investigation.investigator.investigationMessageId === null &&
+                completedTurn.assistantMessageId !== null))))
       ) {
         const nextWorkflow = withInvestigationCompleted({
           workflow,
@@ -1357,7 +1359,10 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           return current;
         }
 
-        const snapshot = snapshotForPass ?? (yield* orchestrationEngine.getReadModel());
+        const snapshot = yield* hydratePinnedOutputs(
+          current,
+          snapshotForPass ?? (yield* orchestrationEngine.getReadModel()),
+        );
         snapshotForPass = null;
         const reports = new Map<WorkflowParticipantId, string | null>();
         const reportOf = (id: WorkflowParticipantId) => {
@@ -1648,6 +1653,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       let nextWorkflow = workflow;
+      let hydratedSnapshot: OrchestrationReadModel | undefined;
       for (const task of investigationReviewTasks(workflow)) {
         const state = reviewTaskState(nextWorkflow, task);
         const sentinel =
@@ -1655,8 +1661,9 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         if (state.status !== "error" || state.error !== sentinel) {
           continue;
         }
+        hydratedSnapshot ??= yield* hydratePinnedOutputs(workflow, snapshot);
         const sourceReport = investigationReport(
-          snapshot,
+          hydratedSnapshot,
           requireInvestigator(
             nextWorkflow,
             task.kind === "cross" ? task.revieweeId : task.investigatorId,
@@ -1694,9 +1701,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         workflow,
         yield* hydratePinnedOutputs(workflow, snapshot),
       );
-      if (
-        synthesisContributionsMissing(workflow, collectSynthesisContributions(workflow, snapshot))
-      ) {
+      if (synthesisContributionsMissing(workflow, contributions)) {
         return workflow;
       }
       const nextWorkflow = {

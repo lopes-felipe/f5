@@ -1,4 +1,5 @@
 import { posix, win32 } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { WorkflowReviewTarget } from "@t3tools/contracts";
 import type { Finding, Disposition } from "./workflowFindingProtocol.ts";
 
@@ -169,20 +170,25 @@ export function verifiesTargetedTest(
     !/^(?:(?:bun|npm|pnpm|yarn)(?:\s+run)?\s+test\b|(?:bunx|npx)\s+(?:vitest|jest)\b|(?:pytest|vitest|jest|ctest|rspec|go test)\b)/i.test(
       lastCommand,
     ) ||
-    !selector.test(lastCommand) ||
-    !output.includes(testCase)
+    !selector.test(lastCommand)
   )
     return false;
+  const resultMarker = target
+    ? /^(?:[×✕✗] |FAIL(?:ED)? +|not ok \d+ - |--- FAIL: )/
+    : /^(?:[✓✔√] |PASS +|ok \d+ - |--- PASS: )/;
+  const exactResult = stripVTControlCharacters(output)
+    .split(/\r?\n/)
+    .some((line) => {
+      const result = line.trim();
+      if (!resultMarker.test(result) || /#\s*(?:skip|todo)\b/i.test(result)) return false;
+      const name = result
+        .replace(resultMarker, "")
+        .replace(/\s+(?:\(\d+(?:\.\d+)?\s*m?s\)|\d+(?:\.\d+)?\s*m?s)$/, "")
+        .trim();
+      return name === testCase || name.split(/\s+(?:>|›)\s+/).at(-1) === testCase;
+    });
+  if (!exactResult) return false;
   if (!target) return true;
-  if (
-    !output
-      .split(/\r?\n/)
-      .some(
-        (line) =>
-          line.includes(testCase) && /(?:\bFAIL(?:ED)?\b|\bAssertionError\b|[×✕✗])/.test(line),
-      )
-  )
-    return false;
   const firstLine = output.trimStart().split(/\r?\n/, 1)[0]?.split(/\s+/, 1)[0];
   return Boolean(
     (target.headRevision &&

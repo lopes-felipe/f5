@@ -129,7 +129,6 @@ import {
 } from "../workflowStageDispatch.ts";
 import {
   acceptedDeliveryMatchesCurrentTurn,
-  canConsumeCompletedStageTurn,
   hasNewerActiveStageTurn,
   isStageAlreadyCompletedWith,
   transitionStageCompleted,
@@ -166,7 +165,7 @@ type CodeReviewStage = {
 // A running stage only completes with the turn its own dispatch started, so a
 // stale or user-started turn on a reused thread cannot stand in for it. Error
 // and unpinned-completed stages keep the original recovery rules.
-function canConsumeCompletedStageTurn(
+function canConsumeCompletedReviewTurn(
   stage: CodeReviewStage,
   thread: OrchestrationReadModel["threads"][number] | null | undefined,
   dispatch: WorkflowStageDispatchTurn,
@@ -185,35 +184,6 @@ function canConsumeCompletedStageTurn(
       stage.pinnedTurnId === null &&
       stageDispatchAllowsTurn(dispatch, completedTurn.turnId))
   );
-}
-
-function hasNewerActiveStageTurn(
-  stageUpdatedAt: string,
-  thread: OrchestrationReadModel["threads"][number] | null | undefined,
-): boolean {
-  return (
-    hasActiveRunningTurn(thread) &&
-    thread?.latestTurn !== null &&
-    thread?.latestTurn !== undefined &&
-    thread.latestTurn.requestedAt >= stageUpdatedAt
-  );
-}
-
-function acceptedDeliveryMatchesCurrentTurn(
-  delivery: ProviderTurnDelivery,
-  thread: OrchestrationReadModel["threads"][number] | null | undefined,
-): boolean {
-  if (delivery.state !== "accepted" || delivery.providerTurnId === null) {
-    return false;
-  }
-  const latestTurn = thread?.latestTurn ?? null;
-  if (!latestTurn) {
-    return true;
-  }
-  if (latestTurn.turnId === delivery.providerTurnId) {
-    return latestTurn.state === "running";
-  }
-  return delivery.preSendTurnIds.some((turnId) => turnId === latestTurn.turnId);
 }
 
 function updateReviewer(
@@ -751,7 +721,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         baseRevision: base,
         headRevision: checkout.headSha,
       } satisfies WorkflowReviewTarget;
-    }).pipe(Effect.orElseSucceed(() => undefined));
+    }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
   const resolveRunningStageDispatch = (stage: CodeReviewStage) =>
     resolveStageDispatch(
       stage.status !== "completed" || stage.pinnedTurnId === null ? stage.dispatchCommandId : null,
@@ -1215,6 +1185,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
           return;
         }
         const snapshot = yield* orchestrationEngine.getReadModel();
+        const target = yield* frozenReviewTarget(current, snapshot);
         let failures = 0;
         for (const { id: reviewerId, reviewer } of pendingReviewers) {
           const reviewerThread = snapshot.threads.find((thread) => thread.id === reviewer.threadId);
@@ -1278,6 +1249,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
               reviewer,
               commandId,
               createdAt: updatedAt,
+              target,
               retry:
                 queued?.kind === "turn"
                   ? queued.retry
@@ -1354,7 +1326,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         return workflow;
       }
 
-      if (reviewer && canConsumeCompletedStageTurn(reviewer.reviewer, thread, dispatch)) {
+      if (reviewer && canConsumeCompletedReviewTurn(reviewer.reviewer, thread, dispatch)) {
         const nextWorkflow = resetConsolidationAfterReviewerUpdate(
           withCompletedReviewer({
             workflow,
@@ -1373,7 +1345,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
 
       if (
         workflow.consolidation.threadId === threadId &&
-        canConsumeCompletedStageTurn(workflow.consolidation, thread, dispatch)
+        canConsumeCompletedReviewTurn(workflow.consolidation, thread, dispatch)
       ) {
         const nextWorkflow = withConsolidationCompleted({
           workflow,
@@ -1859,9 +1831,10 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
       }
       const origin = yield* resolveDeliveryOrigin(outcome);
       if (
-        ![workflow.reviewerA, workflow.reviewerB, workflow.consolidation].some(
-          (stage) => isRunningDispatch(stage) && stage.dispatchCommandId === origin,
-        )
+        ![
+          ...codeReviewReviewers(workflow).map(({ reviewer }) => reviewer),
+          workflow.consolidation,
+        ].some((stage) => isRunningDispatch(stage) && stage.dispatchCommandId === origin)
       )
         return;
       const updatedAt = new Date().toISOString();
@@ -2551,6 +2524,10 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
                       reviewer,
                       commandId: freshCommandId,
                       createdAt: updatedAt,
+                      target: yield* frozenReviewTarget(
+                        runningWorkflow,
+                        yield* orchestrationEngine.getReadModel(),
+                      ),
                       retry: {
                         kind: "retry",
                         reusedThread: true,

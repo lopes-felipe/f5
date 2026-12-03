@@ -15,6 +15,7 @@ import {
   bestEffortBenchmark,
   findWorkflowRun,
   materializeWorkflowBenchmark,
+  reconcileLateBenchmarkArtifact,
 } from "./workflowBenchmarkPersistence.ts";
 
 /** All calls run inside the engine's existing command/event transaction. */
@@ -48,6 +49,7 @@ export function makeCommitSideEffects({
           bestEffortBenchmark("materialize pinned outputs", undefined),
         );
       }
+      yield* reconcileLateBenchmarkArtifact(sql, savedEvent, readModel);
       if (
         savedEvent.type === "project.workflow-deleted" ||
         savedEvent.type === "project.code-review-workflow-deleted" ||

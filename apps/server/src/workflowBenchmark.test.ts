@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CodeReviewWorkflow,
   CommandId,
+  MessageId,
   OrchestrationEvent,
   ProviderRuntimeEvent,
   ThreadId,
@@ -25,6 +26,7 @@ import { parseWorkflowFindingOutput } from "./orchestration/workflowFindingProto
 import {
   captureWorkflowBenchmarkArtifact,
   materializeWorkflowBenchmark,
+  reconcileLateBenchmarkArtifact,
 } from "./orchestration/workflowBenchmarkPersistence.ts";
 import { createEmptyReadModel } from "./orchestration/projector.ts";
 import { recordEffectiveTurnModel } from "./orchestration/workflowTurnModel.ts";
@@ -33,7 +35,11 @@ import {
   verifiesPlanCorrection,
   verifiesTargetedTest,
 } from "./orchestration/workflowFindingEvidence.ts";
-import { reviewFeedbackForPinnedTurn } from "./orchestration/workflowSharedUtils.ts";
+import {
+  getFinishedWorkflowReport,
+  reviewFeedbackForPinnedTurn,
+  workflowReportArtifacts,
+} from "./orchestration/workflowSharedUtils.ts";
 
 const empty = "## Review\n\n" + ["~~~f5-findings-v1", "[]", "~~~"].join("\n");
 
@@ -109,6 +115,20 @@ test("requires changes at the reported location and a named test against the rev
       target,
     ),
   ).toBe(false);
+  expect(
+    verifiesTargetedTest(
+      "vitest -t rejectsInvalidInput",
+      "✓ src/input.test.ts > rejectsInvalidInputWithCache 2ms",
+      "rejectsInvalidInput",
+    ),
+  ).toBe(false);
+  expect(
+    verifiesTargetedTest(
+      "vitest -t rejectsInvalidInput",
+      "✓ src/input.test.ts > rejectsInvalidInput 2ms",
+      "rejectsInvalidInput",
+    ),
+  ).toBe(true);
 });
 
 test("separates the terminal metadata and keeps quoted and nested examples in the report", () => {
@@ -122,13 +142,18 @@ test("separates the terminal metadata and keeps quoted and nested examples in th
     .map((line) => "> " + line)
     .join("\n");
   const nested = ["~~~~md", empty, "~~~~"].join("\n");
-  for (const markdown of [quoted, nested]) {
+  const listExample = ["- Example:", "", "  ~~~f5-findings-v1", "  []", "  ~~~"].join("\n");
+  for (const markdown of [quoted, nested, listExample]) {
     expect(parseWorkflowFindingOutput(markdown, "findings")).toEqual({
       markdown,
       coverage: "unavailable",
       metadata: null,
     });
   }
+  expect(parseWorkflowFindingOutput(listExample + "\n\n" + empty, "findings")).toMatchObject({
+    markdown: listExample + "\n\n## Review",
+    coverage: "structured",
+  });
   for (const markdown of [empty + "\n" + empty, empty.slice(0, -3), empty + "\nConclusion"]) {
     const result = parseWorkflowFindingOutput(markdown, "findings");
     expect(result.coverage).toBe("invalid");
@@ -145,6 +170,53 @@ test("separates the terminal metadata and keeps quoted and nested examples in th
 
 const now = "2090-01-01T00:00:00.000Z";
 const later = "2090-01-01T00:00:01.000Z";
+test("keeps an exact structured-only message even when a longer plan was submitted", () => {
+  const turnId = TurnId.make("review-turn");
+  const messageId = MessageId.make("review-message");
+  const thread = {
+    latestTurn: {
+      turnId,
+      assistantMessageId: messageId,
+      state: "completed" as const,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: later,
+      processingQuiescedAt: later,
+    },
+    session: null,
+    messages: [
+      {
+        id: messageId,
+        role: "assistant" as const,
+        turnId,
+        text: "",
+        streaming: false,
+        createdAt: now,
+        updatedAt: later,
+      },
+    ],
+    proposedPlans: [
+      {
+        id: "plain-plan",
+        turnId,
+        planMarkdown: "# A longer plan with no review findings",
+        implementedAt: null,
+        implementationThreadId: null,
+        createdAt: now,
+        updatedAt: later,
+      },
+    ],
+    [workflowReportArtifacts]: new Map([[`message:${messageId}`, 2]]),
+  };
+  expect(getFinishedWorkflowReport(thread)).toMatchObject({
+    turnId,
+    assistantMessageId: messageId,
+  });
+  expect(reviewFeedbackForPinnedTurn(thread, turnId, messageId)?.text).toContain(
+    "structured findings",
+  );
+});
+
 const slot = { provider: "codex", model: "gpt-6.2-sol" };
 const reviewer = (suffix: string) => ({
   label: suffix,
@@ -442,6 +514,74 @@ test("groups only a proven shared target and restores surviving decisions after 
   expect(
     benchmarkFindings(turns, outputs).page({ kind: "findings", phase: "reviews" }).counts,
   ).toMatchObject({ confirmed: 0, checking: 2 });
+});
+
+it.layer(SqliteClient.layerMemory())("late workflow benchmark artifacts", (it) => {
+  it.effect("replaces an unavailable output when a same-turn plan report is captured late", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations;
+      const { threadId, pinnedTurnId: turnId, pinnedAssistantMessageId: messageId } = run.reviewerA;
+      const eventJson = JSON.stringify({
+        type: "thread.turn-start-requested",
+        payload: {
+          workflowAttribution: {
+            ...scope,
+            taskId: "reviewer-a",
+            originCommandId: "accepted-review",
+          },
+        },
+      });
+      yield* sql`INSERT INTO provider_turn_deliveries
+        (delivery_id, thread_id, command_id, message_id, state, provider_turn_id, event_json, created_at, updated_at)
+        VALUES ('accepted-review', ${threadId}, 'accepted-review', 'review-request', 'accepted',
+          ${turnId}, ${eventJson}, ${now}, ${later})`;
+      yield* sql`INSERT INTO projection_thread_messages
+        (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at)
+        VALUES (${messageId}, ${threadId}, ${turnId}, 'assistant', 'Review complete', 0, ${now}, ${later})`;
+      yield* materializeWorkflowBenchmark(sql, run, later);
+      expect(yield* sql`SELECT coverage FROM workflow_benchmark_outputs`).toEqual([
+        { coverage: "unavailable" },
+      ]);
+
+      const snapshot = { ...createEmptyReadModel(now), codeReviewWorkflows: [run] };
+      const event = Schema.decodeUnknownSync(OrchestrationEvent)({
+        sequence: 1,
+        streamVersion: 1,
+        eventId: "late-plan-event",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: later,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        actorKind: "provider",
+        metadata: {},
+        type: "thread.proposed-plan-upserted",
+        payload: {
+          threadId,
+          proposedPlan: {
+            id: "late-plan",
+            turnId,
+            planMarkdown: empty,
+            implementedAt: null,
+            implementationThreadId: null,
+            createdAt: now,
+            updatedAt: later,
+          },
+        },
+      });
+      const clean = yield* captureWorkflowBenchmarkArtifact(sql, event, snapshot);
+      if (clean.type !== "thread.proposed-plan-upserted") return assert.fail("expected a plan");
+      yield* sql`INSERT INTO projection_thread_proposed_plans
+        (plan_id, thread_id, turn_id, plan_markdown, created_at, updated_at)
+        VALUES ('late-plan', ${threadId}, ${turnId}, ${clean.payload.proposedPlan.planMarkdown}, ${now}, ${later})`;
+      yield* reconcileLateBenchmarkArtifact(sql, { ...clean, sequence: 1 }, snapshot);
+      expect(yield* sql`SELECT coverage, plan_id FROM workflow_benchmark_outputs`).toEqual([
+        { coverage: "structured", plan_id: "late-plan" },
+      ]);
+    }),
+  );
 });
 
 it.layer(SqliteClient.layerMemory())("workflow benchmark", (it) => {

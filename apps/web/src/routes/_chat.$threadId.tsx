@@ -651,6 +651,7 @@ function ChatThreadRouteView() {
       params: { threadId },
       search: (previous) => ({
         ...clearFileViewSearchParams(clearTurnDiffSearchParams(previous)),
+        planId: undefined,
         diff: "1",
         diffScope: "working-tree",
       }),

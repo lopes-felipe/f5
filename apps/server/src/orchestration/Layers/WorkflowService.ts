@@ -503,7 +503,13 @@ export const makeWorkflowService = Effect.gen(function* () {
       });
       if ("rejection" in prepared) return yield* fail(prepared.rejection);
       // Sized for the resolved slot, as revisions are: dispatch without the selection guard.
-      yield* baseOrchestrationEngine.dispatch(prepared.command);
+      yield* dispatchWorkflowTurn(
+        baseOrchestrationEngine,
+        "planning",
+        input.workflow.id,
+        `revision-condense-${input.branch.branchId}`,
+        prepared.command,
+      );
       return { workflow: input.workflow, started: true };
     });
 
@@ -2631,11 +2637,12 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (!isAuthoringCompletion && !isRevisionCompletion) {
           return workflow;
         }
-        thread = yield* stageThread(
-          workflow,
-          `${isRevisionCompletion ? "revision" : "author"}-${authorBranchId}`,
-          rawThread,
-        );
+        const authoringTask = isRevisionCompletion
+          ? branch.condenseTargetChars != null
+            ? "revision-condense"
+            : "revision"
+          : "author";
+        thread = yield* stageThread(workflow, `${authoringTask}-${authorBranchId}`, rawThread);
         if (!thread) return workflow;
         const turnId = getFinishedLatestTurnId(thread);
         if (!turnId || (options?.expectedTurnId && turnId !== options.expectedTurnId))
@@ -2844,7 +2851,9 @@ export const makeWorkflowService = Effect.gen(function* () {
       const latestMergeThread =
         latestReadModel.threads.find((entry) => entry.id === threadId) ?? thread;
       const mergedPlanId =
-        latestMergeThread.proposedPlans.find((plan) => plan.turnId === turnId)?.id ?? null;
+        latestMergeThread.proposedPlans.find((plan) => plan.turnId === turnId)?.id ??
+        thread.proposedPlans.find((plan) => plan.turnId === turnId)?.id ??
+        null;
       const outputFilePath = latestMarkdownFileChangePath(latestMergeThread, turnId);
       const nextWorkflow =
         isDocumentWorkflow(workflow) && workflow.readerReviewEnabled && mergedPlanId
@@ -3237,6 +3246,20 @@ export const makeWorkflowService = Effect.gen(function* () {
       ? providerTurnDeliveryRepository.value.getByCommandId(commandId)
       : Effect.succeed(null);
 
+  const getApplyReviewsDelivery = (originCommandId: CommandId, threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const attempt =
+        providerTurnDeliveryRepository._tag === "Some"
+          ? yield* (
+              providerTurnDeliveryRepository.value.getWorkflowAttemptDelivery?.(
+                originCommandId,
+                threadId,
+              ) ?? Effect.succeed(null)
+            )
+          : null;
+      return attempt ?? (yield* getStageDelivery(originCommandId));
+    });
+
   const reconcileImplementationDelivery = (workflowId: PlanningWorkflowId, commandId: CommandId) =>
     withWorkflowGate(
       workflowId,
@@ -3333,7 +3356,10 @@ export const makeWorkflowService = Effect.gen(function* () {
         const current = yield* readWorkflow(orchestrationEngine, workflowId);
         const implementation = current?.implementation;
         if (implementation?.threadId && implementation.revisionDispatchCommandId) {
-          const delivery = yield* getStageDelivery(implementation.revisionDispatchCommandId);
+          const delivery = yield* getApplyReviewsDelivery(
+            implementation.revisionDispatchCommandId,
+            implementation.threadId,
+          );
           if (
             delivery?.state === "sending" ||
             (options.retry === "manual" && delivery?.state === "ambiguous")
@@ -3395,7 +3421,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return yield* fail("The Apply Reviews implementation thread is unavailable.");
 
           let commandId = implementation.revisionDispatchCommandId;
-          let delivery = commandId ? yield* getStageDelivery(commandId) : null;
+          let delivery = commandId ? yield* getApplyReviewsDelivery(commandId, threadId) : null;
           if (options.preflightOnly && (delivery?.state === "accepted" || repairOnly))
             return result;
           if (!commandId && implementation.revisionAttempt === undefined) {
@@ -4393,6 +4419,15 @@ export const makeWorkflowService = Effect.gen(function* () {
         return yield* Effect.fail(
           new Error(`Implementation retry message not found on thread '${input.thread.id}'.`),
         );
+      const sourcePlan = originalEvent?.payload.sourceProposedPlan;
+      const sourcePlanAvailable =
+        sourcePlan &&
+        input.snapshot.threads.some(
+          (thread) =>
+            thread.id === sourcePlan.threadId &&
+            !thread.deletedAt &&
+            thread.proposedPlans.some((plan) => plan.id === sourcePlan.planId),
+        );
 
       const commandId = CommandId.makeUnsafe(timeOrderedUuid());
       const next: PlanningWorkflow = {
@@ -4438,9 +4473,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             titleSourceText: input.workflow.title,
             runtimeMode: input.thread.runtimeMode,
             interactionMode: input.thread.interactionMode,
-            ...(originalEvent?.payload.sourceProposedPlan
-              ? { sourceProposedPlan: originalEvent.payload.sourceProposedPlan }
-              : {}),
+            ...(sourcePlanAvailable ? { sourceProposedPlan: sourcePlan } : {}),
             createdAt: input.createdAt,
           },
           originalEvent?.payload.workflowAttribution?.reviewTarget,
@@ -5886,10 +5919,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           revisionCommandId &&
           isApplyReviewsLifecycle(onImplementationThread)
         ) {
-          const origin =
-            item.outcome.state === "accepted"
-              ? yield* resolveDeliveryOrigin(item.outcome)
-              : item.outcome.commandId;
+          const origin = yield* resolveDeliveryOrigin(item.outcome);
           if (origin === revisionCommandId) {
             yield* reconcileApplyReviews(onImplementationThread.id, {
               expectedCommandId: revisionCommandId,

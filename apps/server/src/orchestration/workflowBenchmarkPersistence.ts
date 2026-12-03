@@ -31,6 +31,7 @@ import {
   workflowArtifactFit,
   WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
   selectWorkflowReport,
+  workflowReportRank,
   workflowPromptFitError,
 } from "./workflowSharedUtils.ts";
 import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
@@ -268,7 +269,12 @@ export function reconcileMissingBenchmarkOutputs(
           WHERE o.run_kind = json_extract(d.event_json, '$.payload.workflowAttribution.runKind')
             AND o.workflow_id = json_extract(d.event_json, '$.payload.workflowAttribution.workflowId')
             AND o.task_id = json_extract(d.event_json, '$.payload.workflowAttribution.taskId')
-            AND o.turn_id = d.provider_turn_id)
+            AND o.turn_id = d.provider_turn_id
+            AND (o.coverage = 'structured' OR NOT EXISTS (
+              SELECT 1 FROM workflow_benchmark_artifacts a
+              WHERE a.thread_id = d.thread_id AND a.turn_id = d.provider_turn_id
+                AND a.kind = o.kind AND a.coverage = 'structured'
+            )))
     `;
     const candidates = new Set<BenchmarkWorkflow>();
     for (const row of missing) {
@@ -318,11 +324,14 @@ export function reconcileAcceptedBenchmarkDelivery(sql: SqlClient.SqlClient, id:
 }
 
 function acceptsSourceTask(taskId: string, source: string): boolean {
-  if (taskId.startsWith("revision-"))
+  if (taskId.startsWith("revision-")) {
+    const branch = taskId.slice("revision-".length);
     return (
-      source.endsWith(taskId.slice(-2)) &&
-      (source.startsWith("cross-review-") || source.startsWith("self-review-"))
+      source === `self-review-${branch}` ||
+      source === `cross-review-${branch}` ||
+      source.startsWith(`cross-review-${branch}-`)
     );
+  }
   if (taskId === "apply-feedback") return source.startsWith("implementation-review-");
   if (taskId === "polish") return source === "reader-review";
   return taskId === "synthesis" || taskId === "consolidation";
@@ -590,10 +599,12 @@ export function materializeWorkflowBenchmark(
   sql: SqlClient.SqlClient,
   run: BenchmarkWorkflow,
   at: string,
+  taskId?: string,
 ) {
   return Effect.gen(function* () {
     const runKind = benchmarkRunKind(run);
     for (const task of benchmarkTasks(run)) {
+      if (taskId && task.id !== taskId) continue;
       const kind = benchmarkOutputKind(task.id);
       if (
         !kind ||
@@ -602,11 +613,19 @@ export function materializeWorkflowBenchmark(
         (task.status !== "completed" && task.id !== "polish")
       )
         continue;
-      const [exists] = yield* sql`
-        SELECT 1 FROM workflow_benchmark_outputs
+      const [existing] = yield* sql<{ coverage: FindingProtocolOutput["coverage"] }>`
+        SELECT coverage FROM workflow_benchmark_outputs
         WHERE run_kind = ${runKind} AND workflow_id = ${run.id} AND task_id = ${task.id} AND turn_id = ${task.turnId}
       `;
-      if (exists) continue;
+      if (existing?.coverage === "structured") continue;
+      if (existing) {
+        const [newReport] = yield* sql`
+          SELECT 1 FROM workflow_benchmark_artifacts
+          WHERE thread_id = ${task.threadId} AND turn_id = ${task.turnId} AND kind = ${kind}
+            AND coverage = 'structured' LIMIT 1
+        `;
+        if (!newReport) continue;
+      }
       const attribution = yield* findWorkflowTurnAttribution(sql, task.threadId, task.turnId);
       if (
         attribution?.runKind !== runKind ||
@@ -621,8 +640,11 @@ export function materializeWorkflowBenchmark(
           AND a.artifact_id = m.message_id AND a.artifact_kind = 'message' AND a.kind = ${kind}
         WHERE m.thread_id = ${task.threadId} AND m.turn_id = ${task.turnId}
           AND m.role = 'assistant' AND m.is_streaming = 0
-          AND (${task.messageId ?? null} IS NULL OR m.message_id = ${task.messageId ?? null})
-        ORDER BY m.created_at DESC, m.message_id DESC LIMIT 1
+          AND (${task.messageId ?? null} IS NULL OR m.message_id = ${task.messageId ?? null}
+            OR a.coverage = 'structured')
+        ORDER BY COALESCE(a.coverage = 'structured' AND a.metadata_json <> '[]', 0) DESC,
+          COALESCE(a.coverage = 'structured', 0) DESC,
+          COALESCE(m.message_id = ${task.messageId ?? null}, 0) DESC, m.created_at DESC, m.message_id DESC LIMIT 1
       `;
       const [plan] = yield* sql<OutputSource>`
         SELECT p.plan_id AS id, p.plan_markdown AS text, a.coverage, a.metadata_json AS metadata
@@ -631,7 +653,8 @@ export function materializeWorkflowBenchmark(
           AND a.artifact_id = p.plan_id AND a.artifact_kind = 'plan' AND a.kind = ${kind}
         WHERE p.thread_id = ${task.threadId} AND p.turn_id = ${task.turnId}
           AND (${task.planId ?? null} IS NULL OR p.plan_id = ${task.planId ?? null})
-        ORDER BY p.created_at DESC, p.plan_id DESC LIMIT 1
+        ORDER BY COALESCE(a.coverage = 'structured' AND a.metadata_json <> '[]', 0) DESC,
+          COALESCE(a.coverage = 'structured', 0) DESC, p.created_at DESC, p.plan_id DESC LIMIT 1
       `;
       if (!message && !plan) continue;
       const extract = (source: OutputSource | undefined) => {
@@ -653,6 +676,8 @@ export function materializeWorkflowBenchmark(
         : selectWorkflowReport(
             task.messageId === null && planOutput?.markdown.trim() ? null : messageOutput?.markdown,
             planOutput?.markdown,
+            workflowReportRank(messageOutput),
+            workflowReportRank(planOutput),
           ) === "plan";
       const output = (usePlan ? planOutput : messageOutput) ?? planOutput;
       const allowed = new Set(attribution.findingRefs);
@@ -680,15 +705,59 @@ export function materializeWorkflowBenchmark(
             )
           : (output?.metadata ?? null);
       yield* sql`
-        INSERT OR IGNORE INTO workflow_benchmark_outputs
+        INSERT INTO workflow_benchmark_outputs
           (run_kind, workflow_id, thread_id, turn_id, task_id, message_id, plan_id, kind, coverage, metadata_json, captured_at)
         VALUES (${runKind}, ${run.id}, ${task.threadId}, ${task.turnId}, ${task.id},
           ${usePlan ? null : (message?.id ?? null)},
           ${usePlan || planStage ? (plan?.id ?? null) : null}, ${kind},
           ${output?.coverage ?? "unavailable"}, ${metadata}, ${at})
+        ON CONFLICT(run_kind, workflow_id, task_id, turn_id) DO UPDATE SET
+          message_id = excluded.message_id, plan_id = excluded.plan_id,
+          coverage = excluded.coverage, metadata_json = excluded.metadata_json,
+          captured_at = excluded.captured_at
+        WHERE workflow_benchmark_outputs.coverage <> 'structured' AND excluded.coverage = 'structured'
       `;
     }
   });
+}
+
+/** Reopen an incomplete benchmark output if a captured report arrived after its stage settled. */
+export function reconcileLateBenchmarkArtifact(
+  sql: SqlClient.SqlClient,
+  event: OrchestrationEvent,
+  readModel: OrchestrationReadModel,
+) {
+  return Effect.gen(function* () {
+    const plan = event.type === "thread.proposed-plan-upserted" ? event.payload.proposedPlan : null;
+    const message =
+      event.type === "thread.message-sent" && event.payload.replaceText ? event.payload : null;
+    if (
+      (!plan && !message) ||
+      (event.type !== "thread.proposed-plan-upserted" && event.type !== "thread.message-sent")
+    )
+      return;
+    const turnId = plan?.turnId ?? message?.turnId;
+    if (!turnId) return;
+    const rows = yield* sql<{ runKind: string; workflowId: string; taskId: string }>`
+      SELECT o.run_kind AS runKind, o.workflow_id AS workflowId, o.task_id AS taskId
+      FROM workflow_benchmark_outputs o JOIN workflow_benchmark_artifacts a
+        ON a.thread_id = o.thread_id AND a.turn_id = o.turn_id AND a.kind = o.kind
+      WHERE o.thread_id = ${event.payload.threadId} AND o.turn_id = ${turnId}
+        AND o.coverage <> 'structured' AND a.coverage = 'structured'
+        AND a.artifact_kind = ${plan ? "plan" : "message"}
+        AND a.artifact_id = ${plan?.id ?? message?.messageId}
+    `;
+    for (const row of rows) {
+      const runs =
+        row.runKind === "planning"
+          ? readModel.planningWorkflows
+          : row.runKind === "codeReview"
+            ? readModel.codeReviewWorkflows
+            : readModel.investigationWorkflows;
+      const run = runs.find((entry) => entry.id === row.workflowId && !entry.deletedAt);
+      if (run) yield* materializeWorkflowBenchmark(sql, run, event.occurredAt, row.taskId);
+    }
+  }).pipe(bestEffortBenchmark("reconcile late report artifact", undefined));
 }
 
 export function markWorkflowBenchmarkReverted(

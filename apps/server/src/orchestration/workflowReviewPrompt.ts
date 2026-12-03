@@ -18,7 +18,7 @@ export function prepareCodeReviewPrompt(
     readonly thread?: WorkflowFitThread | null | undefined;
   },
 ): PreparedImplementationReviewPrompt | OrchestrationCommandInvariantError {
-  const fixedArtifacts = [input.requirementPrompt, input.mergedPlanMarkdown];
+  const fixedArtifacts = [input.requirementPrompt, input.mergedPlanMarkdown] as const;
   const render = (reviewArtifact: typeof input.reviewArtifact) => {
     const prompt = buildCodeReviewPrompt({ ...input, reviewArtifact });
     return input.structuredFindings ? structuredReviewPrompt(prompt) : prompt;

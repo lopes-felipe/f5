@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { WorkflowFindingSeverity, WorkflowFindingVerdict } from "@t3tools/contracts";
+import { topLevelMarkdownCodeBlocks } from "@t3tools/shared/markdownCodeBlocks";
 
 const textField = Schema.String.check(Schema.isMaxLength(4_000));
 const localId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,64}$/));
@@ -60,25 +61,27 @@ export function parseWorkflowFindingOutput(
   markdown: string,
   kind: keyof typeof labels,
 ): FindingProtocolOutput {
+  const label = labels[kind];
+  if (!markdown.includes(label)) return { markdown, coverage: "unavailable", metadata: null };
   const lines = markdown.split(/\r?\n/);
-  const blocks: Array<{ start: number; end: number | null }> = [];
-  let fence: { mark: string; length: number; block?: (typeof blocks)[number] } | null = null;
-  for (const [index, line] of lines.entries()) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!match) continue;
-    const marks = match[1]!;
-    const info = match[2]!.trim();
-    if (fence) {
-      if (marks[0] === fence.mark && marks.length >= fence.length && !info) {
-        if (fence.block) fence.block.end = index;
-        fence = null;
-      }
-      continue;
-    }
-    const block = info === labels[kind] ? { start: index, end: null } : undefined;
-    if (block) blocks.push(block);
-    fence = { mark: marks[0]!, length: marks.length, ...(block ? { block } : {}) };
-  }
+  // Native plan transports wrap the Markdown in a tag; allow the Markdown
+  // parser to inspect the contents without changing the artifact's line offsets.
+  const openPlan = lines.findIndex((line) => line.trim() === "<proposed_plan>");
+  const closePlan = lines.findLastIndex((line) => line.trim() === "</proposed_plan>");
+  const wrapped =
+    openPlan === lines.findIndex((line) => line.trim()) &&
+    closePlan > openPlan &&
+    closePlan === lines.findLastIndex((line) => line.trim());
+  const parsedMarkdown = wrapped
+    ? lines.map((line, index) => (index === openPlan || index === closePlan ? "" : line)).join("\n")
+    : markdown;
+  const blocks = topLevelMarkdownCodeBlocks(parsedMarkdown, label).map(({ start, end }) => {
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(lines[start] ?? "")?.[1];
+    const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[end] ?? "")?.[1];
+    const closed =
+      start < end && open && close && open[0] === close[0] && close.length >= open.length;
+    return { start, end: closed ? end : null };
+  });
   const block = blocks[0];
   if (!block) return { markdown, coverage: "unavailable", metadata: null };
 

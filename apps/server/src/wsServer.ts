@@ -3197,15 +3197,19 @@ export const createServer = Effect.fn(function* (
                 ? (event.payload.session.activeTurnId ?? event.payload.settledTurnId)
                 : event.type === "thread.turn-processing-quiesced"
                   ? event.payload.turnId
-                  : event.type === "thread.activity-appended" &&
-                      [
-                        "subagent.activity",
-                        "task.started",
-                        "task.progress",
-                        "task.completed",
-                      ].includes(event.payload.activity.kind)
-                    ? event.payload.activity.turnId
-                    : null;
+                  : event.type === "thread.proposed-plan-upserted"
+                    ? event.payload.proposedPlan.turnId
+                    : event.type === "thread.message-sent" && event.payload.replaceText
+                      ? event.payload.turnId
+                      : event.type === "thread.activity-appended" &&
+                          [
+                            "subagent.activity",
+                            "task.started",
+                            "task.progress",
+                            "task.completed",
+                          ].includes(event.payload.activity.kind)
+                        ? event.payload.activity.turnId
+                        : null;
           if (changedTurn) {
             yield* publishBenchmarkTurnChange(event.aggregateId, changedTurn);
           }

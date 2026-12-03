@@ -32,7 +32,7 @@ export default Effect.gen(function* () {
         AND json_extract(d.payload_json, '$.settledTurnId') IS NULL
         AND f.provider_cost_usd > 0
         AND f.provider_cost_usd = json_extract(d.payload_json, '$.session.turnCostUsd')
-    ), candidates AS MATERIALIZED (
+    ), projected AS MATERIALIZED (
       SELECT 'project.workflow-upserted' AS event_type, workflow_id, project_id, workflow_json
       FROM projection_planning_workflows
       WHERE deleted_at IS NULL AND project_id IN (SELECT project_id FROM duplicates)
@@ -44,42 +44,87 @@ export default Effect.gen(function* () {
       SELECT 'project.investigation-workflow-upserted', workflow_id, project_id, workflow_json
       FROM projection_investigation_workflows
       WHERE deleted_at IS NULL AND project_id IN (SELECT project_id FROM duplicates)
+    ), candidates AS MATERIALIZED (
+      SELECT w.event_type, w.workflow_id, w.project_id,
+        CASE WHEN latest.event_id IS NULL THEN w.workflow_json
+          ELSE json_extract(latest.payload_json, '$.workflow') END AS workflow_json
+      FROM projected w LEFT JOIN orchestration_events latest ON latest.sequence = (
+        SELECT e.sequence FROM orchestration_events e
+        WHERE e.aggregate_kind = 'project' AND e.stream_id = w.project_id AND (
+          (e.event_type IN (w.event_type, replace(w.event_type, '-upserted', '-created'))
+            AND json_extract(e.payload_json, '$.workflow.id') = w.workflow_id)
+          OR (e.event_type = replace(w.event_type, '-upserted', '-deleted')
+            AND json_extract(e.payload_json, '$.workflowId') = w.workflow_id)
+          OR (w.event_type = 'project.investigation-workflow-upserted' AND (
+            (e.event_type IN ('project.debug-workflow-created', 'project.debug-workflow-upserted')
+              AND json_extract(e.payload_json, '$.workflow.id') = w.workflow_id)
+            OR (e.event_type = 'project.debug-workflow-deleted'
+              AND json_extract(e.payload_json, '$.workflowId') = w.workflow_id)
+          ))
+        )
+        ORDER BY e.stream_version DESC LIMIT 1
+      )
+      WHERE (latest.event_id IS NULL OR json_type(latest.payload_json, '$.workflow') = 'object')
+        AND json_extract(COALESCE(json_extract(latest.payload_json, '$.workflow'), w.workflow_json),
+          '$.deletedAt') IS NULL
+    ), workflow_records AS (
+      SELECT event_type, workflow_id, project_id, workflow_json FROM candidates
+      UNION ALL
+      SELECT w.event_type, w.workflow_id, w.project_id, json_extract(e.payload_json, '$.workflow')
+      FROM candidates w
+      JOIN orchestration_events e
+        ON e.aggregate_kind = 'project' AND e.stream_id = w.project_id
+        AND e.event_type = w.event_type AND json_extract(e.payload_json, '$.workflow.id') = w.workflow_id
     ), owned_threads AS (
       SELECT DISTINCT w.event_type, w.workflow_id, w.project_id, j.value AS thread_id
-      FROM candidates w, json_tree(w.workflow_json) j
+      FROM workflow_records w, json_tree(w.workflow_json) j
       WHERE j.type = 'text' AND (
         (w.event_type = 'project.workflow-upserted' AND (
           j.fullkey IN ('$.branchA.authorThreadId', '$.branchB.authorThreadId',
             '$.merge.threadId', '$.implementation.threadId', '$.readerPass.readerThreadId')
           OR j.fullkey GLOB '$.branchA.reviews[[]*].threadId'
           OR j.fullkey GLOB '$.branchB.reviews[[]*].threadId'
+          OR j.fullkey GLOB '$.additionalBranches[[]*].authorThreadId'
+          OR j.fullkey GLOB '$.additionalBranches[[]*].reviews[[]*].threadId'
           OR j.fullkey GLOB '$.implementation.codeReviews[[]*].threadId'
           OR j.fullkey GLOB '$.readerPass.previousReaderThreadIds[[]*]'
         ))
-        OR (w.event_type = 'project.code-review-workflow-upserted' AND j.fullkey IN (
-          '$.reviewerA.threadId', '$.reviewerB.threadId', '$.consolidation.threadId'
+        OR (w.event_type = 'project.code-review-workflow-upserted' AND (
+          j.fullkey IN ('$.reviewerA.threadId', '$.reviewerB.threadId', '$.consolidation.threadId')
+          OR j.fullkey GLOB '$.additionalReviewers[[]*].threadId'
         ))
-        OR (w.event_type = 'project.investigation-workflow-upserted' AND j.fullkey IN (
-          '$.investigatorA.threadId', '$.investigatorA.crossReviewThreadId', '$.investigatorA.selfReviewThreadId',
-          '$.investigatorB.threadId', '$.investigatorB.crossReviewThreadId', '$.investigatorB.selfReviewThreadId',
-          '$.synthesis.threadId'
+        OR (w.event_type = 'project.investigation-workflow-upserted' AND (
+          j.fullkey IN (
+            '$.investigatorA.threadId', '$.investigatorA.investigationThreadId',
+            '$.investigatorA.crossReviewThreadId', '$.investigatorA.selfReviewThreadId',
+            '$.investigatorB.threadId', '$.investigatorB.investigationThreadId',
+            '$.investigatorB.crossReviewThreadId', '$.investigatorB.selfReviewThreadId',
+            '$.synthesis.threadId'
+          )
+          OR j.fullkey GLOB '$.investigator[AB].crossReviews[[]*].threadId'
+          OR j.fullkey GLOB '$.additionalInvestigators[[]*].investigationThreadId'
+          OR j.fullkey GLOB '$.additionalInvestigators[[]*].selfReviewThreadId'
+          OR j.fullkey GLOB '$.additionalInvestigators[[]*].crossReviews[[]*].threadId'
         ))
       )
     ), sums AS (
       SELECT t.event_type, t.workflow_id, t.project_id,
-        round(sum(f.provider_cost_usd), 6) AS billed,
-        round(sum(CASE WHEN d.turn_id IS NOT NULL THEN f.provider_cost_usd ELSE 0 END), 6) AS duplicate
+        sum(round(f.provider_cost_usd * 1000000.0)) AS billedMicros,
+        sum(CASE WHEN d.turn_id IS NOT NULL THEN round(f.provider_cost_usd * 1000000.0) ELSE 0 END)
+          AS duplicateMicros
       FROM owned_threads t
       JOIN projection_turn_usage_facts f ON f.thread_id = t.thread_id AND f.project_id = t.project_id
       LEFT JOIN duplicates d ON d.thread_id = f.thread_id AND d.turn_id = f.turn_id
       WHERE f.provider_cost_usd > 0
       GROUP BY t.event_type, t.workflow_id, t.project_id
     ), repairs AS (
-      SELECT w.*, s.billed, 'workflow-cost-repair:' || w.event_type || ':' || w.workflow_id AS repair_id
+      SELECT w.*, s.billedMicros / 1000000.0 AS billed,
+        'workflow-cost-repair:' || w.event_type || ':' || w.workflow_id AS repair_id
       FROM candidates w
       JOIN sums s USING (event_type, workflow_id, project_id)
-      WHERE s.duplicate > 0
-        AND round(json_extract(w.workflow_json, '$.totalCostUsd'), 6) = round(s.billed + s.duplicate, 6)
+      WHERE s.duplicateMicros > 0
+        AND round(json_extract(w.workflow_json, '$.totalCostUsd') * 1000000.0)
+          = s.billedMicros + s.duplicateMicros
     ), pending AS (
       SELECT r.*,
         (SELECT coalesce(max(e.stream_version), 0)

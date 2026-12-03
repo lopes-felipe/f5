@@ -617,6 +617,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
             replay: events,
             merge: () => {
               invalidateAllWorkspaceQueries(queryClient);
+              void invalidateWorkflowQueries(queryClient);
               pendingCommandExecutionDetailInvalidation = false;
               void invalidateThreadCommandExecutionDetailQueries(queryClient);
             },
