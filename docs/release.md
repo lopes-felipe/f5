@@ -59,11 +59,13 @@ CI queue cleanup supersedes older queued runs before their replacement passes.
 A run qualifies once every test job it has not finished is still waiting for a
 runner, even if its Linux and Windows jobs already ran: such a run cannot be green
 on this attempt. A run waiting only on `CI result` has finished every test and is
-kept, and so is a run whose release candidate already built (a successful main push
-`release.yml` run for the same commit): it needs only its remaining CI jobs to publish.
-Without that exception, merges that outpace macOS runners cancel every source's CI
-in turn and no beta ships. If the candidate listing cannot be read, the run is
-superseded as usual. Reruns a person started are never superseded; automatic retries from
+kept. So is a run whose release candidate already built (a successful main push
+`release.yml` run for the same commit), because it needs only its remaining CI jobs to
+publish, but only while it can still publish: none of its jobs has failed, and no newer
+beta source has green CI. At most one such run is kept per sweep, the oldest, whose
+queued jobs are first in line for runners. Without that exception, merges that outpace
+macOS runners cancel every source's CI in turn and no beta ships. If the candidate
+listing cannot be read, the run is superseded as usual. Reruns a person started are never superseded; automatic retries from
 `ci-runner-retry.yml` are treated like first attempts. Superseding can discard
 macOS jobs an older run already finished; that is accepted, because the run's
 remaining macOS jobs would otherwise keep competing with the newest source for the
