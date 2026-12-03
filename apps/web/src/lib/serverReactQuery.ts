@@ -175,6 +175,27 @@ export function serverConfigQueryOptions(environmentId?: string) {
   });
 }
 
+// Selectors for `useQuery({ ...serverConfigQueryOptions(), select })`. Provider status
+// pushes rewrite the whole config entry, so reading only the fields a component uses
+// keeps it from re-rendering on unrelated updates.
+const EMPTY_PROVIDERS: ServerConfig["providers"] = [];
+
+export function selectServerProviders(config: ServerConfig): ServerConfig["providers"] {
+  return config.providers ?? EMPTY_PROVIDERS;
+}
+
+export function selectServerConfigSettings(config: ServerConfig): ServerConfig["settings"] {
+  return config.settings;
+}
+
+export function selectServerDiagnostics(config: ServerConfig): ServerConfig["diagnostics"] {
+  return config.diagnostics;
+}
+
+export function selectServerKeybindings(config: ServerConfig): ServerConfig["keybindings"] {
+  return config.keybindings;
+}
+
 export function validateHarnessesMutationOptions() {
   return mutationOptions({
     mutationKey: ["server", "validateHarnesses"] as const,

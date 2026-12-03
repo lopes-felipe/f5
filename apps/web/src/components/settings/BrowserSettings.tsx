@@ -8,6 +8,7 @@ import type {
   DesktopBrowserImportProgress,
 } from "@t3tools/contracts";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -16,11 +17,21 @@ import { Switch } from "../ui/switch";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
 
+const selectBrowserSettings = pickSettings([
+  "enableAgentBrowserAccess",
+  "linkOpenTarget",
+  "previewDefaults",
+  "previewExternalHosts",
+  "pullRequestLinksOpenInApp",
+  "snapShotEnabled",
+  "snapShotShortcut",
+]);
+
 const LINK_TARGET_LABELS = { system: "System browser", preview: "F5 preview" } as const;
 const COLOR_SCHEME_LABELS = { system: "System", light: "Light", dark: "Dark" } as const;
 
 export function BrowserSettings() {
-  const settings = useSettings();
+  const settings = useSettings(selectBrowserSettings);
   const { updateSettings } = useUpdateSettings();
   const preview = window.desktopBridge?.preview,
     snapShot = window.desktopBridge?.snapShot;
