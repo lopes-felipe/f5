@@ -22,6 +22,7 @@ import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import { Switch } from "../../ui/switch";
 import { AppIconPicker } from "../AppIconPicker";
 import { SettingsCard, SettingsRow, useSettingAdornments } from "../SettingsCard";
 import { ThemeSettings } from "../ThemeSettings";
