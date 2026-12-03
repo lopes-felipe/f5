@@ -83,9 +83,7 @@ export function appPageForPathname(pathname: string): AppPage | null {
 export function restorableAppPageSearch(id: AppPageId, search: unknown): Record<string, unknown> {
   if (typeof search !== "object" || search === null) return {};
   const transient = getAppPage(id).transientSearchKeys ?? [];
-  return Object.fromEntries(
-    Object.entries(search).filter(([key]) => !transient.includes(key)),
-  );
+  return Object.fromEntries(Object.entries(search).filter(([key]) => !transient.includes(key)));
 }
 
 export function availableAppPages(context: AppPageAvailability): ReadonlyArray<AppPage> {
