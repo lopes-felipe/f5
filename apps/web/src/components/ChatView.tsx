@@ -416,7 +416,10 @@ import {
   type IssueNavigationRequest,
   MessagesTimeline,
   type MessagesTimelineEmptyState,
+  type TimelineGutters,
 } from "./chat/MessagesTimeline";
+import { GUTTER_CARDS_MIN_GUTTER, resolveGutterFeature } from "./chat/MessagesTimeline.logic";
+import { ChatRightGutter } from "./chat/ChatRightGutter";
 import {
   promptLinkRepositoryOf,
   promptLinkScheme,
@@ -728,6 +731,29 @@ export default memo(function ChatView({
   const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   const diskSpaceStatus = useDiskSpaceStatus();
   const timestampFormat = settings.timestampFormat;
+  // Space the timeline measured beside the conversation column. Status cards
+  // move into the right gutter once it is wide enough (with hysteresis).
+  // Only the boolean lives in state: the measured width changes every frame
+  // while a panel animates and reaches the gutter column through CSS instead.
+  const [gutterCardsFit, setGutterCardsFit] = useState(false);
+  const wideScreenGuttersRef = useRef(settings.wideScreenGutters);
+  wideScreenGuttersRef.current = settings.wideScreenGutters;
+  const lastRightGutterRef = useRef(0);
+  const onTimelineGuttersChange = useCallback((gutters: TimelineGutters) => {
+    lastRightGutterRef.current = gutters.right;
+    // A crossing must not re-render the conversation while the feature is off.
+    if (!wideScreenGuttersRef.current) return;
+    setGutterCardsFit((current) =>
+      resolveGutterFeature(gutters.right, current, GUTTER_CARDS_MIN_GUTTER),
+    );
+  }, []);
+  useEffect(() => {
+    setGutterCardsFit(
+      settings.wideScreenGutters &&
+        resolveGutterFeature(lastRightGutterRef.current, false, GUTTER_CARDS_MIN_GUTTER),
+    );
+  }, [settings.wideScreenGutters]);
+  const showGutterCards = settings.wideScreenGutters && gutterCardsFit;
   const tasksPanelAutoOpen = settings.tasksPanelAutoOpen;
   const tasksPanelAutoOpenRef = useRef(tasksPanelAutoOpen);
   useEffect(() => {
@@ -8793,8 +8819,15 @@ export default memo(function ChatView({
             </div>
           ) : null}
           {/* Keyed so a pending Release or error never lands on another thread's card. */}
-          <AgentComputerLiveCard key={`computer:${activeThread.id}`} threadId={activeThread.id} />
-          <AgentBrowserLiveCard threadId={activeThread.id} />
+          {showGutterCards ? null : (
+            <>
+              <AgentComputerLiveCard
+                key={`computer:${activeThread.id}`}
+                threadId={activeThread.id}
+              />
+              <AgentBrowserLiveCard threadId={activeThread.id} />
+            </>
+          )}
           {/* Main content area with optional plan sidebar */}
           <div className="flex min-h-0 min-w-0 flex-1">
             {/* Chat column */}
@@ -8897,6 +8930,8 @@ export default memo(function ChatView({
                         markdownCwd={workspaceCwd ?? undefined}
                         resolvedTheme={resolvedTheme}
                         timestampFormat={timestampFormat}
+                        wideScreenGutters={settings.wideScreenGutters}
+                        onGuttersChange={onTimelineGuttersChange}
                         workspaceRoot={workspaceRoot}
                         expandedCommandExecutions={expandedCommandExecutions}
                         onToggleCommandExecution={onToggleCommandExecution}
@@ -8921,6 +8956,32 @@ export default memo(function ChatView({
                   ) : null}
                 </>
 
+                {/* The live cards remount when they move here; their pending
+                Release and error live in keyed state, so nothing is lost. */}
+                {showGutterCards ? (
+                  <ChatRightGutter>
+                    <AgentComputerLiveCard
+                      key={`computer:${activeThread.id}`}
+                      threadId={activeThread.id}
+                      placement="gutter"
+                    />
+                    <AgentBrowserLiveCard threadId={activeThread.id} placement="gutter" />
+                    {tasksPanelVisible ? (
+                      <div data-testid="tasks-gutter-card">
+                        <ThreadTasksPanel
+                          threadId={activeThread.id}
+                          tasks={effectiveThreadTasks}
+                          tracking={activeThread.tasksTracking}
+                          open={tasksPanelOpen}
+                          summary={taskPanelSummary}
+                          onToggle={onToggleTasksPanel}
+                        />
+                      </div>
+                    ) : null}
+                  </ChatRightGutter>
+                ) : null}
+                {/* One tree position for both placements, so the pill keeps
+                its latched "new messages" state when the gutter appears. */}
                 {showFollowingControls && (
                   <JumpToLatestButton
                     tail={timelineTail}
@@ -8929,6 +8990,7 @@ export default memo(function ChatView({
                     onJump={jumpToLatest}
                     isAtEnd={!showScrollToBottom}
                     jumping={isJumpingToLatest}
+                    placement={showGutterCards ? "gutter" : "overlay"}
                   />
                 )}
                 <TimelineNavigationStatusBanner
@@ -8966,7 +9028,7 @@ export default memo(function ChatView({
                       {isServerThread ? <NextTurnQueueSync threadId={activeThread.id} /> : null}
                       {compactChatLayout ? (
                         <ComposerStatusStrip>
-                          {tasksPanelVisible ? (
+                          {tasksPanelVisible && !showGutterCards ? (
                             <TasksStatusChip
                               tasks={effectiveThreadTasks}
                               tracking={activeThread.tasksTracking}
@@ -8993,7 +9055,7 @@ export default memo(function ChatView({
                         {/* The task list stays attached to the composer so it is
                         visible in long threads. Tasks come only from the
                         detail payload, so keep this gated on `detailsLoaded`. */}
-                        {tasksPanelVisible && !compactChatLayout ? (
+                        {tasksPanelVisible && !compactChatLayout && !showGutterCards ? (
                           <ThreadTasksPanel
                             attached
                             threadId={activeThread.id}

@@ -13406,13 +13406,44 @@ describe("ChatView timeline (full app)", () => {
 
     it("does not commit the timeline or composer when the right panel toggles", async () => {
       // Keep the composer above its compact-footer breakpoint with the files
-      // panel open. Crossing that breakpoint legitimately commits a new layout.
+      // panel open. Crossing that breakpoint legitimately commits a new layout,
+      // as does the turn outline or status column moving in or out of the
+      // gutters, so those stay off here.
+      persistAppSettings({ wideScreenGutters: false });
       const { mounted } = await mountIsolatedChatView({
         viewport: { ...DEFAULT_VIEWPORT, width: 2560 },
       });
       try {
         resetRenderCommits();
         // Not the plan panel: the composer shows whether that one is open.
+        useRightPanelStore.getState().open(THREAD_ID, "files");
+        await vi.waitFor(() => expect(tabStripRenders.count).toBeGreaterThan(0));
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+
+        useRightPanelStore.getState().close(THREAD_ID);
+        await vi.waitFor(() =>
+          expect(
+            selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID).isOpen,
+          ).toBe(false),
+        );
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("does not commit the timeline or composer when the right panel toggles with side space on", async () => {
+      // Wide enough that the gutters stay above both thresholds with the
+      // panel open: every animation frame re-measures them, and none of that
+      // may reach React.
+      persistAppSettings({ wideScreenGutters: true });
+      const { mounted } = await mountIsolatedChatView({
+        viewport: { ...DEFAULT_VIEWPORT, width: 3440 },
+      });
+      try {
+        resetRenderCommits();
         useRightPanelStore.getState().open(THREAD_ID, "files");
         await vi.waitFor(() => expect(tabStripRenders.count).toBeGreaterThan(0));
         await waitForRenderQuiet();
@@ -13493,6 +13524,20 @@ describe("ChatView timeline (full app)", () => {
       const snapshot = createSnapshotForTargetUser({
         targetMessageId: "msg-user-fluid-column" as MessageId,
         targetText: "fluid column",
+        tasks: [
+          {
+            id: "task-gutter-1",
+            content: "Measure the gutters",
+            activeForm: "Measuring the gutters",
+            status: "in_progress",
+          },
+          {
+            id: "task-gutter-2",
+            content: "Move the status cards",
+            activeForm: "Moving the status cards",
+            status: "pending",
+          },
+        ],
       });
       const markdown = [LONG_PARAGRAPH, "", "```ts", LONG_CODE_LINE, "```"].join("\n");
       return {
@@ -13590,6 +13635,122 @@ describe("ChatView timeline (full app)", () => {
           },
           { timeout: 8_000, interval: 50 },
         );
+        // Narrow gutters keep the tick rails and the status cards where they were.
+        expect(document.querySelector('[data-testid="timeline-turn-outline"]')).toBeNull();
+        expect(document.querySelector('[data-testid="chat-right-gutter"]')).toBeNull();
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("uses wide gutters for the turn outline and the status column", async () => {
+      persistAppSettings({ compactChatLayout: false });
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        const outline = await waitForElement(
+          () => document.querySelector<HTMLElement>('[data-testid="timeline-turn-outline"]'),
+          "The turn outline must replace the left tick rail on a wide pane.",
+        );
+        expect(document.querySelector('[data-testid="timeline-assistant-rail"]')).toBeNull();
+        // It lists the same prompts as the right rail, which steps aside too.
+        expect(document.querySelector('[data-testid="timeline-turn-rail"]')).toBeNull();
+        const rows = Array.from(outline.querySelectorAll<HTMLElement>("[data-turn-outline-row]"));
+        expect(rows.length).toBe(22);
+
+        // One Tab stop for the whole list; arrows and Home/End move within it.
+        const tabStops = () =>
+          Array.from(
+            outline.querySelectorAll<HTMLElement>('[data-turn-outline-cell][tabindex="0"]'),
+          );
+        expect(tabStops()).toHaveLength(1);
+        const pressKey = (key: string) =>
+          document.activeElement?.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
+        tabStops()[0]!.focus();
+        pressKey("Home");
+        expect(document.activeElement).toBe(rows[0]);
+        pressKey("ArrowDown");
+        expect(document.activeElement).toBe(rows[1]);
+        pressKey("End");
+        expect(document.activeElement).toBe(rows.at(-1));
+        expect(tabStops()).toEqual([rows.at(-1)]);
+        (document.activeElement as HTMLElement | null)?.blur();
+        const outlineRight = outline.getBoundingClientRect().right;
+        const columnLeft = document
+          .querySelector<HTMLElement>('[data-timeline-root="true"]')!
+          .getBoundingClientRect().left;
+        expect(outlineRight).toBeLessThan(columnLeft);
+
+        // The task list moves from the composer drawer to the right gutter.
+        const gutter = await waitForElement(
+          () => document.querySelector<HTMLElement>('[data-testid="chat-right-gutter"]'),
+          "The status column must render in the right gutter.",
+        );
+        expect(gutter.querySelector('[data-testid="tasks-gutter-card"]')?.textContent).toContain(
+          "Measure the gutters",
+        );
+        expect(document.querySelector("[data-composer-task-drawer]")).toBeNull();
+        const columnRight = document
+          .querySelector<HTMLElement>('[data-timeline-root="true"]')!
+          .getBoundingClientRect().right;
+        expect(gutter.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        // The gutter card keeps the drawer's collapse control.
+        const tasksToggle = gutter.querySelector<HTMLElement>(
+          '[data-testid="tasks-gutter-card"] button[aria-expanded]',
+        )!;
+        const expanded = tasksToggle.getAttribute("aria-expanded");
+        tasksToggle.click();
+        await vi.waitFor(() =>
+          expect(tasksToggle.getAttribute("aria-expanded")).not.toBe(expanded),
+        );
+
+        // Clicking an early turn navigates there and marks it current.
+        const first = rows[0]!;
+        expect(first.textContent).toContain("filler user message 0");
+        await page.elementLocator(first).click();
+        await vi.waitFor(() => expect(first.getAttribute("aria-current")).toBe("true"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+
+        // Away from the end, Jump to latest sits at the bottom of the gutter,
+        // above the composer, not over the transcript.
+        const jump = await waitForElement(
+          () =>
+            document
+              .querySelector<HTMLElement>('[data-slot="jump-to-latest-surface"]')
+              ?.closest<HTMLElement>("[data-placement]") ?? null,
+          "Jump to latest must show after jumping to an early turn.",
+        );
+        expect(jump.dataset.placement).toBe("gutter");
+        expect(jump.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        expect(jump.getBoundingClientRect().top).toBeGreaterThan(
+          gutter.getBoundingClientRect().bottom,
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("keeps the status cards inline when the side space setting is off", async () => {
+      persistAppSettings({ compactChatLayout: false, wideScreenGutters: false });
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        await waitForElement(
+          () => document.querySelector<HTMLElement>("[data-composer-task-drawer]"),
+          "The task drawer must stay attached to the composer.",
+        );
+        expect(document.querySelector('[data-testid="timeline-turn-outline"]')).toBeNull();
+        expect(document.querySelector('[data-testid="chat-right-gutter"]')).toBeNull();
       } finally {
         await mounted.cleanup();
       }

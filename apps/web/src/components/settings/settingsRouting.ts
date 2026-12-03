@@ -259,6 +259,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "appearance.chat-width": {
     category: "appearance",
   },
+  "appearance.wide-gutters": {
+    category: "appearance",
+  },
   "appearance.ui-font": {
     category: "appearance",
   },
