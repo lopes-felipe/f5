@@ -15,12 +15,14 @@ import {
   type StorageCleanupStatus,
   type StorageCleanupRequest,
 } from "@t3tools/contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { TestRouterContext } from "../../../test/routerContext";
 import { SettingsLayout } from "../SettingsLayout";
+import { preloadSettingsCategory } from "../settingsCategoryLoaders";
+import { SETTINGS_CATEGORIES } from "../settingsRouting";
 import { StorageActionConfirmDialog } from "../StorageActionConfirmDialog";
 import { StorageSettings } from "./StorageSettings";
 import {
@@ -920,6 +922,11 @@ describe("StorageSettings", () => {
   afterEach(() => {
     nativeApiRef.current = undefined;
     document.body.innerHTML = "";
+  });
+  // SettingsLayout preloads every page when idle. Those pages are mocked here, and a mocked
+  // import still in flight when the file ends crashes the browser runner, so let them land.
+  afterAll(async () => {
+    await Promise.all(SETTINGS_CATEGORIES.map(preloadSettingsCategory));
   });
 
   it("renders orphan attachments without selecting them by default", async () => {

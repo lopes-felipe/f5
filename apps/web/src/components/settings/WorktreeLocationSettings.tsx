@@ -1,6 +1,6 @@
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { resolvePastedPath } from "@t3tools/shared/path";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Input } from "../ui/input";
 import { Button } from "../ui/button";
 
@@ -10,17 +10,24 @@ export function WorktreeLocationSettings() {
   const [draft, setDraft] = useState(directory);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  useEffect(() => setDraft(directory), [directory]);
+  // The shown value changes optimistically while a save is in flight and rolls back if it
+  // fails; only changes outside a save replace the draft, so a rejected path stays editable.
+  const savingRef = useRef(false);
+  useEffect(() => {
+    if (!savingRef.current) setDraft(directory);
+  }, [directory]);
   const save = async (value: string) => {
     if (value === directory) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
-      await updateSettings({ worktreesDirectory: value });
+      await updateSettings({ worktreesDirectory: value }, { reportErrors: false });
       setDraft(value);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

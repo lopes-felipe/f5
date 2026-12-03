@@ -15,6 +15,7 @@ import { render } from "vitest-browser-react";
 
 import { parsePersistedAppSettings } from "../appSettings";
 import { migrateLegacyClientSetting } from "../hooks/useMigrateClientSettings";
+import { resetPendingServerSettingsForTests } from "../hooks/pendingServerSettings";
 import { getRouter } from "../router";
 import { useStore } from "../store";
 import { createTestServerProvider } from "../testServerProvider";
@@ -397,6 +398,7 @@ async function renderSettingsRoute(
 describe("settings route", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetPendingServerSettingsForTests();
     nativeApiRef.current = undefined;
     localStorage.clear();
     document.body.innerHTML = "";
@@ -656,8 +658,11 @@ describe("settings route", () => {
         await expect.element(page.getByRole("button", { name, exact: true })).toBeVisible();
       }
       expect(router.state.location.search.category).toBe("general");
-      expectCategoryVisible("general");
-      expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
+      // Pages load on first open, so wait for General's content.
+      await vi.waitFor(() => {
+        expectCategoryVisible("general");
+        expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
+      });
 
       await page.getByRole("button", { name: "Conversation", exact: true }).click();
 
@@ -687,6 +692,71 @@ describe("settings route", () => {
       await vi.waitFor(() => {
         expect(router.state.location.search.category).toBe("git");
         expectCategoryVisible("git");
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("mounts only the opened page and keeps visited pages mounted", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general");
+    const api = nativeApiRef.current as unknown as {
+      mcp: { getCommonConfig: ReturnType<typeof vi.fn> };
+    };
+
+    try {
+      await vi.waitFor(() => {
+        expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
+      });
+      // Other pages neither render nor start their requests until they are opened.
+      expect(document.querySelector('[data-settings-category-panel="tools"]')).toBeNull();
+      expect(document.querySelector('[data-settings-category-panel="providers"]')).toBeNull();
+      expect(api.mcp.getCommonConfig).not.toHaveBeenCalled();
+
+      await page.getByRole("button", { name: "Tools", exact: true }).click();
+      await vi.waitFor(() => {
+        expectCategoryVisible("tools");
+        expect(api.mcp.getCommonConfig).toHaveBeenCalled();
+      });
+
+      await page.getByRole("button", { name: "General", exact: true }).click();
+      await vi.waitFor(() => expectCategoryVisible("general"));
+      // The visited page stays mounted (hidden), so its drafts survive the switch.
+      expect(getCategoryPanel("tools").hasAttribute("hidden")).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("flips a server-backed switch before the server answers and rolls back on failure", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=threads");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    const toggle = () =>
+      document.querySelector<HTMLElement>('[aria-label="Keep the server awake while agents work"]');
+
+    try {
+      await vi.waitFor(() => expect(toggle()).not.toBeNull());
+      expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+      let rejectWrite: (error: Error) => void = () => {};
+      api.server.updateSettings.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectWrite = reject;
+          }),
+      );
+      toggle()!.click();
+
+      // Shown immediately, while the write is still in flight.
+      await vi.waitFor(() => expect(toggle()!.getAttribute("aria-checked")).toBe("true"));
+      expect(api.server.updateSettings).toHaveBeenCalledWith({ keepAwakeWhileAgentsWork: true });
+
+      rejectWrite(new Error("Disk full"));
+      await vi.waitFor(() => {
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+        expect(document.body.textContent).toContain("Couldn't save setting");
       });
     } finally {
       await screen.unmount();
