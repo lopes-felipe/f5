@@ -1044,6 +1044,8 @@ function OpenCommandPaletteDialog(props: {
         title: "Open thread beside...",
         icon: <Columns2Icon className={ITEM_ICON_CLASS} />,
         addonIcon: <Columns2Icon className={ADDON_ICON_CLASS} />,
+        // Typing a thread title must keep navigating to it, not split it in first.
+        excludeFromNestedSearch: true,
         groups: [
           {
             value: "beside-threads",
