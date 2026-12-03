@@ -38,9 +38,19 @@ runs:
           ~/AppData/Local/electron/Cache
         key: bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-suffix }}${{ hashFiles('bun.lock') }}
         restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-suffix }}
+    # Only main and other non-PR runs save the Bun cache. A pull request that changes
+    # bun.lock restores the closest main cache instead of spending minutes saving one
+    # that only its own later runs could read.
     - name: Restore Bun packages
-      if: inputs.cache-layout == 'split' && inputs.cache-bun == 'true'
+      if: inputs.cache-layout == 'split' && inputs.cache-bun == 'true' && github.event_name != 'pull_request'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-suffix }}${{ hashFiles('bun.lock') }}
+        restore-keys: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-suffix }}
+    - name: Restore Bun packages (read-only)
+      if: inputs.cache-layout == 'split' && inputs.cache-bun == 'true' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
         key: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-suffix }}${{ hashFiles('bun.lock') }}
