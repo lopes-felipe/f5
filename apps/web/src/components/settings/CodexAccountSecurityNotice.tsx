@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import { supportsCodexRelease6 } from "@t3tools/shared/providerRuntimeCapabilities";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { selectServerProviders, serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../nativeApi";
 
 /** Account-keyed, read-only reminder. No security action runs without a user click. */
@@ -12,10 +12,12 @@ export function CodexAccountSecurityNotice({
   instanceId: ProviderInstanceId;
   identity: string;
 }) {
-  const config = useQuery({ ...serverConfigQueryOptions(), enabled: false });
-  const version = config.data?.providers.find(
-    (provider) => provider.instanceId === instanceId,
-  )?.version;
+  const config = useQuery({
+    ...serverConfigQueryOptions(),
+    enabled: false,
+    select: selectServerProviders,
+  });
+  const version = config.data?.find((provider) => provider.instanceId === instanceId)?.version;
   const query = useQuery({
     queryKey: ["codex-account-security", instanceId, identity],
     queryFn: async () => {

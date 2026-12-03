@@ -59,6 +59,10 @@ import { PrHubReviewGuideService } from "./prHub/Layers/PrHubReviewGuideService.
 import { registerShutdown, ServerShutdown } from "./shutdown.ts";
 import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
 import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
+import { remoteEnvironmentEffect } from "./remoteEnvironments/observability";
+import { remoteEnvironmentDoctorChecks } from "./remoteEnvironments/doctor";
+import { runProcess } from "./processRunner";
+import { sshChildEnvironment } from "@t3tools/shared/ssh/command";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
 import { makeClientDiagnosticsReporter } from "./observability/clientDiagnostics.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
@@ -1331,6 +1335,8 @@ export const createServer = Effect.fn(function* (
     launcherDir: githubLauncherDir(serverConfig.stateDir),
   });
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
+  const remoteLogServices = yield* Effect.services<never>();
+  const runRemoteObservation = Effect.runForkWith(remoteLogServices);
   const remoteEnvironments =
     process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
     (process.platform === "darwin" || process.platform === "linux")
@@ -1340,6 +1346,9 @@ export const createServer = Effect.fn(function* (
           profileId: activeProfile.id,
           publish: (view) => {
             void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+          },
+          observe: (event) => {
+            runRemoteObservation(remoteEnvironmentEffect(event));
           },
         })
       : undefined;
@@ -4510,6 +4519,24 @@ export const createServer = Effect.fn(function* (
           return Option.map(resolved, (rt) => rt.projectSkillSyncService);
         }),
         runtime: awaitOrchestrationRuntimeForRoute,
+        ...(remoteEnvironments
+          ? {
+              remoteEnvironmentChecks: async () =>
+                remoteEnvironmentDoctorChecks({
+                  rows: remoteEnvironments.list(),
+                  localVersion: serverPackageVersion,
+                  sshVersionOutput: await runProcess("ssh", ["-V"], {
+                    env: sshChildEnvironment(process.env),
+                    timeoutMs: 5000,
+                    allowNonZeroExit: true,
+                  }).then(
+                    (result) => result.stderr || result.stdout,
+                    () => null,
+                  ),
+                  env: process.env,
+                }),
+            }
+          : {}),
       }),
     ).table;
 

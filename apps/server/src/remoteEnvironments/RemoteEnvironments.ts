@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Schema } from "effect";
 import {
+  RemoteEnvironmentOutcomeClass,
   RemoteEnvironmentRecords,
   RemoteEnvironmentView,
   type RemoteEnvironmentRecord,
@@ -11,13 +12,43 @@ import { atomicJson } from "../distribution/files";
 import { readRemoteIndex } from "./remoteIndex";
 import {
   connectSshRoute,
+  RemoteNothingInstalledError,
   RemoteRouteError,
+  RemoteTransportError,
   type RemoteConnection,
+  type RemoteOutcomeClass,
   type RemoteState,
 } from "./sshRoute";
 
 type Settings = Omit<RemoteEnvironmentRecord, "id" | "pinnedEnvironmentId">;
 type Action = "connect" | "update" | "stop" | "uninstall";
+
+/** One status change. Carries no token, descriptor body, URL or host output. */
+export interface RemoteEnvironmentTransition {
+  readonly at: string;
+  readonly id: string;
+  readonly host: string;
+  readonly action: Action;
+  readonly attempt: number;
+  readonly durationMs: number;
+  readonly status: RemoteState["status"];
+  readonly outcomeClass?: RemoteOutcomeClass;
+  readonly reason?: string;
+  readonly bytesUploaded?: number;
+}
+export type RemoteEnvironmentEvent =
+  | ({ readonly kind: "transition" } & RemoteEnvironmentTransition)
+  | { readonly kind: "retry"; readonly id: string; readonly attempt: number }
+  | { readonly kind: "gateway"; readonly id: string; readonly streams: number }
+  | { readonly kind: "wake"; readonly driftMs: number; readonly checked: number };
+
+const TRANSITION_LIMIT = 100;
+export const remoteTransitionHistoryPath = (stateDir: string) =>
+  path.join(stateDir, "remote", "transitions.json");
+export const remoteEnvironmentRecordsPath = (stateDir: string) =>
+  path.join(stateDir, "remote-environments.json");
+const WAKE_INTERVAL_MS = 5000;
+const WAKE_DRIFT_MS = 30_000;
 type Active = {
   connection: RemoteConnection;
   users: number;
@@ -31,6 +62,26 @@ type Active = {
 const RETRY_MS = [1000, 4000, 10_000, 30_000, 45_000] as const;
 const disconnected = { status: "disconnected" } as const;
 
+const isOutcomeClass = Schema.is(RemoteEnvironmentOutcomeClass);
+function outcomeClassOf(error: unknown): RemoteOutcomeClass {
+  if (error && typeof error === "object" && "outcomeClass" in error) {
+    const value = (error as { outcomeClass: unknown }).outcomeClass;
+    if (isOutcomeClass(value)) return value;
+  }
+  return "runtime";
+}
+
+/**
+ * The reason shown and persisted for a failure. Route and transport errors carry fixed, written
+ * messages. Anything else (fs, process or fetch errors) can carry home paths, arguments or
+ * signed URLs, so it gets a fixed message per outcome class instead.
+ */
+function failureReason(error: unknown) {
+  if (error instanceof RemoteRouteError || error instanceof RemoteTransportError)
+    return error.message;
+  return "The remote connection failed. The server log has details.";
+}
+
 export class RemoteEnvironments {
   private records: RemoteEnvironmentRecord[] = [];
   private readonly runtime = new Map<string, RemoteState>();
@@ -41,6 +92,14 @@ export class RemoteEnvironments {
   private readonly connecting = new Map<string, AbortController>();
   private readonly retry = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly generations = new Map<string, number>();
+  private readonly attempts = new Map<
+    string,
+    { action: Action; attempt: number; startedAt: number; bytes: number }
+  >();
+  private readonly installed = new Map<string, boolean>();
+  private readonly lastConnectedAt = new Map<string, string>();
+  private readonly history: RemoteEnvironmentTransition[] = [];
+  private wakeTimer: ReturnType<typeof setInterval> | undefined;
   private writeTail: Promise<unknown> = Promise.resolve();
   private closed = false;
   private readonly file: string;
@@ -53,12 +112,80 @@ export class RemoteEnvironments {
       publish: (view: readonly RemoteEnvironmentView[]) => void;
       connector?: typeof connectSshRoute;
       idleMs?: number;
+      observe?: (event: RemoteEnvironmentEvent) => void;
+      readIndex?: typeof readRemoteIndex;
+      retryDelaysMs?: readonly number[];
+      now?: () => number;
+      wakeIntervalMs?: number;
+      wakeDriftMs?: number;
     },
   ) {
     this.file = path.join(options.stateDir, "remote-environments.json");
   }
 
+  private now() {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private observe(event: RemoteEnvironmentEvent) {
+    try {
+      this.options.observe?.(event);
+    } catch {
+      /* Observers never affect connection state. */
+    }
+  }
+
+  /** The last transitions, newest last, for diagnostics exports. */
+  transitions(): readonly RemoteEnvironmentTransition[] {
+    return [...this.history];
+  }
+
+  /**
+   * Starts the sleep detector. A suspended process wakes with a late timer tick; every live
+   * master then proves its transport instead of waiting up to a minute for ServerAlive.
+   */
+  private startWakeDetector() {
+    if (this.wakeTimer || this.closed) return;
+    const interval = this.options.wakeIntervalMs ?? WAKE_INTERVAL_MS;
+    let last = this.now();
+    this.wakeTimer = setInterval(() => {
+      const current = this.now();
+      const drift = current - last - interval;
+      last = current;
+      if (drift > (this.options.wakeDriftMs ?? WAKE_DRIFT_MS)) void this.wake(drift);
+    }, interval);
+    this.wakeTimer.unref?.();
+  }
+
+  /** Checks every active transport now; a failed check settles `lost` and enters retry. */
+  async wake(driftMs = 0) {
+    const active = [...this.active.values()];
+    this.observe({ kind: "wake", driftMs, checked: active.length });
+    await Promise.all(active.map(({ connection }) => connection.check().catch(() => false)));
+  }
+
   async load() {
+    this.startWakeDetector();
+    try {
+      const saved: unknown = JSON.parse(await fs.readFile(this.historyPath(), "utf8"));
+      if (Array.isArray(saved))
+        this.history.push(
+          ...saved
+            .filter(
+              (entry): entry is RemoteEnvironmentTransition =>
+                Boolean(entry) &&
+                typeof entry === "object" &&
+                typeof entry.id === "string" &&
+                typeof entry.status === "string",
+            )
+            .slice(-TRANSITION_LIMIT),
+        );
+    } catch {
+      /* History is diagnostic only; an absent or damaged file starts empty. */
+    }
+    for (const entry of this.history)
+      if (entry.status === "connected" && typeof entry.at === "string")
+        this.lastConnectedAt.set(entry.id, entry.at);
     let raw: string;
     try {
       raw = await fs.readFile(this.file, "utf8");
@@ -94,9 +221,13 @@ export class RemoteEnvironments {
     this.records.map((record) => {
       const index = this.indexes.get(record.id);
       const providers = this.providers.get(record.id);
+      const installed = this.installed.get(record.id);
+      const lastConnectedAt = this.lastConnectedAt.get(record.id);
       return {
         ...record,
         ...(this.runtime.get(record.id) ?? disconnected),
+        ...(installed === undefined ? {} : { installed }),
+        ...(lastConnectedAt ? { lastConnectedAt } : {}),
         ...(index ? { index } : {}),
         ...(providers ? { providers } : {}),
       };
@@ -106,9 +237,32 @@ export class RemoteEnvironments {
     return path.join(this.options.stateDir, "remote", id, "index.json");
   }
 
+  private historyPath() {
+    return remoteTransitionHistoryPath(this.options.stateDir);
+  }
+
+  private historyTimer: ReturnType<typeof setTimeout> | undefined;
+  private scheduleHistoryWrite() {
+    if (this.historyTimer || this.closed) return;
+    this.historyTimer = setTimeout(() => {
+      this.historyTimer = undefined;
+      void this.flushHistory();
+    }, 1000);
+    this.historyTimer.unref?.();
+  }
+  private historyTail: Promise<unknown> = Promise.resolve();
+  /** Writes a snapshot of the history after any write already in flight. */
+  private flushHistory() {
+    const snapshot = [...this.history];
+    this.historyTail = this.historyTail
+      .then(() => atomicJson(this.historyPath(), snapshot))
+      .catch(() => undefined);
+    return this.historyTail;
+  }
+
   private refreshIndex(id: string, active: Active) {
     if (active.refreshing) return active.refreshing;
-    const refresh = readRemoteIndex(active.connection)
+    const refresh = (this.options.readIndex ?? readRemoteIndex)(active.connection)
       .then(async ({ index, providers }) => {
         if (this.active.get(id) !== active) return false;
         await atomicJson(this.indexPath(id), index);
@@ -135,8 +289,38 @@ export class RemoteEnvironments {
     if (!this.closed) this.options.publish(this.list());
   }
   private setState(id: string, state: RemoteState) {
-    this.runtime.set(id, state);
+    const previous = this.runtime.get(id)?.status ?? "disconnected";
+    if (state.installed !== undefined) this.installed.set(id, state.installed);
+    const { installed: _installed, ...visible } = state;
+    if (visible.status === "connected" && previous !== "connected")
+      this.lastConnectedAt.set(id, new Date(this.now()).toISOString());
+    const attempt = this.attempts.get(id);
+    if (attempt && visible.status === "installing" && visible.bytesReceived !== undefined)
+      attempt.bytes = Math.max(attempt.bytes, visible.bytesReceived);
+    this.runtime.set(id, visible);
+    if (previous !== visible.status || visible.outcomeClass) this.recordTransition(id, visible);
     this.publish();
+  }
+
+  private recordTransition(id: string, state: RemoteState) {
+    const record = this.records.find((row) => row.id === id);
+    const attempt = this.attempts.get(id);
+    const transition: RemoteEnvironmentTransition = {
+      at: new Date(this.now()).toISOString(),
+      id,
+      host: record?.routes.find((route) => route.kind === "ssh")?.host ?? "",
+      action: attempt?.action ?? "connect",
+      attempt: attempt?.attempt ?? 0,
+      durationMs: attempt ? Math.max(0, this.now() - attempt.startedAt) : 0,
+      status: state.status,
+      ...(state.outcomeClass ? { outcomeClass: state.outcomeClass } : {}),
+      ...(state.reason ? { reason: state.reason } : {}),
+      ...(state.status === "connected" && attempt?.bytes ? { bytesUploaded: attempt.bytes } : {}),
+    };
+    this.history.push(transition);
+    if (this.history.length > TRANSITION_LIMIT) this.history.shift();
+    this.scheduleHistoryWrite();
+    this.observe({ kind: "transition", ...transition });
   }
 
   private change(transform: (records: RemoteEnvironmentRecord[]) => RemoteEnvironmentRecord[]) {
@@ -188,6 +372,11 @@ export class RemoteEnvironments {
         this.setState(id, disconnected);
       }
       if (forgetIdentity) await this.clearIndex(id);
+      if (forgetIdentity || JSON.stringify(old.routes) !== JSON.stringify(settings.routes)) {
+        // A different host or identity: what we knew about the old one no longer applies.
+        this.installed.delete(id);
+        this.lastConnectedAt.delete(id);
+      }
       const pin = old.pinnedEnvironmentId;
       await this.change((records) =>
         records.map((record) =>
@@ -212,6 +401,9 @@ export class RemoteEnvironments {
       await this.closeConnection(id);
       await this.change((records) => records.filter((row) => row.id !== id));
       this.runtime.delete(id);
+      this.installed.delete(id);
+      this.lastConnectedAt.delete(id);
+      this.attempts.delete(id);
       await this.clearIndex(id);
     });
   }
@@ -281,6 +473,7 @@ export class RemoteEnvironments {
     if (this.closed || generation !== this.generation(id)) return;
     const controller = new AbortController();
     this.connecting.set(id, controller);
+    this.attempts.set(id, { action, attempt, startedAt: this.now(), bytes: 0 });
     this.setState(id, { status: "connecting" });
     try {
       const connection = await (this.options.connector ?? connectSshRoute)({
@@ -295,6 +488,7 @@ export class RemoteEnvironments {
       });
       if (!connection) {
         if (action === "uninstall") {
+          this.installed.set(id, false);
           await this.clearIndex(id);
           await this.change((rows) =>
             rows.map((row) => {
@@ -326,7 +520,8 @@ export class RemoteEnvironments {
       }
       const active: Active = { connection, users: 0, clients: new Set() };
       this.active.set(id, active);
-      this.setState(id, { status: "connected", version, platform, activeTurns });
+      // A connection means a runtime answered, including right after a first install.
+      this.setState(id, { status: "connected", version, platform, activeTurns, installed: true });
       void this.refreshIndex(id, active);
       this.armIdle(id, active);
       void connection.lost
@@ -341,21 +536,45 @@ export class RemoteEnvironments {
             await this.closeConnection(id);
             if (generation !== this.generation(id)) return;
             if (inUse) this.scheduleRetry(id, 0, generation);
+            // An idle remote that loses its transport (often a laptop sleeping) is not a
+            // failure worth an outcome class; it simply reconnects on next use.
             else this.setState(id, { status: "disconnected", reason: "SSH connection closed." });
           }),
         )
         .catch(() => undefined);
     } catch (error) {
       if (controller.signal.aborted) this.setState(id, disconnected);
-      else if (error instanceof RemoteRouteError) this.setState(id, error.state);
-      else if (attempt > 0) this.scheduleRetry(id, attempt, generation);
-      else
+      else if (error instanceof RemoteNothingInstalledError) {
+        this.setState(id, {
+          status: "disconnected",
+          reason: error.message,
+          outcomeClass: error.outcomeClass,
+          installed: false,
+        });
+        // Stop has nothing to act on; the caller learns that instead of a silent success.
+        throw error;
+      } else if (error instanceof RemoteRouteError) this.setState(id, error.state);
+      // Transport loss while in use keeps its bounded retry. A user's first attempt reports
+      // the failure once and leaves Retry to the user.
+      else if (attempt > 0) {
+        this.recordTransition(id, {
+          status: "connecting",
+          reason: failureReason(error),
+          outcomeClass: outcomeClassOf(error),
+        });
+        this.scheduleRetry(id, attempt, generation);
+      } else
         this.setState(id, {
           status: "error",
-          reason: error instanceof Error ? error.message : "The remote connection failed.",
+          reason: failureReason(error),
+          outcomeClass: outcomeClassOf(error),
         });
     } finally {
-      if (this.connecting.get(id) === controller) this.connecting.delete(id);
+      if (this.connecting.get(id) === controller) {
+        this.connecting.delete(id);
+        // Later transitions (a disconnect hours later) are not part of this attempt.
+        this.attempts.delete(id);
+      }
     }
   }
 
@@ -366,11 +585,16 @@ export class RemoteEnvironments {
       !this.records.some((row) => row.id === id)
     )
       return;
-    const wait = RETRY_MS[attempt];
+    const wait = (this.options.retryDelaysMs ?? RETRY_MS)[attempt];
     if (wait === undefined) {
-      this.setState(id, { status: "disconnected", reason: "SSH reconnect attempts exhausted." });
+      this.setState(id, {
+        status: "disconnected",
+        reason: "SSH reconnect attempts exhausted.",
+        outcomeClass: "transport",
+      });
       return;
     }
+    this.observe({ kind: "retry", id, attempt: attempt + 1 });
     this.setState(id, { status: "connecting", reason: "Reconnecting to the remote host." });
     const timer = setTimeout(() => {
       if (this.retry.get(id) !== timer) return;
@@ -419,6 +643,7 @@ export class RemoteEnvironments {
     }
     active.users++;
     active.clients.add(abort);
+    this.observe({ kind: "gateway", id, streams: this.openStreams() });
     return {
       status: 200 as const,
       socket: active.connection.socket,
@@ -427,7 +652,10 @@ export class RemoteEnvironments {
         if (!active.clients.delete(abort)) return;
         active.users--;
         active.lastRelease = Date.now();
-        if (this.active.get(id) === active && active.users === 0) {
+        // A stream of a replaced connection finishing late must not reset the live gauge.
+        if (this.active.get(id) !== active) return;
+        this.observe({ kind: "gateway", id, streams: this.openStreams() });
+        if (active.users === 0) {
           clearInterval(active.indexTimer);
           void this.refreshIndex(id, active);
           this.armIdle(id, active);
@@ -436,10 +664,18 @@ export class RemoteEnvironments {
     };
   }
 
+  /** Open gateway streams across every remote, for the aggregate gauge. */
+  private openStreams() {
+    let total = 0;
+    for (const active of this.active.values()) total += active.users;
+    return total;
+  }
+
   private async closeConnection(id: string) {
     const active = this.active.get(id);
     if (!active) return;
     this.active.delete(id);
+    if (active.users > 0) this.observe({ kind: "gateway", id, streams: this.openStreams() });
     clearTimeout(active.idle);
     clearInterval(active.indexTimer);
     for (const abort of active.clients) abort();
@@ -452,8 +688,14 @@ export class RemoteEnvironments {
 
   async close() {
     this.closed = true;
+    clearInterval(this.wakeTimer);
+    this.wakeTimer = undefined;
     for (const { id } of this.records) this.cancel(id);
     await Promise.allSettled(this.operations.values());
     await Promise.allSettled([...this.active.keys()].map((id) => this.closeConnection(id)));
+    // Flush last, so transitions from cancelling and closing are written too.
+    if (this.historyTimer) clearTimeout(this.historyTimer);
+    this.historyTimer = undefined;
+    await this.flushHistory();
   }
 }

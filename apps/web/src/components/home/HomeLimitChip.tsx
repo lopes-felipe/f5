@@ -65,6 +65,7 @@ export default function HomeLimitChip(props: { readonly onOpen: () => void }) {
       tone={used >= 100 ? "error" : used >= 90 ? "warning" : "default"}
       title={`${limit.accountName} · ${limit.windowLabel}`}
       onClick={props.onOpen}
+      preloadPath="/usage"
     >
       {limit.accountName} limit <HomeStripValue>{used}%</HomeStripValue>
       {reset ? ` · resets ${reset}` : null}

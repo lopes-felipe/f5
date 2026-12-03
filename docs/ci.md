@@ -76,6 +76,43 @@ That run has no `CI result` job, so it cannot satisfy the required check. Its jo
 is a copy of `ci.yml`'s, held identical by the policy test. To run every job,
 including the macOS suites, dispatch `ci.yml` the same way.
 
+`iOS companion` (`.github/workflows/mobile-ios.yml`) builds the phone app for an
+iPhone simulator and runs the Maestro pairing and approval smoke. It runs on pull
+requests and main pushes that change the mobile app or its icon, the server's mobile
+access or WebSocket code, shared packages, the lockfile, dependency patches, the
+rebundle script or the workflow itself, plus weekly and on dispatch. It is not part
+of `CI result`. A new push cancels a pull request's running job. A running main job
+is never cancelled, since it may be about to save the cache; while one runs, GitHub
+keeps only the newest pending main run, so commits in between can get a cancelled
+iOS check rather than parallel cold builds on the scarce runners.
+
+The native app is cached under a key made of Expo's fingerprint of the native inputs
+(app config, config plugins, iOS autolinking and React Native), the app version from
+`apps/mobile/package.json` (the fingerprint's default preset skips it, but
+`Info.plist` embeds it), the Xcode build, the ISO week, and a hash of the workflow,
+the rebundle script and `patches/`. The generated project pins no pod versions, so
+the key rolls weekly at Monday 00:00 UTC, and a scheduled run at 00:23 rebuilds
+main's app. When the key matches, the job skips `pod install` and
+`xcodebuild`, and `scripts/ci-ios-rebundle.ts` reruns React Native's bundle phase into
+the restored app with the environment Xcode gives it, using the same bundler and
+`hermesc` from `node_modules`. The app is unsigned, so replacing its bundle is safe.
+A full build takes the same path: `--verify` rebundles a copy of the fresh app with
+the generated `ios/` project hidden and fails unless the Metro bundle, the assets and
+the Hermes header (magic number and bytecode version) match Xcode's. Hermes bytecode
+is otherwise not byte-for-byte reproducible, so a difference past the header is only
+logged. The smoke launches that rebundled copy, and only a copy that passed is cached.
+Main runs save the cache that pull requests restore; a pull request that changes
+native inputs saves a copy only its own later runs can read. To replace a branch's
+cached app without a commit (for example after a mid-week Xcode image update or a
+suspected bad binary), dispatch the workflow with `rebuild`: a separate job with
+`actions: write` deletes that branch's entries first. To discard every cached app,
+bump the key's `v1` prefix.
+
+Maestro downloads in the background while dependencies install and the app builds.
+The simulator boots after the build: a first boot alongside setup made the whole job
+about five times slower. The pairing fixture starts after the app is installed: it
+gives the phone 15 minutes after publishing its pairing code.
+
 `changelog.yml` reports a separate `Changelog` check on every PR. It requires a new
 changelog fragment, `changes/<category>/<slug>.md`, unless the PR has the
 `no-changelog` label, changes only the changelog, docs, tests or
@@ -188,6 +225,9 @@ download cache and Electron downloads separately, never `node_modules`, native o
 Electron keys include its version, runner OS and architecture; changing an unrelated
 dependency does not invalidate the Electron cache. Windows retains the separate Bun
 package cache until the paired hosted setup benchmark establishes a faster default.
+Only main and other non-PR runs save the Bun cache; pull requests restore it
+read-only, so a PR that changes `bun.lock` restores the closest main cache instead of
+spending minutes uploading one only its own later runs could read.
 Rust caches are scoped to the Windows helper and fixture. The full macOS desktop
 build steps request a 4 GiB Node heap for contract declaration generation, which
 exceeds the ARM64 runtime's default 2 GiB limit. Turbo forwards `NODE_OPTIONS` to

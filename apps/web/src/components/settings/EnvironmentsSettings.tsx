@@ -150,14 +150,16 @@ export function EnvironmentsSettings() {
                     Update runtime
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() => command(WS_METHODS.environmentsStopServer)}
-                >
-                  Stop server
-                </Button>
+                {row.installed !== false && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() => command(WS_METHODS.environmentsStopServer)}
+                  >
+                    Stop server
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -173,14 +175,16 @@ export function EnvironmentsSettings() {
                 >
                   Remove
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() => setConfirmation({ row, name: "" })}
-                >
-                  Uninstall from host
-                </Button>
+                {row.installed !== false && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() => setConfirmation({ row, name: "" })}
+                  >
+                    Uninstall from host
+                  </Button>
+                )}
                 {row.pinnedEnvironmentId && row.status === "refused" && (
                   <Button
                     size="sm"

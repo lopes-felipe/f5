@@ -84,6 +84,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.sidebar-preview"
           title="Sidebar thread preview count"
           description='How many threads to show before "Show more" collapses the rest.'
           control={
@@ -115,6 +116,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.sidebar-older-threads"
           title="Fold idle sidebar threads"
           description='Threads idle this long fold into an "older" row in each project. Pinned, running, unread and open threads never fold.'
           control={
@@ -142,6 +144,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.task-sidebar"
           title="Open task sidebar automatically"
           description="Show task and plan sidebars automatically when a thread starts tracking steps."
           control={
@@ -155,6 +158,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.file-tree-limit"
           title="File tree entry limit"
           description="Maximum entries loaded for the Files panel tree. Search still uses backend ranking."
           control={
@@ -186,6 +190,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.file-links"
           title="Open file links in code panel"
           description="Open clicked file links in the side panel instead of the external editor."
           control={
@@ -216,6 +221,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.timestamp-format"
           title="Timestamp format"
           description={
             <>
@@ -243,6 +249,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.window-title"
           title="Window title"
           description="What window and tab titles show for threads and workflows. Thread titles can appear in screen shares and window switchers."
           control={
@@ -268,6 +275,7 @@ export function GeneralSettings() {
       {typeof window !== "undefined" && window.desktopBridge && (
         <SettingsCard title="Desktop">
           <SettingsRow
+            settingId="general.quit-shortcut"
             title="Quit shortcut"
             description="How the quit shortcut confirms before closing the app."
             control={
@@ -315,6 +323,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.confirm-delete"
           title="Confirm thread deletion"
           description="Ask for confirmation before deleting a thread and its chat history."
           control={

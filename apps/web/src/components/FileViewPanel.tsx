@@ -34,7 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { usePreferredEditor } from "../editorPreferences";
 import { openFileInEditor } from "../lib/openFileInEditor";
-import { serverConfigQueryOptions } from "../lib/serverReactQuery";
+import { selectEditorsAndKeybindings, serverConfigQueryOptions } from "../lib/serverReactQuery";
 import { revealFile } from "../lib/revealFile";
 import { clearFileViewSearchParams, parseDiffRouteSearch } from "../diffRouteSearch";
 import { useDiffWordWrap } from "../appSettings";
@@ -180,7 +180,10 @@ export default function FileViewPanel({
       environmentId,
     }),
   );
-  const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(environmentId),
+    select: selectEditorsAndKeybindings,
+  });
   // External edits refetch the file; a dirty draft turns into a conflict below.
   useWatchedWorkspacePaths(
     environmentId === "local" ? workspaceRoot : undefined,

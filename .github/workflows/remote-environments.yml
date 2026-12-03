@@ -10,9 +10,29 @@ on:
       - "packages/shared/src/ssh/**"
       - "packages/shared/src/cliRelease.ts"
       - "packages/contracts/src/remoteEnvironments.ts"
+      - "packages/contracts/src/protocol.ts"
+      - "packages/contracts/src/ws*.ts"
+      - "apps/desktop/src/main.ts"
+  # Main keeps the real-OpenSSH evidence current even when a merge skipped the PR paths.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/remote-environments.yml"
+      - "apps/server/src/distribution/**"
+      - "apps/server/src/remoteEnvironments/**"
+      - "apps/server/src/wsServer/**"
+      - "apps/server/integration/remoteEnvironments.ssh.integration.test.ts"
+      - "packages/shared/src/ssh/**"
+      - "packages/shared/src/cliRelease.ts"
+      - "packages/contracts/src/remoteEnvironments.ts"
+      - "packages/contracts/src/protocol.ts"
       - "packages/contracts/src/ws*.ts"
       - "apps/desktop/src/main.ts"
   workflow_dispatch:
+
+concurrency:
+  group: remote-environments-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   openssh:
@@ -88,3 +108,66 @@ jobs:
             sudo test ! -e "$fixture/home/.f5/remote"
           done
           bun run --cwd apps/server test:file src/distribution/remoteBootstrap.test.ts
+          # The lifecycle commands only run on Linux with glibc, so this job is their home.
+          bun run --cwd apps/server test:file src/distribution/remoteHost.test.ts
+
+  # macOS is the supported workstation. Its system OpenSSH client must bind the control and
+  # forward sockets at the path-length boundary and run mux commands through both routes.
+  # The remote side here is the runner's own sshd; the full Linux install path stays above.
+  macos-openssh:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run the remote environment unit tests on macOS
+        run: |
+          bun run --cwd packages/shared test src/ssh
+          bun run --cwd apps/server test:file src/remoteEnvironments
+      - name: Exercise the macOS OpenSSH client against a local sshd
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -V
+          fixture=$(mktemp -d /tmp/f5-ssh-ci.XXXXXX)
+          chmod 700 "$fixture"
+          ssh-keygen -q -t ed25519 -N '' -f "$fixture/host-key"
+          ssh-keygen -q -t ed25519 -N '' -f "$fixture/client-key"
+          cp "$fixture/client-key.pub" "$fixture/authorized_keys"
+          chmod 600 "$fixture/authorized_keys"
+          printf 'fixture-key %s\n' "$(cat "$fixture/host-key.pub")" > "$fixture/known-hosts"
+          cat > "$fixture/sshd-config" <<EOF
+          ListenAddress 127.0.0.1
+          Port 54568
+          HostKey $fixture/host-key
+          PidFile $fixture/sshd.pid
+          AuthorizedKeysFile $fixture/authorized_keys
+          StrictModes no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          AuthenticationMethods publickey
+          AllowUsers $USER
+          AllowStreamLocalForwarding yes
+          EOF
+          sudo /usr/sbin/sshd -f "$fixture/sshd-config"
+          cat > "$fixture/config" <<EOF
+          Host fixture-direct fixture-proxy
+            HostName 127.0.0.1
+            Port 54568
+            HostKeyAlias fixture-key
+            User $USER
+            IdentityFile $fixture/client-key
+            UserKnownHostsFile $fixture/known-hosts
+            GlobalKnownHostsFile /dev/null
+            StrictHostKeyChecking yes
+            IdentitiesOnly yes
+          Host fixture-proxy
+            ProxyCommand /usr/bin/nc %h %p
+          EOF
+          export F5_TEST_SSH_CONFIG="$fixture/config"
+          for route in fixture-direct fixture-proxy; do
+            F5_TEST_SSH_HOST="$route" bun run --cwd packages/shared test src/ssh/command.openssh.test.ts
+          done
+          sudo kill "$(cat "$fixture/sshd.pid")"

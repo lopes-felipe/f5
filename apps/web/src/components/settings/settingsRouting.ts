@@ -262,6 +262,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "appearance.wide-gutters": {
     category: "appearance",
   },
+  "appearance.auto-dock": {
+    category: "appearance",
+  },
   "appearance.ui-font": {
     category: "appearance",
   },
@@ -476,6 +479,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "git.auto-pull": {
     category: "git",
     scope: "both",
+  },
+  "git.settlement": {
+    category: "git",
   },
   "git.shell-merge-requests": {
     category: "git",
