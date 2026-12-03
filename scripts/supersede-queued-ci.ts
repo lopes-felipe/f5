@@ -22,6 +22,9 @@ interface Job {
 const PASSING = new Set(["success", "skipped", "neutral"]);
 /** Queued only after every other job finished; a run waiting on it alone is all but done. */
 const RESULT_JOB = "CI result";
+/** A finished job that did not pass: CI result fails this attempt whatever else runs. */
+const failedJob = (jobs: readonly Job[]): boolean =>
+  jobs.some((job) => job.status === "completed" && !PASSING.has(job.conclusion ?? ""));
 
 /**
  * Supersede older main CI runs only while they are still observed queued, together
@@ -57,24 +60,24 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
     commitFiles.set(sha, files);
     return files;
   };
+  /** A source the publisher could ship as a beta: no release intent, not acceptance-only. */
+  const betaSource = async (candidate: WorkflowRun): Promise<boolean> => {
+    const files = await readCommit(candidate.head_sha);
+    if (protectedSources.get(candidate.head_sha)) return false;
+    return !acceptanceOnlyFiles(
+      files.flatMap((file) => [
+        file.filename,
+        ...(file.previous_filename ? [file.previous_filename] : []),
+      ]),
+    );
+  };
   let replacementRun: WorkflowRun | undefined;
   let replacementChecked = false;
   const eligibleReplacement = async (): Promise<WorkflowRun | undefined> => {
     if (replacementChecked) return replacementRun;
     replacementChecked = true;
     for (const candidate of newestRuns) {
-      if (!trusted(candidate)) continue;
-      const files = await readCommit(candidate.head_sha);
-      if (protectedSources.get(candidate.head_sha)) continue;
-      if (
-        acceptanceOnlyFiles(
-          files.flatMap((file) => [
-            file.filename,
-            ...(file.previous_filename ? [file.previous_filename] : []),
-          ]),
-        )
-      )
-        continue;
+      if (!trusted(candidate) || !(await betaSource(candidate))) continue;
       if (candidate.status === "completed" && candidate.conclusion !== "success") return undefined;
       // A replacement still waiting on macOS can already have a failed Linux or Windows
       // job; it cannot pass this attempt, so it must not displace older runs.
@@ -82,14 +85,7 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
         const jobs = await pages<{ jobs: Job[] }>(
           "actions/runs/" + candidate.id + "/jobs?per_page=100",
         );
-        if (
-          jobs.some((page) =>
-            page.jobs.some(
-              (job) => job.status === "completed" && !PASSING.has(job.conclusion ?? ""),
-            ),
-          )
-        )
-          return undefined;
+        if (failedJob(jobs.flatMap((page) => page.jobs))) return undefined;
       }
       replacementRun = candidate;
       return candidate;
@@ -142,6 +138,29 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
       console.log("Cancelled release candidate run", candidate.id, "of superseded source", sha);
     }
   };
+  // A source whose release candidate already built only needs its remaining CI jobs to
+  // publish. Superseding it throws that build away, and while merges outpace macOS
+  // runners every source loses its CI this way and no beta ships (2026-12-03). Keep it.
+  // A failed listing must not stop the sweep, so it falls back to superseding.
+  const candidateBuilt = async (sha: string): Promise<boolean> => {
+    try {
+      const candidates = await read<{ workflow_runs: WorkflowRun[] }>(
+        "actions/workflows/release.yml/runs?branch=main&event=push&head_sha=" +
+          sha +
+          "&per_page=100",
+      );
+      return candidates.workflow_runs.some(
+        (candidate) =>
+          trustedMainPushRun(candidate, repository, "release.yml") &&
+          candidate.head_sha === sha &&
+          candidate.status === "completed" &&
+          candidate.conclusion === "success",
+      );
+    } catch (error) {
+      console.warn("Could not read release candidates of", sha + "; superseding anyway:", error);
+      return false;
+    }
+  };
   // A superseded source's CI run has left the queue, so no later invocation looks at
   // its candidate again. Retry once here, and never let one source's candidate stop
   // the sweep: the remaining queued runs are still superseded before the failure is
@@ -163,9 +182,28 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
       }
     }
   };
-  for (const run of new Map(
-    queued.flatMap((page) => page.workflow_runs).map((run) => [run.id, run]),
-  ).values()) {
+  // A newer beta source with green CI is what the publisher ships, so an older source can
+  // no longer be selected and its built candidate earns it nothing.
+  const newerSourceQualified = async (run: WorkflowRun): Promise<boolean> => {
+    for (const newer of newestRuns)
+      if (
+        trusted(newer) &&
+        newer.run_number > run.run_number &&
+        newer.head_sha !== run.head_sha &&
+        newer.status === "completed" &&
+        newer.conclusion === "success" &&
+        (await betaSource(newer))
+      )
+        return true;
+    return false;
+  };
+  // At most one built source is kept per sweep: the oldest, whose queued jobs are first in
+  // line for runners. Keeping every built source would stop the cleanup altogether.
+  let keptBuilt = false;
+  const queuedRuns = [
+    ...new Map(queued.flatMap((page) => page.workflow_runs).map((run) => [run.id, run])).values(),
+  ].toSorted((a, b) => a.run_number - b.run_number);
+  for (const run of queuedRuns) {
     if (
       !trusted(run) ||
       run.status !== "queued" ||
@@ -195,14 +233,25 @@ export async function supersedeQueuedCi(repository: string, gh: Gh = runGh): Pro
     // Finished jobs are fine; every unfinished one must still lack a runner, which keeps
     // the run short of green. A job that is running stays: a later sweep sees it again.
     // A run waiting only on its result job has finished every test: keep it.
-    const unfinished = jobs
-      .flatMap((page) => page.jobs)
-      .filter((job) => job.status !== "completed");
+    const runJobs = jobs.flatMap((page) => page.jobs);
+    const unfinished = runJobs.filter((job) => job.status !== "completed");
     if (
       unfinished.every((job) => job.name === RESULT_JOB) ||
       unfinished.some((job) => job.status !== "queued" || job.runner_id !== 0)
     )
       continue;
+    // Keep a source whose candidate already built only while it can still publish: its CI
+    // has no failed job, no newer source has qualified, and no other built source is kept.
+    if (
+      !keptBuilt &&
+      !failedJob(runJobs) &&
+      !(await newerSourceQualified(run)) &&
+      (await candidateBuilt(run.head_sha))
+    ) {
+      keptBuilt = true;
+      console.log("Kept queued main CI run", run.id, "because its release candidate is built");
+      continue;
+    }
     // Re-read mutable identity immediately before the cancellation request.
     // GitHub has no conditional queued-only cancel; a start can still race the POST.
     const current = await read<WorkflowRun>("actions/runs/" + run.id);
