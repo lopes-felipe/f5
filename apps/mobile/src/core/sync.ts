@@ -705,10 +705,20 @@ export const mobileSync = {
       throw error;
     }
   },
-  async uploadReplyImage(threadId: string, bytes: ArrayBuffer) {
+  /**
+   * Uploads a photo for a draft. A reply needs its thread open on screen; a new conversation's
+   * thread (`draft: true`) doesn't exist yet, so only the connection has to stay the same.
+   */
+  async uploadReplyImage(threadId: string, bytes: ArrayBuffer, draft = false) {
     const link = current;
     const { server, selected, status } = get();
-    if (!link?.socket || !server || link.paused || selected !== threadId || status !== "ready")
+    if (
+      !link?.socket ||
+      !server ||
+      link.paused ||
+      (!draft && selected !== threadId) ||
+      status !== "ready"
+    )
       throw new MobileRpcError("starting");
     const selection = link.selection;
     try {
@@ -719,10 +729,10 @@ export const mobileSync = {
         bytes,
         link.controller.signal,
       );
-      if (!owns(link, selection)) throw new MobileRpcError("stale-action");
+      if (draft ? !owns(link) : !owns(link, selection)) throw new MobileRpcError("stale-action");
       return upload;
     } catch (error) {
-      if (owns(link, selection) && error instanceof MobileConnectionError)
+      if ((draft ? owns(link) : owns(link, selection)) && error instanceof MobileConnectionError)
         disconnected(link, error);
       throw error;
     }

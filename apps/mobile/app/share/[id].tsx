@@ -29,8 +29,12 @@ export default function ShareSheet() {
   const palette = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const item = useMemo(() => readShareOutbox().find((entry) => entry.id === id), [id]);
-  const { server, shell } = useMobileModel(
-    useShallow((state) => ({ server: state.server, shell: state.shell })),
+  const { server, shell, startPhotos } = useMobileModel(
+    useShallow((state) => ({
+      server: state.server,
+      shell: state.shell,
+      startPhotos: state.info ? state.info.startAttachments === true : null,
+    })),
   );
   const [target, setTarget] = useState<Target | null>(item?.target ?? null);
   const [working, setWorking] = useState(false);
@@ -62,18 +66,24 @@ export default function ShareSheet() {
         showToast("That draft is being sent. Try again when it finishes.", { tone: "warning" });
         return;
       }
-      if (choice.kind === "thread" && item.imagePaths.length) {
-        // Copy before the outbox item goes: its files are deleted with it.
-        const limit = useMobileModel.getState().info?.attachmentLimits.maxCount ?? 0;
+      // Before the host's welcome (a cold start from the share sheet) its support is unknown; the
+      // photos wait, and the composer uploads them only once the host takes photos.
+      if (item.imagePaths.length && (choice.kind === "thread" || startPhotos !== false)) {
+        // The composer that opens next uploads the photos once the host can take them. Copy
+        // them first: the outbox item's files go with it.
+        const limit =
+          useMobileModel.getState().info?.attachmentLimits.maxCount ?? item.imagePaths.length;
         const kept = item.imagePaths.slice(0, limit);
-        queueSharedImages(choice.id, await Promise.all(kept.map(copyPhotoFile)));
+        queueSharedImages(key, await Promise.all(kept.map(copyPhotoFile)));
         if (kept.length < item.imagePaths.length)
           showToast(
-            `Only ${limit} ${limit === 1 ? "photo fits" : "photos fit"} in one reply; the rest were left out.`,
+            `Only ${limit} ${limit === 1 ? "photo fits" : "photos fit"} in one message; the rest were left out.`,
             { tone: "warning" },
           );
       } else if (item.imagePaths.length)
-        showToast("Photos can only be added to an existing conversation.", { tone: "warning" });
+        showToast("Update F5 on the host to start a conversation with photos.", {
+          tone: "warning",
+        });
       f5Native?.removeShareItem(item.id);
       haptic.success();
       router.replace(

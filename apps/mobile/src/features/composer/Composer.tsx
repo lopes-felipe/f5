@@ -12,7 +12,7 @@ import {
   type ComponentRef,
   type Ref,
 } from "react";
-import { ActionSheetIOS, Alert, Image, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActionSheetIOS, Alert, TextInput, View } from "react-native";
 import { useMobileModel } from "../../core/model";
 import { readReplyDraft, ReplyDraftChanged, writeReplyDraft } from "../../core/replyStorage";
 import {
@@ -26,7 +26,6 @@ import {
 } from "../../core/send";
 import { mobileSync } from "../../core/sync";
 import { haptic } from "../../design/haptics";
-import { Icon } from "../../design/icons";
 import { Button, IconButton, Spinner, Text } from "../../design/primitives";
 import { useTheme } from "../../design/theme";
 import { radius, space, typeScale } from "../../design/tokens";
@@ -35,6 +34,8 @@ import { prepareReplyImage, type ReplyImageSource } from "../../replyImages";
 import { takeSharedImage, usePendingAttachments } from "../share/pendingAttachments";
 import { deletePhotoFile } from "../../core/photoFiles";
 import { useHostAction } from "../shared/hostAction";
+import { DraftPhotos } from "./DraftPhotos";
+import { photoBudget, waitUntil } from "./photos";
 import { receiptNotice } from "./receiptNotice";
 
 export interface ComposerHandle {
@@ -251,31 +252,20 @@ export function Composer({
     setNotice(null);
     const request = generation.current;
     try {
-      const before = current.current;
-      const images = before.images ?? [];
-      if (images.length >= imageLimits.maxCount) return;
-      const remaining =
-        imageLimits.maxImagesBytes - images.reduce((sum, image) => sum + image.sizeBytes, 0);
-      if (remaining <= 0) {
+      const budget = photoBudget(current.current.images ?? [], imageLimits);
+      if (budget === "full") return;
+      if (budget === "no-space") {
         setNotice({ text: "The draft has reached its photo size limit.", tone: "warning" });
         return;
       }
-      const prepared = await prepareReplyImage(
-        source,
-        Math.min(remaining, imageLimits.maxImageBytes),
-      );
+      const prepared = await prepareReplyImage(source, budget);
       if (!prepared) return;
-      // A system picker or permission prompt can briefly suspend the socket.
-      const deadline = Date.now() + 10_000;
-      while (
-        mounted.current &&
-        request === generation.current &&
-        !isSelected() &&
-        Date.now() < deadline
-      )
-        await new Promise((resolve) => setTimeout(resolve, 200));
+      const connected = await waitUntil(
+        isSelected,
+        () => mounted.current && request === generation.current,
+      );
       if (!mounted.current || request !== generation.current) return;
-      if (!isSelected()) throw new Error("Host connection unavailable");
+      if (!connected) throw new Error("Host connection unavailable");
       const upload = await mobileSync.uploadReplyImage(threadId, prepared.bytes);
       if (request !== generation.current || !isSelected()) {
         if (useMobileModel.getState().server?.deviceId === deviceId)
@@ -549,60 +539,11 @@ export function Composer({
           gap: space.xs,
         }}
       >
-        {images.length > 0 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: space.sm, padding: space.xs }}
-          >
-            {images.map((image, index) => (
-              <View key={image.uploadId}>
-                <View
-                  style={{
-                    width: 56,
-                    height: 56,
-                    borderRadius: radius.control,
-                    overflow: "hidden",
-                    backgroundColor: palette.secondary,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Icon name="photo" size={18} color={palette.faintForeground} />
-                  {image.thumbnailUri ? (
-                    <Image
-                      source={{ uri: image.thumbnailUri }}
-                      accessibilityLabel={`Photo ${index + 1}`}
-                      style={{ position: "absolute", width: 56, height: 56 }}
-                    />
-                  ) : null}
-                </View>
-                {!draft.pending ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove photo ${index + 1}`}
-                    hitSlop={10}
-                    disabled={working || attaching}
-                    onPress={() => void removeImage(image.uploadId)}
-                    style={{
-                      position: "absolute",
-                      top: -6,
-                      right: -6,
-                      width: 22,
-                      height: 22,
-                      borderRadius: 11,
-                      backgroundColor: palette.foreground,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Icon name="xmark" size={10} color={palette.background} weight="bold" />
-                  </Pressable>
-                ) : null}
-              </View>
-            ))}
-          </ScrollView>
-        ) : null}
+        <DraftPhotos
+          images={images}
+          disabled={working || attaching}
+          onRemove={draft.pending ? undefined : (uploadId) => void removeImage(uploadId)}
+        />
         <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space.xs }}>
           {canAttach ? (
             <IconButton
