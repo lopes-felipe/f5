@@ -25,7 +25,9 @@ concurrency:
 jobs:
   simulator:
     runs-on: xcode-27
-    timeout-minutes: 45
+    # Build (~20 min) plus the Maestro suite (~12 min), simulator install and setup cache
+    # save ran past 45 minutes on hosted runners.
+    timeout-minutes: 60
     env:
       F5_SKIP_ELECTRON_INSTALL: "1"
       F5_IOS_PERSONAL_TEAM: "1"
