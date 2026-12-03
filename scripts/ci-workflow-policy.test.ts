@@ -151,11 +151,14 @@ describe("CI workflow policy", () => {
     }
   });
   it("gates intent validation on the merge result through required static CI", () => {
-    expect(
-      workflow.jobs.static!.steps!.some(
-        (step) => step.run === "node scripts/check-release-intent.ts",
-      ),
-    ).toBe(true);
+    const intent = workflow.jobs.static!.steps!.find(
+      (step) => step.run === "node scripts/check-release-intent.ts",
+    );
+    expect(intent).toBeDefined();
+    // Skipped only for stacked pull requests; pushes and pull requests into main always run it.
+    expect(intent!.if).toContain(
+      "github.event_name != 'pull_request' || github.base_ref == 'main'",
+    );
     const owners = readFileSync(new URL("../.github/CODEOWNERS", import.meta.url), "utf8");
     expect(owners).toContain("/release-intent.json @lopes-felipe");
   });

@@ -82,7 +82,8 @@ jobs:
     # Runs whether discard-cache ran or was skipped, but not after it failed.
     if: ${{ !cancelled() && needs.discard-cache.result != 'failure' }}
     runs-on: xcode-27
-    # A cache miss on a slow runner can need ~45 minutes; a hit needs about 15.
+    # A cache miss on a slow runner can need ~45 minutes; a hit needs about 15. The Maestro suite
+    # adds ~12 minutes on top.
     timeout-minutes: 60
     env:
       F5_SKIP_ELECTRON_INSTALL: "1"

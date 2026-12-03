@@ -21,30 +21,41 @@ type Batch = typeof MobileBatch.Type;
 
 export interface MobileModel {
   loaded: boolean;
+  /** The host the app is connected to. */
   server: PairedServer | null;
+  /** Every paired host, the active one first. */
+  servers: readonly PairedServer[];
   info: typeof MobileBootstrap.Type | null;
   status: LinkState;
   active: boolean;
   selected: string | null;
   shell: typeof MobileShell.Type | null;
   details: ReadonlyMap<string, Detail>;
-  stale: boolean;
+  /**
+   * The shell or the open thread is being read again after a batch. Shown data may lag the host
+   * briefly, but actions stay available: only `status` gates them.
+   */
+  refreshing: boolean;
   syncTimedOut: boolean;
   visits: Readonly<Record<string, string>> | null;
+  /** When the shown shell came from the offline cache: the time it was saved. Null once live. */
+  cachedAt: string | null;
 }
 
 export const initialModel: MobileModel = {
   loaded: false,
   server: null,
+  servers: [],
   info: null,
   status: "connecting",
   active: true,
   selected: null,
   shell: null,
   details: new Map(),
-  stale: true,
+  refreshing: true,
   syncTimedOut: false,
   visits: null,
+  cachedAt: null,
 };
 export const useMobileModel = create<MobileModel>(() => initialModel);
 

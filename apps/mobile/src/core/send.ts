@@ -12,7 +12,14 @@ export type Receipt = typeof MobileReplyReceipt.Type;
 export const ReplyDraft = Schema.Struct({
   text: Schema.String,
   images: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ uploadId: MobileUploadId, sizeBytes: Schema.Number })),
+    Schema.Array(
+      Schema.Struct({
+        uploadId: MobileUploadId,
+        sizeBytes: Schema.Number,
+        /** A cached preview for the composer; may be gone after iOS clears caches. */
+        thumbnailUri: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
+      }),
+    ),
   ),
   pending: Schema.optionalKey(MobileSubmitReply),
   newConversation: Schema.optionalKey(MobileStartConversation),
