@@ -12,6 +12,7 @@ import type { deriveTimelineEntries, LiveWorkActivity } from "../session-logic";
 import type { ChatAttachment, TurnDiffSummary } from "../types";
 import { setNowTickerClockForTests } from "../lib/nowTicker";
 import { MessagesTimeline } from "../components/chat/MessagesTimeline";
+import { nextFollowTailRequest } from "../components/chat/MessagesTimeline.logic";
 import { ComposerDock } from "../components/chat/composer/ComposerDock";
 import type { ImageAttachmentActionItem } from "../components/chat/imageAttachmentActions";
 import { WORK_LOG_PAGE_SIZE } from "../components/chat/workLogConstants";
@@ -304,7 +305,7 @@ export function TimelineHarness(
       },
       followNewTurn: (nextEntries) => {
         setEntries(nextEntries);
-        setFollowNextTailNonce((nonce) => nonce + 1);
+        setFollowNextTailNonce(nextFollowTailRequest);
       },
       setFind,
       navigate: (entryId, options) => navigation.navigate(entryId, options),
@@ -339,13 +340,13 @@ export function TimelineHarness(
             });
           }
           void jumpNearTimelineEnd(list, () => controller.signal.aborted).then(() => {
-            if (!controller.signal.aborted) setFollowNextTailNonce((nonce) => nonce + 1);
+            if (!controller.signal.aborted) setFollowNextTailNonce(nextFollowTailRequest);
             controller.abort();
           });
           return;
         }
         void list?.scrollToEnd?.({ animated: false });
-        setFollowNextTailNonce((nonce) => nonce + 1);
+        setFollowNextTailNonce(nextFollowTailRequest);
       },
       requestIssueNavigation: (direction) =>
         setIssueNavigationRequest((current) => ({

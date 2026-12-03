@@ -418,7 +418,11 @@ import {
   type MessagesTimelineEmptyState,
   type TimelineGutters,
 } from "./chat/MessagesTimeline";
-import { GUTTER_CARDS_MIN_GUTTER, resolveGutterFeature } from "./chat/MessagesTimeline.logic";
+import {
+  GUTTER_CARDS_MIN_GUTTER,
+  nextFollowTailRequest,
+  resolveGutterFeature,
+} from "./chat/MessagesTimeline.logic";
 import { ChatRightGutter } from "./chat/ChatRightGutter";
 import {
   promptLinkRepositoryOf,
@@ -1047,7 +1051,7 @@ export default memo(function ChatView({
   // and rejected sends leave the reader where they are.
   const followNewTurn = useCallback(() => {
     if (!isMountedRef.current) return;
-    setFollowNextTailNonce((nonce) => nonce + 1);
+    setFollowNextTailNonce(nextFollowTailRequest);
     pinToEnd();
   }, [pinToEnd]);
   // Lazy-init so the Debouncer instance is constructed exactly once — passing
@@ -1162,7 +1166,7 @@ export default memo(function ChatView({
         // Resume following explicitly: a list already at the end emits no
         // scroll event that would resume it.
         if (!controller.signal.aborted && isMountedRef.current) {
-          setFollowNextTailNonce((nonce) => nonce + 1);
+          setFollowNextTailNonce(nextFollowTailRequest);
         }
       } catch (error) {
         if (!controller.signal.aborted && isMountedRef.current) {

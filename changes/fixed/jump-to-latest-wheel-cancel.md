@@ -1,0 +1,1 @@
+- Scrolling up right as "Jump to latest" lands no longer pulls the conversation back down to the end.

@@ -127,6 +127,7 @@ import {
   collectLiveTurnRowIds,
   hasFreshTailRow,
   isFreshTailRow,
+  isFollowRequestSuperseded,
   type FreshTailRowState,
 } from "./MessagesTimeline.logic";
 import { TimelineTurnOutline } from "./TimelineTurnOutline";
@@ -287,7 +288,9 @@ interface MessagesTimelineProps {
   /**
    * Bumped when a send starts a new turn or Jump to latest finishes: following
    * resumes and the next tail advance is followed even if the user had
-   * scrolled up. Steers, queued and rejected sends never bump it.
+   * scrolled up. Steers, queued and rejected sends never bump it. Set it with
+   * `nextFollowTailRequest`: it is the request time, and a request older than
+   * the reader's last scroll away is ignored.
    */
   followNextTailNonce?: number;
   hasOlderHistory?: boolean;
@@ -1021,6 +1024,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     lastRowId,
   });
   const followedTailNonceRef = useRef(followNextTailNonce);
+  // When the reader last scrolled or jumped away from the end (`performance.now()`).
+  const lastLeftEndAtRef = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
     const previousTailSignature = previousTailSignatureRef.current;
     const nextTailSignature = {
@@ -1035,7 +1040,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     // A follow request is honored even if `isAtEndRef` was cleared since the
     // layout effect below set it: the send's own animated scroll can emit
     // scroll events from the old position before this passive effect runs.
-    const followRequested = followedTailNonceRef.current !== followNextTailNonce;
+    // A request the reader scrolled away from after it was made (the wheel landed
+    // before this effect ran) is dropped, so it never pulls them back down.
+    const followRequested =
+      followedTailNonceRef.current !== followNextTailNonce &&
+      !isFollowRequestSuperseded(followNextTailNonce, lastLeftEndAtRef.current);
     followedTailNonceRef.current = followNextTailNonce;
     const shouldAutoFollow =
       followRequested || (didAdvanceTail && isAtEndRef.current && liveFollowEnabledRef.current);
@@ -1091,6 +1100,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   useLayoutEffect(() => {
     if (followNextTailNonceRef.current === followNextTailNonce) return;
     followNextTailNonceRef.current = followNextTailNonce;
+    if (isFollowRequestSuperseded(followNextTailNonce, lastLeftEndAtRef.current)) return;
     setSelectedNavigationRowId(null);
     expandingWorkGroupRef.current = null;
     isAtEndRef.current = true;
@@ -1235,6 +1245,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const leaveEnd = useCallback(() => {
     setSelectedNavigationRowId(null);
     onLeaveEnd?.();
+    lastLeftEndAtRef.current = performance.now();
     manualScrollGenerationRef.current++;
     cancelGlide();
     isAtEndRef.current = false;
