@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { PROVIDER_INTEGRATION_RECORDS } from "@t3tools/shared/providerIntegrationCertification";
+import {
+  integrationUnavailableDetail,
+  PROVIDER_INTEGRATION_RECORDS,
+} from "@t3tools/shared/providerIntegrationCertification";
 import { parseNativeHostManifest } from "../provider/chromeNativeHost";
 import {
   CODEX_CHROME_HELPER_STALE,
@@ -111,6 +114,16 @@ const inspect = (patch?: Parameters<typeof fixture>[0]) => {
     io,
   }).then((result) => ({ result, verified }));
 };
+
+it("returns the shared Windows Chrome reason before inspecting the installation", async () => {
+  const { io, verified } = fixture();
+  expect(await inspectCodexChrome({ platform: "win32", arch: "x64", userHome: "", io })).toEqual({
+    available: false,
+    state: "unsupported-platform",
+    reason: integrationUnavailableDetail("codex-chrome", "win32", "x64"),
+  });
+  expect(verified).toEqual([]);
+});
 
 // ChatGPT.app inspection is macOS only; the fixtures are POSIX paths.
 describe.skipIf(process.platform === "win32")("Codex Chrome inspection", () => {

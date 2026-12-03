@@ -161,6 +161,8 @@ const COMMIT = /^[a-f0-9]{40}$/;
 
 /** What each integration's runtime needs from a record to actually work once certified. */
 function runtimeComplete(record: ProviderIntegrationRecord): boolean {
+  // The Chrome runtime paths below consume macOS signatures, manifests and process identity.
+  if (record.integration !== "codex-computer" && record.platform !== "darwin") return false;
   switch (record.integration) {
     case "claude-chrome":
       // Admission checks the live server's tools against the stamped names.
@@ -352,6 +354,12 @@ export function integrationUnavailableDetail(
     )
   )
     return undefined;
+  if (platform === "win32" && integration !== "codex-computer") {
+    if (arch !== "x64") return `${label} is outside F5's Windows x64 validation target.`;
+    return integration === "claude-chrome"
+      ? "F5 hasn't verified the bundled Claude SDK's Windows Chrome connection, registration recovery, and emergency stop."
+      : "F5 hasn't verified a Windows Chrome extension connection or independent browser-runtime stop from its Codex app-server.";
+  }
   if (platform !== "darwin") return `${label} isn't supported on this operating system yet.`;
   const certifiedElsewhere = matching.some(
     (record) => record.platform === platform && recordCertifies(record),

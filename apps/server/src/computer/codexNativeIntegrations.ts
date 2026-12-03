@@ -3,6 +3,7 @@ import { join, sep } from "node:path";
 import {
   PROVIDER_INTEGRATION_RECORDS,
   compareVersions,
+  integrationUnavailableDetail,
   newestRecordsFirst,
   recordForVersion,
   type CodexChromeRecord,
@@ -211,7 +212,8 @@ export async function inspectCodexChrome(input: {
   if (platform !== "darwin")
     return fail(
       "unsupported-platform",
-      "Codex Chrome control isn't supported on this operating system yet.",
+      integrationUnavailableDetail("codex-chrome", platform, arch) ??
+        "Codex Chrome control is unavailable.",
     );
   const appPath = input.chatGptApp ?? DEFAULT_CHATGPT_APP;
   const record = await selectRecord(

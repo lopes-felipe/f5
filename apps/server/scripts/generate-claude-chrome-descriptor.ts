@@ -4,6 +4,7 @@
  *   bun apps/server/scripts/generate-claude-chrome-descriptor.ts [--check] [--binary <path>]
  *     [--evidence docs/computer-certification/<id>.json [--reinstate]]
  *     [--withdraw <id> --reason <note>]
+ *   bun apps/server/scripts/generate-claude-chrome-descriptor.ts --windows-probe [--binary <path>]
  *
  * Static facts come from the shipped executable; `toolNames`, `evidenceId` and
  * `evidenceCommit` are stamped only from a live report (run outside F5, on a clean commit)
@@ -13,6 +14,8 @@
  * launches the CLI.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readCodeSignature } from "@t3tools/shared/codeSignature";
@@ -23,6 +26,7 @@ import {
 import {
   CLAUDE_CHROME_BROWSER_BUNDLE_IDS,
   extractClaudeChromeDescriptor,
+  extractClaudeChromeWindowsDescriptor,
   type DescriptorSource,
 } from "../src/provider/claudeChromeDescriptorExtraction";
 import {
@@ -39,8 +43,19 @@ const argument = (name: string) => {
   return index < 0 ? undefined : process.argv[index + 1];
 };
 const check = process.argv.includes("--check");
-const platform = "darwin" as const;
-const arch = argument("--arch") ?? "arm64";
+const windowsProbe = process.argv.includes("--windows-probe");
+const platform = windowsProbe ? "win32" : "darwin";
+const arch = argument("--arch") ?? (windowsProbe ? "x64" : "arm64");
+if (
+  windowsProbe &&
+  (arch !== "x64" ||
+    ["--evidence", "--reinstate", "--withdraw", "--reason", "--team", "--check"].some((flag) =>
+      process.argv.includes(flag),
+    ))
+)
+  throw new Error(
+    "--windows-probe only measures a Windows x64 artifact and cannot change records.",
+  );
 const binary = await realpath(
   argument("--binary") ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
 );
@@ -59,17 +74,42 @@ if (sdkVersion !== pinned)
   );
 
 const handle = await open(binary, "r");
+const size = (await handle.stat()).size;
+const source: DescriptorSource = {
+  size,
+  read: async (offset, length) => {
+    const buffer = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+    return buffer.subarray(0, bytesRead);
+  },
+};
+if (windowsProbe) {
+  try {
+    const descriptor = await extractClaudeChromeWindowsDescriptor(source);
+    const sha256 = createHash("sha256");
+    for await (const chunk of createReadStream(binary)) sha256.update(chunk);
+    console.log(
+      JSON.stringify(
+        {
+          platform,
+          arch,
+          platformPackage,
+          sdkVersion,
+          executableSha256: sha256.digest("hex"),
+          descriptor,
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await handle.close();
+  }
+  process.exit(0);
+}
+
 let descriptor;
 try {
-  const size = (await handle.stat()).size;
-  const source: DescriptorSource = {
-    size,
-    read: async (offset, length) => {
-      const buffer = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-      return buffer.subarray(0, bytesRead);
-    },
-  };
   descriptor = await extractClaudeChromeDescriptor(source);
 } finally {
   await handle.close();
@@ -86,7 +126,7 @@ const browsers = descriptor.browsers.map((browser) => {
 let record: ClaudeChromeRecord = {
   integration: "claude-chrome",
   id: `claude-chrome-${platform}-${arch}-${descriptor.cliVersion}`,
-  platform,
+  platform: "darwin",
   arch,
   versions: { sdkMin: sdkVersion, cliMin: descriptor.cliVersion },
   identity: {

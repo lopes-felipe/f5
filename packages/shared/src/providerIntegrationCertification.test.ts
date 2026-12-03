@@ -235,13 +235,30 @@ describe("provider integration certification records", () => {
       "architecture",
     );
     expect(integrationUnavailableDetail("claude-chrome", "win32", "x64", [certified])).toContain(
-      "operating system",
+      "registration recovery",
+    );
+    expect(integrationUnavailableDetail("codex-chrome", "win32", "x64")).toContain(
+      "independent browser-runtime stop",
     );
     expect(
       integrationUnavailableDetail("claude-chrome", "darwin", "arm64", [
         { ...unstamped, withdrawn: "SDK 0.3.296" },
       ]),
     ).toContain("withdrawn");
+  });
+
+  it("keeps Chrome unavailable if macOS-shaped evidence is copied to a Windows record", () => {
+    expect(
+      claudeChromeRecordFor("win32", "x64", undefined, [
+        { ...certified, platform: "win32", arch: "x64" },
+      ]),
+    ).toBeUndefined();
+    const codex = PROVIDER_INTEGRATION_RECORDS["codex-chrome"][0]!;
+    expect(
+      certifiedIntegrationRecord("codex-chrome", "win32", "x64", [
+        { ...codex, platform: "win32", arch: "x64" },
+      ]),
+    ).toBeUndefined();
   });
 
   it("stamps evidence only when the scrubbed report supports the record", () => {
