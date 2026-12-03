@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   CalendarClockIcon,
   ChartNoAxesCombinedIcon,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { preloadAppRoute, type PreloadablePath } from "../../hooks/usePreloadRouteOnIntent";
 import { usePrHubNeedsYouCount, useUpstreamNav } from "../../hooks/useSurfaceCounts";
 import { cn } from "../../lib/utils";
 
@@ -115,7 +116,12 @@ function NavIconButton(props: {
   pressed?: boolean | undefined;
   testId?: string | undefined;
   buttonRef?: React.Ref<HTMLButtonElement> | undefined;
+  /** Page to start loading on hover or focus, before the click navigates there. */
+  preloadPath?: PreloadablePath | undefined;
 }) {
+  const router = useRouter();
+  const { preloadPath } = props;
+  const preload = preloadPath ? () => preloadAppRoute(router, preloadPath) : undefined;
   const Icon = props.icon;
   const badge = props.badge && props.badge.count > 0 ? props.badge : null;
   return (
@@ -132,6 +138,8 @@ function NavIconButton(props: {
             data-active={props.isActive || props.pressed ? "true" : undefined}
             className="relative inline-flex h-7 max-w-8 min-w-0 flex-1 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-sidebar-accent data-[active=true]:text-foreground"
             onClick={props.onSelect}
+            onPointerEnter={preload}
+            onFocus={preload}
           />
         }
       >
@@ -200,6 +208,7 @@ export function SidebarNav(props: {
           label="Home"
           shortcutLabel={props.homeShortcutLabel}
           isActive={isOnHome}
+          preloadPath="/"
           onSelect={() => void navigate({ to: "/" })}
         />
         <NavIconButton
@@ -224,12 +233,14 @@ export function SidebarNav(props: {
           isActive={isOnPullRequests}
           shortcutLabel={props.pullRequestsShortcutLabel}
           badge={{ count: prHubNeedsYouCount, label: "need you", tone: "warning" }}
+          preloadPath="/pull-requests"
           onSelect={() => void navigate({ to: "/pull-requests" })}
         />
         <NavIconButton
           icon={ChartNoAxesCombinedIcon}
           label="Usage"
           isActive={isOnUsage}
+          preloadPath="/usage"
           onSelect={() => void navigate({ to: "/usage" })}
         />
         {upstream.visible ? (
@@ -238,6 +249,7 @@ export function SidebarNav(props: {
             label="Upstream"
             isActive={isOnUpstream}
             badge={{ count: upstream.inbox, label: "to review", tone: "outline" }}
+            preloadPath="/upstream"
             onSelect={() => void navigate({ to: "/upstream" })}
           />
         ) : null}
@@ -245,6 +257,7 @@ export function SidebarNav(props: {
           icon={CalendarClockIcon}
           label="Scheduled"
           isActive={isOnScheduled}
+          preloadPath="/scheduled"
           onSelect={() => void navigate({ to: "/scheduled" })}
         />
         <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border" />

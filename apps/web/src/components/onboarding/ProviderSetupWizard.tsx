@@ -15,7 +15,11 @@ import {
 import { useCallback, useId, useMemo, useState } from "react";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
-import { serverConfigQueryOptions, serverQueryKeys } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  serverQueryKeys,
+  selectServerProviders,
+} from "../../lib/serverReactQuery";
 import { cn } from "../../lib/utils";
 import { ensureNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
@@ -143,12 +147,12 @@ export function ProviderSetupWizard({
   const [savingRuntimeMode, setSavingRuntimeMode] = useState<RuntimeMode | null>(null);
   const [signInProvider, setSignInProvider] = useState<WizardProviderItem | null>(null);
 
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProviders,
+  });
 
-  const providers = useMemo(
-    () => serverConfigQuery.data?.providers ?? [],
-    [serverConfigQuery.data?.providers],
-  );
+  const providers = useMemo(() => serverConfigQuery.data ?? [], [serverConfigQuery.data]);
   const readiness = useMemo(() => classifyProviderReadiness(providers), [providers]);
 
   const orderedProviders = useMemo(

@@ -184,6 +184,20 @@ export function selectServerProviders(config: ServerConfig): ServerConfig["provi
   return config.providers ?? EMPTY_PROVIDERS;
 }
 
+/** Providers and settings: what model pickers and composer dispatch read. */
+export function selectServerProvidersAndSettings(
+  config: ServerConfig,
+): Pick<ServerConfig, "providers" | "settings"> {
+  return { providers: config.providers, settings: config.settings };
+}
+
+/** What file views read: the editors to open in and the keybindings. */
+export function selectEditorsAndKeybindings(
+  config: ServerConfig,
+): Pick<ServerConfig, "availableEditors" | "keybindings"> {
+  return { availableEditors: config.availableEditors, keybindings: config.keybindings };
+}
+
 export function selectServerConfigSettings(config: ServerConfig): ServerConfig["settings"] {
   return config.settings;
 }

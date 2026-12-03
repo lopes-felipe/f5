@@ -105,6 +105,7 @@ export function BrowserSettings() {
       ) : null}
       <SettingsCard title="Links" description="Where links you click in F5 open.">
         <SettingsRow
+          settingId="browser.links"
           title="Open links in"
           control={
             <Select
@@ -127,6 +128,7 @@ export function BrowserSettings() {
           }
         />
         <SettingsRow
+          settingId="browser.pr-links"
           title="Open pull request links on the forge"
           description="Open PR links in your system browser. Command, Control and middle clicks always use the system browser."
           control={
@@ -146,6 +148,7 @@ export function BrowserSettings() {
         description="What agents may do in the F5 preview and other browsers. Projects can override these."
       >
         <SettingsRow
+          settingId="browser.agent-access"
           title="Agent browser access"
           description="Let agents open, read, and drive pages in the F5 preview."
           control={

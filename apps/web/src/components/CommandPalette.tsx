@@ -127,6 +127,7 @@ import {
   RECENT_THREAD_LIMIT,
 } from "./CommandPalette.logic";
 import { CommandPaletteResults, scrollCommandPaletteRowIntoView } from "./CommandPaletteResults";
+import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
 import { resolveSettingsNavigationSearch } from "./settings/settingsRouting";
 import { resolvePrimaryNewThreadProjectId } from "./Sidebar.logic";
 import {
@@ -783,6 +784,12 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openGlobalSearchResult = useOpenGlobalSearchResult();
+  const closePalette = useCallback(() => setOpen(false), [setOpen]);
+  const settingsItems = useCommandPaletteSettingsItems({
+    query: effectiveQuery,
+    enabled: searchMode === "all" && currentView === null && !isActionsOnly,
+    onClose: closePalette,
+  });
 
   const globalSearchItems = useMemo<CommandPaletteActionItem[]>(
     () =>
@@ -1517,6 +1524,12 @@ function OpenCommandPaletteDialog(props: {
       },
     ];
   }
+  if (searchMode === "all" && settingsItems.length > 0) {
+    displayedGroups = [
+      ...displayedGroups,
+      { value: "settings", label: "Settings", items: settingsItems },
+    ];
+  }
   if (searchMode === "all" && globalSearchInput && globalSearchItems.length > 0) {
     displayedGroups = [
       ...displayedGroups,
@@ -1574,6 +1587,28 @@ function OpenCommandPaletteDialog(props: {
       event.preventDefault();
       popView();
       return;
+    }
+
+    // Cmd/Ctrl+Enter on a row with a trailing action (a settings toggle's "Open in
+    // Settings") runs that action, so keyboard users can reach it without toggling.
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      const highlightedItem = findHighlightedCommandPaletteItem(
+        displayedGroups,
+        highlightedItemValue,
+      );
+      if (highlightedItem?.kind === "action" && highlightedItem.trailingAction) {
+        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+        event.preventDefault();
+        event.stopPropagation();
+        highlightedItem.trailingAction.run();
+        return;
+      }
     }
 
     // Base UI clicks the highlighted row on Enter, which does nothing once the

@@ -33,7 +33,8 @@ vi.mock("../../nativeApi", () => ({
   }),
 }));
 vi.mock("../../hooks/useSettings", () => ({
-  useSettings: () => DEFAULT_UNIFIED_SETTINGS,
+  useSettings: (selector?: (settings: typeof DEFAULT_UNIFIED_SETTINGS) => unknown) =>
+    selector ? selector(DEFAULT_UNIFIED_SETTINGS) : DEFAULT_UNIFIED_SETTINGS,
   useUpdateSettings: () => ({ updateSettings: mocks.update }),
 }));
 vi.mock("../../wsConnectionState", () => ({

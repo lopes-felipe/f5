@@ -6,6 +6,10 @@ import {
   formatDoctorReportText,
   runDoctorDiagnostics,
 } from "./diagnostics/doctor.ts";
+import {
+  cliRemoteEnvironmentChecks,
+  readRemoteEnvironmentDiagnostics,
+} from "./remoteEnvironments/doctor.ts";
 import { registerShutdown, ServerShutdown, ServerShutdownLive } from "./shutdown.ts";
 import { terminateRunningProcesses } from "./processRunner.ts";
 import { ProfileGithubAccount } from "./git/ProfileGithubAccount";
@@ -1279,11 +1283,18 @@ const doctorCommand = Command.make("doctor", {
           port: portRaw,
           authEnabled: Boolean(authToken),
           trustedProxyCount,
+          remoteEnvironmentChecks: () => cliRemoteEnvironmentChecks(paths.stateDir),
         }),
       );
       const bundlePath = optionStringToTrimmedUndefined(bundle);
       if (bundlePath) {
-        const payload = buildRedactedSupportBundle({ report });
+        const remoteEnvironments = yield* Effect.promise(() =>
+          readRemoteEnvironmentDiagnostics(paths.stateDir),
+        );
+        const payload = buildRedactedSupportBundle({
+          report,
+          ...(remoteEnvironments ? { remoteEnvironments } : {}),
+        });
         yield* Effect.tryPromise({
           try: () =>
             writeSupportBundleSafely(

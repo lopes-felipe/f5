@@ -189,6 +189,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.toast-position"
           title="Toast position"
           description="Where in-app notifications appear."
           control={
@@ -210,6 +211,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.attention-badge"
           title="Show attention badge"
           description="Count threads needing attention on the app icon and window title."
           control={
