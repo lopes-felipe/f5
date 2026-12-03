@@ -376,7 +376,6 @@ export function EnvironmentsSettings() {
     <SettingsCard
       title="Environments"
       description="SSH hosts this profile can run projects on. Provider CLIs use the remote user's own sign-ins."
-      searchTarget="environments"
       actions={
         <Button size="sm" variant="outline" onClick={() => setDialog({})}>
           <PlusIcon />
