@@ -15,7 +15,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
-import { SettingsCard, SettingsRow } from "./SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "./SettingsCard";
 
 const selectBrowserSettings = pickSettings([
   "enableAgentBrowserAccess",
@@ -138,7 +138,10 @@ export function BrowserSettings() {
         </div>
         {/* Gated by the shared certification records (docs/agent-browser.md). */}
         <ChromeIntegrationRows provider="claude" />
-        <ChromeIntegrationRows provider="codex" />
+        {/* The readiness and always-allow rows depend on the Codex switch. */}
+        <SettingsAdvancedGate settingId="browser.codex-chrome">
+          <ChromeIntegrationRows provider="codex" />
+        </SettingsAdvancedGate>
         <ChromeSetupSettings />
       </SettingsCard>
 

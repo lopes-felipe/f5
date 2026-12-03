@@ -15,6 +15,12 @@ function useBoundSetting(settingId: string | undefined) {
 
 type BoundSetting = NonNullable<ReturnType<typeof useBoundSetting>>;
 
+/** True while `settingId` is an advanced item on a page that hides advanced rows. */
+function useHiddenAsAdvanced(settingId: string | undefined): boolean {
+  const registry = useSettingsRegistry();
+  return settingId !== undefined && registry !== null && registry.isHiddenAsAdvanced(settingId);
+}
+
 function SettingTitle({
   as: Tag,
   className,
@@ -59,7 +65,8 @@ export function useSettingAdornments(settingId: string): {
  * Standard settings card: rounded bordered section with a title, optional description,
  * optional header actions (status badges, small buttons) and body content.
  * `settingId` wires the card to settings search (`data-settings-search-target`) and, for an
- * item bound to a setting, shows the changed dot and reset button. `searchTarget` is the
+ * item bound to a setting, shows the changed dot and reset button. An advanced item's card
+ * renders nothing until its page shows advanced rows. `searchTarget` is the
  * older name for the same id.
  */
 export function SettingsCard({
@@ -82,6 +89,8 @@ export function SettingsCard({
 }) {
   const id = settingId ?? searchTarget;
   const bound = useBoundSetting(id);
+  const hidden = useHiddenAsAdvanced(id);
+  if (hidden) return null;
   const reset = bound ? <SettingReset bound={bound} /> : null;
   return (
     <section
@@ -134,6 +143,7 @@ export function SettingsRow({
   settingId,
   searchTarget,
   className,
+  keepMountedWhenHidden = false,
   children,
 }: {
   readonly title: ReactNode;
@@ -143,10 +153,17 @@ export function SettingsRow({
   /** @deprecated Use `settingId`. */
   readonly searchTarget?: string;
   readonly className?: string;
+  /**
+   * While hidden as advanced, keep the row mounted (and its editor's unsaved draft) instead
+   * of unmounting it.
+   */
+  readonly keepMountedWhenHidden?: boolean;
   readonly children?: ReactNode;
 }) {
   const id = settingId ?? searchTarget;
   const bound = useBoundSetting(id);
+  const hidden = useHiddenAsAdvanced(id);
+  if (hidden && !keepMountedWhenHidden) return null;
   const heading = (
     <div className="min-w-0 flex-[1_1_14rem]">
       <SettingTitle
@@ -170,6 +187,7 @@ export function SettingsRow({
       <div
         className={cn("group/setting-row border-b border-border py-2 last:border-b-0", className)}
         data-settings-search-target={id}
+        hidden={hidden}
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
           {heading}
@@ -186,9 +204,37 @@ export function SettingsRow({
         className,
       )}
       data-settings-search-target={id}
+      hidden={hidden}
     >
       {heading}
       {controls ?? <div className="shrink-0" />}
     </div>
   );
+}
+
+/**
+ * Hides custom markup for an advanced item while its page hides advanced rows. Rows and
+ * cards with a `settingId` do this themselves; this is for anything else.
+ */
+export function SettingsAdvancedGate({
+  settingId,
+  keepMounted = false,
+  children,
+}: {
+  readonly settingId: string;
+  /**
+   * Hide instead of unmounting, for editors whose unsaved draft lives in component state,
+   * so turning "Show advanced" off and on keeps what the user typed.
+   */
+  readonly keepMounted?: boolean;
+  readonly children: ReactNode;
+}) {
+  const hidden = useHiddenAsAdvanced(settingId);
+  if (keepMounted) return <div hidden={hidden}>{children}</div>;
+  return hidden ? null : children;
+}
+
+/** Whether an advanced row is hidden right now, for card actions that would reset it. */
+export function useSettingHiddenAsAdvanced(settingId: string): boolean {
+  return useHiddenAsAdvanced(settingId);
 }

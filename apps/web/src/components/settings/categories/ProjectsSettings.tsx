@@ -119,6 +119,7 @@ export function ProjectsSettings() {
       </SettingsCard>
 
       <SettingsCard
+        settingId="projects.projects-root"
         title="New projects"
         description="New project creates a folder here, initializes Git and makes a first commit. Leave blank to use f5-projects in your home folder (another profile gets its own folder)."
       >

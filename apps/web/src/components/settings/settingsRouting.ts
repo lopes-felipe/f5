@@ -141,7 +141,6 @@ export function settingsItemPageLabel(item: {
 export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
   "general.theme": "appearance.theme",
   // General
-  "general.composer-collapse": "conversation.composer-collapse",
   "general.composer-editor": "conversation.composer-editor",
   "general.send-shortcut": "conversation.send-shortcut",
   "general.pr-merge-method": "git.merge-method",
@@ -155,7 +154,6 @@ export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
   "display.word-wrap": "conversation.word-wrap",
   "display.file-tree-limit": "general.file-tree-limit",
   "display.work-log-detail": "conversation.work-log-detail",
-  "display.work-log-category": "conversation.work-log-category",
   "display.workflow-expand": "conversation.workflow-expand",
   "display.command-output": "conversation.command-output",
   "display.command-expand": "conversation.command-expand",
@@ -168,9 +166,11 @@ export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
   "display.sidebar-preview": "general.sidebar-preview",
   // Notifications
   "notifications.git-refresh": "git.status-refresh",
-  "notifications.git-refresh-interval": "git.status-refresh-interval",
+  "notifications.git-refresh-interval": "git.status-refresh",
+  "git.status-refresh-interval": "git.status-refresh",
   "notifications.pr-refresh": "git.pr-refresh",
-  "notifications.pr-refresh-interval": "git.pr-refresh-interval",
+  "notifications.pr-refresh-interval": "git.pr-refresh",
+  "git.pr-refresh-interval": "git.pr-refresh",
   "notifications.pr-stalled": "git.pr-stalled",
   "notifications.pr-discovery": "git.pr-discovery",
   // Providers & Models
@@ -362,9 +362,6 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "conversation.composer-editor": {
     category: "chat",
   },
-  "conversation.composer-collapse": {
-    category: "chat",
-  },
   "conversation.compact-layout": {
     category: "chat",
   },
@@ -391,9 +388,6 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   },
   "conversation.screen-reader-announcements": {
     category: "appearance",
-  },
-  "conversation.work-log-category": {
-    category: "chat",
   },
   "conversation.work-log-earlier-turns": {
     category: "chat",
@@ -524,9 +518,6 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "git.status-refresh": {
     category: "git",
   },
-  "git.status-refresh-interval": {
-    category: "git",
-  },
   "git.auto-pull": {
     category: "git",
     scope: "both",
@@ -550,9 +541,6 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     scope: "both",
   },
   "git.pr-refresh": {
-    category: "git",
-  },
-  "git.pr-refresh-interval": {
     category: "git",
   },
   "git.pr-discovery": {

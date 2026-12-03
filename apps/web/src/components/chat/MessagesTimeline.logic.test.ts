@@ -7,6 +7,8 @@ import {
   summarizeToolInputPairs,
   timelineIsAtEnd,
   followGlideStep,
+  isFollowRequestSuperseded,
+  nextFollowTailRequest,
   advanceFreshTailRows,
   collectLiveTurnRowIds,
   FRESH_ROW_LIVE_MS,
@@ -115,6 +117,24 @@ describe("advanceFreshTailRows", () => {
     expect(hasFreshTailRow(added, 10)).toBe(true);
     const removed = advanceFreshTailRows(added, rows("a"), 20);
     expect(hasFreshTailRow(removed, 20)).toBe(false);
+  });
+});
+
+describe("follow tail requests", () => {
+  it("stamps each request with its time and keeps them strictly increasing", () => {
+    expect(nextFollowTailRequest(0, 1_250)).toBe(1_250);
+    // Two requests in the same clock tick still differ.
+    expect(nextFollowTailRequest(1_250, 1_250)).toBeGreaterThan(1_250);
+    expect(nextFollowTailRequest(1_300, 1_250)).toBeGreaterThan(1_300);
+  });
+
+  it("drops a request the reader scrolled away from after it was made", () => {
+    // Jump to latest asked to follow at 1000; a wheel left the end at 1010, before the
+    // timeline acted on the request.
+    expect(isFollowRequestSuperseded(1_000, 1_010)).toBe(true);
+    // A scroll away before the request (scrolled up, then sent) does not cancel it.
+    expect(isFollowRequestSuperseded(1_000, 990)).toBe(false);
+    expect(isFollowRequestSuperseded(1_000, Number.NEGATIVE_INFINITY)).toBe(false);
   });
 });
 
