@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { F5_PROTOCOL_HEADER } from "@t3tools/contracts";
+import { F5_PROTOCOL_REQUEST_HEADERS } from "@t3tools/contracts";
 import type { Path } from "effect";
 import { Schema } from "effect";
 
@@ -50,10 +50,10 @@ export const PRIVATE_CORS_HEADER_NAMES = [
   "Authorization",
   "Content-Type",
   "X-F5-Backup-Password",
-  F5_PROTOCOL_HEADER,
+  ...Object.keys(F5_PROTOCOL_REQUEST_HEADERS),
   "X-F5-File-Name",
   "X-F5-Upload-Client",
-] as const;
+];
 export const PRIVATE_CORS_HEADERS = new Set(
   PRIVATE_CORS_HEADER_NAMES.map((header) => header.toLowerCase()),
 );

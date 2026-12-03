@@ -42,6 +42,7 @@ packaged release may lag behind them.
 | [Project configuration](project-configuration.md)   | The checked-in `f5.json` file                                           |
 | [Profiles](profiles.md)                             | Separate F5 profiles with their own state and accounts                  |
 | [Remote environments](remote-environments.md)       | SSH hosts and the profile gateway                                       |
+| [Protocol compatibility](protocol-compatibility.md) | The client and server protocol window for remote environments           |
 | [Remote access](../REMOTE.md)                       | Run F5 on another machine                                               |
 | [Environment variables](environment.md)             | Every supported variable                                                |
 | [Privacy](privacy.md)                               | Outbound requests, `DO_NOT_TRACK` and local data                        |

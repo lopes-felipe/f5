@@ -17,8 +17,9 @@ the remote user's own logins.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route. F5 pins the environment identity on the
-first connection and requires a matching protocol version on subsequent
-connections. Update an older runtime from Environments.
+first connection. A remote runtime keeps working across F5 updates while its
+protocol stays inside the [compatibility window](protocol-compatibility.md);
+Environments asks for a runtime update once it falls below that window.
 
 ## Host footprint
 

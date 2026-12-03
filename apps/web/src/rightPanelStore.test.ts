@@ -56,7 +56,85 @@ describe("rightPanelStore", () => {
       proactiveTurnBaselineByThreadId: {},
       proactivePullRequestKeyByThreadId: {},
       pendingProactiveDiffNavigationByThreadId: {},
+      autoDockByThreadId: {},
     });
+  });
+
+  it("auto-docks without counting as a user choice and undocks only an untouched dock", () => {
+    const panels = useRightPanelStore.getState();
+    expect(panels.autoDock(THREAD_A, "plan")).toBe(true);
+    let state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]).toMatchObject({ isOpen: true, activeSurfaceId: "plan" });
+    expect(state.userActionRevisionByThreadId[THREAD_A] ?? 0).toBe(0);
+    expect(state.autoDockByThreadId[THREAD_A]).toEqual({
+      surfaceId: "plan",
+      revision: 0,
+      added: true,
+    });
+    // Plan needs no navigation; only a Diff dock waits for its URL.
+    expect(state.pendingProactiveDiffNavigationByThreadId[THREAD_A]).toBeUndefined();
+
+    expect(panels.autoUndock(THREAD_A)).toBe("plan");
+    state = useRightPanelStore.getState();
+    expect(selectThreadRightPanelState(state.byThreadId, THREAD_A)).toMatchObject({
+      isOpen: false,
+      surfaces: [],
+    });
+    expect(state.autoDockByThreadId[THREAD_A]).toBeUndefined();
+
+    // Once the user touches the docked panel it is theirs: undock keeps it open.
+    panels.autoDock(THREAD_A, "diff");
+    expect(useRightPanelStore.getState().pendingProactiveDiffNavigationByThreadId[THREAD_A]).toBe(
+      true,
+    );
+    panels.open(THREAD_A, "files");
+    // The user action already dropped the dock.
+    expect(useRightPanelStore.getState().autoDockByThreadId[THREAD_A]).toBeUndefined();
+    expect(panels.autoUndock(THREAD_A)).toBeNull();
+    state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]?.isOpen).toBe(true);
+  });
+
+  it("undocks only what the dock owns", () => {
+    const panels = useRightPanelStore.getState();
+    // A Plan tab that already sat in the closed panel stays after the undock.
+    panels.open(THREAD_A, "plan");
+    panels.close(THREAD_A);
+    useRightPanelStore.setState({ userActionRevisionByThreadId: {} });
+    panels.autoDock(THREAD_A, "plan");
+    expect(useRightPanelStore.getState().autoDockByThreadId[THREAD_A]?.added).toBe(false);
+    expect(panels.autoUndock(THREAD_A)).toBe("plan");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_A),
+    ).toMatchObject({ isOpen: false, surfaces: [{ id: "plan" }] });
+
+    // A proactive pull request that became the active tab keeps the panel open.
+    panels.autoDock(THREAD_B, "plan");
+    expect(
+      panels.openProactive(
+        THREAD_B,
+        {
+          id: "pr:github:o/r#1",
+          kind: "pull-request",
+          key: "github:o/r#1" as import("@t3tools/contracts").PullRequestKey,
+          url: "https://x",
+        },
+        0,
+      ),
+    ).toBe(true);
+    expect(panels.autoUndock(THREAD_B)).toBe("plan");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_B),
+    ).toMatchObject({ isOpen: true, activeSurfaceId: "pr:github:o/r#1" });
+  });
+
+  it("never auto-docks over an open panel", () => {
+    const panels = useRightPanelStore.getState();
+    panels.open(THREAD_A, "files");
+    panels.autoDock(THREAD_A, "plan");
+    const state = useRightPanelStore.getState();
+    expect(state.byThreadId[THREAD_A]?.activeSurfaceId).toBe("files");
+    expect(state.autoDockByThreadId[THREAD_A]).toBeUndefined();
   });
 
   it("keeps a manual choice ahead of an automatic offer, including closing an empty panel", () => {
