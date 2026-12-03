@@ -1066,79 +1066,205 @@ it.effect("persists invalidation from the current Claude recovery generation", (
 });
 
 for (const driver of ["grok", "antigravity"] as const)
-  it.effect(
-    `rejects a custom-named ${driver} instance before opening a read-only workflow session`,
-    () => {
-      const codex = makeFakeCodexAdapter();
-      const registry = makeAdapterRegistryMock({ codex: codex.adapter });
-      return Effect.gen(function* () {
-        const service = yield* ProviderService;
-        const failure = yield* service
-          .startSession(asThreadId("document"), {
-            threadId: asThreadId("document"),
-            providerInstanceId: ProviderInstanceId.make("research-account"),
-            runtimeMode: "full-access",
-            workflowExecutionProfile: "attended-readonly",
-          })
-          .pipe(Effect.flip);
-        assert.equal(failure._tag, "ProviderValidationError");
-        assert.match(failure.message, /cannot enforce read-only/);
-        assert.equal(codex.startSession.mock.calls.length, 0);
-      }).pipe(
-        Effect.provide(
-          makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]), {
-            // The custom instance resolves to an adapter that does not declare
-            // `enforcesReadOnlyWorkflow`, as Grok-native and Antigravity do not.
-            getByInstance: () => Effect.succeed(codex.adapter),
-            getInstanceInfo: (instanceId) =>
-              registry.getInstanceInfo(ProviderInstanceId.make("codex")).pipe(
-                Effect.map((info) => ({
-                  ...info,
-                  instanceId,
-                  driverKind: driver as typeof info.driverKind,
-                })),
-              ),
-          }),
-        ),
-      );
-    },
-  );
-
-it.effect.each([false, true])(
-  "refuses unattended read-only dispatch when isolation is unavailable or unconfirmed (sandbox available: %s)",
-  (nestedSandboxAvailable) => {
-    const codex = makeFakeCodexAdapter();
-    const layer = makeProviderServiceLayerForAdapters(
-      new Map([
-        [
-          "codex",
-          {
-            ...codex.adapter,
-            capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
-          },
-        ],
-      ]),
-      {},
-      {},
-      makeProjectMcpConfigServiceTestLayer({}),
-      { nestedSandboxAvailable: () => nestedSandboxAvailable },
+  for (const profile of ["attended-readonly", "unattended-readonly"] as const)
+    it.effect(
+      `rejects a custom-named ${driver} instance before opening a ${profile} workflow session`,
+      () => {
+        const codex = makeFakeCodexAdapter();
+        const registry = makeAdapterRegistryMock({ codex: codex.adapter });
+        return Effect.gen(function* () {
+          const service = yield* ProviderService;
+          const failure = yield* service
+            .startSession(asThreadId("document"), {
+              threadId: asThreadId("document"),
+              providerInstanceId: ProviderInstanceId.make("research-account"),
+              runtimeMode: "full-access",
+              workflowExecutionProfile: profile,
+            })
+            .pipe(Effect.flip);
+          assert.equal(failure._tag, "ProviderValidationError");
+          assert.match(failure.message, /cannot enforce read-only/);
+          assert.equal(codex.startSession.mock.calls.length, 0);
+        }).pipe(
+          Effect.provide(
+            makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]), {
+              // The custom instance resolves to an adapter that does not declare
+              // `enforcesReadOnlyWorkflow`, as Grok-native and Antigravity do not.
+              getByInstance: () => Effect.succeed(codex.adapter),
+              getInstanceInfo: (instanceId) =>
+                registry.getInstanceInfo(ProviderInstanceId.make("codex")).pipe(
+                  Effect.map((info) => ({
+                    ...info,
+                    instanceId,
+                    driverKind: driver as typeof info.driverKind,
+                  })),
+                ),
+            }),
+          ),
+        );
+      },
     );
+
+/**
+ * A read-only-capable fake on `provider` whose started session reports `reported` as its
+ * read-only enforcement (nothing when undefined), behind a service that sees `nestedSandbox`.
+ */
+function makeUnattendedReadOnlyHarness(input: {
+  readonly provider: ProviderKind;
+  readonly nestedSandbox: boolean;
+  readonly reported?: "sandbox" | "policy";
+}) {
+  const fake = makeFakeCodexAdapter(input.provider);
+  if (input.reported) {
+    const start = fake.startSession.getMockImplementation()!;
+    const reported = input.reported;
+    fake.startSession.mockImplementation((startInput) =>
+      start(startInput).pipe(
+        Effect.map((session) => ({ ...session, readOnlyEnforcement: reported })),
+      ),
+    );
+  }
+  const layer = makeProviderServiceLayerForAdapters(
+    new Map([
+      [
+        input.provider,
+        {
+          ...fake.adapter,
+          capabilities: { ...fake.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+        },
+      ],
+    ]),
+    {},
+    {},
+    makeProjectMcpConfigServiceTestLayer({}),
+    { nestedSandboxAvailable: () => input.nestedSandbox },
+  );
+  return { fake, layer };
+}
+
+it.effect.each([
+  // F5's macOS desktop backend runs in a Seatbelt sandbox, so Codex's can't start inside it.
+  { provider: "codex", nestedSandbox: false, requested: "policy" },
+  { provider: "codex", nestedSandbox: true, requested: "sandbox", reported: "sandbox" },
+  // A provider without an OS sandbox reports nothing and runs as requested.
+  { provider: "claudeAgent", nestedSandbox: true, requested: "policy" },
+  { provider: "claudeAgent", nestedSandbox: false, requested: "policy" },
+] as const)(
+  "starts and dispatches an unattended read-only stage under the enforcement F5 resolves ($provider, nested sandbox: $nestedSandbox)",
+  ({ provider: driver, nestedSandbox, requested, ...rest }) => {
+    const reported = "reported" in rest ? rest.reported : undefined;
+    const { fake, layer } = makeUnattendedReadOnlyHarness({
+      provider: driver,
+      nestedSandbox,
+      ...(reported ? { reported } : {}),
+    });
     return Effect.gen(function* () {
       const provider = yield* ProviderService;
-      const threadId = asThreadId("unattended-isolation");
-      const rejected = yield* provider
-        .startSession(threadId, {
-          threadId,
-          provider: "codex",
-          runtimeMode: "full-access",
-          workflowExecutionProfile: "unattended-readonly",
-        })
-        .pipe(Effect.flip);
-      assert.match(rejected.message, /sandbox isolation/);
-      assert.lengthOf(codex.startSession.mock.calls, nestedSandboxAvailable ? 1 : 0);
+      const threadId = asThreadId(`unattended-${driver}-${String(nestedSandbox)}`);
+      yield* provider.startSession(threadId, {
+        threadId,
+        provider: driver,
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      assert.equal(fake.startSession.mock.calls[0]?.[0].readOnlyEnforcement, requested);
+      yield* provider.sendTurn({
+        threadId,
+        input: "review",
+        attachments: [],
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      assert.lengthOf(fake.sendTurn.mock.calls, 1);
+      assert.lengthOf(fake.stopSession.mock.calls, 0);
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("refuses an unattended read-only session that comes up weaker than requested", () => {
+  const { fake, layer } = makeUnattendedReadOnlyHarness({
+    provider: "codex",
+    nestedSandbox: true,
+    reported: "policy",
+  });
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("unattended-downgrade");
+    const rejected = yield* provider
+      .startSession(threadId, {
+        threadId,
+        provider: "codex",
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejected._tag, "ProviderValidationError");
+    assert.match(rejected.message, /did not establish the read-only sandbox F5 requested/);
+    assert.equal(fake.startSession.mock.calls[0]?.[0].readOnlyEnforcement, "sandbox");
+    assert.deepEqual(
+      fake.stopSession.mock.calls.map(([stopped]) => stopped),
+      [threadId],
+    );
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("refuses an unattended turn on a session started without the unattended profile", () => {
+  const { fake, layer } = makeUnattendedReadOnlyHarness({
+    provider: "claudeAgent",
+    nestedSandbox: true,
+  });
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("unattended-without-profile");
+    yield* provider.startSession(threadId, {
+      threadId,
+      provider: "claudeAgent",
+      runtimeMode: "full-access",
+      workflowExecutionProfile: "attended-readonly",
+    });
+    const rejected = yield* provider
+      .sendTurn({
+        threadId,
+        input: "review",
+        attachments: [],
+        workflowExecutionProfile: "unattended-readonly",
+      })
+      .pipe(Effect.flip);
+    assert.match(rejected.message, /Start an unattended workflow session/);
+    assert.lengthOf(fake.sendTurn.mock.calls, 0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("recovers an unattended read-only stage under policy where no sandbox can start", () => {
+  const { fake, layer } = makeUnattendedReadOnlyHarness({
+    provider: "codex",
+    nestedSandbox: false,
+  });
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("unattended-recovery");
+    yield* provider.startSession(threadId, {
+      threadId,
+      provider: "codex",
+      cwd: process.cwd(),
+      runtimeMode: "full-access",
+      workflowExecutionProfile: "unattended-readonly",
+    });
+    yield* fake.stopAll();
+    yield* provider.sendTurn({
+      threadId,
+      input: "resume",
+      attachments: [],
+      workflowExecutionProfile: "unattended-readonly",
+    });
+    assert.lengthOf(fake.startSession.mock.calls, 2);
+    assert.equal(fake.startSession.mock.calls[1]?.[0].readOnlyEnforcement, "policy");
+    assert.equal(
+      fake.startSession.mock.calls[1]?.[0].workflowExecutionProfile,
+      "unattended-readonly",
+    );
+    assert.lengthOf(fake.sendTurn.mock.calls, 1);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect.each([
   {
