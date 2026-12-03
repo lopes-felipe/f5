@@ -974,6 +974,146 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
     );
   }
 
+  it.effect(
+    "commit_push_pr refuses to commit or push on the default branch when origin/HEAD is missing",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("f5-pr-base-head-");
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, ["branch", "-m", "develop"]);
+        const remote = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remote]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "develop"]);
+        const readRemoteDevelop = runGit(repoDir, [
+          "ls-remote",
+          "origin",
+          "refs/heads/develop",
+        ]).pipe(Effect.map((output) => output.stdout));
+        const remoteBefore = yield* readRemoteDevelop;
+        const localBefore = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout;
+        fs.writeFileSync(path.join(repoDir, "change.txt"), "change\n");
+        const { manager, ghCalls } = yield* makeManager({
+          ghScenario: { defaultBranch: "develop" },
+        });
+
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit_push_pr",
+        }).pipe(Effect.flip);
+
+        expect(error.message).toContain("develop is the base branch");
+        expect(yield* readRemoteDevelop).toBe(remoteBefore);
+        expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout).toBe(localBefore);
+        expect(ghCalls.some((call) => call.startsWith("pr create "))).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "commit_push_pr asks the remote for its default branch when the host cannot report it",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("f5-pr-base-advertised-");
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, ["branch", "-m", "develop"]);
+        const remote = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remote]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "develop"]);
+        yield* runGit(remote, ["--git-dir=.", "symbolic-ref", "HEAD", "refs/heads/develop"]);
+        const localBefore = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout;
+        fs.writeFileSync(path.join(repoDir, "change.txt"), "change\n");
+        // An empty answer stands in for a host outage: the guess would otherwise be `main`.
+        const { manager } = yield* makeManager({ ghScenario: { defaultBranch: "" } });
+
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit_push_pr",
+        }).pipe(Effect.flip);
+
+        expect(error.message).toContain("develop is the base branch");
+        expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout).toBe(localBefore);
+      }),
+  );
+
+  it.effect(
+    "commit_push_pr judges the push remote, not a fork that happens to publish the branch",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("f5-pr-base-push-default-");
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, ["branch", "-m", "develop"]);
+        const origin = yield* createBareRemote();
+        const fork = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", origin]);
+        yield* configureCrossRepoRemote(
+          repoDir,
+          "origin",
+          origin,
+          "git@github.com:pingdotgg/codething-mvp.git",
+        );
+        yield* runGit(repoDir, ["remote", "add", "fork", fork]);
+        yield* configureCrossRepoRemote(repoDir, "fork", fork);
+        yield* runGit(repoDir, ["push", "origin", "develop"]);
+        yield* runGit(repoDir, ["push", "fork", "develop"]);
+        // Only the fork's copy is known locally, but pushes go to origin.
+        yield* runGit(repoDir, ["update-ref", "-d", "refs/remotes/origin/develop"]);
+        yield* runGit(repoDir, ["config", "remote.pushDefault", "origin"]);
+        const readOriginDevelop = runGit(repoDir, [
+          "ls-remote",
+          "origin",
+          "refs/heads/develop",
+        ]).pipe(Effect.map((output) => output.stdout));
+        const originBefore = yield* readOriginDevelop;
+        fs.writeFileSync(path.join(repoDir, "change.txt"), "change\n");
+        const { manager } = yield* makeManager({ ghScenario: { defaultBranch: "develop" } });
+
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit_push_pr",
+        }).pipe(Effect.flip);
+
+        expect(error.message).toContain("develop is the base branch");
+        expect(yield* readOriginDevelop).toBe(originBefore);
+      }),
+  );
+
+  it.effect("commit_push_pr on the default branch reuses its open PR into another base", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("f5-pr-base-open-pr-");
+      yield* initRepo(repoDir);
+      const remote = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remote]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      fs.writeFileSync(path.join(repoDir, "change.txt"), "change\n");
+      const { manager, ghCalls } = yield* makeManager({
+        ghScenario: {
+          defaultBranch: "main",
+          prListByHeadSelector: {
+            main: JSON.stringify([
+              {
+                number: 43,
+                title: "Release",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/43",
+                baseRefName: "release",
+                headRefName: "main",
+                state: "OPEN",
+              },
+            ]),
+          },
+        },
+      });
+
+      const result = yield* runStackedAction(manager, { cwd: repoDir, action: "commit_push_pr" });
+
+      expect(result.push.status).toBe("pushed");
+      expect(result.pr.status).toBe("opened_existing");
+      expect(result.pr.number).toBe(43);
+      expect(ghCalls.some((call) => call.startsWith("pr create "))).toBe(false);
+      expect(
+        (yield* runGit(remote, ["--git-dir=.", "rev-parse", "refs/heads/main"])).stdout.trim(),
+      ).toBe((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim());
+    }),
+  );
+
   it.effect("pushes a renamed fork PR worktree and reuses the existing PR", () =>
     Effect.gen(function* () {
       const cwd = yield* makeTempDir("f5-fork-push-");

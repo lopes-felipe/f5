@@ -208,7 +208,7 @@ export function ProviderSetupWizard({
       }
       setSavingRuntimeMode(mode);
       try {
-        await updateUnifiedSettings({ defaultRuntimeMode: mode });
+        await updateUnifiedSettings({ defaultRuntimeMode: mode }, { reportErrors: false });
         setHasConfirmedRuntimeMode(true);
       } catch (error) {
         toastManager.add({

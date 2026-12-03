@@ -27,6 +27,7 @@ import {
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { projectRepositoriesQueryOptions } from "./RepositoryPicker";
 import { useLocation, useNavigate, useParams, useRouter } from "@tanstack/react-router";
+import { usePreloadRouteOnIntent } from "../hooks/usePreloadRouteOnIntent";
 import { type AppSettings, useAppSettingsSelector } from "../appSettings";
 import { projectChoices } from "../lib/projectChoices";
 import { updateProjectVisibility } from "./ProjectPinButton";
@@ -202,6 +203,7 @@ export default function Sidebar() {
   const navigate = useNavigate();
   // Read at click time: an object selector here re-rendered the sidebar on every router update.
   const router = useRouter();
+  const preloadSettingsOnIntent = usePreloadRouteOnIntent("/settings");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const appSettings = useAppSettingsSelector(selectSidebarSettings);
   const threadPreviewLimit = appSettings.sidebarThreadPreviewCount;
@@ -1600,6 +1602,7 @@ export default function Sidebar() {
                           variant="ghost"
                           size="icon-sm"
                           aria-label="Settings"
+                          {...preloadSettingsOnIntent}
                           onClick={() =>
                             void navigate({
                               to: "/settings",

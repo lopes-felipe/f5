@@ -4,6 +4,8 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import { buildAppSettingsPatch } from "../../../appSettings";
 import { ProjectIcon } from "../../ProjectIcon";
 import { ProjectPinButton, ProjectArchiveButton } from "../../ProjectPinButton";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { SettingsCard } from "../SettingsCard";
 import { Button } from "../../ui/button";
@@ -13,9 +15,13 @@ export { PROJECTS_SETTINGS_DESCRIPTORS } from "./ProjectsSettings.descriptors";
 
 const ADD_PROJECT_KEYS = ["addProjectBaseDirectory"] as const;
 
+const selectProjectsSettings = pickSettings(["addProjectBaseDirectory", "projectsRoot"]);
+
 export function ProjectsSettings() {
-  const { settings, defaults, updateSettings, projects, projectsHydrated } =
-    useSettingsRouteContext();
+  const { projects, projectsHydrated } = useSettingsRouteContext();
+  const settings = useSettings(selectProjectsSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
 
   return (
     <>

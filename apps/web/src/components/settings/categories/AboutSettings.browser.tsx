@@ -7,11 +7,10 @@ import { AboutSettings } from "./AboutSettings";
 const mocks = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("../../../env", () => ({ isElectron: true }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
-vi.mock("../SettingsRouteContext", () => ({
-  useSettingsRouteContext: () => ({
-    settings: { onboardingLiteStatus: "eligible" },
-    updateSettings: vi.fn(),
-  }),
+vi.mock("../../../hooks/useSettings", () => ({
+  useSettings: <T,>(select: (settings: { onboardingLiteStatus: string }) => T) =>
+    select({ onboardingLiteStatus: "eligible" }),
+  useUpdateSettings: () => ({ updateSettings: vi.fn() }),
 }));
 vi.mock("../../ui/toast", () => ({ toastManager: { add: mocks.toast } }));
 const initial: DesktopUpdateState = {

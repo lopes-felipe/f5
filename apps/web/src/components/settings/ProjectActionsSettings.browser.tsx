@@ -17,8 +17,11 @@ const state = vi.hoisted(() => ({
 vi.mock("./SettingsRouteContext", () => ({
   useSettingsRouteContext: () => ({
     selectedProject: { id: "project-1", name: "Project", scripts: state.scripts },
-    keybindings: state.keybindings,
   }),
+}));
+
+vi.mock("./useSettingsKeybindings", () => ({
+  useSettingsKeybindings: () => ({ keybindings: state.keybindings }),
 }));
 
 vi.mock("../../nativeApi", async (importOriginal) => ({
