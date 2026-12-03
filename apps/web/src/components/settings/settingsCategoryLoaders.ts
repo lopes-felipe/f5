@@ -16,42 +16,27 @@ export const SETTINGS_CATEGORY_LOADERS: Readonly<
     import("./categories/GeneralSettings").then((m) => ({ default: m.GeneralSettings })),
   appearance: () =>
     import("./categories/AppearanceSettings").then((m) => ({ default: m.AppearanceSettings })),
-  conversation: () =>
+  chat: () =>
     import("./categories/ConversationSettings").then((m) => ({
       default: m.ConversationSettings,
     })),
-  keyboard: () =>
-    import("./categories/KeyboardSettings").then((m) => ({ default: m.KeyboardSettings })),
   notifications: () =>
     import("./categories/NotificationsSettings").then((m) => ({
       default: m.NotificationsSettings,
     })),
-  phone: () => import("./PhoneAccessSettings").then((m) => ({ default: m.PhoneAccessSettings })),
-  providers: () =>
-    import("./categories/ProvidersSettings").then((m) => ({ default: m.ProvidersSettings })),
-  threads: () =>
-    import("./categories/ThreadsSettings").then((m) => ({ default: m.ThreadsSettings })),
+  keyboard: () =>
+    import("./categories/KeyboardSettings").then((m) => ({ default: m.KeyboardSettings })),
+  agents: () => import("./categories/AgentsSettings").then((m) => ({ default: m.AgentsSettings })),
   tools: () => import("./categories/ToolsSettings").then((m) => ({ default: m.ToolsSettings })),
-  browser: () =>
-    import("./categories/BrowserComputerSettings").then((m) => ({
-      default: m.BrowserComputerSettings,
-    })),
   projects: () =>
     import("./categories/ProjectsSettings").then((m) => ({ default: m.ProjectsSettings })),
   environments: () =>
     import("./EnvironmentsSettings").then((m) => ({ default: m.EnvironmentsSettings })),
   git: () => import("./categories/GitSettings").then((m) => ({ default: m.GitSettings })),
+  data: () => import("./categories/DataSettings").then((m) => ({ default: m.DataSettings })),
   accounts: () =>
     import("./categories/AccountsSettings").then((m) => ({ default: m.AccountsSettings })),
-  storage: () =>
-    import("./categories/StorageSettings").then((m) => ({ default: m.StorageSettings })),
-  performance: () =>
-    import("./categories/PerformanceSettings").then((m) => ({
-      default: m.PerformanceSettings,
-    })),
-  archive: () =>
-    import("./categories/ArchiveSettings").then((m) => ({ default: m.ArchiveSettings })),
-  about: () => import("./categories/AboutSettings").then((m) => ({ default: m.AboutSettings })),
+  about: () => import("./categories/AboutPage").then((m) => ({ default: m.AboutPage })),
   project: () =>
     import("./categories/ProjectSettings").then((m) => ({ default: m.ProjectSettings })),
 };

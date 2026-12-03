@@ -20,6 +20,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { SurfaceErrorBoundary, SurfaceErrorFallback } from "../ui/SurfaceErrorBoundary";
 import { lazySettingsCategory, preloadSettingsCategory } from "./settingsCategoryLoaders";
 import { useSettingsItemVisibility } from "./settingsItemVisibility";
+import { SettingsPanelActiveContext } from "./settingsPanelActive";
 import {
   ProjectBrowserOverrides,
   ProjectGitOverrides,
@@ -33,6 +34,7 @@ import { requestIdle } from "../../lib/requestIdle";
 import { cn } from "../../lib/utils";
 import { SectionLabel } from "../ui/section-label";
 import { resolveSettingsSearchShortcut } from "./settingsSearchShortcut";
+import { settingsItemPageLabel } from "./settingsRouting";
 import {
   SETTINGS_CATEGORY_LABELS,
   SETTINGS_ITEM_DESCRIPTORS,
@@ -67,13 +69,10 @@ interface SettingsLayoutProps {
 }
 
 /** Pages that poll or open live connections, so they render only while they are shown. */
-const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set([
-  "phone",
-  "environments",
-  "accounts",
-  "storage",
-  "performance",
-]);
+// Data & backup stays mounted like other pages so its form drafts survive page switches.
+// Its storage status reads share the app-wide cache, and cleanup work only starts from
+// System status.
+const ACTIVE_ONLY_CATEGORIES: ReadonlySet<SettingsCategory> = new Set(["environments", "accounts"]);
 
 /** Global items bound to a setting: the ones the Changed filter and nav badges count. */
 const BOUND_GLOBAL_DESCRIPTORS = SETTINGS_ITEM_DESCRIPTORS.filter(
@@ -88,35 +87,47 @@ function getRegistryDescriptor(id: string): SettingsItemDescriptor | null {
   return getSettingsItemDescriptor(id);
 }
 
+/** The heading a result is listed under: its page, or where it lives outside Settings. */
+function resultGroupKey(item: SettingsItemDescriptor): string {
+  return item.destination?.to ?? item.category;
+}
+
+function resultGroupLabel(item: SettingsItemDescriptor): string {
+  return settingsItemPageLabel(item);
+}
+
 /**
  * Keeps each page's results together, pages ordered by their best result, so the grouped
  * list and arrow-key order agree.
  */
 function orderByCategory(results: ReadonlyArray<SettingsItemDescriptor>): SettingsItemDescriptor[] {
-  const categoryRank = new Map<SettingsCategory, number>();
+  const groupRank = new Map<string, number>();
   results.forEach((item) => {
-    if (!categoryRank.has(item.category)) categoryRank.set(item.category, categoryRank.size);
+    const key = resultGroupKey(item);
+    if (!groupRank.has(key)) groupRank.set(key, groupRank.size);
   });
   return results.toSorted(
-    (left, right) => categoryRank.get(left.category)! - categoryRank.get(right.category)!,
+    (left, right) => groupRank.get(resultGroupKey(left))! - groupRank.get(resultGroupKey(right))!,
   );
 }
 
 /** Search and Changed results under their page headings, with each row's flat index. */
 function groupResultsByCategory(results: ReadonlyArray<SettingsItemDescriptor>): Array<{
-  category: SettingsCategory;
+  key: string;
+  label: string;
   items: Array<{ item: SettingsItemDescriptor; index: number }>;
 }> {
   const groups = new Map<
-    SettingsCategory,
-    Array<{ item: SettingsItemDescriptor; index: number }>
+    string,
+    { label: string; items: Array<{ item: SettingsItemDescriptor; index: number }> }
   >();
   results.forEach((item, index) => {
-    const group = groups.get(item.category) ?? [];
-    group.push({ item, index });
-    groups.set(item.category, group);
+    const key = resultGroupKey(item);
+    const group = groups.get(key) ?? { label: resultGroupLabel(item), items: [] };
+    group.items.push({ item, index });
+    groups.set(key, group);
   });
-  return [...groups].map(([category, items]) => ({ category, items }));
+  return [...groups].map(([key, group]) => ({ key, ...group }));
 }
 
 /** Delay before a loading page shows its skeleton, so cached pages never flash one. */
@@ -186,7 +197,9 @@ const LazyCategoryContent = memo(function LazyCategoryContent({
       )}
     >
       <Suspense fallback={<SettingsPageSkeleton />}>
-        <Page key={attempt} />
+        <SettingsPanelActiveContext.Provider value={active}>
+          <Page key={attempt} />
+        </SettingsPanelActiveContext.Provider>
       </Suspense>
     </SurfaceErrorBoundary>
   );
@@ -200,7 +213,7 @@ const ProjectCategoryContent = memo(function ProjectCategoryContent({
   switch (category) {
     case "project":
       return <LazyCategoryContent category="project" active />;
-    case "threads":
+    case "agents":
       return (
         <ProjectScopeGate>
           <ProjectThreadsOverrides />
@@ -210,11 +223,6 @@ const ProjectCategoryContent = memo(function ProjectCategoryContent({
       return (
         <ProjectScopeGate>
           <ProjectToolsOverrides />
-        </ProjectScopeGate>
-      );
-    case "browser":
-      return (
-        <ProjectScopeGate>
           <ProjectBrowserOverrides />
         </ProjectScopeGate>
       );
@@ -314,6 +322,8 @@ export function SettingsLayout({
   const modifiedCountByCategory = useMemo(() => {
     const counts = new Map<SettingsCategory, number>();
     for (const descriptor of modifiedItems) {
+      // Items that live outside Settings have no page here to badge.
+      if (descriptor.destination) continue;
       counts.set(descriptor.category, (counts.get(descriptor.category) ?? 0) + 1);
     }
     return counts;
@@ -631,13 +641,9 @@ export function SettingsLayout({
                       >
                         {searchResults.length > 0 ? (
                           groupedSearchResults.map((group) => (
-                            <div
-                              key={group.category}
-                              role="group"
-                              aria-label={SETTINGS_CATEGORY_LABELS[group.category]}
-                            >
+                            <div key={group.key} role="group" aria-label={group.label}>
                               <SectionLabel as="div" className="px-2.5 pt-2 pb-1">
-                                {SETTINGS_CATEGORY_LABELS[group.category]}
+                                {group.label}
                               </SectionLabel>
                               {group.items.map(({ item: result, index }) => (
                                 <button
