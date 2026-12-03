@@ -1,0 +1,2 @@
+- Settings marks every setting you've changed with a dot and a reset button, lists them under a "Changed" filter with a count on each page, and groups search results by page.
+- Find settings from the command palette: on/off settings toggle in place, and Cmd/Ctrl+Enter opens any of them in Settings.

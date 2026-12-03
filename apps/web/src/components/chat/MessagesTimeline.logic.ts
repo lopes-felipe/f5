@@ -987,6 +987,23 @@ export const TIMELINE_TURN_RAIL_HIT_STRIP_LEFT = 4;
 export const TIMELINE_TURN_RAIL_HIT_STRIP_MAX_WIDTH = 40;
 export const TIMELINE_TURN_RAIL_EXPANDED_HIT_STRIP_WIDTH = "22rem";
 
+/** Left gutter needed before the turn outline replaces the left tick rail. */
+export const TURN_OUTLINE_MIN_GUTTER = 280;
+/** Right gutter needed before status cards leave the transcript for the gutter. */
+export const GUTTER_CARDS_MIN_GUTTER = 320;
+/** Hide a gutter feature this far below its threshold, so a drag across it cannot flicker. */
+export const GUTTER_FEATURE_HYSTERESIS = 24;
+
+export function resolveGutterFeature(
+  gutterPx: number,
+  wasOn: boolean,
+  showAt: number,
+  hysteresis: number = GUTTER_FEATURE_HYSTERESIS,
+): boolean {
+  if (!Number.isFinite(gutterPx)) return false;
+  return gutterPx >= (wasOn ? showAt - hysteresis : showAt);
+}
+
 export function resolveTimelineTurnRailHasPersistentGutter(gutterPx: number): boolean {
   return Number.isFinite(gutterPx) && gutterPx >= TIMELINE_TURN_RAIL_PERSISTENT_GUTTER;
 }
@@ -1213,6 +1230,30 @@ export function deriveTimelineAssistantRailItems(
     lastReply = null;
   }
   return items;
+}
+
+/**
+ * Each turn's answer: the last answer destination at or after the turn's
+ * prompt and before the next one, or null while the turn has none.
+ * Both lists are in row order.
+ */
+export function pairTurnRailAnswers(
+  turns: ReadonlyArray<TimelineTurnRailItem>,
+  answers: ReadonlyArray<TimelineTurnRailItem>,
+): Array<TimelineTurnRailItem | null> {
+  const paired: Array<TimelineTurnRailItem | null> = [];
+  let next = 0;
+  for (let index = 0; index < turns.length; index += 1) {
+    const start = turns[index]!.rowIndex;
+    const end = turns[index + 1]?.rowIndex ?? Number.POSITIVE_INFINITY;
+    let match: TimelineTurnRailItem | null = null;
+    while (next < answers.length && answers[next]!.rowIndex < end) {
+      if (answers[next]!.rowIndex >= start) match = answers[next]!;
+      next += 1;
+    }
+    paired.push(match);
+  }
+  return paired;
 }
 
 export function resolveCodexCollaborationHeading(

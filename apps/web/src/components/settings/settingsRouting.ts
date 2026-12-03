@@ -2,21 +2,16 @@ import { ProjectId } from "@t3tools/contracts";
 export const SETTINGS_CATEGORIES = [
   "general",
   "appearance",
-  "conversation",
-  "keyboard",
+  "chat",
   "notifications",
-  "phone",
-  "providers",
-  "threads",
+  "keyboard",
+  "agents",
   "tools",
-  "browser",
   "projects",
   "environments",
   "git",
+  "data",
   "accounts",
-  "storage",
-  "performance",
-  "archive",
   "about",
   // Only exists while a project scope is selected.
   "project",
@@ -34,9 +29,8 @@ export const GLOBAL_SETTINGS_CATEGORIES = SETTINGS_CATEGORIES.filter(
 /** Categories that have project content, in project-scope navigation order. */
 export const PROJECT_SETTINGS_CATEGORIES = [
   "project",
-  "threads",
+  "agents",
   "tools",
-  "browser",
   "git",
 ] as const satisfies ReadonlyArray<SettingsCategory>;
 
@@ -54,22 +48,17 @@ export const SETTINGS_CATEGORY_GROUPS: ReadonlyArray<SettingsCategoryGroup> = [
   {
     id: "interface",
     label: "Interface",
-    categories: ["general", "appearance", "conversation", "keyboard", "notifications", "phone"],
+    categories: ["general", "appearance", "chat", "notifications", "keyboard"],
   },
-  { id: "agents", label: "Agents", categories: ["providers", "threads", "tools", "browser"] },
-  { id: "workspace", label: "Workspace", categories: ["projects", "environments", "git"] },
-  {
-    id: "account",
-    label: "Account & data",
-    categories: ["accounts", "storage", "performance", "archive"],
-  },
-  { id: "about", label: null, categories: ["about"] },
+  { id: "agents", label: "Agents", categories: ["agents", "tools"] },
+  { id: "workspace", label: "Workspace", categories: ["projects", "environments", "git", "data"] },
+  { id: "account", label: "Account", categories: ["accounts", "about"] },
 ];
 
 /** Project-scope navigation groups, in `PROJECT_SETTINGS_CATEGORIES` order. */
 export const PROJECT_SETTINGS_CATEGORY_GROUPS: ReadonlyArray<SettingsCategoryGroup> = [
   { id: "project", label: null, categories: ["project"] },
-  { id: "overrides", label: "Overrides", categories: ["threads", "tools", "browser", "git"] },
+  { id: "overrides", label: "Overrides", categories: ["agents", "tools", "git"] },
 ];
 
 export function settingsCategoryGroupsForScope(
@@ -91,31 +80,62 @@ export function isProjectSettingsCategory(
 export const SETTINGS_CATEGORY_LABELS = {
   general: "General",
   appearance: "Appearance",
-  conversation: "Conversation",
-  keyboard: "Keyboard",
+  chat: "Chat",
   notifications: "Notifications",
-  phone: "Phone access",
-  providers: "Providers",
-  threads: "Threads",
-  tools: "Tools",
-  browser: "Browser & Computer",
+  keyboard: "Keyboard",
+  agents: "Agents",
+  tools: "Tools & access",
   projects: "Projects",
   environments: "Environments",
-  git: "Git & GitHub",
-  accounts: "Profiles & Accounts",
-  storage: "Storage",
-  performance: "Performance",
-  archive: "Archive",
+  git: "Git & PRs",
+  data: "Data & backup",
+  accounts: "Account & devices",
   about: "About",
   project: "Project",
 } as const satisfies Record<SettingsCategory, string>;
 
 /** Category names from before the settings reorganization, kept so old deep links resolve. */
 export const LEGACY_SETTINGS_CATEGORY_ALIASES: Readonly<Record<string, SettingsCategory>> = {
-  display: "conversation",
+  display: "chat",
   integrations: "tools",
   profiles: "accounts",
+  // Pages merged in the 12-page reorganization.
+  conversation: "chat",
+  providers: "agents",
+  threads: "agents",
+  browser: "tools",
+  phone: "accounts",
+  storage: "data",
 };
+
+/** Pages that left Settings: old links to them redirect to their new home. */
+export const EXTERNAL_SETTINGS_CATEGORY_DESTINATIONS: Readonly<
+  Record<string, SettingsItemDestination>
+> = {
+  performance: { to: "/system", search: { tab: "performance" } },
+  archive: { to: "/archive" },
+  // Usage and cleanup moved to System status; storage items with a Settings home (backup,
+  // automation, worktree location) still resolve to Data & backup through their item ids.
+  storage: { to: "/system", search: { tab: "storage" } },
+};
+
+/** Where items that moved out of Settings now live, as shown in search and the palette. */
+export const SETTINGS_DESTINATION_LABELS: Readonly<Record<SettingsItemDestination["to"], string>> =
+  {
+    "/system": "System status",
+    "/archive": "Archive",
+    "/usage": "Usage",
+  };
+
+/** The page an item belongs to: its Settings page, or where it lives outside Settings. */
+export function settingsItemPageLabel(item: {
+  readonly category: SettingsCategory;
+  readonly destination?: SettingsItemDestination | undefined;
+}): string {
+  return item.destination
+    ? SETTINGS_DESTINATION_LABELS[item.destination.to]
+    : SETTINGS_CATEGORY_LABELS[item.category];
+}
 
 /** Item IDs from before the settings reorganization, kept so old deep links resolve. */
 export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
@@ -197,10 +217,17 @@ export function resolveSettingsCategoryAlias(value: unknown): SettingsCategory |
     : null;
 }
 
+export interface SettingsItemDestination {
+  readonly to: "/system" | "/archive" | "/usage";
+  readonly search?: Readonly<Record<string, string>>;
+}
+
 export interface SettingsItemRoute {
   readonly id: string;
   readonly category: SettingsCategory;
   readonly scope?: "global" | "project" | "both";
+  /** Set for items that live outside Settings: links to them redirect there. */
+  readonly destination?: SettingsItemDestination;
 }
 function defineItemRoutes<const T extends Record<string, Omit<SettingsItemRoute, "id">>>(
   input: T,
@@ -245,7 +272,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "appearance",
   },
   "appearance.math": {
-    category: "appearance",
+    category: "chat",
   },
   "appearance.palette": {
     category: "appearance",
@@ -257,6 +284,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "appearance",
   },
   "appearance.chat-width": {
+    category: "appearance",
+  },
+  "appearance.wide-gutters": {
     category: "appearance",
   },
   "appearance.ui-font": {
@@ -278,143 +308,167 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "appearance",
   },
   "archive.items": {
-    category: "archive",
+    category: "about",
+    destination: { to: "/archive" },
   },
   "archive.search": {
-    category: "archive",
+    category: "about",
+    destination: { to: "/archive" },
   },
   "browser.pr-links": {
-    category: "browser",
+    category: "general",
   },
   "browser.links": {
-    category: "browser",
+    category: "general",
   },
   "browser.agent-access": {
-    category: "browser",
+    category: "tools",
     scope: "both",
   },
   "browser.allowed-sites": {
-    category: "browser",
+    category: "tools",
     scope: "both",
   },
   "browser.chrome": {
-    category: "browser",
+    category: "tools",
     scope: "both",
   },
   "browser.codex-chrome": {
-    category: "browser",
+    category: "tools",
     scope: "both",
   },
   "browser.computer-use": {
-    category: "browser",
+    category: "tools",
     scope: "both",
   },
   "browser.profiles": {
-    category: "browser",
+    category: "tools",
   },
   "browser.cookie-import": {
-    category: "browser",
+    category: "tools",
   },
   "browser.snapshot": {
-    category: "browser",
+    category: "tools",
   },
   "conversation.send-shortcut": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.persistent-usage-limits": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.composer-editor": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.composer-collapse": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.compact-layout": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.streaming": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.follow-motion": {
-    category: "conversation",
+    category: "appearance",
   },
   "conversation.remote-images": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.interactive-html-pages": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.word-wrap": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.diff-default": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.work-log-detail": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.screen-reader-announcements": {
-    category: "conversation",
+    category: "appearance",
   },
   "conversation.work-log-category": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.work-log-earlier-turns": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.workflow-expand": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.command-output": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.command-expand": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.mcp-details": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.mcp-expand": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.reasoning": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.collapse-work-logs": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.prompt-cache": {
-    category: "conversation",
+    category: "chat",
   },
-  "conversation.proactive-panels": { category: "conversation" },
-  "conversation.running-thread-sync": { category: "conversation" },
+  "conversation.proactive-panels": { category: "chat" },
+  "conversation.running-thread-sync": { category: "chat" },
   "conversation.inline-diffs": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.runtime-warnings": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.provider-metadata": {
-    category: "conversation",
+    category: "chat",
   },
   "conversation.display-density": {
-    category: "conversation",
+    category: "chat",
   },
   "general.diagnostics": {
-    category: "general",
+    category: "about",
   },
   "general.doctor": {
-    category: "general",
+    category: "about",
+    destination: { to: "/system", search: { tab: "health" } },
   },
-  "performance.overview": { category: "performance" },
-  "performance.groups": { category: "performance" },
-  "performance.threads": { category: "performance" },
-  "performance.processes": { category: "performance" },
-  "performance.activity": { category: "performance" },
-  "performance.server-health": { category: "performance" },
-  "performance.diagnose": { category: "performance" },
-  "performance.controls": { category: "performance" },
+  "performance.overview": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.groups": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.threads": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.processes": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.activity": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.server-health": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "health" } },
+  },
+  "performance.diagnose": {
+    category: "about",
+    destination: { to: "/system", search: { tab: "performance" } },
+  },
+  "performance.controls": { category: "agents" },
   "general.sidebar-preview": {
     category: "general",
   },
@@ -439,7 +493,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "general.quit-shortcut": {
     category: "general",
   },
-  "general.keep-awake": { category: "general" },
+  "general.keep-awake": { category: "agents" },
   "general.confirm-delete": {
     category: "general",
   },
@@ -474,6 +528,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "git",
     scope: "both",
   },
+  "git.settlement": {
+    category: "git",
+  },
   "git.shell-merge-requests": {
     category: "git",
   },
@@ -496,7 +553,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "git",
   },
   "git.pr-discovery": {
-    category: "git",
+    category: "notifications",
   },
   "git.pr-stalled": {
     category: "git",
@@ -568,88 +625,94 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "projects",
   },
   "providers.instances": {
-    category: "providers",
+    category: "agents",
   },
   "providers.updates": {
-    category: "providers",
+    category: "agents",
   },
   "providers.legacy-overrides": {
-    category: "providers",
+    category: "agents",
   },
   "providers.text-generators": {
-    category: "providers",
+    category: "agents",
   },
   "storage.attachments": {
-    category: "storage",
+    category: "about",
+    destination: { to: "/system", search: { tab: "storage" } },
   },
   "storage.automation": {
-    category: "storage",
+    category: "data",
   },
   "storage.worktree-location": {
-    category: "storage",
+    category: "data",
   },
   "storage.backup": {
-    category: "storage",
+    category: "data",
   },
   "storage.backup-credentials": {
-    category: "storage",
+    category: "data",
   },
   "storage.overview": {
-    category: "storage",
+    category: "about",
+    destination: { to: "/system", search: { tab: "storage" } },
   },
   "threads.default-permissions": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "threads.default-workspace": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "threads.follow-up": {
-    category: "threads",
+    category: "chat",
   },
   "threads.snooze-options": {
-    category: "threads",
+    category: "general",
   },
   "threads.resume-turns": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
-  "threads.keep-awake": { category: "threads" },
-  "phone.access": { category: "phone" },
-  "phone.push": { category: "phone" },
+  "threads.keep-awake": { category: "agents" },
+  "phone.access": { category: "accounts" },
+  "phone.push": { category: "accounts" },
   "threads.auto-continue": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "threads.usage-sampling": {
-    category: "threads",
+    category: "agents",
   },
   "threads.prompt-suggestions": {
-    category: "threads",
+    category: "agents",
     scope: "project",
   },
   "threads.summaries": {
-    category: "threads",
+    category: "agents",
   },
   "threads.title-model": {
-    category: "threads",
+    category: "agents",
   },
   "threads.title-instructions": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "threads.claude-subagents": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "threads.claude-subagent-model": {
-    category: "threads",
+    category: "agents",
     scope: "both",
   },
   "tools.agent-bridge": {
     category: "tools",
     scope: "global",
+  },
+  "usage.monthly-budget": {
+    category: "about",
+    destination: { to: "/usage", search: { tab: "pricing" } },
   },
   "tools.mcp": {
     category: "tools",
@@ -705,7 +768,9 @@ function boundedSearchString(search: unknown, field: "instance" | "instanceProje
 export function resolveSettingsSearch(search: unknown): SettingsSearch {
   const rawSearch = search as { category?: unknown; item?: unknown } | null | undefined;
   const project = resolveSettingsProjectIdFromSearch(search);
-  const item = getSettingsItemRoute(rawSearch?.item);
+  const route = getSettingsItemRoute(rawSearch?.item);
+  // Items that left Settings redirect before this runs (see `resolveSettingsExternalRedirect`).
+  const item = route?.destination ? null : route;
   if (item) {
     const itemScope = item.scope ?? "global";
     if (itemScope === "project" && !project) return { category: "projects" };
@@ -732,6 +797,21 @@ export function resolveSettingsSearch(search: unknown): SettingsSearch {
   if (category === null) return { category: "general" };
   if (category === "project") return { category: "projects" };
   return { category };
+}
+
+/**
+ * Where a settings link goes when its item or page moved out of Settings (System status,
+ * Archive, Usage), or null when it stays in Settings.
+ */
+export function resolveSettingsExternalRedirect(search: unknown): SettingsItemDestination | null {
+  const rawSearch = search as { category?: unknown; item?: unknown } | null | undefined;
+  const route = getSettingsItemRoute(rawSearch?.item);
+  if (route) return route.destination ?? null;
+  const category = rawSearch?.category;
+  return typeof category === "string" &&
+    Object.hasOwn(EXTERNAL_SETTINGS_CATEGORY_DESTINATIONS, category)
+    ? EXTERNAL_SETTINGS_CATEGORY_DESTINATIONS[category]!
+    : null;
 }
 
 export function resolveSettingsCategoryFromSearch(search: unknown): SettingsCategory {

@@ -21,27 +21,35 @@ import { buildAppSettingsPatch } from "../../../appSettings";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
-import { Switch } from "../../ui/switch";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import { Switch } from "../../ui/switch";
 import { AppIconPicker } from "../AppIconPicker";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsCard, SettingsRow, useSettingAdornments } from "../SettingsCard";
 import { ThemeSettings } from "../ThemeSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useTheme } from "../../../hooks/useTheme";
+import { ScreenReaderAnnouncementsRow, ScrollMotionRow } from "../rows/AccessibilityRows";
 
 export { APPEARANCE_SETTINGS_DESCRIPTORS } from "./AppearanceSettings.descriptors";
+
+/** The Accessibility card's settings, which its Restore defaults resets. */
+const ACCESSIBILITY_KEYS = [
+  "diffColorPalette",
+  "timelineFollowMotion",
+  "screenReaderAnnouncements",
+] as const;
 
 const selectAppearanceSettings = pickSettings([
   "chatContentWidth",
   "chatFontFamily",
   "chatFontSize",
-  "diffColorPalette",
-  "mathRenderingEnabled",
+  ...ACCESSIBILITY_KEYS,
   "monoFontFamily",
   "terminalFontSize",
   "uiFontFamily",
   "uiFontSize",
+  "wideScreenGutters",
 ]);
 
 const THEME_OPTIONS = [
@@ -63,6 +71,7 @@ const THEME_OPTIONS = [
 ] as const;
 
 interface FontFamilyFieldProps {
+  readonly settingId: string;
   readonly label: string;
   readonly description: string;
   readonly ariaLabel: string;
@@ -73,6 +82,7 @@ interface FontFamilyFieldProps {
 }
 
 function FontFamilyField({
+  settingId,
   label,
   description,
   ariaLabel,
@@ -81,6 +91,7 @@ function FontFamilyField({
   fallbackStack,
   onChange,
 }: FontFamilyFieldProps) {
+  const adornments = useSettingAdornments(settingId);
   const datalistId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(value);
@@ -110,10 +121,16 @@ function FontFamilyField({
   );
 
   return (
-    <div className="rounded-lg border border-border bg-background px-3 py-3">
+    <div
+      className="group/setting-row rounded-lg border border-border bg-background px-3 py-3"
+      data-settings-search-target={settingId}
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-foreground">{label}</p>
+          <p className="text-sm font-medium text-foreground">
+            {label}
+            {adornments.dot}
+          </p>
           <p className="text-xs text-muted-foreground">{description}</p>
           <p
             className="mt-2 truncate text-base text-foreground"
@@ -122,46 +139,49 @@ function FontFamilyField({
             The quick brown fox jumps over the lazy dog.
           </p>
         </div>
-        <div className="w-full shrink-0 sm:w-64">
-          <Input
-            ref={inputRef}
-            nativeInput
-            aria-label={ariaLabel}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${datalistId}-error` : undefined}
-            list={datalistId}
-            placeholder="System default"
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setError(null);
-            }}
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                inputRef.current?.blur();
-              } else if (event.key === "Escape") {
-                setDraft(value);
+        <div className="flex w-full shrink-0 items-start gap-1 sm:w-64">
+          {adornments.reset}
+          <div className="min-w-0 flex-1">
+            <Input
+              ref={inputRef}
+              nativeInput
+              aria-label={ariaLabel}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${datalistId}-error` : undefined}
+              list={datalistId}
+              placeholder="System default"
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
                 setError(null);
-                inputRef.current?.blur();
-              }
-            }}
-          />
-          <datalist id={datalistId}>
-            {curatedFamilies.map((family) => (
-              <option key={family} value={family} />
-            ))}
-          </datalist>
-          {error ? (
-            <p id={`${datalistId}-error`} className="mt-1 text-xs text-destructive-foreground">
-              {error}
-            </p>
-          ) : (
-            <p className="mt-1 text-xs text-muted-foreground">
-              Choose a suggestion or enter up to four fallback families.
-            </p>
-          )}
+              }}
+              onBlur={commit}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  inputRef.current?.blur();
+                } else if (event.key === "Escape") {
+                  setDraft(value);
+                  setError(null);
+                  inputRef.current?.blur();
+                }
+              }}
+            />
+            <datalist id={datalistId}>
+              {curatedFamilies.map((family) => (
+                <option key={family} value={family} />
+              ))}
+            </datalist>
+            {error ? (
+              <p id={`${datalistId}-error`} className="mt-1 text-xs text-destructive-foreground">
+                {error}
+              </p>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Choose a suggestion or enter up to four fallback families.
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -169,6 +189,7 @@ function FontFamilyField({
 }
 
 interface FontSizeFieldProps {
+  readonly settingId: string;
   readonly label: string;
   readonly description: string;
   readonly ariaLabel: string;
@@ -179,6 +200,7 @@ interface FontSizeFieldProps {
 }
 
 function FontSizeField({
+  settingId,
   label,
   description,
   ariaLabel,
@@ -187,6 +209,7 @@ function FontSizeField({
   maximum,
   onChange,
 }: FontSizeFieldProps) {
+  const adornments = useSettingAdornments(settingId);
   const [draftValue, setDraftValue] = useState(value);
   useEffect(() => setDraftValue(value), [value]);
   const commitDraftValue = () => {
@@ -194,12 +217,19 @@ function FontSizeField({
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-background px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      className="group/setting-row flex flex-col gap-3 rounded-lg border border-border bg-background px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+      data-settings-search-target={settingId}
+    >
       <div>
-        <p className="text-sm font-medium text-foreground">{label}</p>
+        <p className="text-sm font-medium text-foreground">
+          {label}
+          {adornments.dot}
+        </p>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
       <div className="flex w-full shrink-0 items-center gap-3 sm:w-64">
+        {adornments.reset}
         <input
           type="range"
           className="min-w-0 flex-1 accent-primary"
@@ -237,21 +267,6 @@ export function AppearanceSettings() {
 
   return (
     <>
-      <SettingsCard title="Chat math" description="Optional equation rendering.">
-        <SettingsRow
-          title="Render LaTeX math in chat"
-          description="Render inline and display equations. Use the TeX button beside a formula to copy its source."
-          control={
-            <Switch
-              aria-label="Render LaTeX math in chat"
-              checked={settings.mathRenderingEnabled}
-              onCheckedChange={(checked) => {
-                void updateSettings({ mathRenderingEnabled: checked });
-              }}
-            />
-          }
-        />
-      </SettingsCard>
       <section className="rounded-xl border border-border bg-card p-5">
         <div className="mb-4">
           <h2 className="text-sm font-medium text-foreground">Theme</h2>
@@ -329,6 +344,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Interface font"
             description="Used by navigation, controls, settings, and preview chrome."
+            settingId="appearance.ui-font"
             ariaLabel="Interface font family"
             value={settings.uiFontFamily}
             curatedFamilies={CURATED_UI_FONT_FAMILIES}
@@ -338,6 +354,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Interface font size"
             description="Scales interface text and rem-based controls."
+            settingId="appearance.ui-size"
             ariaLabel="Interface font size"
             value={settings.uiFontSize}
             minimum={UI_FONT_SIZE_MIN}
@@ -347,6 +364,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Chat font"
             description="Used by messages and the composer."
+            settingId="appearance.chat-font"
             ariaLabel="Chat font family"
             value={settings.chatFontFamily}
             curatedFamilies={CURATED_UI_FONT_FAMILIES}
@@ -356,6 +374,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Chat font size"
             description="Sets assistant-message and composer text size."
+            settingId="appearance.chat-size"
             ariaLabel="Chat font size"
             value={settings.chatFontSize}
             minimum={CHAT_FONT_SIZE_MIN}
@@ -365,6 +384,7 @@ export function AppearanceSettings() {
           <FontFamilyField
             label="Code font"
             description="Used by code, diffs, file previews, and terminals."
+            settingId="appearance.mono-font"
             ariaLabel="Code font family"
             value={settings.monoFontFamily}
             curatedFamilies={CURATED_MONO_FONT_FAMILIES}
@@ -374,6 +394,7 @@ export function AppearanceSettings() {
           <FontSizeField
             label="Terminal font size"
             description="Refits active terminals without restarting their sessions."
+            settingId="appearance.terminal-size"
             ariaLabel="Terminal font size"
             value={settings.terminalFontSize}
             minimum={TERMINAL_FONT_SIZE_MIN}
@@ -383,14 +404,11 @@ export function AppearanceSettings() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-border bg-card p-5">
-        <div className="mb-4">
-          <h2 className="text-sm font-medium text-foreground">Conversation width</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Maximum width of the conversation. Auto grows with the window. Text always stays at a
-            readable line length while code, diffs, tables and tool output use the extra width.
-          </p>
-        </div>
+      <SettingsCard
+        title="Conversation width"
+        description="Maximum width of the conversation. Auto grows with the window. Text always stays at a readable line length while code, diffs, tables and tool output use the extra width."
+        settingId="appearance.chat-width"
+      >
         <div
           className="grid grid-cols-2 gap-2 sm:grid-cols-5"
           role="radiogroup"
@@ -418,10 +436,44 @@ export function AppearanceSettings() {
             );
           })}
         </div>
-      </section>
+      </SettingsCard>
 
-      <SettingsCard title="Diffs" description="Colors used for added and removed lines.">
+      <SettingsCard
+        title="Wide windows"
+        description="How F5 uses the space beside the conversation on large displays."
+      >
         <SettingsRow
+          title="Use the side space"
+          description="When there is room, show a turn outline on the left and move the browser, computer and task status cards to the right, off the transcript."
+          control={
+            <Switch
+              aria-label="Use the side space"
+              checked={settings.wideScreenGutters}
+              onCheckedChange={(checked) => {
+                void updateSettings({ wideScreenGutters: checked });
+              }}
+            />
+          }
+        />
+      </SettingsCard>
+
+      <SettingsCard
+        title="Accessibility"
+        description="Color, motion and screen reader options."
+        actions={
+          ACCESSIBILITY_KEYS.some((key) => settings[key] !== defaults[key]) ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => updateSettings(buildAppSettingsPatch(ACCESSIBILITY_KEYS, defaults))}
+            >
+              Restore defaults
+            </Button>
+          ) : null
+        }
+      >
+        <SettingsRow
+          settingId="appearance.diff-colors"
           title="Diff colors"
           description="Blue and orange stays distinguishable for red-green color blindness."
           control={
@@ -446,6 +498,8 @@ export function AppearanceSettings() {
             </Select>
           }
         />
+        <ScrollMotionRow />
+        <ScreenReaderAnnouncementsRow />
       </SettingsCard>
     </>
   );

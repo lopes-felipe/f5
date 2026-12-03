@@ -4,6 +4,7 @@ import { buildAppSettingsPatch } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useNotificationPermissionControls } from "../useNotificationPermissionControls";
+import { PrDiscoveryRow } from "../rows/PrDiscoveryRow";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
@@ -139,6 +140,13 @@ export function NotificationsSettings() {
         </div>
       </SettingsCard>
 
+      <SettingsCard
+        title="Pull request discovery"
+        description="Where PR Hub finds pull requests that need you."
+      >
+        <PrDiscoveryRow />
+      </SettingsCard>
+
       <SettingsCard title="Delivery">
         <SettingsRow
           title="Do Not Disturb"
@@ -189,6 +197,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.toast-position"
           title="Toast position"
           description="Where in-app notifications appear."
           control={
@@ -210,6 +219,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.attention-badge"
           title="Show attention badge"
           description="Count threads needing attention on the app icon and window title."
           control={
