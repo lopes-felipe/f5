@@ -236,7 +236,7 @@ export function ProviderSetupWizard({
   }, [onDismiss]);
 
   const handleOpenProviderSettings = useCallback(() => {
-    void navigate({ to: "/settings", search: { category: "providers" } });
+    void navigate({ to: "/settings", search: { category: "agents" } });
   }, [navigate]);
 
   if (locallyHidden) {

@@ -1,7 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { useNavigate } from "@tanstack/react-router";
 import { AGENT_ACTIVITY_WINDOW_MS, isAgentActivityRecent } from "../agentActivityWindow";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComputerAccessPush, ComputerGrant, ThreadId } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -19,6 +19,7 @@ import {
   isAgentComputerActive,
   EMPTY_COMPUTER_REQUESTS,
 } from "../agentComputerActivityStore";
+import { useKeyedUiState } from "../lib/keyedUiState";
 import { cn } from "../lib/utils";
 import { readNativeApi } from "../nativeApi";
 import { useStore } from "../store";
@@ -53,7 +54,18 @@ const KIND_LABEL: Record<AccessRequest["kind"], string> = {
   "foreground-takeover": "Foreground takeover",
 };
 
-export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
+export function AgentComputerLiveCard({
+  threadId,
+  placement = "inline",
+}: {
+  threadId: ThreadId;
+  /** `gutter` stacks the card for the narrow column beside a wide conversation. */
+  placement?: "inline" | "gutter";
+}) {
+  const gutter = placement === "gutter";
+  const placementClassName = gutter
+    ? "flex w-full flex-wrap"
+    : "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width)";
   const activity = useAgentComputerActivityStore((state) => state.activity[threadId]);
   const capture = useAgentComputerActivityStore((state) => state.lastCapture[threadId]);
   const grants = useAgentComputerActivityStore((state) => state.grants[threadId] ?? EMPTY_GRANTS);
@@ -101,8 +113,10 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   const lastLeaseAt = useAgentComputerActivityStore((state) => state.lastLeaseAt[threadId]);
   const navigate = useNavigate();
   const [now, setNow] = useState(Date.now());
-  const [error, setError] = useState("");
-  const [releasing, setReleasing] = useState(false);
+  // Outlive a remount: the card moves between the inline slot and the wide-window
+  // gutter, and a pending Release must stay single-flight across that move.
+  const [error, setError] = useKeyedUiState(`computer-card:error:${threadId}`, "");
+  const [releasing, setReleasing] = useKeyedUiState(`computer-card:releasing:${threadId}`, false);
   // The store keeps the last action forever and Chrome calls record none, so a finished
   // action only counts while it is recent: an old refusal or failure must not stick.
   const recentActivity =
@@ -134,9 +148,14 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   });
   // A message belongs to the layout that showed it: a Release refusal must not carry over
   // into the full card, nor a full-card error into the strip.
+  // Only on a real layout change: moving into or out of the gutter remounts the
+  // card, and that must not clear the message it was showing.
+  const lastIdleChromeRef = useRef(idleChrome);
   useEffect(() => {
+    if (lastIdleChromeRef.current === idleChrome) return;
+    lastIdleChromeRef.current = idleChrome;
     setError("");
-  }, [idleChrome]);
+  }, [idleChrome, setError]);
   useEffect(() => {
     setNow(Date.now());
   }, [activity, lastLeaseAt, held]);
@@ -192,8 +211,12 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     if (!latest && !actions?.length) return null;
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className={cn(
+          placementClassName,
+          "items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
         data-testid="computer-access-summary"
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate" aria-live="polite">
@@ -209,8 +232,12 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   if (idleChrome) {
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className={cn(
+          placementClassName,
+          "flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
         data-testid="computer-idle-strip"
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
         <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate" aria-live="polite">
@@ -247,24 +274,34 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   return (
     <div
       className={cn(
-        "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width) flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
+        placementClassName,
+        "flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
         paused && "border-warning/50",
       )}
       data-testid="computer-live-card"
+      data-placement={placement}
     >
       {capture?.thumbnailDataUrl ? (
         <img
           src={capture.thumbnailDataUrl}
           alt="Last captured computer action"
           title={capture.appName ? `Last capture · ${capture.appName}` : "Last capture"}
-          className="h-12 w-20 shrink-0 rounded border border-border object-cover object-top"
+          className={cn(
+            "shrink-0 rounded border border-border object-cover object-top",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
         />
       ) : (
-        <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded border border-border bg-muted">
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded border border-border bg-muted",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
+        >
           <MonitorIcon className="size-4 text-muted-foreground" />
         </div>
       )}
-      <div className="min-w-40 flex-1 space-y-1">
+      <div className={cn("space-y-1", gutter ? "min-w-0 basis-full" : "min-w-40 flex-1")}>
         <p className="flex items-center gap-1.5 truncate font-medium" aria-live="polite">
           <span
             className={cn("size-1.5 shrink-0 rounded-full", COMPUTER_STATUS_TONE_CLASS[tone])}

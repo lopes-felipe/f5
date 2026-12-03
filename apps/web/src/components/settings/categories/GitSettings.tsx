@@ -132,6 +132,7 @@ function WorktreeSettings() {
         }
       />
       <SettingsRow
+        settingId="git.submodules"
         title="Worktree submodules"
         description="Which git submodules a new worktree checks out."
         control={
@@ -163,7 +164,7 @@ function WorktreeSettings() {
             size="xs"
             variant="outline"
             render={
-              <Link to="/settings" search={{ category: "storage", item: "storage.automation" }} />
+              <Link to="/settings" search={{ category: "data", item: "storage.automation" }} />
             }
           >
             Open cleanup rules
@@ -214,6 +215,7 @@ function SyncSettings() {
       }
     >
       <SettingsRow
+        settingId="git.status-refresh-interval"
         title="Auto-refresh git status"
         description={
           gitAutoRefreshEnabled
@@ -246,6 +248,7 @@ function SyncSettings() {
         }
       />
       <SettingsRow
+        settingId="git.auto-pull"
         title="Auto-pull default branches"
         description="Every 15 minutes, fast-forwards a project root that has its default branch checked out, a clean tree and no agent working in it. Never merges or rebases. Pulls appear in the Storage cleanup activity."
         control={
@@ -268,6 +271,7 @@ function SyncSettings() {
         }
       />
       <SettingsRow
+        settingId="git.shell-merge-requests"
         title="Link shell-created GitLab merge requests"
         description="Link a merge request to its thread when an agent creates it with glab. Off by default; existing GitHub PR linking is unchanged."
         control={
@@ -577,6 +581,7 @@ function PullRequestSettings() {
       description="Merge defaults and how PR Hub polls GitHub. Your choice in a merge dialog takes precedence."
     >
       <SettingsRow
+        settingId="git.merge-method"
         title="Default merge method"
         description="Used when the repository allows it."
         control={
@@ -601,6 +606,7 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
+        settingId="git.merge-agent-credits"
         title="Remove agent credits when merging"
         description="Remove recognized agent co-author and generated-by lines from GitHub merge and squash messages. Keeps human credits and original commits. Includes auto-merge; excludes merge queues and stack merges."
         control={
@@ -654,17 +660,6 @@ function PullRequestSettings() {
               aria-label="Auto-refresh PR Hub"
             />
           </div>
-        }
-      />
-      <SettingsRow
-        title="Discover PRs from GitHub notifications"
-        description="Include notification subjects, including mentions. Never marks GitHub notifications as read."
-        control={
-          <Switch
-            aria-label="Discover PRs from GitHub notifications"
-            checked={prHubSettings.discoverNotifications ?? false}
-            onCheckedChange={(checked) => savePrHubSettings({ discoverNotifications: checked })}
-          />
         }
       />
       <SettingsRow

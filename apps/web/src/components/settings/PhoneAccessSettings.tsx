@@ -320,7 +320,7 @@ export function PhoneAccessSettings() {
             <Link
               className="underline"
               to="/settings"
-              search={{ category: "threads", item: "threads.keep-awake" }}
+              search={{ category: "agents", item: "threads.keep-awake" }}
             >
               Keep the host awake while agents work
             </Link>

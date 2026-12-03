@@ -893,10 +893,10 @@ describe("ThreadRecencyController", () => {
 
       await mounted.router.navigate({
         to: "/settings",
-        search: { category: "providers" },
+        search: { category: "agents" },
       });
       await waitForPath(mounted.router, "/settings");
-      await waitForSettingsCategory(mounted.router, "providers");
+      await waitForSettingsCategory(mounted.router, "agents");
       await waitForLayout();
 
       await mounted.router.navigate({
@@ -909,7 +909,7 @@ describe("ThreadRecencyController", () => {
       await waitForPickerVisible();
 
       expect(queryHighlightedOption()?.textContent).toContain("Settings");
-      expect(queryHighlightedOption()?.textContent).toContain("Providers");
+      expect(queryHighlightedOption()?.textContent).toContain("Agents");
 
       dispatchWindowKeyboardEvent("keyup", {
         key: "Control",
@@ -921,7 +921,7 @@ describe("ThreadRecencyController", () => {
 
       await waitForPickerHidden();
       await waitForPath(mounted.router, "/settings");
-      await waitForSettingsCategory(mounted.router, "providers");
+      await waitForSettingsCategory(mounted.router, "agents");
     } finally {
       await mounted.cleanup();
     }
@@ -936,10 +936,10 @@ describe("ThreadRecencyController", () => {
 
       await mounted.router.navigate({
         to: "/settings",
-        search: { category: "threads", project: PROJECT_ID },
+        search: { category: "agents", project: PROJECT_ID },
       });
       await waitForPath(mounted.router, "/settings");
-      await waitForSettingsCategory(mounted.router, "threads");
+      await waitForSettingsCategory(mounted.router, "agents");
       await waitForLayout();
 
       await mounted.router.navigate({
@@ -963,7 +963,7 @@ describe("ThreadRecencyController", () => {
       await waitForPath(mounted.router, "/settings");
       await vi.waitFor(() => {
         expect(mounted.router.state.location.search).toMatchObject({
-          category: "threads",
+          category: "agents",
           project: PROJECT_ID,
         });
       });
@@ -1215,12 +1215,12 @@ describe("ThreadRecencyController", () => {
 
       await mounted.router.navigate({
         to: "/settings",
-        search: { category: "providers" },
+        search: { category: "agents" },
       });
 
       await waitForPickerHidden();
       await waitForPath(mounted.router, "/settings");
-      await waitForSettingsCategory(mounted.router, "providers");
+      await waitForSettingsCategory(mounted.router, "agents");
     } finally {
       await mounted.cleanup();
     }

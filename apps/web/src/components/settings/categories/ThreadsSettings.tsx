@@ -22,7 +22,7 @@ import {
 import { useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
-import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
+import { KeepAwakeSettings } from "../KeepAwakeSettings";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -43,16 +43,11 @@ export const THREAD_ENV_MODE_LABELS = {
   worktree: "New worktree",
 } as const;
 
-const FOLLOW_UP_BEHAVIOR_LABELS = {
-  queue: "Queue",
-  steer: "Steer the active turn",
-} as const;
-
 export function ThreadsSettings() {
   return (
     <>
       <NewThreadDefaults />
-      <SnoozePresetsSettings />
+      <KeepAwakeCard />
       <RuntimeSettings />
       <HelperSettings />
     </>
@@ -66,7 +61,6 @@ const selectThreadsPageSettings = pickSettings([
   "defaultRuntimeMode",
   "defaultThreadEnvMode",
   "endpointSafeCommands",
-  "followUpBehavior",
   "keepAwakeWhileAgentsWork",
   "resumeActiveTurnsAfterRestart",
   "threadTitleInstructions",
@@ -82,8 +76,7 @@ function NewThreadDefaults() {
   const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const changed =
     settings.defaultRuntimeMode !== defaults.defaultRuntimeMode ||
-    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode ||
-    settings.followUpBehavior !== defaults.followUpBehavior;
+    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode;
 
   return (
     <SettingsCard
@@ -98,7 +91,6 @@ function NewThreadDefaults() {
               updateSettings({
                 defaultRuntimeMode: defaults.defaultRuntimeMode,
                 defaultThreadEnvMode: defaults.defaultThreadEnvMode,
-                followUpBehavior: defaults.followUpBehavior,
               })
             }
           >
@@ -108,6 +100,7 @@ function NewThreadDefaults() {
       }
     >
       <SettingsRow
+        settingId="threads.default-permissions"
         title="Default permissions"
         description="What agents may do without asking first."
         control={
@@ -131,6 +124,7 @@ function NewThreadDefaults() {
         }
       />
       <SettingsRow
+        settingId="threads.default-workspace"
         title="Default workspace"
         description="Whether new threads run in the project folder or in a new git worktree."
         control={
@@ -151,25 +145,35 @@ function NewThreadDefaults() {
           </Select>
         }
       />
+    </SettingsCard>
+  );
+}
+
+/**
+ * Both ways to keep the machine awake: the desktop app's mode (desktop only) and the
+ * server flag standalone servers use while agents work.
+ */
+function KeepAwakeCard() {
+  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
+  const { updateSettings: updateServerSettings } = useUpdateSettings();
+  return (
+    <SettingsCard
+      title="Keep awake"
+      description="Stop the computer from sleeping while agents work."
+    >
+      {typeof window !== "undefined" && window.desktopBridge ? <KeepAwakeSettings /> : null}
       <SettingsRow
-        title="Follow-up behavior"
-        description="What sending a message does while a turn is running."
+        settingId="threads.keep-awake"
+        title="Keep the server awake while agents work"
+        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
         control={
-          <Select
-            value={settings.followUpBehavior}
-            onValueChange={(value) => {
-              if (value === "queue" || value === "steer")
-                updateSettings({ followUpBehavior: value });
-            }}
-          >
-            <SelectTrigger className="w-56" aria-label="Follow-up behavior">
-              <SelectValue>{FOLLOW_UP_BEHAVIOR_LABELS[settings.followUpBehavior]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value="queue">{FOLLOW_UP_BEHAVIOR_LABELS.queue}</SelectItem>
-              <SelectItem value="steer">{FOLLOW_UP_BEHAVIOR_LABELS.steer}</SelectItem>
-            </SelectPopup>
-          </Select>
+          <Switch
+            aria-label="Keep the server awake while agents work"
+            checked={keepAwakeWhileAgentsWork}
+            onCheckedChange={(value) =>
+              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
+            }
+          />
         }
       />
     </SettingsCard>
@@ -177,7 +181,6 @@ function NewThreadDefaults() {
 }
 
 function RuntimeSettings() {
-  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
   const resumeActiveTurnsAfterRestart = useSettings(
     (settings) => settings.resumeActiveTurnsAfterRestart,
   );
@@ -194,19 +197,7 @@ function RuntimeSettings() {
       description="What happens to running turns when F5 restarts or a provider limit is hit."
     >
       <SettingsRow
-        title="Keep the server awake while agents work"
-        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
-        control={
-          <Switch
-            aria-label="Keep the server awake while agents work"
-            checked={keepAwakeWhileAgentsWork}
-            onCheckedChange={(value) =>
-              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
-            }
-          />
-        }
-      />
-      <SettingsRow
+        settingId="threads.resume-turns"
         title="Resume active turns after restart"
         description="Continue turns that were running when the app restarted."
         control={
@@ -220,6 +211,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.auto-continue"
         title="Auto-continue after usage limits"
         description="When a Codex or Claude usage limit stops a thread, send continue automatically after the limit resets."
         control={
@@ -233,6 +225,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.usage-sampling"
         title="Sample account limits in the background"
         description="Periodically read account limits, even with the Usage page closed, to keep quota history and forecasts. Off: limits refresh only while you view them."
         control={

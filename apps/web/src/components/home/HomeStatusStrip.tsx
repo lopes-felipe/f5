@@ -124,11 +124,11 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-resources"
           tone="warning"
-          preloadPath="/settings"
+          preloadPath="/system"
           onClick={() =>
             void navigate({
-              to: "/settings",
-              search: { category: "performance", item: "performance.overview" },
+              to: "/system",
+              search: { tab: "performance" },
             })
           }
         >
@@ -139,7 +139,7 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-disk"
           tone={diskSpace.level === "critical" ? "error" : "warning"}
-          preloadPath="/settings"
+          preloadPath="/system"
           title={
             diskSpace.level === "critical"
               ? "Disk almost full: new turns are held. Open Storage to free up space."
@@ -147,8 +147,8 @@ export function HomeStatusStrip(props: {
           }
           onClick={() =>
             void navigate({
-              to: "/settings",
-              search: { category: "storage", item: "storage.overview" },
+              to: "/system",
+              search: { tab: "storage" },
             })
           }
         >

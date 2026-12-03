@@ -73,9 +73,6 @@ vi.mock("./ThreadsSettings", async (importOriginal) => ({
 vi.mock("./ToolsSettings", () => ({
   ToolsSettings: () => <div>Tools settings mock</div>,
 }));
-vi.mock("./BrowserComputerSettings", () => ({
-  BrowserComputerSettings: () => <div>BrowserComputer settings mock</div>,
-}));
 vi.mock("./ProjectsSettings", () => ({
   ProjectsSettings: () => <div>Projects settings mock</div>,
 }));
@@ -406,6 +403,13 @@ async function renderStorageSettings(report = usageReport(), result?: StorageCle
     expect(nativeApi.getUsage).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("Total used");
   });
+  return { ...rendered, nativeApi };
+}
+
+/** The Data & backup page: automatic cleanup, worktree location and backups. */
+async function renderDataSettings(report = usageReport(), result?: StorageCleanupResult) {
+  const nativeApi = createNativeApiMock(report, result);
+  const rendered = await renderWithQueryClient(<StorageSettings view="data" />);
   return { ...rendered, nativeApi };
 }
 
@@ -1024,7 +1028,7 @@ describe("StorageSettings", () => {
   });
 
   it("saves automatic cleanup settings and previews targets with exact skip reasons", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       await vi.waitFor(() => expect(document.body.textContent).toContain("Auto-pull: Pulled"));
@@ -1051,7 +1055,7 @@ describe("StorageSettings", () => {
   });
 
   it("rejects an out-of-range retention without saving it", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       const input = page.getByRole("textbox", {

@@ -12,6 +12,7 @@ export const NOTIFICATIONS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["notifications.attention-badge"],
+    binding: { key: "showAttentionBadge" },
     label: "Show attention badge",
     description: "Count threads needing attention on the app icon and web title.",
     keywords: ["desktop", "preferences", "dock"],
@@ -40,6 +41,7 @@ export const NOTIFICATIONS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["notifications.toast-position"],
+    binding: { key: "toastPosition" },
     label: "Toast position",
     description: "Show in-app notifications at the top or bottom right.",
     keywords: ["toast", "corner", "placement"],

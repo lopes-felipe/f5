@@ -8,6 +8,7 @@ export const PROVIDERS_SETTINGS_DESCRIPTORS = [
     description:
       "Manage provider runtimes and each instance's binary, home directory, launch arguments, and models.",
     keywords: [
+      "providers",
       "codex",
       "claude",
       "cursor",
@@ -28,6 +29,7 @@ export const PROVIDERS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["providers.updates"],
+    binding: { key: "enableProviderUpdateChecks" },
     label: "Automatically check for provider updates",
     description: "Refresh installed provider version and update information.",
     keywords: ["version", "upgrade", "cli"],
