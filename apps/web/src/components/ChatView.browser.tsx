@@ -2447,6 +2447,16 @@ describe("ChatView timeline (full app)", () => {
           await page.getByTestId("sidebar-new-thread").click();
         } else {
           useCommandPaletteStore.getState().setOpen(true);
+          // Filter first: the list is virtualized, so a thread below the actions may not
+          // be rendered until the query narrows it.
+          const paletteInput = await vi.waitFor(() => {
+            const input = document.querySelector<HTMLInputElement>(
+              '[data-testid="command-palette"] input',
+            );
+            if (!input) throw new Error("Command palette input should render.");
+            return input;
+          });
+          await page.elementLocator(paletteInput).fill("Focus destination");
           await page.getByRole("option", { name: /Focus destination/ }).click();
         }
         await waitForURL(
@@ -3895,11 +3905,15 @@ describe("ChatView timeline (full app)", () => {
           ),
         ).toBe(false);
         // Clearing can remove a single character when fill's select-all lands before the editor
-        // settles its selection, so fill until the editor holds the answer.
-        await vi.waitFor(async () => {
-          await page.elementLocator(editor).fill(answer);
-          expect(editor.textContent).toBe(answer);
-        });
+        // settles its selection, so fill until the editor holds the answer. One fill can take
+        // most of the default 1 s on a loaded runner, so allow several attempts.
+        await vi.waitFor(
+          async () => {
+            await page.elementLocator(editor).fill(answer);
+            expect(editor.textContent).toBe(answer);
+          },
+          { timeout: 8_000, interval: 100 },
+        );
         await page.getByRole("button", { name: "Submit answers", exact: true }).click();
         await vi.waitFor(() =>
           expect(wsRequests).toContainEqual(

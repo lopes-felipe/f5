@@ -103,45 +103,6 @@ export function BrowserSettings() {
           {error}
         </p>
       ) : null}
-      <SettingsCard title="Links" description="Where links you click in F5 open.">
-        <SettingsRow
-          settingId="browser.links"
-          title="Open links in"
-          control={
-            <Select
-              value={settings.linkOpenTarget}
-              onValueChange={(value) => {
-                if (value === "system" || value === "preview")
-                  updateSettings({ linkOpenTarget: value });
-              }}
-            >
-              <SelectTrigger className="w-56" aria-label="Open links in">
-                <SelectValue>{LINK_TARGET_LABELS[settings.linkOpenTarget]}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end">
-                <SelectItem value="system">{LINK_TARGET_LABELS.system}</SelectItem>
-                <SelectItem value="preview" disabled={!preview}>
-                  {LINK_TARGET_LABELS.preview}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          settingId="browser.pr-links"
-          title="Open pull request links on the forge"
-          description="Open PR links in your system browser. Command, Control and middle clicks always use the system browser."
-          control={
-            <Switch
-              aria-label="Open pull request links on the forge"
-              checked={!settings.pullRequestLinksOpenInApp}
-              onCheckedChange={(external) =>
-                updateSettings({ pullRequestLinksOpenInApp: !external })
-              }
-            />
-          }
-        />
-      </SettingsCard>
 
       <SettingsCard
         title="Agent access"
@@ -520,5 +481,53 @@ export function BrowserSettings() {
         </SettingsCard>
       ) : null}
     </>
+  );
+}
+
+const selectLinkSettings = pickSettings(["linkOpenTarget", "pullRequestLinksOpenInApp"]);
+
+/** Where clicked links open; shown on the General page. */
+export function LinkSettings() {
+  const settings = useSettings(selectLinkSettings);
+  const { updateSettings } = useUpdateSettings();
+  const preview = window.desktopBridge?.preview;
+  return (
+    <SettingsCard title="Links" description="Where links you click in F5 open.">
+      <SettingsRow
+        settingId="browser.links"
+        title="Open links in"
+        control={
+          <Select
+            value={settings.linkOpenTarget}
+            onValueChange={(value) => {
+              if (value === "system" || value === "preview")
+                updateSettings({ linkOpenTarget: value });
+            }}
+          >
+            <SelectTrigger className="w-56" aria-label="Open links in">
+              <SelectValue>{LINK_TARGET_LABELS[settings.linkOpenTarget]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end">
+              <SelectItem value="system">{LINK_TARGET_LABELS.system}</SelectItem>
+              <SelectItem value="preview" disabled={!preview}>
+                {LINK_TARGET_LABELS.preview}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        settingId="browser.pr-links"
+        title="Open pull request links on the forge"
+        description="Open PR links in your system browser. Command, Control and middle clicks always use the system browser."
+        control={
+          <Switch
+            aria-label="Open pull request links on the forge"
+            checked={!settings.pullRequestLinksOpenInApp}
+            onCheckedChange={(external) => updateSettings({ pullRequestLinksOpenInApp: !external })}
+          />
+        }
+      />
+    </SettingsCard>
   );
 }

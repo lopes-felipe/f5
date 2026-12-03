@@ -1,0 +1,1 @@
+- Settings is reorganized into 12 pages in four groups (Interface, Agents, Workspace, Account). Performance, storage usage and server health moved to a new System status page, and archived threads and workflows to a new Archive page, both in the sidebar and the command palette. Old Settings links still open the right place.

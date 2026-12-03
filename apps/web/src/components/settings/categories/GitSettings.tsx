@@ -164,7 +164,7 @@ function WorktreeSettings() {
             size="xs"
             variant="outline"
             render={
-              <Link to="/settings" search={{ category: "storage", item: "storage.automation" }} />
+              <Link to="/settings" search={{ category: "data", item: "storage.automation" }} />
             }
           >
             Open cleanup rules
@@ -660,17 +660,6 @@ function PullRequestSettings() {
               aria-label="Auto-refresh PR Hub"
             />
           </div>
-        }
-      />
-      <SettingsRow
-        title="Discover PRs from GitHub notifications"
-        description="Include notification subjects, including mentions. Never marks GitHub notifications as read."
-        control={
-          <Switch
-            aria-label="Discover PRs from GitHub notifications"
-            checked={prHubSettings.discoverNotifications ?? false}
-            onCheckedChange={(checked) => savePrHubSettings({ discoverNotifications: checked })}
-          />
         }
       />
       <SettingsRow

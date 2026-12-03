@@ -33,6 +33,7 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   ActivityIcon,
+  ArchiveIcon,
   CornerLeftUpIcon,
   FileIcon,
   FolderIcon,
@@ -1291,6 +1292,35 @@ function OpenCommandPaletteDialog(props: {
       icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/usage" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:system",
+      title: "Open system status",
+      searchTerms: [
+        "system",
+        "status",
+        "performance",
+        "storage",
+        "disk",
+        "health",
+        "memory",
+        "cpu",
+      ],
+      icon: <ActivityIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/system" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:archive",
+      title: "Open archive",
+      searchTerms: ["archive", "archived", "restore", "threads"],
+      icon: <ArchiveIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/archive" });
       },
     },
     {

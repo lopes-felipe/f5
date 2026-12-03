@@ -99,13 +99,24 @@ export function useCommandPaletteSettingsItems(options: {
     if (!registry) return [];
     const openInSettings = (descriptor: SettingsItemDescriptor) => {
       onClose();
+      // Items that moved out of Settings open where they live now.
+      if (descriptor.destination) {
+        void navigate({
+          to: descriptor.destination.to,
+          search: {
+            ...descriptor.destination.search,
+            ...(descriptor.destination.to === "/usage" ? {} : { item: descriptor.id }),
+          } as never,
+        });
+        return;
+      }
       void navigate({
         to: "/settings",
         search: { category: descriptor.category, item: descriptor.id },
       });
     };
     return results.map((descriptor, index): CommandPaletteActionItem => {
-      const pageLabel = registry.SETTINGS_CATEGORY_LABELS[descriptor.category];
+      const pageLabel = registry.settingsItemPageLabel(descriptor);
       const base = {
         kind: "action" as const,
         value: `setting:${descriptor.id}`,

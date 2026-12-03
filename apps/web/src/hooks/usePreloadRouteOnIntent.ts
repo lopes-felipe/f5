@@ -14,6 +14,8 @@ export const PRELOADABLE_PATHS = [
   "/scheduled",
   "/worktrees",
   "/settings",
+  "/system",
+  "/archive",
 ] as const;
 
 export type PreloadablePath = (typeof PRELOADABLE_PATHS)[number];

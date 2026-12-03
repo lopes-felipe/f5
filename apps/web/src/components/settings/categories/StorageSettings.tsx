@@ -472,7 +472,12 @@ function ResultSummary({
   );
 }
 
-export function StorageSettings() {
+/**
+ * `overview` is System › Storage: usage, cleanup and discovery. `data` is the Data & backup
+ * settings page: worktree location, automatic cleanup and backups. Only the overview scans
+ * storage usage.
+ */
+export function StorageSettings({ view = "overview" }: { readonly view?: "overview" | "data" }) {
   const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<StorageCleanupCategoryId>>(
     () => new Set(),
@@ -526,6 +531,7 @@ export function StorageSettings() {
       ),
     retry: false,
     refetchOnWindowFocus: false,
+    enabled: view === "overview",
   });
   const report = usageQuery.data?.report ?? null;
   const confirmation = usageQuery.data?.confirmation ?? null;
@@ -611,11 +617,13 @@ export function StorageSettings() {
     };
   }, [status, pendingOperationId, acceptedOperation, queryClient]);
 
+  // The elapsed-time label only shows on the overview; Data & backup stays mounted while
+  // hidden, so it must not tick there.
   useEffect(() => {
-    if (status?.scan.state !== "scanning") return;
+    if (view !== "overview" || status?.scan.state !== "scanning") return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [status?.scan.state]);
+  }, [status?.scan.state, view]);
   const elapsedSeconds = status?.scan.startedAt
     ? Math.max(0, Math.floor((nowMs - Date.parse(status.scan.startedAt)) / 1000))
     : 0;
@@ -1110,609 +1118,637 @@ export function StorageSettings() {
 
   return (
     <>
-      <section
-        className="rounded-xl border border-border bg-card p-5"
-        data-settings-search-target="storage.overview"
-      >
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-medium text-foreground">Storage</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Inspect local F5 state and reclaim data by explicit action.
-              {report?.serverName ? " Server: " + report.serverName + "." : ""}
-              {report?.scannedAt
-                ? " Last scan: " + new Date(report.scannedAt).toLocaleString() + "."
-                : ""}
+      {view === "overview" ? (
+        <>
+          <section
+            className="rounded-xl border border-border bg-card p-5"
+            data-settings-search-target="storage.overview"
+          >
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-medium text-foreground">Storage</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Inspect local F5 state and reclaim data by explicit action.
+                  {report?.serverName ? " Server: " + report.serverName + "." : ""}
+                  {report?.scannedAt
+                    ? " Last scan: " + new Date(report.scannedAt).toLocaleString() + "."
+                    : ""}
+                </p>
+                {report?.discoveryRoots ? (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Repository search coverage:{" "}
+                    {report.discoveryRoots.length || report.implicitDiscoveryRoots?.length
+                      ? [...report.discoveryRoots, ...(report.implicitDiscoveryRoots ?? [])].join(
+                          ", ",
+                        )
+                      : "registered projects only"}
+                    . Machine cache scanning: {report.machineCleanupScanned ? "enabled" : "off"}.
+                    Any incomplete or inaccessible locations are listed in scan warnings.
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={usageQuery.isFetching || running}
+                  onClick={() => void refreshUsage()}
+                >
+                  <RefreshCwIcon />
+                  Rescan
+                </Button>
+                <Button
+                  size="xs"
+                  disabled={
+                    !confirmation ||
+                    running ||
+                    selectedCategories.length === 0 ||
+                    !hasRunnableSelection
+                  }
+                  onClick={openSelectedAction}
+                >
+                  <Trash2Icon />
+                  Reclaim selected
+                </Button>
+              </div>
+            </div>
+            <p className="mb-3 text-xs text-muted-foreground">
+              {selectedCategories.length} selected · up to{" "}
+              {formatByteSize(
+                selectedCategories.reduce(
+                  (total, category) => total + category.reclaimableBytes,
+                  0,
+                ),
+              )}
             </p>
-            {report?.discoveryRoots ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Repository search coverage:{" "}
-                {report.discoveryRoots.length || report.implicitDiscoveryRoots?.length
-                  ? [...report.discoveryRoots, ...(report.implicitDiscoveryRoots ?? [])].join(", ")
-                  : "registered projects only"}
-                . Machine cache scanning: {report.machineCleanupScanned ? "enabled" : "off"}. Any
-                incomplete or inaccessible locations are listed in scan warnings.
+
+            {usageQuery.isLoading || (!report && status?.scan.state === "scanning") ? (
+              <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                Scanning {status?.scan.phase ?? "storage"}…{" "}
+                {status?.scan.entriesVisited.toLocaleString() ?? 0} items · {elapsedSeconds}s
+              </div>
+            ) : usageQuery.isError ? (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                {usageQuery.error instanceof Error
+                  ? usageQuery.error.message
+                  : "Storage scan failed."}
+              </div>
+            ) : report ? (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-border bg-background px-3 py-3">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <HardDriveIcon className="size-3.5" />
+                    Total used
+                  </div>
+                  <p className="mt-1 text-lg font-semibold text-foreground">
+                    {formatByteSize(report.totalUsedBytes)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background px-3 py-3">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Trash2Icon className="size-3.5" />
+                    Reclaimable
+                  </div>
+                  <p className="mt-1 text-lg font-semibold text-foreground">
+                    {formatByteSize(report.reclaimableBytes)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background px-3 py-3">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <DatabaseIcon className="size-3.5" />
+                    Database
+                  </div>
+                  <p className="mt-1 text-lg font-semibold text-foreground">
+                    {formatByteSize(report.databaseBytes)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-background px-3 py-3">
+                  <p className="text-xs text-muted-foreground">Threads</p>
+                  <p className="mt-1 text-lg font-semibold text-foreground">{report.threadCount}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {report.archivedThreadCount} archived · {report.deletedThreadCount} deleted
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            {report ? (
+              <div className="mt-4 space-y-2">
+                <div
+                  className="flex h-3 overflow-hidden rounded-full"
+                  role="img"
+                  aria-label="Storage usage by category"
+                >
+                  {segments
+                    .filter((segment) => segment.bytes > 0)
+                    .map((segment) => (
+                      <div
+                        key={segment.name}
+                        className={segment.color}
+                        style={{
+                          width: `${report.totalUsedBytes ? (segment.bytes / report.totalUsedBytes) * 100 : 0}%`,
+                        }}
+                        title={`${segment.name}: ${formatByteSize(segment.bytes)}`}
+                      />
+                    ))}
+                </div>
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-2xs text-muted-foreground">
+                  {segments.map((segment) => (
+                    <li key={segment.name}>
+                      <span className={`mr-1 inline-block size-2 rounded-full ${segment.color}`} />
+                      {segment.name}{" "}
+                      {segment.name === "Provider homes" &&
+                      report.providerHomesMeasurement === "unavailable"
+                        ? "Unavailable"
+                        : formatByteSize(segment.bytes)}
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-xs text-muted-foreground">
+                  Scanned{" "}
+                  {Math.max(0, Math.floor((Date.now() - Date.parse(report.scannedAt)) / 60_000))}{" "}
+                  min ago · Reclaimable {formatByteSize(report.reclaimableBytes)} (each file counted
+                  once). Category estimates may overlap.
+                </p>
+              </div>
+            ) : null}
+            {status?.scan.state === "scanning" && report ? (
+              <p role="status" className="mt-3 text-xs text-muted-foreground">
+                Updating… {status.scan.phase} · {status.scan.entriesVisited.toLocaleString()} items
+                · {elapsedSeconds}s
               </p>
             ) : null}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={usageQuery.isFetching || running}
-              onClick={() => void refreshUsage()}
-            >
-              <RefreshCwIcon />
-              Rescan
-            </Button>
-            <Button
-              size="xs"
-              disabled={
-                !confirmation || running || selectedCategories.length === 0 || !hasRunnableSelection
-              }
-              onClick={openSelectedAction}
-            >
-              <Trash2Icon />
-              Reclaim selected
-            </Button>
-          </div>
-        </div>
-        <p className="mb-3 text-xs text-muted-foreground">
-          {selectedCategories.length} selected · up to{" "}
-          {formatByteSize(
-            selectedCategories.reduce((total, category) => total + category.reclaimableBytes, 0),
-          )}
-        </p>
-
-        {usageQuery.isLoading || (!report && status?.scan.state === "scanning") ? (
-          <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
-            <Loader2Icon className="size-3.5 animate-spin" />
-            Scanning {status?.scan.phase ?? "storage"}…{" "}
-            {status?.scan.entriesVisited.toLocaleString() ?? 0} items · {elapsedSeconds}s
-          </div>
-        ) : usageQuery.isError ? (
-          <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-            {usageQuery.error instanceof Error ? usageQuery.error.message : "Storage scan failed."}
-          </div>
-        ) : report ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-border bg-background px-3 py-3">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <HardDriveIcon className="size-3.5" />
-                Total used
+            {report?.warnings.length ? (
+              <details className="mt-3 text-xs text-muted-foreground">
+                <summary className="cursor-pointer">
+                  {report.warnings.length} measurement warnings
+                  {report.warningsTruncated ? " (additional warnings omitted)" : ""}
+                </summary>
+                <ul className="mt-2 space-y-1">
+                  {report.warnings.map((warning, index) => (
+                    <li key={index}>{warning.reason}</li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+            {status?.scan.state === "failed" ? (
+              <div role="alert" className="mt-3 text-xs text-destructive">
+                {status.scan.error}
+                <Button size="xs" variant="outline" onClick={() => void refreshUsage()}>
+                  Retry
+                </Button>
               </div>
-              <p className="mt-1 text-lg font-semibold text-foreground">
-                {formatByteSize(report.totalUsedBytes)}
+            ) : null}
+            {report && !confirmation ? (
+              <p className="mt-3 text-xs text-muted-foreground">
+                This report is out of date. Rescan to reclaim space.
               </p>
-            </div>
-            <div className="rounded-lg border border-border bg-background px-3 py-3">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Trash2Icon className="size-3.5" />
-                Reclaimable
-              </div>
-              <p className="mt-1 text-lg font-semibold text-foreground">
-                {formatByteSize(report.reclaimableBytes)}
+            ) : null}
+            {diskSpace?.volumes[0] ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {formatByteSize(diskSpace.volumes[0].freeBytes)} free of{" "}
+                {formatByteSize(diskSpace.volumes[0].totalBytes)}
               </p>
-            </div>
-            <div className="rounded-lg border border-border bg-background px-3 py-3">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <DatabaseIcon className="size-3.5" />
-                Database
-              </div>
-              <p className="mt-1 text-lg font-semibold text-foreground">
-                {formatByteSize(report.databaseBytes)}
-              </p>
-            </div>
-            <div className="rounded-lg border border-border bg-background px-3 py-3">
-              <p className="text-xs text-muted-foreground">Threads</p>
-              <p className="mt-1 text-lg font-semibold text-foreground">{report.threadCount}</p>
-              <p className="text-xs text-muted-foreground">
-                {report.archivedThreadCount} archived · {report.deletedThreadCount} deleted
-              </p>
-            </div>
-          </div>
-        ) : null}
-
-        {report ? (
-          <div className="mt-4 space-y-2">
-            <div
-              className="flex h-3 overflow-hidden rounded-full"
-              role="img"
-              aria-label="Storage usage by category"
-            >
-              {segments
-                .filter((segment) => segment.bytes > 0)
-                .map((segment) => (
-                  <div
-                    key={segment.name}
-                    className={segment.color}
-                    style={{
-                      width: `${report.totalUsedBytes ? (segment.bytes / report.totalUsedBytes) * 100 : 0}%`,
-                    }}
-                    title={`${segment.name}: ${formatByteSize(segment.bytes)}`}
-                  />
-                ))}
-            </div>
-            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-2xs text-muted-foreground">
-              {segments.map((segment) => (
-                <li key={segment.name}>
-                  <span className={`mr-1 inline-block size-2 rounded-full ${segment.color}`} />
-                  {segment.name}{" "}
-                  {segment.name === "Provider homes" &&
-                  report.providerHomesMeasurement === "unavailable"
-                    ? "Unavailable"
-                    : formatByteSize(segment.bytes)}
-                </li>
-              ))}
-            </ul>
-            <p className="text-xs text-muted-foreground">
-              Scanned{" "}
-              {Math.max(0, Math.floor((Date.now() - Date.parse(report.scannedAt)) / 60_000))} min
-              ago · Reclaimable {formatByteSize(report.reclaimableBytes)} (each file counted once).
-              Category estimates may overlap.
-            </p>
-          </div>
-        ) : null}
-        {status?.scan.state === "scanning" && report ? (
-          <p role="status" className="mt-3 text-xs text-muted-foreground">
-            Updating… {status.scan.phase} · {status.scan.entriesVisited.toLocaleString()} items ·{" "}
-            {elapsedSeconds}s
-          </p>
-        ) : null}
-        {report?.warnings.length ? (
-          <details className="mt-3 text-xs text-muted-foreground">
-            <summary className="cursor-pointer">
-              {report.warnings.length} measurement warnings
-              {report.warningsTruncated ? " (additional warnings omitted)" : ""}
-            </summary>
-            <ul className="mt-2 space-y-1">
-              {report.warnings.map((warning, index) => (
-                <li key={index}>{warning.reason}</li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
-        {status?.scan.state === "failed" ? (
-          <div role="alert" className="mt-3 text-xs text-destructive">
-            {status.scan.error}
-            <Button size="xs" variant="outline" onClick={() => void refreshUsage()}>
-              Retry
-            </Button>
-          </div>
-        ) : null}
-        {report && !confirmation ? (
-          <p className="mt-3 text-xs text-muted-foreground">
-            This report is out of date. Rescan to reclaim space.
-          </p>
-        ) : null}
-        {diskSpace?.volumes[0] ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {formatByteSize(diskSpace.volumes[0].freeBytes)} free of{" "}
-            {formatByteSize(diskSpace.volumes[0].totalBytes)}
-          </p>
-        ) : null}
-        {running && progress ? (
-          <div className="mt-4 flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
-            <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-              <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-              <span role="status" aria-live="polite" className="truncate">
-                {progress.message}
-                <progress
-                  className="ml-2"
-                  value={progress.completedTargets}
-                  max={Math.max(1, progress.totalTargets)}
-                  aria-label="Cleanup progress"
-                />
-              </span>
-            </div>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => {
-                cancelOperation(progress.operationId);
-              }}
-            >
-              <XIcon />
-              Cancel
-            </Button>
-          </div>
-        ) : null}
-      </section>
-
-      {status?.cleanup?.error ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-destructive/30 p-4 text-xs text-destructive"
-        >
-          Cleanup failed: {status.cleanup.error}
-          <Button size="xs" variant="outline" onClick={() => void refreshUsage()}>
-            Review remaining work
-          </Button>
-        </div>
-      ) : null}
-      {report ? (
-        <>
-          {(
-            [
-              "database",
-              "worktrees",
-              "logs",
-              "attachments",
-              "providers",
-              "machine",
-              "legacy",
-            ] as const
-          ).map((sectionId) => {
-            const categories = sections.get(sectionId) ?? [];
-            if (categories.length === 0 && sectionId !== "providers") return null;
-            const sectionBytes =
-              sectionId === "database"
-                ? report.databaseBytes
-                : sectionId === "worktrees"
-                  ? report.worktreesBytes
-                  : sectionId === "logs"
-                    ? report.logsBytes
-                    : sectionId === "attachments"
-                      ? report.attachmentsBytes
-                      : sectionId === "providers"
-                        ? report.providerHomesBytes
-                        : sectionId === "machine"
-                          ? (report.machineBytes ??
-                            categories.reduce((sum, category) => sum + category.bytes, 0))
-                          : report.legacyBytes;
-            return (
-              <section
-                key={sectionId}
-                data-settings-search-target={`storage.${sectionId}`}
-                className="rounded-xl border border-border bg-card p-5"
-              >
-                <div className="mb-4 flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-medium text-foreground">
-                      {SECTION_TITLES[sectionId]} (
-                      {(
-                        sectionId === "providers"
-                          ? report.providerHomesMeasurement === "unavailable"
-                          : categories.some((category) => category.measurement === "unavailable")
-                      )
-                        ? "Unavailable"
-                        : formatByteSize(sectionBytes)}
-                      )
-                    </h2>
-                    {sectionId === "logs" ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Provider event logs across {report.providerLogSegmentCount} thread segments.
-                        Current application logs, observability, and terminal logs are retained.
-                      </p>
-                    ) : sectionId === "providers" ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Data that agent CLIs launched by F5 leave in their home directories.
-                      </p>
-                    ) : sectionId === "legacy" && report.legacyCleanupDisabledReason ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {report.legacyCleanupDisabledReason}
-                      </p>
-                    ) : null}
-                  </div>
+            ) : null}
+            {running && progress ? (
+              <div className="mt-4 flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
+                <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+                  <span role="status" aria-live="polite" className="truncate">
+                    {progress.message}
+                    <progress
+                      className="ml-2"
+                      value={progress.completedTargets}
+                      max={Math.max(1, progress.totalTargets)}
+                      aria-label="Cleanup progress"
+                    />
+                  </span>
                 </div>
-                {sectionId === "database" && report.pendingCompaction
-                  ? (() => {
-                      const vacuum = categories.find(
-                        (category) => category.id === "databaseVacuum",
-                      );
-                      return (
-                        <PendingCompactionCallout
-                          pending={report.pendingCompaction}
-                          disabled={running || !confirmation}
-                          canCompactNow={
-                            !!vacuum && vacuum.availability !== "disabled" && vacuum.bytes > 0
-                          }
-                          onCompactNow={() => {
-                            if (vacuum) openCategoryAction(vacuum);
-                          }}
-                        />
-                      );
-                    })()
-                  : null}
-                {sectionId === "providers" ? (
-                  <div className="mb-3 space-y-2 text-xs text-muted-foreground">
-                    <p>
-                      Agent CLI data for this profile (sessions, transcripts, caches). F5 does not
-                      delete it. Manage it from the provider’s CLI.
-                    </p>
-                    {report.providerHomesMeasurement &&
-                    report.providerHomesMeasurement !== "complete" ? (
-                      <p role="status">
-                        Provider home usage is {report.providerHomesMeasurement}. Accessible cleanup
-                        categories remain available.
-                      </p>
-                    ) : null}
-                    {report.providerHomes.map((home) => (
-                      <div key={home.path} className="flex justify-between gap-2">
-                        <span className="flex items-center gap-2">
-                          {home.name}
-                          <CopyPathButton path={home.path} />
-                        </span>
-                        <span>{formatByteSize(home.bytes)}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                <CleanupCategoryList collapsed={sectionId === "legacy"}>
-                  {categories.map((category) => {
-                    const targetLevelOnly = isTargetLevelCategoryId(category.id);
-                    const selectableTargets = targetLevelOnly
-                      ? category.targets.filter(isSelectableCleanupTarget)
-                      : [];
-                    const selectedTargets = selectedTargetSet(
-                      selectedTargetIdsByCategory,
-                      category.id,
-                    );
-                    const selectedTargetCount = selectableTargets.filter((target) =>
-                      selectedTargets.has(target.id),
-                    ).length;
-                    const selectedSelectableTargets = selectableTargets.filter((target) =>
-                      selectedTargets.has(target.id),
-                    );
-                    const categorySelected = targetLevelOnly
-                      ? selectedTargetCount > 0 && selectedTargetCount === selectableTargets.length
-                      : selectedIds.has(category.id);
-                    const categoryIndeterminate =
-                      targetLevelOnly &&
-                      selectedTargetCount > 0 &&
-                      selectedTargetCount < selectableTargets.length;
-                    return (
-                      <div key={category.id} className="space-y-2">
-                        {category.id === "inactiveF5Worktrees" && (
-                          <Link to="/worktrees" className="text-sm text-primary underline">
-                            Manage worktrees
-                          </Link>
-                        )}
-                        <CategoryRow
-                          category={category}
-                          selected={categorySelected}
-                          indeterminate={categoryIndeterminate}
-                          disabled={running || !confirmation}
-                          disableCategoryAction={
-                            targetLevelOnly && selectedSelectableTargets.length === 0
-                          }
-                          disableSelection={targetLevelOnly && selectableTargets.length === 0}
-                          onSelectedChange={(selected) => {
-                            if (targetLevelOnly) {
-                              setSelectedTargetIdsByCategory((current) => {
-                                const next = new Map(current);
-                                if (selected) {
-                                  next.set(
-                                    category.id,
-                                    new Set(selectableTargets.map((target) => target.id)),
-                                  );
-                                } else {
-                                  next.delete(category.id);
-                                }
-                                return next;
-                              });
-                              return;
-                            }
-                            setSelectedIds((current) => {
-                              const next = new Set(current);
-                              if (selected) {
-                                next.add(category.id);
-                              } else {
-                                next.delete(category.id);
-                              }
-                              return next;
-                            });
-                          }}
-                          onOpenAction={() => {
-                            if (targetLevelOnly) {
-                              openTargetGroupAction(
-                                category,
-                                selectedSelectableTargets,
-                                category.title,
-                              );
-                              return;
-                            }
-                            openCategoryAction(category);
-                          }}
-                        />
-                        {targetLevelOnly && category.targets.length > 0
-                          ? category.targets
-                              .toSorted((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
-                              .slice(0, expandedCategories.has(category.id) ? undefined : 5)
-                              .map((target) => (
-                                <TargetRow
-                                  key={target.id}
-                                  category={category}
-                                  target={target}
-                                  selected={
-                                    selectedTargets.has(target.id) &&
-                                    isSelectableCleanupTarget(target)
-                                  }
-                                  disabled={running || !confirmation}
-                                  onSelectedChange={(selected) => {
-                                    setSelectedTargetIdsByCategory((current) => {
-                                      const next = new Map(current);
-                                      const targetIds = new Set(current.get(category.id) ?? []);
-                                      if (selected) {
-                                        targetIds.add(target.id);
-                                      } else {
-                                        targetIds.delete(target.id);
-                                      }
-                                      if (targetIds.size > 0) {
-                                        next.set(category.id, targetIds);
-                                      } else {
-                                        next.delete(category.id);
-                                      }
-                                      return next;
-                                    });
-                                  }}
-                                  onOpenAction={() => openTargetAction(category, target)}
-                                />
-                              ))
-                          : null}
-                        {targetLevelOnly && category.targetCount > 5 ? (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={() =>
-                              setExpandedCategories((current) => {
-                                const next = new Set(current);
-                                if (next.has(category.id)) next.delete(category.id);
-                                else next.add(category.id);
-                                return next;
-                              })
-                            }
-                          >
-                            {expandedCategories.has(category.id)
-                              ? "Show fewer targets"
-                              : `Inspect ${category.targetCount} targets`}
-                          </Button>
-                        ) : null}
-                        {expandedCategories.has(category.id) &&
-                        category.targets.length < category.targetCount ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={loadingTargets === category.id}
-                            onClick={() => void loadTargets(category)}
-                          >
-                            Load 100 more targets
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </CleanupCategoryList>
-              </section>
-            );
-          })}
-        </>
-      ) : null}
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    cancelOperation(progress.operationId);
+                  }}
+                >
+                  <XIcon />
+                  Cancel
+                </Button>
+              </div>
+            ) : null}
+          </section>
 
-      {lastResult ? (
-        <>
-          <ResultSummary result={lastResult} report={report} />
-          <StorageOperationDetails
-            key={lastResult.operationId}
-            operationId={lastResult.operationId}
-            report={report}
-          />
-          <Button
-            variant="outline"
-            onClick={() => {
-              reviewAfterScan.current = report?.scanId ?? "";
-              dismissResult();
-              void refreshUsage();
-            }}
-          >
-            Review remaining work
-          </Button>
-          <Button variant="ghost" onClick={dismissResult}>
-            Dismiss
-          </Button>
-        </>
-      ) : null}
-
-      <WorktreeLocationSettings />
-      <StorageDiscoverySettings implicitRoots={report?.implicitDiscoveryRoots ?? []} />
-      <StorageAutomationSettings />
-      <section
-        className="rounded-xl border border-border bg-card p-5"
-        data-settings-search-target="storage.backup"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-medium text-foreground">Backup and restore</h2>
-            <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-              Export a versioned, checksummed archive of the database, settings, and attachments.
-              Credentials are excluded unless encrypted export is enabled.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              ref={restoreInputRef}
-              type="file"
-              accept=".f5backup,application/x-f5-backup"
-              className="hidden"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file) void restoreBackup(file);
-              }}
-            />
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={backupBusy !== null}
-              onClick={() => restoreInputRef.current?.click()}
+          {status?.cleanup?.error ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/30 p-4 text-xs text-destructive"
             >
-              {backupBusy === "restore" ? <Loader2Icon className="animate-spin" /> : <UploadIcon />}
-              Restore
-            </Button>
-            <Button size="xs" disabled={backupBusy !== null} onClick={() => void exportBackup()}>
-              {backupBusy === "export" ? (
-                <Loader2Icon className="animate-spin" />
-              ) : (
-                <DownloadIcon />
-              )}
-              Export backup
-            </Button>
-          </div>
-        </div>
-        <label className="mt-4 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
-          <Checkbox
-            checked={encryptBackup}
-            onCheckedChange={(value) => setBackupEncryptionChoice(value === true)}
-            disabled={includeSecretsInBackup}
-          />
-          <span>
-            <span className="block text-sm font-medium">Encrypt backup</span>
-            <span className="text-xs text-muted-foreground">
-              Protects conversations, attachments and settings with your backup password.
-            </span>
-          </span>
-        </label>
-        <label className="mt-3 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
-          <Checkbox
-            checked={includeSecretsInBackup}
-            onCheckedChange={(value) => setIncludeSecretsInBackup(value === true)}
-            aria-label="Include encrypted credentials"
-            className="mt-0.5"
-          />
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <KeyRoundIcon className="size-3.5" />
-              Include credentials
-            </span>
-            <span className="mt-0.5 block text-xs text-muted-foreground">
-              Credentials require an encrypted backup.
-            </span>
-          </span>
-        </label>
-        {encryptBackup ? (
-          <div className="mt-3 max-w-md">
-            <Input
-              type="password"
-              value={backupPassword}
-              onChange={(event) => setBackupPassword(event.currentTarget.value)}
-              placeholder="Encryption password (12+ characters)"
-              autoComplete="new-password"
-              aria-label="Backup encryption password"
-            />
-          </div>
-        ) : (
-          <div className="mt-3 max-w-md">
-            <Input
-              type="password"
-              value={backupPassword}
-              onChange={(event) => setBackupPassword(event.currentTarget.value)}
-              placeholder="Restore password, if the archive is encrypted"
-              autoComplete="current-password"
-              aria-label="Backup restore password"
-            />
-          </div>
-        )}
-      </section>
+              Cleanup failed: {status.cleanup.error}
+              <Button size="xs" variant="outline" onClick={() => void refreshUsage()}>
+                Review remaining work
+              </Button>
+            </div>
+          ) : null}
+          {report ? (
+            <>
+              {(
+                [
+                  "database",
+                  "worktrees",
+                  "logs",
+                  "attachments",
+                  "providers",
+                  "machine",
+                  "legacy",
+                ] as const
+              ).map((sectionId) => {
+                const categories = sections.get(sectionId) ?? [];
+                if (categories.length === 0 && sectionId !== "providers") return null;
+                const sectionBytes =
+                  sectionId === "database"
+                    ? report.databaseBytes
+                    : sectionId === "worktrees"
+                      ? report.worktreesBytes
+                      : sectionId === "logs"
+                        ? report.logsBytes
+                        : sectionId === "attachments"
+                          ? report.attachmentsBytes
+                          : sectionId === "providers"
+                            ? report.providerHomesBytes
+                            : sectionId === "machine"
+                              ? (report.machineBytes ??
+                                categories.reduce((sum, category) => sum + category.bytes, 0))
+                              : report.legacyBytes;
+                return (
+                  <section
+                    key={sectionId}
+                    data-settings-search-target={`storage.${sectionId}`}
+                    className="rounded-xl border border-border bg-card p-5"
+                  >
+                    <div className="mb-4 flex items-start justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-medium text-foreground">
+                          {SECTION_TITLES[sectionId]} (
+                          {(
+                            sectionId === "providers"
+                              ? report.providerHomesMeasurement === "unavailable"
+                              : categories.some(
+                                  (category) => category.measurement === "unavailable",
+                                )
+                          )
+                            ? "Unavailable"
+                            : formatByteSize(sectionBytes)}
+                          )
+                        </h2>
+                        {sectionId === "logs" ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Provider event logs across {report.providerLogSegmentCount} thread
+                            segments. Current application logs, observability, and terminal logs are
+                            retained.
+                          </p>
+                        ) : sectionId === "providers" ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Data that agent CLIs launched by F5 leave in their home directories.
+                          </p>
+                        ) : sectionId === "legacy" && report.legacyCleanupDisabledReason ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {report.legacyCleanupDisabledReason}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                    {sectionId === "database" && report.pendingCompaction
+                      ? (() => {
+                          const vacuum = categories.find(
+                            (category) => category.id === "databaseVacuum",
+                          );
+                          return (
+                            <PendingCompactionCallout
+                              pending={report.pendingCompaction}
+                              disabled={running || !confirmation}
+                              canCompactNow={
+                                !!vacuum && vacuum.availability !== "disabled" && vacuum.bytes > 0
+                              }
+                              onCompactNow={() => {
+                                if (vacuum) openCategoryAction(vacuum);
+                              }}
+                            />
+                          );
+                        })()
+                      : null}
+                    {sectionId === "providers" ? (
+                      <div className="mb-3 space-y-2 text-xs text-muted-foreground">
+                        <p>
+                          Agent CLI data for this profile (sessions, transcripts, caches). F5 does
+                          not delete it. Manage it from the provider’s CLI.
+                        </p>
+                        {report.providerHomesMeasurement &&
+                        report.providerHomesMeasurement !== "complete" ? (
+                          <p role="status">
+                            Provider home usage is {report.providerHomesMeasurement}. Accessible
+                            cleanup categories remain available.
+                          </p>
+                        ) : null}
+                        {report.providerHomes.map((home) => (
+                          <div key={home.path} className="flex justify-between gap-2">
+                            <span className="flex items-center gap-2">
+                              {home.name}
+                              <CopyPathButton path={home.path} />
+                            </span>
+                            <span>{formatByteSize(home.bytes)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    <CleanupCategoryList collapsed={sectionId === "legacy"}>
+                      {categories.map((category) => {
+                        const targetLevelOnly = isTargetLevelCategoryId(category.id);
+                        const selectableTargets = targetLevelOnly
+                          ? category.targets.filter(isSelectableCleanupTarget)
+                          : [];
+                        const selectedTargets = selectedTargetSet(
+                          selectedTargetIdsByCategory,
+                          category.id,
+                        );
+                        const selectedTargetCount = selectableTargets.filter((target) =>
+                          selectedTargets.has(target.id),
+                        ).length;
+                        const selectedSelectableTargets = selectableTargets.filter((target) =>
+                          selectedTargets.has(target.id),
+                        );
+                        const categorySelected = targetLevelOnly
+                          ? selectedTargetCount > 0 &&
+                            selectedTargetCount === selectableTargets.length
+                          : selectedIds.has(category.id);
+                        const categoryIndeterminate =
+                          targetLevelOnly &&
+                          selectedTargetCount > 0 &&
+                          selectedTargetCount < selectableTargets.length;
+                        return (
+                          <div key={category.id} className="space-y-2">
+                            {category.id === "inactiveF5Worktrees" && (
+                              <Link to="/worktrees" className="text-sm text-primary underline">
+                                Manage worktrees
+                              </Link>
+                            )}
+                            <CategoryRow
+                              category={category}
+                              selected={categorySelected}
+                              indeterminate={categoryIndeterminate}
+                              disabled={running || !confirmation}
+                              disableCategoryAction={
+                                targetLevelOnly && selectedSelectableTargets.length === 0
+                              }
+                              disableSelection={targetLevelOnly && selectableTargets.length === 0}
+                              onSelectedChange={(selected) => {
+                                if (targetLevelOnly) {
+                                  setSelectedTargetIdsByCategory((current) => {
+                                    const next = new Map(current);
+                                    if (selected) {
+                                      next.set(
+                                        category.id,
+                                        new Set(selectableTargets.map((target) => target.id)),
+                                      );
+                                    } else {
+                                      next.delete(category.id);
+                                    }
+                                    return next;
+                                  });
+                                  return;
+                                }
+                                setSelectedIds((current) => {
+                                  const next = new Set(current);
+                                  if (selected) {
+                                    next.add(category.id);
+                                  } else {
+                                    next.delete(category.id);
+                                  }
+                                  return next;
+                                });
+                              }}
+                              onOpenAction={() => {
+                                if (targetLevelOnly) {
+                                  openTargetGroupAction(
+                                    category,
+                                    selectedSelectableTargets,
+                                    category.title,
+                                  );
+                                  return;
+                                }
+                                openCategoryAction(category);
+                              }}
+                            />
+                            {targetLevelOnly && category.targets.length > 0
+                              ? category.targets
+                                  .toSorted((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
+                                  .slice(0, expandedCategories.has(category.id) ? undefined : 5)
+                                  .map((target) => (
+                                    <TargetRow
+                                      key={target.id}
+                                      category={category}
+                                      target={target}
+                                      selected={
+                                        selectedTargets.has(target.id) &&
+                                        isSelectableCleanupTarget(target)
+                                      }
+                                      disabled={running || !confirmation}
+                                      onSelectedChange={(selected) => {
+                                        setSelectedTargetIdsByCategory((current) => {
+                                          const next = new Map(current);
+                                          const targetIds = new Set(current.get(category.id) ?? []);
+                                          if (selected) {
+                                            targetIds.add(target.id);
+                                          } else {
+                                            targetIds.delete(target.id);
+                                          }
+                                          if (targetIds.size > 0) {
+                                            next.set(category.id, targetIds);
+                                          } else {
+                                            next.delete(category.id);
+                                          }
+                                          return next;
+                                        });
+                                      }}
+                                      onOpenAction={() => openTargetAction(category, target)}
+                                    />
+                                  ))
+                              : null}
+                            {targetLevelOnly && category.targetCount > 5 ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() =>
+                                  setExpandedCategories((current) => {
+                                    const next = new Set(current);
+                                    if (next.has(category.id)) next.delete(category.id);
+                                    else next.add(category.id);
+                                    return next;
+                                  })
+                                }
+                              >
+                                {expandedCategories.has(category.id)
+                                  ? "Show fewer targets"
+                                  : `Inspect ${category.targetCount} targets`}
+                              </Button>
+                            ) : null}
+                            {expandedCategories.has(category.id) &&
+                            category.targets.length < category.targetCount ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={loadingTargets === category.id}
+                                onClick={() => void loadTargets(category)}
+                              >
+                                Load 100 more targets
+                              </Button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </CleanupCategoryList>
+                  </section>
+                );
+              })}
+            </>
+          ) : null}
 
+          {lastResult ? (
+            <>
+              <ResultSummary result={lastResult} report={report} />
+              <StorageOperationDetails
+                key={lastResult.operationId}
+                operationId={lastResult.operationId}
+                report={report}
+              />
+              <Button
+                variant="outline"
+                onClick={() => {
+                  reviewAfterScan.current = report?.scanId ?? "";
+                  dismissResult();
+                  void refreshUsage();
+                }}
+              >
+                Review remaining work
+              </Button>
+              <Button variant="ghost" onClick={dismissResult}>
+                Dismiss
+              </Button>
+            </>
+          ) : null}
+
+          <StorageDiscoverySettings implicitRoots={report?.implicitDiscoveryRoots ?? []} />
+        </>
+      ) : (
+        <>
+          <WorktreeLocationSettings />
+          <StorageAutomationSettings />
+          <section
+            className="rounded-xl border border-border bg-card p-5"
+            data-settings-search-target="storage.backup"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-medium text-foreground">Backup and restore</h2>
+                <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
+                  Export a versioned, checksummed archive of the database, settings, and
+                  attachments. Credentials are excluded unless encrypted export is enabled.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept=".f5backup,application/x-f5-backup"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    if (file) void restoreBackup(file);
+                  }}
+                />
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={backupBusy !== null}
+                  onClick={() => restoreInputRef.current?.click()}
+                >
+                  {backupBusy === "restore" ? (
+                    <Loader2Icon className="animate-spin" />
+                  ) : (
+                    <UploadIcon />
+                  )}
+                  Restore
+                </Button>
+                <Button
+                  size="xs"
+                  disabled={backupBusy !== null}
+                  onClick={() => void exportBackup()}
+                >
+                  {backupBusy === "export" ? (
+                    <Loader2Icon className="animate-spin" />
+                  ) : (
+                    <DownloadIcon />
+                  )}
+                  Export backup
+                </Button>
+              </div>
+            </div>
+            <label className="mt-4 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
+              <Checkbox
+                checked={encryptBackup}
+                onCheckedChange={(value) => setBackupEncryptionChoice(value === true)}
+                disabled={includeSecretsInBackup}
+              />
+              <span>
+                <span className="block text-sm font-medium">Encrypt backup</span>
+                <span className="text-xs text-muted-foreground">
+                  Protects conversations, attachments and settings with your backup password.
+                </span>
+              </span>
+            </label>
+            <label className="mt-3 flex items-start gap-3 rounded-lg border border-border bg-background px-3 py-3">
+              <Checkbox
+                checked={includeSecretsInBackup}
+                onCheckedChange={(value) => setIncludeSecretsInBackup(value === true)}
+                aria-label="Include encrypted credentials"
+                className="mt-0.5"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <KeyRoundIcon className="size-3.5" />
+                  Include credentials
+                </span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Credentials require an encrypted backup.
+                </span>
+              </span>
+            </label>
+            {encryptBackup ? (
+              <div className="mt-3 max-w-md">
+                <Input
+                  type="password"
+                  value={backupPassword}
+                  onChange={(event) => setBackupPassword(event.currentTarget.value)}
+                  placeholder="Encryption password (12+ characters)"
+                  autoComplete="new-password"
+                  aria-label="Backup encryption password"
+                />
+              </div>
+            ) : (
+              <div className="mt-3 max-w-md">
+                <Input
+                  type="password"
+                  value={backupPassword}
+                  onChange={(event) => setBackupPassword(event.currentTarget.value)}
+                  placeholder="Restore password, if the archive is encrypted"
+                  autoComplete="current-password"
+                  aria-label="Backup restore password"
+                />
+              </div>
+            )}
+          </section>
+        </>
+      )}
       <StorageActionConfirmDialog
         action={confirmAction}
         open={confirmAction !== null}
