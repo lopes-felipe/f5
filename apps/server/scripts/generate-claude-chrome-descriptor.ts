@@ -15,7 +15,6 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readCodeSignature } from "@t3tools/shared/codeSignature";
@@ -60,9 +59,13 @@ const binary = await realpath(
   argument("--binary") ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
 );
 const platformPackage = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
-const sdkVersion = (
-  JSON.parse(await readFile(join(dirname(binary), "package.json"), "utf8")) as { version: string }
-).version;
+const manifest = JSON.parse(await readFile(join(dirname(binary), "package.json"), "utf8")) as {
+  name: string;
+  version: string;
+};
+const sdkVersion = manifest.version;
+if (windowsProbe && manifest.name !== platformPackage)
+  throw new Error("The executable is not in the expected Windows SDK platform package.");
 const pinned = (
   JSON.parse(await readFile(join(root, "apps/server/package.json"), "utf8")) as {
     dependencies: Record<string, string>;
@@ -87,7 +90,8 @@ if (windowsProbe) {
   try {
     const descriptor = await extractClaudeChromeWindowsDescriptor(source);
     const sha256 = createHash("sha256");
-    for await (const chunk of createReadStream(binary)) sha256.update(chunk);
+    for await (const chunk of handle.createReadStream({ start: 0, autoClose: false }))
+      sha256.update(chunk);
     console.log(
       JSON.stringify(
         {
