@@ -3,8 +3,10 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { inventories } from "./ci-test-summary.ts";
+import { TEST_STEPS } from "./rerun-unassigned-ci.ts";
 
 interface Job {
+  name?: string;
   env?: Record<string, string>;
   environment?: string;
   needs?: string[];
@@ -21,6 +23,7 @@ interface Job {
     name?: string;
     run?: string;
     env?: Record<string, string>;
+    with?: Record<string, string>;
   }[];
 }
 const workflow = parse(
@@ -67,6 +70,8 @@ describe("CI workflow policy", () => {
     const cleanup = readWorkflow("ci-supersede.yml");
     expect(cleanup.on).toEqual({
       workflow_run: { workflows: ["CI"], types: ["requested"], branches: ["main"] },
+      // Partly started runs become supersedable without raising a CI event.
+      schedule: [{ cron: "4,14,24,34,44,54 * * * *" }],
       workflow_dispatch: null,
     });
     expect(cleanup.permissions).toEqual({ contents: "read" });
@@ -159,6 +164,31 @@ describe("CI workflow policy", () => {
     expect(prepare.env?.GIT_CONFIG_VALUE_0).toBe("!gh auth git-credential");
     expect(prepare.env?.GH_TOKEN).toBe("${{ steps.app.outputs.token }}");
   });
+  it("pins the exact permissions of every release App token", () => {
+    // With no permission-* inputs the action requests everything the installation holds,
+    // so each token lists its own set and nothing can be added unnoticed.
+    const permissions = (file: string, job: string) => {
+      const tokens = readWorkflow(file).jobs[job]!.steps!.filter((s) =>
+        s.uses?.startsWith("actions/create-github-app-token@"),
+      );
+      expect(tokens, file).toHaveLength(1);
+      return Object.fromEntries(
+        Object.entries(tokens[0]!.with ?? {}).filter(([key]) => key.startsWith("permission-")),
+      );
+    };
+    expect(permissions("release-prepare.yml", "prepare")).toEqual({
+      "permission-contents": "write",
+      "permission-pull-requests": "write",
+    });
+    // Workflows write is requested for stable candidates only; for betas the expression
+    // yields an empty input, which the action ignores.
+    expect(permissions("release-publish.yml", "reconcile")).toEqual({
+      "permission-contents": "write",
+      "permission-actions": "write",
+      "permission-workflows":
+        "${{ steps.lease.outputs.candidate_kind == 'stable' && 'write' || '' }}",
+    });
+  });
   it("lets each workspace preserve its package report identity without overwriting sibling reports", () => {
     for (const [id, job] of Object.entries(workflow.jobs))
       for (const step of job.steps ?? [])
@@ -166,6 +196,94 @@ describe("CI workflow policy", () => {
           expect(step.env?.F5_CI_SUITE_ID, id).toBeUndefined();
   });
   it("gates every job and bounds all jobs and matrices", () => assertWorkflowPolicy(workflow.jobs));
+  it("burns in changed tests on pull requests only, with retries off", () => {
+    for (const id of ["burn-in", "burn-in-browser"]) {
+      const job = workflow.jobs[id]!;
+      expect(job.if, id).toBe("github.event_name == 'pull_request'");
+      expect(job.permissions, id).toBeUndefined();
+      expect(workflow.jobs["ci-result"]!.needs, id).toContain(id);
+      const steps = job.steps!;
+      expect(steps.find((step) => step.id === "plan")!.run, id).toBe(
+        'node scripts/ci-burn-in.ts plan --base "$BASE_SHA"',
+      );
+      // Untrusted PR fields reach scripts only through the environment.
+      expect(steps.map((step) => step.run ?? "").join("\n"), id).not.toContain("${{");
+    }
+    expect(
+      workflow.jobs["burn-in"]!.steps!.some((step) => step.run?.includes("ci-burn-in.ts unit")),
+    ).toBe(true);
+    const browser = workflow.jobs["burn-in-browser"]!;
+    expect(browser.env?.PLAYWRIGHT_IMAGE).toBe(workflow.jobs.browser!.env?.PLAYWRIGHT_IMAGE);
+    const command = browser.steps!.find(
+      (step) => step.name === "Repeat changed browser tests",
+    )!.run!;
+    // ci-repeat forces F5_CI_TEST_RETRY=0, so the quarantine never applies here.
+    expect(command).toContain(
+      'node ../../scripts/ci-repeat.ts --times "$BROWSER_REPEATS" --budget-minutes "$BROWSER_BUDGET_MINUTES"',
+    );
+    // Quarantined tests keep their extra attempts in burn-in, inside the container too.
+    const step = browser.steps!.find((step) => step.name === "Repeat changed browser tests")!;
+    expect(step.env).toMatchObject({
+      BROWSER_REPEATS: "${{ steps.plan.outputs.browser_repeats }}",
+      BROWSER_BUDGET_MINUTES: "${{ steps.plan.outputs.browser_budget_minutes }}",
+      F5_CI_QUARANTINE: "1",
+    });
+    expect(command).toContain("--env F5_CI_QUARANTINE");
+    const watchdog = Number(command.match(/--kill-after=20s (\d+)m\b/)![1]);
+    expect(browser["timeout-minutes"]).toBeGreaterThanOrEqual(watchdog + 10);
+  });
+  it("fails pull requests whose changed test files flaked, and checks the quarantine", () => {
+    const result = workflow.jobs["ci-result"]!;
+    expect(result.permissions).toEqual({
+      contents: "read",
+      actions: "read",
+      "pull-requests": "read",
+    });
+    const gate = result.steps!.find((step) => step.name === "Check flaky tests in changed files")!;
+    expect(gate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
+    // The script lists artifacts through the API; no stderr parsing in the workflow.
+    expect(gate.run).toBe('node scripts/ci-touched-flake-gate.ts "$RUNNER_TEMP/ci-reports"');
+    const checkout = result.steps!.find((step) => step.uses?.startsWith("actions/checkout@"))!;
+    // The gate reads the quarantine file to exempt known flakes.
+    expect(checkout.with?.["sparse-checkout"]).toContain(".github");
+    // The verdict step stays first, so a failed job is reported before the gate runs.
+    expect(result.steps![0]!.name).toBe("Require every job verdict");
+    const staticJob = workflow.jobs.static!;
+    expect(staticJob.permissions).toEqual({ contents: "read", issues: "read" });
+    expect(staticJob.steps!.find((step) => step.name === "Check CI quarantine")!.run).toBe(
+      "node scripts/ci-quarantine.ts --check",
+    );
+  });
+  it("names every retryable test step after a real ci.yml step", () => {
+    // ci-runner-retry reruns a failed main attempt only when test steps failed; a renamed
+    // step would silently stop being retried.
+    const names = new Set(
+      Object.values(workflow.jobs).flatMap((job) => (job.steps ?? []).map((step) => step.name)),
+    );
+    for (const step of TEST_STEPS) expect(names.has(step), step).toBe(true);
+  });
+  it("shards the browser suite with one report identity per shard", () => {
+    const job = workflow.jobs.browser!;
+    expect(job.strategy).toEqual({ "fail-fast": false, matrix: { shard: [1, 2] } });
+    const tests = job.steps!.find((step) => step.name === "Browser tests")!;
+    expect(tests.env).toEqual({
+      F5_CI_SUITE_ID: "web-browser-${{ matrix.shard }}",
+      SHARD: "${{ matrix.shard }}",
+    });
+    expect(tests.run).toContain('--shard="$SHARD/2"');
+    for (const shard of [1, 2])
+      expect(inventories[`browser-${shard}`]).toEqual([
+        { packageName: "suites", event: `web-browser-${shard}` },
+      ]);
+    expect(job.steps!.find((step) => step.name === "Summarize test reports")!.run).toBe(
+      "node scripts/ci-test-summary.ts browser-${{ matrix.shard }}",
+    );
+    // Shards must not overwrite each other's diagnostics.
+    for (const step of job.steps!.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    ))
+      expect(step.with?.name, step.name).toContain("${{ strategy.job-index }}");
+  });
   it("has a report inventory for every configured server unit shard", () => {
     expect(workflow.jobs["server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2] });
     expect(workflow.jobs["windows-server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2, 3] });
@@ -238,18 +356,47 @@ describe("CI workflow policy", () => {
       "steps.lease.outputs.candidate_run != ''",
     );
   });
+  it("fails the publisher last when publication goes stale in beta or all mode", () => {
+    const steps = readWorkflow("release-publish.yml").jobs.reconcile!.steps!;
+    const freshness = steps.at(-1)!;
+    expect(freshness.name).toBe("Check publication freshness");
+    expect(freshness.run).toBe("node scripts/check-release-freshness.ts");
+    // No status function: the step runs only after every earlier step succeeded.
+    expect(freshness.if).toBe(
+      "vars.F5_RELEASE_AUTOMATION_MODE == 'beta' || vars.F5_RELEASE_AUTOMATION_MODE == 'all'",
+    );
+    expect(freshness.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      RELEASE_AUTOMATION_MODE: "${{ vars.F5_RELEASE_AUTOMATION_MODE || 'shadow' }}",
+      RELEASE_STALL_MINUTES: "${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}",
+    });
+  });
+  it("cancels superseded iOS companion runs of the same ref, but never from a rerun", () => {
+    expect(readWorkflow("mobile-ios.yml").concurrency).toEqual({
+      group: "ios-companion-${{ github.ref }}",
+      // A rerun of an older commit keeps its SHA; it must wait, not cancel the newer run.
+      "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+    });
+  });
   it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: "read" });
-    for (const id of [
-      "server-unit",
-      "windows-server-unit",
-      "browser",
-      "desktop",
-      "windows-build",
-      "macos-profiles",
-    ]) {
+    // Jobs whose checks never read one app skip pull requests that change only that app.
+    const unaffectedBy: Record<string, string | undefined> = {
+      "server-unit": "web",
+      // Pull requests run the Windows shards: skipping them let Windows-only breakage merge.
+      "windows-server-unit": "web",
+      browser: "server",
+      desktop: undefined,
+      "windows-build": undefined,
+      "macos-profiles": "web",
+    };
+    for (const [id, app] of Object.entries(unaffectedBy)) {
       const job = workflow.jobs[id]!;
+      expect(
+        job.steps!.find((step) => step.uses === "./.github/actions/changes")!.with?.unaffected_by,
+        id,
+      ).toBe(app);
       expect(job.permissions, id).toEqual({ contents: "read", "pull-requests": "read" });
       expect(job.needs, id).toBeUndefined();
       expect(job.if, id).toBeUndefined();
@@ -267,17 +414,159 @@ describe("CI workflow policy", () => {
       }
     }
   });
+  it("runs the full macOS suites outside pull requests only", () => {
+    for (const id of [
+      "macos-workspaces",
+      "macos-server-unit",
+      "macos-integration",
+      "macos-desktop",
+    ]) {
+      const job = workflow.jobs[id]!;
+      expect(job.if, id).toBe("github.event_name != 'pull_request'");
+      expect(job.permissions, id).toBeUndefined();
+      expect(job.needs, id).toBeUndefined();
+      const steps = job.steps!;
+      expect(
+        steps.some((step) => step.uses === "./.github/actions/changes"),
+        id,
+      ).toBe(false);
+      expect(steps.find((step) => step.id === "install")!.if, id).toBeUndefined();
+    }
+    // Pull requests keep Windows build, workspace, integration and smoke coverage.
+    expect(workflow.jobs["windows-build"]!.if).toBeUndefined();
+  });
+  it("offers the Windows unit shards on demand without a result that could pass for CI", () => {
+    const onDemand = parse(
+      readFileSync(
+        new URL("../.github/workflows/windows-server-unit.yml", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      name: string;
+      on: Record<string, unknown>;
+      permissions: Record<string, string>;
+      env: Record<string, string>;
+      concurrency: Record<string, unknown>;
+      jobs: Record<string, Job>;
+    };
+    const ci = parse(
+      readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+    ) as { name: string; env: Record<string, string> };
+    expect(onDemand.on).toEqual({ workflow_dispatch: null });
+    expect(onDemand.permissions).toEqual({ contents: "read" });
+    expect(onDemand.concurrency).toEqual({
+      group: "windows-server-unit-${{ github.ref }}",
+      "cancel-in-progress": true,
+    });
+    // The required check is matched by name on the commit. A green verdict from this
+    // subset must not be able to stand in for it, nor be read as a CI run.
+    expect(onDemand.name).not.toBe(ci.name);
+    expect(Object.keys(onDemand.jobs)).toEqual(["windows-server-unit"]);
+    for (const job of Object.values(onDemand.jobs)) expect(job.name).toBeUndefined();
+    expect(workflow.jobs["ci-result"]!.name).toBe("CI result");
+    // Same shards, workers, permissions and steps as the CI job.
+    expect(onDemand.jobs["windows-server-unit"]).toEqual(workflow.jobs["windows-server-unit"]);
+    expect(onDemand.env).toEqual(ci.env);
+  });
   it("retains the exact docs-only filter and bypasses it for main/nightly/manual runs", () => {
     const action = parse(
       readFileSync(new URL("../.github/actions/changes/action.yml", import.meta.url), "utf8"),
     );
-    expect(action.outputs.heavy.value).toBe(
-      "${{ github.event_name != 'pull_request' || steps.paths.outputs.code == 'true' }}",
-    );
-    const filter = action.runs.steps[0];
+    expect(action.inputs.unaffected_by.default).toBe("");
+    expect(action.outputs.heavy.value).toBe("${{ steps.verdict.outputs.heavy }}");
+    const [filter, verdict] = action.runs.steps;
+    expect(filter.id).toBe("paths");
     expect(filter.if).toBe("github.event_name == 'pull_request'");
     expect(filter.with["predicate-quantifier"]).toBe("some-with-excludes");
-    expect(parse(filter.with.filters)).toEqual({ code: ["**", "!**/*.md", "!docs/**"] });
+    expect(parse(filter.with.filters)).toEqual({
+      code: ["**", "!**/*.md", "!docs/**"],
+      outside_web: ["**", "!**/*.md", "!docs/**", "!apps/web/**", "!apps/marketing/**"],
+      outside_server: ["**", "!**/*.md", "!docs/**", "!apps/server/**"],
+      server_read_by_web: ["apps/server/src/assetHttp.ts"],
+    });
+    expect(verdict.id).toBe("verdict");
+    expect(verdict.if).toBeUndefined();
+    expect(verdict.run).toBe('echo "heavy=$HEAVY" >> "$GITHUB_OUTPUT"');
+
+    // The shipped text is evaluated here instead of a copy of its logic. Its operators
+    // mean the same in JavaScript with two exceptions this test works around: GitHub
+    // compares strings without regard to case (so only lowercase inputs are evaluated
+    // below), and reads a property of null as null (the event is always an object here).
+    const expression = /^\$\{\{ (.+) \}\}$/.exec(verdict.env.HEAVY)![1]!;
+    expect(expression).toMatch(/^[\w.'()!=&|> ]+$/);
+    const evaluate = new Function("github", "steps", "inputs", "return " + expression) as (
+      github: { event_name: string; event: { pull_request: { changed_files: number } | null } },
+      steps: { paths: { outputs: Record<string, string> } },
+      inputs: { unaffected_by: string },
+    ) => boolean;
+    const heavy = (
+      event: string,
+      input: string,
+      outputs: Record<string, boolean>,
+      changedFiles = 12,
+    ) =>
+      evaluate(
+        {
+          event_name: event,
+          event: {
+            pull_request: event === "pull_request" ? { changed_files: changedFiles } : null,
+          },
+        },
+        // A skipped filter step has no outputs; dorny/paths-filter writes 'true'/'false'.
+        {
+          paths: {
+            outputs: Object.fromEntries(
+              Object.entries(outputs).map(([key, value]) => [key, String(value)]),
+            ),
+          },
+        },
+        { unaffected_by: input },
+      );
+    const webOnly = { code: true, outside_web: false, outside_server: true };
+    const serverOnly = {
+      code: true,
+      outside_web: true,
+      outside_server: false,
+      server_read_by_web: false,
+    };
+    const mixed = { code: true, outside_web: true, outside_server: true };
+    for (const input of ["", "web", "server", "desktop"]) {
+      for (const event of ["push", "schedule", "workflow_dispatch"])
+        expect(heavy(event, input, {}), event + "/" + input).toBe(true);
+      // Docs-only pull requests skip every heavy job, as before.
+      expect(heavy("pull_request", input, { code: false }), "docs/" + input).toBe(false);
+      expect(heavy("pull_request", input, mixed), "mixed/" + input).toBe(true);
+    }
+    expect(heavy("pull_request", "web", webOnly)).toBe(false);
+    expect(heavy("pull_request", "server", webOnly)).toBe(true);
+    expect(heavy("pull_request", "", webOnly)).toBe(true);
+    expect(heavy("pull_request", "server", serverOnly)).toBe(false);
+    expect(heavy("pull_request", "web", serverOnly)).toBe(true);
+    expect(heavy("pull_request", "", serverOnly)).toBe(true);
+    // The browser fixture imports this server file, so changing it runs browser tests.
+    expect(heavy("pull_request", "server", { ...serverOnly, server_read_by_web: true })).toBe(true);
+    // Unknown or misspelled apps never skip a job. A case variant such as `Web` is not
+    // in this list: on GitHub it equals `web` and skips like it.
+    for (const input of ["desktop", "web ", "apps/web", "webs"]) {
+      expect(heavy("pull_request", input, webOnly), input).toBe(true);
+      expect(heavy("pull_request", input, serverOnly), input).toBe(true);
+    }
+    // The files API lists at most 3,000 files, so the filters cannot be trusted
+    // beyond that and every job runs, including for an apparently docs-only change.
+    for (const [input, outputs] of [
+      ["web", webOnly],
+      ["server", serverOnly],
+      ["", { code: false }],
+    ] as const) {
+      expect(heavy("pull_request", input, outputs, 2999), input).toBe(false);
+      expect(heavy("pull_request", input, outputs, 3000), input).toBe(true);
+      expect(heavy("pull_request", input, outputs, 4521), input).toBe(true);
+    }
+    // Every caller spells the app in lowercase, as the evaluation above assumes.
+    for (const job of Object.values(workflow.jobs))
+      for (const step of job.steps ?? [])
+        if (step.uses === "./.github/actions/changes")
+          expect(["web", "server", undefined]).toContain(step.with?.unaffected_by);
   });
   it("cancels obsolete packaging PRs without cancelling release rehearsals", () => {
     const release = parse(
@@ -371,12 +660,53 @@ describe("flake workflows", () => {
 
   it("files flakes after CI with least privilege and never runs PR code", () => {
     const ledger = readWorkflow("ci-flakes.yml");
-    expect(ledger.on).toEqual({ workflow_run: { workflows: ["CI"], types: ["completed"] } });
+    expect(ledger.on).toEqual({
+      workflow_run: { workflows: ["CI"], types: ["completed"] },
+      schedule: [{ cron: "23 */2 * * *" }, { cron: "41 5 * * 1" }],
+      workflow_dispatch: {
+        inputs: {
+          task: {
+            description: "Which scheduled task to run",
+            type: "choice",
+            options: ["reconcile", "sweep"],
+            default: "reconcile",
+          },
+        },
+      },
+    });
     expect(ledger.permissions).toEqual({ contents: "read" });
     // A pending run must not cancel the previous one and lose its occurrences.
     expect(ledger.concurrency).toBeUndefined();
-    expect(Object.keys(ledger.jobs)).toEqual(["ledger"]);
+    expect(Object.keys(ledger.jobs)).toEqual(["ledger", "reconcile", "sweep"]);
+    const scheduled = {
+      // Replays recent green reruns whose workflow_run event may never have fired.
+      reconcile: {
+        cron: "23 */2 * * *",
+        permissions: { contents: "read", actions: "read", issues: "write" },
+        run: "node scripts/ci-flake-ledger.ts --reconcile",
+      },
+      // Reads and closes issues only; it never sees CI artifacts.
+      sweep: {
+        cron: "41 5 * * 1",
+        permissions: { contents: "read", issues: "write" },
+        run: "node scripts/ci-flake-ledger.ts --sweep-stale",
+      },
+    };
+    for (const [id, expected] of Object.entries(scheduled)) {
+      const task = ledger.jobs[id]!;
+      expect(task.if, id).toContain("github.repository == 'lopes-felipe/f5'");
+      expect(task.if, id).toContain(`github.event.schedule == '${expected.cron}'`);
+      expect(task.if, id).toContain(`inputs.task == '${id}'`);
+      expect(task.permissions, id).toEqual(expected.permissions);
+      expect(task["timeout-minutes"], id).toBeGreaterThan(0);
+      expect(task.steps!.at(-1)!.run, id).toBe(expected.run);
+      const checkout = task.steps!.find((step) => step.uses?.startsWith("actions/checkout@"))!;
+      // Schedule payloads carry no default branch; pin it like the sibling workflows.
+      expect(checkout.with, id).toMatchObject({ "persist-credentials": false, ref: "main" });
+    }
+    expect(ledger.jobs.sweep!.steps![0]!.with?.["sparse-checkout"]).toContain(".github");
     const job = ledger.jobs.ledger!;
+    expect(job.if).toContain("github.event_name == 'workflow_run'");
     expect(job.permissions).toEqual({ contents: "read", actions: "read", issues: "write" });
     expect(job["timeout-minutes"]).toBeGreaterThan(0);
     expect(job.concurrency).toBeUndefined();
@@ -408,6 +738,23 @@ describe("flake workflows", () => {
     const runs = job.steps!.map((step) => step.run ?? "").join("\n");
     expect(runs).not.toContain("${{");
     expect(runs).toContain('node scripts/ci-repeat.ts "${flags[@]}" -- "${command[@]}"');
+    // Every CI suite has a repro target, including other packages' Vitest suites.
+    expect(
+      (repro.on as { workflow_dispatch: { inputs: { suite: { options: string[] } } } })
+        .workflow_dispatch.inputs.suite.options,
+    ).toEqual([
+      "server-unit",
+      "server-integration",
+      "server-git",
+      "web-browser",
+      "workspace",
+      "desktop-smoke",
+    ]);
+    expect(runs).toContain("workspace)");
+    // The workspace target is validated by a tested script, not inline shell.
+    expect(runs).toContain('node scripts/ci-repro-target.ts "$FILTER"');
+    expect(runs).toContain('command=(bun run --cwd "$package" test "$target")');
+    expect(runs).not.toContain("bash -c");
     expect(job.env).toMatchObject({ FILTER: "${{ inputs.filter }}" });
   });
 });

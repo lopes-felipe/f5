@@ -155,7 +155,12 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
   it("creates and checks out a branch atomically, leaving a manual pause alone", async () => {
     const f = await fixture();
     await f.runtime.runPromise(
-      f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "manual_pause" }),
+      f.queue.placeHold({
+        threadId: f.threadId,
+        kind: "user",
+        actor: "test",
+        reasonCode: "manual_pause",
+      }),
     );
     const result = await f.runtime.runPromise(
       f.transition.switchWorkspace(
@@ -170,8 +175,9 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
     ).toBe("manual_pause");
   });
 
-  describe("restoring the recorded branch of a drifted worktree", () => {
-    const drifted = async () => {
+  describe("switching the branch of a worktree the agent already moved", () => {
+    // The thread still records `recorded`; its folder is on `agent-branch`.
+    const moved = async () => {
       const f = await fixture();
       const target = path.join(f.config.worktreesDir, "recorded");
       git(f.repo.root, "worktree", "add", "-q", "-b", "recorded", target, "main");
@@ -181,94 +187,48 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
         ),
       );
       git(target, "checkout", "-q", "-b", "agent-branch");
-      const restore = async () =>
+      const switchBack = async () =>
         f.runtime.runPromise(
-          f.manager
-            .recover({
-              threadId: f.threadId,
-              action: "restoreRecordedBranch",
-              expectedQueueRevision: (await f.runtime.runPromise(f.queue.listByThread(f.threadId)))
-                .state.revision,
-            })
-            .pipe(
-              Effect.flip,
-              Effect.map((error) => error.message),
-              Effect.orElseSucceed(() => null),
-            ),
+          f.transition.switchWorkspace(await f.request("checkout_branch", { branch: "recorded" })),
         );
-      return { f, target, restore };
+      return { f, target, switchBack };
     };
 
-    it("checks the branch out under the transition and resumes the paused queue item", async () => {
-      const { f, target, restore } = await drifted();
-      await fs.writeFile(path.join(target, "scratch.txt"), "wip");
-      expect(await restore()).toContain("Commit or stash");
-      await fs.rm(path.join(target, "scratch.txt"));
-      const at = new Date().toISOString();
-      await f.runtime.runPromise(
-        f.queue.insertSubmission({
-          submissionId: CommandId.makeUnsafe("drift-queued"),
-          itemId: CommandId.makeUnsafe("drift-queued"),
-          atHead: false,
-          requestHash: "drift-queued",
-          command: {
-            type: "thread.turn.start",
-            commandId: CommandId.makeUnsafe("drift-queued"),
-            threadId: f.threadId,
-            message: {
-              messageId: MessageId.makeUnsafe("drift-queued"),
-              role: "user",
-              text: "next",
-              attachments: [],
-            },
-            interactionMode: "default",
-            runtimeMode: "approval-required",
-            createdAt: at,
-          },
-        }),
-      );
-      await f.runtime.runPromise(
-        f.queue.setPaused({ threadId: f.threadId, paused: true, reasonCode: "worktree_missing" }),
-      );
-      // The paused message that exposed the drift does not block its own recovery.
-      expect(await restore()).toBeNull();
-      expect(git(target, "branch", "--show-current")).toBe("recorded");
-      const queue = await f.runtime.runPromise(f.queue.listByThread(f.threadId));
-      expect(queue.state.paused).toBe(false);
-      expect(queue.items).toHaveLength(1);
-    });
-
-    it("refuses while another conversation shares the checkout", async () => {
-      const { f, target, restore } = await drifted();
+    it("switches in place while an idle thread shares the worktree", async () => {
+      const { f, target, switchBack } = await moved();
       await f.create(ThreadId.makeUnsafe("peer"), "agent-branch", target);
-      // A managed worktree keeps the strict rule: an idle peer still blocks.
-      expect(await restore()).toMatch(/In use by Thread \(uses this worktree\)/);
-      expect(git(target, "branch", "--show-current")).toBe("agent-branch");
+      // Only live use blocks: the idle peer follows whatever branch the folder is on.
+      const result = await switchBack();
+      expect(result.error).toBeNull();
+      expect(result.phase).toBe("completed");
+      expect(git(target, "branch", "--show-current")).toBe("recorded");
+      // The peer is re-recorded with the switch itself, before any status read:
+      // a later restore of a removed folder must not bring back the old branch.
+      const peer = (await f.runtime.runPromise(f.engine.getReadModel())).threads.find(
+        (thread) => thread.id === "peer",
+      );
+      expect(peer?.branch).toBe("recorded");
     });
 
     it("refuses while an accepted turn waits for provider delivery", async () => {
-      const { f, target, restore } = await drifted();
+      const { f, target, switchBack } = await moved();
       await f.runtime.runPromise(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`INSERT INTO projection_turns(thread_id,state,requested_at,checkpoint_files_json) VALUES (${f.threadId},'pending','now','[]')`;
         }),
       );
-      expect(await restore()).toMatch(/active or pending turn/);
+      await expect(switchBack()).rejects.toThrow(/active or pending turn/);
       expect(git(target, "branch", "--show-current")).toBe("agent-branch");
     });
 
-    it("refuses during an in-progress Git operation or on a detached HEAD", async () => {
-      const { target, restore } = await drifted();
-      // A clean tree can still be mid-operation; switching would abandon its state.
-      git(target, "bisect", "start");
-      expect(await restore()).toMatch(/bisect in progress/);
-      git(target, "bisect", "reset");
+    it("refuses from a detached HEAD, whose commits a checkout would leave unreachable", async () => {
+      const { target, switchBack } = await moved();
       await fs.writeFile(path.join(target, "README.md"), "agent\n");
       git(target, "commit", "-qam", "agent change");
       git(target, "checkout", "-q", "--detach");
-      // The detached commit would be unreachable from the recorded branch.
-      expect(await restore()).toContain("detached HEAD");
+      const result = await switchBack();
+      expect(result.phase).toBe("failed");
       expect(git(target, "branch", "--show-current")).toBe("");
     });
   });
@@ -329,25 +289,44 @@ describe("workspace transition execution", { timeout: 60_000 }, () => {
     expect(result.result?.branch).toBe("changed-outside");
   });
 
-  it("moves to a flat temporary branch when the t3code namespace is occupied", async () => {
+  it("moves to a placeholder branch named from the thread", async () => {
     const f = await fixture();
-    git(f.repo.root, "branch", "t3code");
     const request = await f.request("move_to_new_worktree");
     const result = await f.runtime.runPromise(f.transition.switchWorkspace(request));
     expect(result.phase).toBe("completed");
     const thread = (await f.runtime.runPromise(f.engine.getReadModel())).threads[0]!;
-    expect(thread.branch).toMatch(/^t3code-[0-9a-f]{8}$/);
+    expect(thread.branch).toMatch(/^f5\/wip\/[a-z0-9][a-z0-9-]*$/);
     expect(git(thread.worktreePath!, "branch", "--show-current").trim()).toBe(thread.branch);
   });
 
-  it.each(["t3code/abcdef12", "t3code-abcdef12", "t3code/12345678-1234-4234-8234-123456789abc"])(
-    "reserves temporary branch %s for managed worktrees",
-    async (branch) => {
-      const f = await fixture();
-      const request = await f.request("move_to_new_worktree", { branch });
-      await expect(f.runtime.runPromise(f.transition.switchWorkspace(request))).rejects.toThrow(
-        "Invalid branch name",
-      );
-    },
-  );
+  it("takes the next free placeholder name when one is taken", async () => {
+    const first = await fixture();
+    const request = await first.request("move_to_new_worktree");
+    const model = await first.runtime.runPromise(first.engine.getReadModel());
+    const thread = model.threads[0]!;
+    const taken = `f5/wip/${(thread.title || "new thread")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")}`;
+    git(first.repo.root, "branch", taken);
+    const result = await first.runtime.runPromise(first.transition.switchWorkspace(request));
+    expect(result.phase).toBe("completed");
+    const moved = (await first.runtime.runPromise(first.engine.getReadModel())).threads[0]!;
+    expect(moved.branch).not.toBe(taken);
+    expect(moved.branch).toMatch(/^f5\/wip\/.+-1$/);
+  });
+
+  it.each([
+    "t3code/abcdef12",
+    "t3code-abcdef12",
+    "t3code/12345678-1234-4234-8234-123456789abc",
+    "f5/wip/foo",
+    "F5/wip/foo-2",
+  ])("reserves placeholder branch %s for managed worktrees", async (branch) => {
+    const f = await fixture();
+    const request = await f.request("move_to_new_worktree", { branch });
+    await expect(f.runtime.runPromise(f.transition.switchWorkspace(request))).rejects.toThrow(
+      "wip/ is reserved for F5 placeholder branches",
+    );
+  });
 });

@@ -1,6 +1,6 @@
 import "../index.css";
 
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { LOCAL_ENVIRONMENT_ID, ProjectId, ThreadId } from "@t3tools/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -24,7 +24,9 @@ const api = vi.hoisted(() => ({
     switchAvailability: vi.fn(),
     getTransition: vi.fn(),
     discardMovedChanges: vi.fn(),
+    recover: vi.fn(),
   },
+  nextTurnQueue: { list: vi.fn() },
   shell: { openInEditor: vi.fn(), openExternal: vi.fn() },
   dialogs: { confirm: vi.fn() },
 }));
@@ -34,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   editor: vi.fn(),
   switchWorkspace: vi.fn(),
   toast: vi.fn(),
+  keepDraftWorkspaceChoice: vi.fn(),
 }));
 vi.mock("../nativeApi", () => ({ readNativeApi: () => api, ensureNativeApi: () => api }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -48,6 +51,9 @@ vi.mock("../appSettings", () => {
   };
 });
 vi.mock("../hooks/useCopyToClipboard", () => ({ writeTextToClipboard: mocks.copy }));
+vi.mock("../hooks/useCreateProjectBackedDraftThread", () => ({
+  keepDraftWorkspaceChoice: mocks.keepDraftWorkspaceChoice,
+}));
 vi.mock("../editorPreferences", () => ({ openInPreferredEditor: mocks.editor }));
 vi.mock("../lib/workspaceTransitions", () => ({
   switchConversationWorkspace: mocks.switchWorkspace,
@@ -60,22 +66,31 @@ const onSetThreadBranch = vi.fn();
 const onDraftChange = vi.fn();
 let screen: Awaited<ReturnType<typeof render>> | undefined;
 let client: QueryClient;
+/** The branch each worktree folder is on; the project folder is on fix/sidebar. */
+const checkouts = new Map<string, string>();
 
 const linked = (...ids: string[]) =>
   ids.map((id) => ({ threadId: ThreadId.makeUnsafe(id), title: `Thread ${id}`, archived: false }));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.git.listBranches.mockResolvedValue({
+  // Git answers per checkout: the trigger shows the branch its folder is on.
+  checkouts.clear();
+  checkouts.set("/wt/route", "fix/route");
+  const head = (cwd: string) => checkouts.get(cwd) ?? "fix/sidebar";
+  api.git.listBranches.mockImplementation(async ({ cwd }: { cwd: string }) => ({
     isRepo: true,
     hasOriginRemote: false,
     branches: [
-      { name: "fix/sidebar", current: true, isDefault: false, worktreePath: "/repo" },
-      { name: "main", current: false, isDefault: true, worktreePath: null },
-      { name: "fix/route", current: false, isDefault: false, worktreePath: "/wt/route" },
-    ],
-  });
-  api.git.status.mockResolvedValue({ branch: "fix/sidebar" });
+      { name: "fix/sidebar", isDefault: false, worktreePath: "/repo" },
+      { name: "main", isDefault: true, worktreePath: null },
+      { name: "fix/route", isDefault: false, worktreePath: "/wt/route" },
+      ...(["fix/sidebar", "fix/route"].includes(head(cwd))
+        ? []
+        : [{ name: head(cwd), isDefault: false, worktreePath: cwd }]),
+    ].map((branch) => ({ ...branch, current: branch.name === head(cwd) })),
+  }));
+  api.git.status.mockImplementation(async ({ cwd }: { cwd: string }) => ({ branch: head(cwd) }));
   api.git.checkout.mockResolvedValue(undefined);
   api.worktrees.list.mockResolvedValue({
     projects: [
@@ -133,6 +148,8 @@ const picker = (overrides: Partial<WorkspacePickerProps> = {}) => (
 
 async function open(overrides: Partial<WorkspacePickerProps> = {}, label = "Local · fix/sidebar") {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (overrides.activeWorktreePath && overrides.activeThreadBranch)
+    checkouts.set(overrides.activeWorktreePath, overrides.activeThreadBranch);
   screen = await render(picker(overrides));
   const trigger = page.getByLabelText(`Workspace: ${label}`, { exact: true });
   await trigger.click();
@@ -251,6 +268,9 @@ describe("drafts", () => {
 
 describe("switching the branch in place", () => {
   it("switches Local's branch when nothing live uses it", async () => {
+    api.git.checkout.mockImplementationOnce(async () => {
+      expect(mocks.keepDraftWorkspaceChoice).toHaveBeenCalledWith(threadId);
+    });
     await open();
     await option("Switch branch here…").click();
     await expect
@@ -259,7 +279,7 @@ describe("switching the branch in place", () => {
     await option(/^main$/).click();
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "main" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "main", environmentId: LOCAL_ENVIRONMENT_ID }]]);
     await expect.poll(() => onSetThreadBranch.mock.calls).toEqual([["main", null]]);
   });
 
@@ -369,6 +389,104 @@ describe("started threads and managing worktrees", () => {
     });
   });
 
+  describe("long worktree paths", () => {
+    const root =
+      "/Users/someone/.f5/userdata-profiles/1e371049feb34fafbb0e46fccbeb6912/worktrees/f5-3fb59513056d";
+    const branch = "refactor/wave-2c-marketing-refresh-with-an-unusually-long-branch-name";
+    let restoreViewport: (() => Promise<void>) | undefined;
+    afterEach(async () => {
+      await restoreViewport?.();
+      restoreViewport = undefined;
+    });
+
+    async function openAt(width: number, path: string) {
+      const previous = { width: window.innerWidth, height: window.innerHeight };
+      restoreViewport = () => page.viewport(previous.width, previous.height);
+      await page.viewport(width, 800);
+      mockWorktree(path);
+      await open(
+        {
+          activeWorktreePath: path,
+          activeThreadBranch: branch,
+          branchCwd: path,
+          effectiveEnvMode: "worktree",
+        },
+        branch,
+      );
+      await expect.element(option(/Local · fix\/sidebar.*3 threads here/)).toBeVisible();
+      const frame = document
+        .querySelector<HTMLElement>('[data-slot="combobox-frame"]')!
+        .getBoundingClientRect();
+      const header = document.querySelector<HTMLElement>('[data-slot="workspace-path"]')!;
+      return {
+        popup: document.querySelector<HTMLElement>('[data-slot="combobox-popup"]')!,
+        frame,
+        header,
+        head: header.querySelector<HTMLElement>('[data-slot="middle-truncate-head"]')!,
+        tail: header.querySelector<HTMLElement>('[data-slot="middle-truncate-tail"]')!,
+        copy: page.getByRole("button", { name: "Copy path" }).element().getBoundingClientRect(),
+        within: (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.left >= frame.left - 0.5 && rect.right <= frame.right + 0.5;
+        },
+      };
+    }
+
+    it("keeps the popup's content inside its frame and the folder name visible", async () => {
+      const path = `${root}/t3code-57b01760-355254f9`;
+      const { popup, frame, header, head, tail, copy, within } = await openAt(1280, path);
+      expect(popup.getBoundingClientRect().width).toBeLessThanOrEqual(frame.width + 0.5);
+      expect(popup.scrollWidth).toBeLessThanOrEqual(popup.clientWidth);
+      expect(copy.right).toBeLessThanOrEqual(frame.right + 0.5);
+      expect(within(page.getByPlaceholder("Search branches and worktrees…").element())).toBe(true);
+      expect(within(page.getByText("3 threads here").element())).toBe(true);
+
+      expect(header.title).toBe(path);
+      expect(header.textContent).toBe(path);
+      // The middle truncates; the folder name stays whole at the visible end.
+      expect(head.scrollWidth).toBeGreaterThan(head.clientWidth);
+      expect(tail.textContent).toBe("/t3code-57b01760-355254f9");
+      expect(tail.scrollWidth).toBeLessThanOrEqual(tail.clientWidth);
+      expect(tail.getBoundingClientRect().right).toBeLessThanOrEqual(copy.left + 0.5);
+    });
+
+    it("clips a maximum-length folder name before the header buttons on a phone", async () => {
+      // allocateWorktreePath: slug(branch).slice(0, 32) + "-" + 8 hex = 41 characters.
+      const path = `${root}/refactor-wave-2c-marketing-refre-57b01760`;
+      const { popup, header, tail, copy } = await openAt(390, path);
+      expect(popup.scrollWidth).toBeLessThanOrEqual(popup.clientWidth);
+      expect(tail.getBoundingClientRect().right).toBeLessThanOrEqual(copy.left + 0.5);
+      expect(header.getBoundingClientRect().right).toBeLessThanOrEqual(copy.left + 0.5);
+    });
+  });
+
+  function mockWorktree(path: string) {
+    const branch = "refactor/wave-2c-marketing-refresh-with-an-unusually-long-branch-name";
+    api.git.listBranches.mockResolvedValue({
+      isRepo: true,
+      hasOriginRemote: false,
+      branches: [
+        { name: "fix/sidebar", current: true, isDefault: false, worktreePath: "/repo" },
+        { name: "main", current: false, isDefault: true, worktreePath: null },
+        { name: branch, current: false, isDefault: false, worktreePath: path },
+      ],
+    });
+    api.worktrees.list.mockResolvedValue({
+      projects: [
+        {
+          projectId,
+          name: "f5",
+          workspaceRoot: "/repo",
+          error: null,
+          entries: [
+            { path: "/repo", canonicalPath: "/repo", linkedThreads: linked("a", "b", "c") },
+            { path, canonicalPath: path, linkedThreads: linked("d") },
+          ],
+        },
+      ],
+    });
+  }
+
   it("disables moving a local conversation while its turn runs", async () => {
     await open({ isDraft: false, canMove: true, moveDisabled: true });
     await expect
@@ -405,7 +523,7 @@ describe("started threads and managing worktrees", () => {
       .toEqual([[{ threadId, operationId: "done-move" }]]);
   });
 
-  it("explains a missing worktree and offers no in-place switch", async () => {
+  it("says a worktree that is not on disk restores on send, and restores it now when asked", async () => {
     api.git.listBranches.mockResolvedValue({
       isRepo: false,
       hasOriginRemote: false,
@@ -413,6 +531,13 @@ describe("started threads and managing worktrees", () => {
       worktreeMissing: true,
     });
     api.git.status.mockRejectedValue(new Error("missing"));
+    api.worktrees.recover.mockResolvedValue({
+      kind: "ready",
+      location: "worktree",
+      path: "/wt/gone",
+      branch: "gone",
+    });
+    api.nextTurnQueue.list.mockResolvedValue({ threadId, items: [], workspace: null });
     await open(
       {
         isDraft: false,
@@ -421,12 +546,64 @@ describe("started threads and managing worktrees", () => {
         branchCwd: "/wt/gone",
         effectiveEnvMode: "worktree",
       },
-      "gone · missing",
+      "gone · restores on send",
     );
     await expect
-      .element(page.getByText("Worktree missing. Send a message to recreate it on gone."))
+      .element(
+        page.getByText("This worktree is not on disk. Your next message restores it on gone."),
+      )
       .toBeVisible();
     await expect.element(option("Switch branch here…")).not.toBeInTheDocument();
+    await option("Restore worktree now").click();
+    await expect
+      .poll(() => api.worktrees.recover.mock.calls)
+      .toEqual([[{ threadId, action: "restore" }]]);
+  });
+
+  it("does not call a restore failed because the queue could not be read afterwards", async () => {
+    api.git.listBranches.mockResolvedValue({
+      isRepo: false,
+      hasOriginRemote: false,
+      branches: [],
+      worktreeMissing: true,
+    });
+    api.git.status.mockRejectedValue(new Error("missing"));
+    api.worktrees.recover.mockResolvedValue({
+      kind: "ready",
+      location: "worktree",
+      path: "/wt/gone",
+      branch: "gone",
+    });
+    api.nextTurnQueue.list.mockRejectedValue(new Error("offline"));
+    await open(
+      {
+        isDraft: false,
+        activeWorktreePath: "/wt/gone",
+        activeThreadBranch: "gone",
+        branchCwd: "/wt/gone",
+        effectiveEnvMode: "worktree",
+      },
+      "gone · restores on send",
+    );
+    const refreshed = vi.spyOn(client, "invalidateQueries");
+    await option("Restore worktree now").click();
+    await expect.poll(() => api.nextTurnQueue.list.mock.calls.length).toBeGreaterThan(0);
+    // The worktree is back, so what shows it refreshes and nothing reports a failure.
+    await expect
+      .poll(() => refreshed.mock.calls.map(([filters]) => filters?.queryKey))
+      .toEqual(expect.arrayContaining([["worktrees"], ["git"]]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it("names the worktree being created instead of the branch it starts from", async () => {
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    screen = await render(
+      picker({ isDraft: false, creatingWorktree: true, activeThreadBranch: "main" }),
+    );
+    await expect
+      .element(page.getByLabelText("Workspace: Creating worktree…", { exact: true }))
+      .toBeVisible();
   });
 });
 
@@ -459,7 +636,7 @@ describe("review follow-ups", () => {
     await userEvent.keyboard("{Enter}");
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "main" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "main", environmentId: LOCAL_ENVIRONMENT_ID }]]);
   });
 
   it("reads thread counts before applying a pick made while they are still loading", async () => {
@@ -505,7 +682,9 @@ describe("review follow-ups", () => {
     await option(/Create branch "topic" here/).click();
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "topic", create: true }]]);
+      .toEqual([
+        [{ cwd: "/repo", branch: "topic", create: true, environmentId: LOCAL_ENVIRONMENT_ID }],
+      ]);
     expect(api.git.createBranch).not.toHaveBeenCalled();
     await expect
       .poll(() => mocks.toast.mock.calls.at(-1)?.[0])
@@ -573,7 +752,7 @@ describe("review follow-ups", () => {
     await userEvent.keyboard("{Enter}");
     await expect
       .poll(() => api.git.checkout.mock.calls)
-      .toEqual([[{ cwd: "/repo", branch: "origin/feature" }]]);
+      .toEqual([[{ cwd: "/repo", branch: "origin/feature", environmentId: LOCAL_ENVIRONMENT_ID }]]);
     await page.getByRole("button", { name: "Start in a new worktree" }).click();
     expect(onDraftChange).toHaveBeenCalledWith(
       expect.objectContaining({ envMode: "worktree", branch: "origin/feature" }),

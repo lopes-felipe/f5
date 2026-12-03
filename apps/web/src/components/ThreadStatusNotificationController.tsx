@@ -24,7 +24,11 @@ import {
 } from "../threadStatusNotifications";
 import { isSnoozedThread } from "../lib/threadOrdering";
 import { loadInlineApproval } from "../notificationCenter/inlineApproval";
-import { notify, resolveThreadAttention } from "../notificationCenter/notify";
+import {
+  notify,
+  resolveThreadAttention,
+  threadFailureNotificationKey,
+} from "../notificationCenter/notify";
 
 /** Statuses whose toast waits for the user and must be closed once the thread moves on. */
 function isWaitingStatus(status: ThreadStatus | undefined): boolean {
@@ -188,6 +192,8 @@ export function ThreadStatusNotificationControllerContent() {
             : null;
         if (!isCurrent()) return;
         const icon = threadNotificationIcon(transition.status);
+        const failureKey =
+          transition.status === "failed" ? threadFailureNotificationKey(thread) : undefined;
         notify({
           source: "thread",
           severity: threadSeverity(transition.status),
@@ -198,6 +204,7 @@ export function ThreadStatusNotificationControllerContent() {
           urgent:
             transition.status === "pending-approval" || transition.status === "awaiting-input",
           dedupeKey: `thread:${transition.threadId}:${transition.status}`,
+          ...(failureKey ? { failureKey } : {}),
           target: { kind: "thread", threadId: transition.threadId },
           openLabel: "Open thread",
           ...(approval

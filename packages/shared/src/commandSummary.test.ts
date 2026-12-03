@@ -16,6 +16,22 @@ import {
 } from "./commandSummary";
 
 describe("commandSummary", () => {
+  it("gives commandless cards status labels while preserving specific tool titles", () => {
+    expect(
+      resolveCommandExecutionSummaryText({ command: "", title: "Ran command", status: "running" }),
+    ).toBe("Running command");
+    expect(
+      resolveCommandExecutionSummaryText({ command: "", title: "Ran command", status: "failed" }),
+    ).toBe("Failed command");
+    expect(
+      resolveCommandExecutionSummaryText({
+        command: "",
+        title: "Monitor build",
+        status: "running",
+      }),
+    ).toBe("Monitor build");
+  });
+
   it.each([
     String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'Get-Content AGENTS.md'`,
     String.raw`"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content AGENTS.md'`,

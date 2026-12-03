@@ -24,8 +24,14 @@ export async function findWorkspaceBasenameFile(
   api: Pick<NativeApi, "projects">,
   workspaceRoot: string,
   name: string,
+  environmentId = "local",
 ): Promise<string | null> {
   if (!isWorkspaceBasenameLookup(name)) return null;
-  const result = await api.projects.searchEntries({ cwd: workspaceRoot, query: name, limit: 25 });
+  const result = await api.projects.searchEntries({
+    cwd: workspaceRoot,
+    query: name,
+    limit: 25,
+    environmentId,
+  });
   return workspaceBasenameMatch(name, result.entries);
 }

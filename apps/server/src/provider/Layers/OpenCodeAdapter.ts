@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import { ServerShutdown } from "../../shutdown.ts";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import {
@@ -8,6 +10,7 @@ import { providerRuntimeCapabilities } from "@t3tools/shared/providerRuntimeCapa
 import { loadOpenCodeCommands } from "../opencodeRuntime.ts";
 import { leadingSlashCommandName } from "../nativeCommandInput.ts";
 import { openCodeClaudeUsageLimit } from "../usageLimitMessages.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import {
   EventId,
   type OpenCodeSettings,
@@ -81,6 +84,12 @@ import {
   toOpenCodeQuestionAnswers,
   type OpenCodeServerConnection,
 } from "../opencodeRuntime.ts";
+import {
+  describeMcpHubOmissions,
+  type McpHubOmission,
+  type McpHubShape,
+} from "../../mcp/hub/McpHub.ts";
+import { hubEndpointsToOpenCodeServers } from "../../mcp/hub/openCodeHubServers.ts";
 import { normalizeSupportedSlashCommands } from "../supportedSlashCommands.ts";
 import { openCodeTodoPlan } from "../openCodeTodos.ts";
 import { makeOperationGate } from "../operationGate.ts";
@@ -96,8 +105,23 @@ import {
   isOpenCodePasswordUnavailable,
   OPENCODE_PASSWORD_UNAVAILABLE,
 } from "../../serverSettingsSecrets.ts";
+import {
+  assertReadOnlyProjectConfig,
+  findOpenCodeProjectPluginConflict,
+} from "../readOnlyProjectConfig.ts";
 
 const PROVIDER: ProviderKind = "opencode";
+
+/**
+ * The environment of a read-only stage's own OpenCode server: OpenCode then skips the
+ * repository's `opencode.json`, `.opencode` folders (plugins, agents, commands) and `AGENTS.md`,
+ * since project plugins run code when the server starts.
+ */
+export function readOnlyOpenCodeEnvironment(
+  environment: NodeJS.ProcessEnv | undefined,
+): NodeJS.ProcessEnv {
+  return { ...(environment ?? process.env), OPENCODE_DISABLE_PROJECT_CONFIG: "1" };
+}
 
 interface OpenCodeTurnSnapshot {
   readonly id: TurnId;
@@ -131,6 +155,8 @@ interface OpenCodeSessionContext {
   readonly resolvedRequestIds: Set<string>;
   readonly autoRepliedRequestIds: Set<string>;
   workflowExecutionProfile: WorkflowTurnExecutionProfile | undefined;
+  /** F5 started this session's server with `OPENCODE_DISABLE_PROJECT_CONFIG`. */
+  readonly projectConfigDisabled: boolean;
   readonly pendingPermissions: Map<string, PermissionRequest>;
   readonly pendingQuestions: Map<string, QuestionRequest>;
   readonly messageRoleById: Map<string, "user" | "assistant">;
@@ -165,6 +191,7 @@ interface OpenCodeSessionContext {
 export interface OpenCodeAdapterLiveOptions {
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly mcpHub?: McpHubShape;
   readonly nativeEventLogPath?: string;
   readonly nativeEventLogger?: EventNdjsonLogger;
 }
@@ -1253,6 +1280,7 @@ export function makeOpenCodeAdapter(
           }
 
           if (event.properties.status.type === "retry") {
+            const retry = event.properties.status;
             yield* emit({
               ...(yield* buildEventBase({
                 ...context.eventIdentity,
@@ -1261,9 +1289,14 @@ export function makeOpenCodeAdapter(
                 raw: event,
               })),
               type: "runtime.warning",
+              providerRetry: {
+                status: "running",
+                message: retry.message,
+                delayMs: providerRetryDelayMs(retry.next - Date.now()),
+              },
               payload: {
-                message: event.properties.status.message,
-                detail: event.properties.status,
+                message: retry.message,
+                detail: retry,
               },
             });
             break;
@@ -1306,7 +1339,10 @@ export function makeOpenCodeAdapter(
 
         case "session.error": {
           const message = sessionErrorMessage(event.properties.error);
-          const usageLimit = openCodeClaudeUsageLimit(message);
+          const error = event.properties.error;
+          // OpenCode 1.x carries HTTP payment failures in APIError.data.statusCode.
+          const statusCode = error?.name === "APIError" ? error.data?.statusCode : undefined;
+          const usageLimit = statusCode === 402 ? undefined : openCodeClaudeUsageLimit(message);
           const activeTurnId = context.activeTurnId;
           context.activeTurnId = undefined;
           updateProviderSession(
@@ -1472,12 +1508,98 @@ export function makeOpenCodeAdapter(
       }
     });
 
+    /**
+     * Registers the project's MCP servers as hub endpoints on an OpenCode server F5
+     * spawned for this session. An external server is shared with other clients, so
+     * it never receives them.
+     */
+    const assertOpenCodeReadOnlyWorkspace = (
+      directory: string,
+      operation: "startSession" | "sendTurn",
+    ) => {
+      const environment = options?.environment ?? process.env;
+      const homeDir = environment.HOME?.trim() || NodeOS.homedir();
+      return assertReadOnlyProjectConfig({
+        provider: PROVIDER,
+        providerName: "OpenCode",
+        operation,
+        find: () => findOpenCodeProjectPluginConflict(directory, { homeDir }),
+      });
+    };
+
+    const attachHubServers = (
+      input: ProviderAdapterSessionStartInput,
+      server: OpenCodeServerConnection,
+      client: OpencodeClient,
+      sessionScope: Scope.Closeable,
+    ) =>
+      // Resolves to the servers OpenCode did not get, so the session can say so.
+      Effect.gen(function* () {
+        const hub = options?.mcpHub;
+        const servers = input.workflowExecutionProfile
+          ? undefined
+          : input.providerOptions?.mcpServers;
+        if (!servers || Object.keys(servers).length === 0) return [];
+        const skipAll = (reason: string): McpHubOmission[] =>
+          Object.keys(servers).map((serverName) => ({ serverName, reason }));
+        if (!hub) return skipAll("was skipped because F5's MCP hub is unavailable in this runtime");
+        if (server.external) {
+          yield* Effect.logInfo(
+            "Skipping F5 MCP servers: an external OpenCode server does not take session-scoped servers.",
+          );
+          return skipAll(
+            "was skipped because an external OpenCode server does not take session-scoped servers",
+          );
+        }
+        const existing = yield* runOpenCodeSdk("mcp.status", (signal) =>
+          client.mcp.status(undefined, { signal }),
+        ).pipe(
+          Effect.map((result) => Object.keys(result.data ?? {})),
+          Effect.orElseSucceed((): string[] => []),
+        );
+        const attachment = hub.attach({
+          threadId: input.threadId,
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          provider: PROVIDER,
+          accountKey: boundInstanceId,
+          servers,
+          environment: options?.environment ?? process.env,
+          cwd: input.cwd ?? serverConfig.cwd,
+          reservedNames: new Set(existing),
+        });
+        yield* Scope.addFinalizer(
+          sessionScope,
+          Effect.promise(() => attachment.dispose()),
+        );
+        const omitted: McpHubOmission[] = [...attachment.omitted];
+        for (const entry of hubEndpointsToOpenCodeServers(attachment.endpoints)) {
+          yield* runOpenCodeSdk("mcp.add", (signal) => client.mcp.add(entry, { signal })).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `OpenCode could not add MCP server '${entry.name}'.`,
+                error.detail,
+              ).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() =>
+                    omitted.push({
+                      serverName: entry.name,
+                      reason: "could not be added to OpenCode",
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        return omitted;
+      });
+
     const startSessionUnlocked: OpenCodeAdapterShape["startSession"] = Effect.fn("startSession")(
       function* (input) {
         const binaryPath = openCodeSettings.binaryPath;
         const serverUrl = openCodeSettings.serverUrl;
         const serverPassword = openCodeSettings.serverPassword;
-        if (serverUrl.trim().length > 0 && isOpenCodePasswordUnavailable(openCodeSettings)) {
+        if (isOpenCodePasswordUnavailable(openCodeSettings)) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
             operation: "startSession",
@@ -1485,6 +1607,11 @@ export function makeOpenCodeAdapter(
           });
         }
         const directory = input.cwd ?? serverConfig.cwd;
+        // A read-only stage's own server ignores the repository's OpenCode config. An external
+        // server loaded it already, so the workspace is checked for plugins instead.
+        const readOnlyServer = input.workflowExecutionProfile !== undefined && !serverUrl?.trim();
+        if (input.workflowExecutionProfile && !readOnlyServer)
+          yield* assertOpenCodeReadOnlyWorkspace(directory, "startSession");
         const resumeSessionId = parseOpenCodeResume(input.resumeCursor)?.sessionId;
         const existing = sessions.get(input.threadId);
         if (existing) {
@@ -1492,6 +1619,8 @@ export function makeOpenCodeAdapter(
           sessions.delete(input.threadId);
         }
 
+        // Project MCP servers OpenCode did not get, reported once the session starts.
+        let hubOmissions: ReadonlyArray<McpHubOmission> = [];
         const started = yield* Effect.gen(function* () {
           const sessionScope = yield* Scope.make();
           const startedExit = yield* Effect.exit(
@@ -1500,9 +1629,15 @@ export function makeOpenCodeAdapter(
               // we provide below — closing `sessionScope` kills the child
               // process automatically. No manual `server.close()` needed.
               const server = yield* openCodeRuntime.connectToOpenCodeServer({
+                agentThreadId: input.threadId,
                 binaryPath,
                 serverUrl,
-                ...(options?.environment ? { environment: options.environment } : {}),
+                ...(serverPassword ? { serverPassword } : {}),
+                ...(readOnlyServer
+                  ? { environment: readOnlyOpenCodeEnvironment(options?.environment) }
+                  : options?.environment
+                    ? { environment: options.environment }
+                    : {}),
               });
               const requests = new AbortController();
               yield* Effect.addFinalizer(() =>
@@ -1524,8 +1659,10 @@ export function makeOpenCodeAdapter(
                 signal: requests.signal,
                 baseUrl: server.url,
                 directory,
-                ...(server.external && serverPassword ? { serverPassword } : {}),
+                ...(server.serverPassword ? { serverPassword: server.serverPassword } : {}),
+                ...(server.serverUsername ? { serverUsername: server.serverUsername } : {}),
               });
+              hubOmissions = yield* attachHubServers(input, server, client, sessionScope);
               const permission = input.workflowExecutionProfile
                 ? buildOpenCodeWorkflowPermissionRules(input.workflowExecutionProfile)
                 : buildOpenCodePermissionRules(input.runtimeMode);
@@ -1680,6 +1817,7 @@ export function makeOpenCodeAdapter(
           resolvedRequestIds: new Set(),
           autoRepliedRequestIds: new Set(),
           workflowExecutionProfile: input.workflowExecutionProfile,
+          projectConfigDisabled: readOnlyServer,
           pendingPermissions: new Map(),
           pendingQuestions: new Map(),
           textPartsByMessageId: new Map(),
@@ -1710,6 +1848,13 @@ export function makeOpenCodeAdapter(
             providerThreadId: started.openCodeSession.id,
           },
         });
+        const mcpOmissions = describeMcpHubOmissions("OpenCode", hubOmissions);
+        if (mcpOmissions)
+          yield* emit({
+            ...(yield* buildEventBase({ ...context.eventIdentity, threadId: input.threadId })),
+            type: "config.warning",
+            payload: mcpOmissions,
+          });
 
         const commands = yield* loadOpenCodeCommands(started.client).pipe(
           Effect.orElseSucceed(() => []),
@@ -1802,6 +1947,10 @@ export function makeOpenCodeAdapter(
       const agent = getModelSelectionStringOptionValue(modelSelection, "agent");
       const variant = getModelSelectionStringOptionValue(modelSelection, "variant");
 
+      // A server that loaded the repository's config (external, or started for a normal turn)
+      // is checked again before every read-only turn.
+      if (input.workflowExecutionProfile && !context.projectConfigDisabled)
+        yield* assertOpenCodeReadOnlyWorkspace(context.directory, "sendTurn");
       context.workflowExecutionProfile = input.workflowExecutionProfile;
       context.activeTurnId = turnId;
       delete context.reconcilingTodoTurnId;

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDoNotTrackSet } from "@t3tools/shared/doNotTrack";
 import {
   PROVIDER_UPDATE_TIMEOUT_MS,
   PROVIDER_UPDATE_TIMEOUT_MESSAGE,
@@ -161,6 +162,8 @@ export const makeProviderUpdateAdvisor = (
     const instanceRegistry = yield* ProviderInstanceRegistry;
     const providerService = yield* ProviderService;
     const serverConfig = yield* ServerConfig;
+    const automaticNetworkAllowed = () =>
+      !serverConfig.quietNetwork && !isDoNotTrackSet(process.env);
     const settings = yield* ServerSettingsService;
     const httpClient = yield* HttpClient.HttpClient;
     const scope = yield* Effect.scope;
@@ -427,6 +430,7 @@ export const makeProviderUpdateAdvisor = (
     ) =>
       Effect.gen(function* () {
         if (!target.sourceKey || !target.latestSource) return;
+        if (!explicit && !automaticNetworkAllowed()) return;
         const now = Date.now();
         const previous = (yield* Ref.get(cacheRef)).get(target.sourceKey);
         // A queued caller shares any attempt completed since it requested this pass, including failures.
@@ -966,13 +970,16 @@ export const makeProviderUpdateAdvisor = (
       yield* Effect.raceFirst(Effect.sleep(Duration.seconds(5)), PubSub.take(wakeSubscription));
       while (true) {
         yield* PubSub.takeUpTo(wakeSubscription, Number.POSITIVE_INFINITY);
-        if (automaticChecks) yield* refreshAdvisories();
+        // Under DO_NOT_TRACK the background schedule is off, like the Settings switch. A manual
+        // check's expired entry would otherwise set a one-second delay that is never refreshed.
+        const automatic = automaticChecks && automaticNetworkAllowed();
+        if (automatic) yield* refreshAdvisories();
         const cache = yield* Ref.get(cacheRef);
         const targets = yield* Ref.get(targetsRef);
         const keys = new Set(
           [...targets.values()].flatMap((target) => (target?.sourceKey ? [target.sourceKey] : [])),
         );
-        const delay = automaticChecks
+        const delay = automatic
           ? nextProviderUpdateCheckDelay(
               [...cache].filter(([key]) => keys.has(key)).map(([, entry]) => entry),
             )

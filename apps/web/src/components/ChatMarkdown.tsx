@@ -1,5 +1,6 @@
 import { suffixSince, type TextRevision } from "../lib/streamingTextRevision";
 import { useOpenLink } from "../hooks/useOpenLink";
+import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { useExternalLinkContextMenu } from "../hooks/useExternalLinkContextMenu";
 import { PrLinkPreview } from "./prHub/PrLinkPreview";
 import { ChatAssetImage } from "./ChatAssetImage";
@@ -61,12 +62,16 @@ import {
   type StreamingMarkdownState,
 } from "../lib/streamingMarkdown";
 import { useFileNavigation } from "../fileNavigationContext";
+import { nativeFileDrag } from "../lib/nativeFileDrag";
+import { readNativeApi } from "../nativeApi";
+import { findWorkspaceBasenameFile } from "../lib/workspaceBasename";
 import { useTheme } from "../hooks/useTheme";
 import {
   collectMarkdownLinkHrefs,
   chatMarkdownUrlTransform,
   isMarkdownFileLinkLabel,
   resolveMarkdownFileLinkMeta,
+  resolveMarkdownFileEditorTarget,
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
 import { VscodeEntryIcon } from "./chat/VscodeEntryIcon";
@@ -255,6 +260,16 @@ function MarkdownFileChip({
           render={
             <a
               {...anchorProps}
+              {...nativeFileDrag(meta.filePath, async () => {
+                const api = readNativeApi();
+                const { line: _line, column: _column, ...file } = meta;
+                return resolveMarkdownFileEditorTarget(
+                  { ...file, targetPath: file.filePath },
+                  cwd,
+                  (name) =>
+                    api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
+                );
+              })}
               // Keep the original href (typically a `file://` URI) so
               // cmd/ctrl-click or middle-click falls back to the
               // browser's default file-URL handling rather than
@@ -876,7 +891,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
               target="_blank"
               rel="noreferrer"
               onClick={(event) => {
-                if (!href || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
+                if (!href || event.button !== 0) return;
+                if (
+                  (event.metaKey || event.ctrlKey || event.shiftKey) &&
+                  !backendAttachmentUrl(href)
+                )
                   return;
                 event.preventDefault();
                 // Option/Alt-click leaves the app like the other modifiers. Chromium would
@@ -885,6 +904,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
                 void openLink(href, event.altKey ? { external: true } : undefined).catch(
                   () => undefined,
                 );
+              }}
+              onAuxClick={(event) => {
+                if (!href || event.button !== 1 || !backendAttachmentUrl(href)) return;
+                event.preventDefault();
+                void openLink(href).catch(() => undefined);
               }}
               onContextMenu={(event) => openLinkContextMenu(event, href)}
             >

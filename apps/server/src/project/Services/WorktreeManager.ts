@@ -25,6 +25,8 @@ export interface WorktreeManagerShape {
     input: WorktreesSwitchAvailabilityInput,
   ) => Effect.Effect<WorktreesSwitchAvailabilityResult, Error>;
   readonly recover: (input: WorktreesRecoverInput) => Effect.Effect<WorktreesRecoverResult, Error>;
+  /** Forgets listing dirty states at, inside or containing `path`; `null` forgets all. */
+  readonly invalidateListing?: (path: string | null) => void;
 }
 export class WorktreeManager extends ServiceMap.Service<WorktreeManager, WorktreeManagerShape>()(
   "t3/project/Services/WorktreeManager",

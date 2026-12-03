@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { Deferred, Duration, Effect, Layer, Scope } from "effect";
+import { Deferred, Duration, Effect, Layer, Scope, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import * as AcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
@@ -14,13 +14,37 @@ import {
   type AcpSessionRuntimeShape,
 } from "./AcpSessionRuntime.ts";
 import { findModelConfigOption, type AcpSessionModeState } from "./AcpRuntimeModel.ts";
+import {
+  acpReadOnlyWorkflowDecision,
+  acpReadOnlyWorkflowVerdict,
+  type AcpReadOnlyWorkflowDecisionInput,
+  type AcpReadOnlyWorkflowVerdict,
+} from "./AcpReadOnlyWorkflowPolicy.ts";
 import { antigravityEditTargetsInWorkspace } from "./AntigravityEditLocation.ts";
-import { AntigravityInstallation } from "../AntigravityInstallation.ts";
+import {
+  AntigravityInstallation,
+  AntigravityUpdateRequiredError,
+} from "../AntigravityInstallation.ts";
+import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "../readOnlyWorkflowShell.ts";
+import { makeReadOnlyGitGuard, type ReadOnlyGitGuard } from "../readOnlyGitConfig.ts";
+import { appendGitConfigPairs } from "../../git/gitConfigEnvironment.ts";
 import {
   ANTIGRAVITY_PERSONAL_AUTH,
   antigravityLaunchEnvironment,
   antigravityProfileSettings,
+  antigravityProfileDirectory,
   antigravityReadiness,
+  AntigravityReconnectRequired,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+  AntigravityAccountChangedError,
+  observeAntigravityCredential,
+  isAntigravityAuthCurrent,
+  ANTIGRAVITY_STALE_AUTH_MESSAGE,
+  beginAntigravityAuthAttempt,
+  updateAntigravityAuthState,
+  reconciledAntigravityState,
+  type AntigravityCredential,
   redactAntigravityKey,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -133,15 +157,11 @@ async function publishProfileFile(file: string, contents: string | Buffer): Prom
   }
 }
 
-export function antigravityProfileDirectory(stateDir: string, instanceId: string): string {
-  return path.join(
-    stateDir,
-    "providers",
-    "antigravity",
-    "accounts",
-    createHash("sha256").update(instanceId).digest("hex"),
-  );
-}
+export {
+  antigravityProfilesDirectory,
+  antigravityProfileDirectory,
+  antigravityProfileKey,
+} from "../antigravityAuthSupport.ts";
 
 export async function linkAntigravityUserSkills(home: string, userHome: string): Promise<void> {
   const hasCode = hasErrorCode;
@@ -234,12 +254,30 @@ export function antigravityAuthorizationUrl(value: string): string | undefined {
   }
 }
 
+/** The `useG1Credits` F5 last wrote; false when the file is missing or unreadable. */
+export async function storedUseAiCredits(settingsFile: string): Promise<boolean> {
+  try {
+    const value: unknown = JSON.parse(await fs.readFile(settingsFile, "utf8"));
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      (value as Record<string, unknown>).useG1Credits === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareAntigravityProfile(input: {
   stateDir: string;
   instanceId: string;
   environment: NodeJS.ProcessEnv;
   accountSetup?: boolean;
+  displayName?: string | undefined;
+  retryAuthentication?: boolean;
   auth?: AntigravityAuthConfig;
+  /** The instance's "Use AI credits when quota runs out" setting. */
+  useAiCredits?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const executable = await new AntigravityInstallation(input.stateDir).resolve();
@@ -247,16 +285,27 @@ export async function prepareAntigravityProfile(input: {
   await fs.mkdir(path.join(home, "antigravity-acp"), { recursive: true, mode: 0o700 });
   // Ordinary sessions, metadata and discovery need the same readiness the status shows: a key
   // must have passed Connect for exactly this method and key. Only account jobs skip it.
-  if (!input.accountSetup) {
-    const readiness = await antigravityReadiness({ profileDirectory: home, auth });
-    if (!readiness.ready)
-      throw new Error(readiness.message ?? "Sign in to Antigravity in Settings first.");
-  }
+  let credential: AntigravityCredential;
+  const state = input.accountSetup
+    ? undefined
+    : await updateAntigravityAuthState(home, async (current) => {
+        const readiness = await antigravityReadiness(
+          { ...input, profileDirectory: home, auth },
+          current,
+        );
+        if (readiness.readFailed) throw new AntigravityCredentialReadError();
+        if (readiness.reconnect)
+          throw new AntigravityReconnectRequired(input.displayName, readiness.firstSignIn);
+        if (!readiness.ready)
+          throw new Error(readiness.message ?? "Connect Antigravity in Settings first.");
+        credential = readiness.credential;
+        return reconciledAntigravityState(current, auth, credential);
+      });
   // Rewritten on every spawn so a method change never inherits the previous method's type.
-  await publishProfileFile(
-    path.join(home, "antigravity-acp", "settings.json"),
-    antigravityProfileSettings(auth),
-  );
+  // Callers without the instance setting (account jobs, capture scripts) keep the stored choice.
+  const settingsFile = path.join(home, "antigravity-acp", "settings.json");
+  const useAiCredits = input.useAiCredits ?? (await storedUseAiCredits(settingsFile));
+  await publishProfileFile(settingsFile, antigravityProfileSettings(auth, { useAiCredits }));
   const userHome =
     process.platform === "win32"
       ? input.environment.USERPROFILE || os.homedir()
@@ -280,36 +329,117 @@ export async function prepareAntigravityProfile(input: {
   await fs.chmod(wrapper, 0o700);
   // Python webbrowser shlex-splits commands containing %s, including quoted paths.
   const browser = `${quote(wrapper)} %s`;
-  return { executable, home, browser };
+  return { executable, home, browser, credential, revision: state?.revision };
+}
+
+/**
+ * `agy acp` arguments. A read-only workflow session adds `--sandbox`: shell commands run in
+ * Antigravity's OS sandbox (Seatbelt on macOS, namespaces on Linux, AppContainer on Windows 11
+ * 24H2+), with no network and no writes outside the workspace. Its permission prompts still reach
+ * F5, which refuses anything that writes. The app-data dir stays `antigravity-acp` because its
+ * sign-in tokens, conversations and plan artifacts live there, and F5 reads those from that path.
+ */
+export function antigravityAcpArgs(home: string, readOnlySandbox: boolean): ReadonlyArray<string> {
+  return [
+    "acp",
+    ...(readOnlySandbox ? ["--sandbox"] : []),
+    "--gemini-dir",
+    home,
+    "--app-data-dir",
+    "antigravity-acp",
+  ];
+}
+
+/**
+ * The runtime input the Antigravity driver launches with: everything the adapter asked for,
+ * including `readOnlySandbox`, plus the instance's own settings. Kept as a spread on purpose, so
+ * a field the adapter adds later can't be dropped by picking fields one by one.
+ */
+export function antigravityDriverRuntimeInput<Input extends object, Instance extends object>(
+  input: Input,
+  instance: Instance,
+): Input & Instance {
+  return { ...input, ...instance };
 }
 
 export const makeAntigravityAcpRuntime = (input: {
+  readonly owner?: import("../../resources/processOwners.ts").ProcessOwner;
+  readonly processPriority?: () => import("../AgentProcessPolicy.ts").AgentLaunchPolicy;
+  onAuthTransition?: () => void;
   stateDir: string;
   instanceId: string;
   environment: NodeJS.ProcessEnv;
+  expectedAccountRevision?: number;
+  retryAuthentication?: boolean;
   childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   cwd: string;
   resumeSessionId?: string;
   accountSetup?: boolean;
+  displayName?: string | undefined;
   onAuthorizationUrl?: (url: string) => void;
   mcpServers?: AcpSessionRuntimeOptions["mcpServers"];
+  sessionMeta?: AcpSessionRuntimeOptions["sessionMeta"];
   requestLogger?: AcpSessionRuntimeOptions["requestLogger"];
   logWritersRedact?: AcpSessionRuntimeOptions["logWritersRedact"];
   protocolLogging?: AcpSessionRuntimeOptions["protocolLogging"];
   sanitizeStderr?: AcpSessionRuntimeOptions["sanitizeStderr"];
   hasSensitiveConfiguration?: AcpSessionRuntimeOptions["hasSensitiveConfiguration"];
   auth?: AntigravityAuthConfig;
+  useAiCredits?: boolean;
+  /** A read-only workflow session: launch it in Antigravity's native sandbox. */
+  readOnlySandbox?: boolean;
+  /**
+   * A read-only workflow session, sandboxed or not. Where the sandbox can't start (F5's macOS
+   * desktop backend already runs in one), the session runs without `--sandbox` and F5's command
+   * policy decides every command.
+   */
+  readOnlyWorkflow?: boolean;
 }): Effect.Effect<AcpSessionRuntimeShape, AcpErrors.AcpError, Scope.Scope> =>
   Effect.gen(function* () {
     const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+    const complete =
+      !input.accountSetup && auth.authMethod === "oauth-personal"
+        ? beginAntigravityAuthAttempt(antigravityProfileDirectory(input.stateDir, input.instanceId))
+        : undefined;
     const prepared = yield* Effect.tryPromise({
-      try: () => prepareAntigravityProfile(input),
+      try: () =>
+        prepareAntigravityProfile({
+          ...input,
+          retryAuthentication: input.retryAuthentication ?? true,
+        }),
       catch: (cause) =>
         new AcpErrors.AcpTransportError({
-          detail: "Antigravity is not installed or its profile could not be prepared.",
+          detail:
+            cause instanceof AntigravityReconnectRequired ||
+            cause instanceof AntigravityCredentialReadError ||
+            cause instanceof AntigravityAuthStateUnreadableError ||
+            cause instanceof AntigravityUpdateRequiredError
+              ? cause.message
+              : "Antigravity is not installed or its profile could not be prepared.",
           cause,
         }),
     });
+    if (
+      input.expectedAccountRevision !== undefined &&
+      prepared.revision !== input.expectedAccountRevision
+    )
+      return yield* new AcpErrors.AcpTransportError({
+        detail: "Antigravity account changed during startup. Retry the message.",
+        cause: new AntigravityAccountChangedError(),
+      });
+    const recordAuth =
+      prepared.credential && prepared.revision !== undefined
+        ? complete?.(prepared.credential.material, prepared.revision)
+        : undefined;
+    if (complete && !recordAuth) {
+      const cause = new AntigravityAccountChangedError();
+      return yield* new AcpErrors.AcpTransportError({ detail: cause.message, cause });
+    }
+    const reconnect = () => {
+      if (recordAuth?.(true)) input.onAuthTransition?.();
+      const cause = new AntigravityReconnectRequired(input.displayName);
+      return new AcpErrors.AcpTransportError({ detail: cause.message, cause });
+    };
     const signInRequired = yield* Deferred.make<void>();
     let stderr = "";
     const announce = (value: string) => {
@@ -330,19 +460,81 @@ export const makeAntigravityAcpRuntime = (input: {
       }),
       (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
     );
+    const childEnvironment: NodeJS.ProcessEnv = {
+      ...antigravityEnvironment(
+        input.environment,
+        prepared.home,
+        prepared.executable.harnessPath,
+        prepared.browser,
+        auth,
+      ),
+      TMPDIR: tempDirectory,
+      TMP: tempDirectory,
+      TEMP: tempDirectory,
+      ...(input.readOnlySandbox === true || input.readOnlyWorkflow === true
+        ? READ_ONLY_WORKFLOW_ENVIRONMENT
+        : {}),
+    };
+    // Without the sandbox, commands F5 approves run unsandboxed: a repository's own Git helpers
+    // must not run for them (readOnlyGitConfig.ts). Git is asked with the child's environment,
+    // whose home differs from F5's, so it reads the config the child's Git will.
+    const readOnlyGitGuard =
+      input.readOnlyWorkflow === true && input.readOnlySandbox !== true
+        ? yield* Effect.promise(() => makeReadOnlyGitGuard(input.cwd, childEnvironment))
+        : undefined;
     const context = yield* Layer.build(
       AcpSessionRuntime.layer({
+        ...(input.owner ? { owner: input.owner } : {}),
+        ...(input.processPriority ? { processPriority: input.processPriority } : {}),
         cwd: input.cwd,
         ...(input.hasSensitiveConfiguration
           ? { hasSensitiveConfiguration: input.hasSensitiveConfiguration }
           : {}),
         ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
+        ...(input.sessionMeta ? { sessionMeta: input.sessionMeta } : {}),
         ...(input.logWritersRedact ? { logWritersRedact: true } : {}),
         ...(input.requestLogger ? { requestLogger: input.requestLogger } : {}),
         ...(input.protocolLogging ? { protocolLogging: input.protocolLogging } : {}),
         ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
         resumeMethod: "resume",
         authMethodId: auth.authMethod,
+        onAuthenticated: () =>
+          Effect.tryPromise({
+            try: async () => {
+              if (prepared.revision === undefined) return;
+              const latest = await updateAntigravityAuthState(prepared.home, async (state) => {
+                const credential =
+                  auth.authMethod === "oauth-personal"
+                    ? await observeAntigravityCredential(prepared.home)
+                    : undefined;
+                if (!isAntigravityAuthCurrent(input.stateDir, input.instanceId, auth))
+                  throw new AntigravityAccountChangedError(ANTIGRAVITY_STALE_AUTH_MESSAGE);
+                if (auth.authMethod === "oauth-personal" && !credential)
+                  throw new AntigravityReconnectRequired(input.displayName);
+                return reconciledAntigravityState(state, auth, credential);
+              });
+              if (latest.revision !== prepared.revision) throw new AntigravityAccountChangedError();
+              if (recordAuth?.(false)) input.onAuthTransition?.();
+            },
+            catch: (cause) =>
+              new AcpErrors.AcpTransportError({
+                cause,
+                detail:
+                  cause instanceof AntigravityCredentialReadError ||
+                  cause instanceof AntigravityAuthStateUnreadableError ||
+                  cause instanceof AntigravityReconnectRequired ||
+                  cause instanceof AntigravityAccountChangedError
+                    ? cause.message
+                    : "Could not verify the Antigravity account after authentication.",
+              }),
+          }),
+        mapAuthenticationError: (error) =>
+          auth.authMethod === "oauth-personal" &&
+          Schema.is(AcpErrors.AcpRequestError)(error) &&
+          error.code === -32603 &&
+          error.errorMessage.startsWith("No browser is available here")
+            ? reconnect()
+            : error,
         clientInfo: { name: "f5", version: "1" },
         hardening: { enabled: true, provider: "antigravity" },
         clientCapabilities: {
@@ -352,20 +544,9 @@ export const makeAntigravityAcpRuntime = (input: {
         },
         spawn: {
           command: prepared.executable.executablePath,
-          args: ["acp", "--gemini-dir", prepared.home, "--app-data-dir", "antigravity-acp"],
+          args: antigravityAcpArgs(prepared.home, input.readOnlySandbox === true),
           cwd: input.cwd,
-          env: {
-            ...antigravityEnvironment(
-              input.environment,
-              prepared.home,
-              prepared.executable.harnessPath,
-              prepared.browser,
-              auth,
-            ),
-            TMPDIR: tempDirectory,
-            TMP: tempDirectory,
-            TEMP: tempDirectory,
-          },
+          env: appendGitConfigPairs({ ...childEnvironment }, readOnlyGitGuard?.pairs ?? []),
           extendEnv: false,
         },
         transformStdoutLine: (line) => {
@@ -414,21 +595,20 @@ export const makeAntigravityAcpRuntime = (input: {
         Effect.raceFirst(
           runtime.start(),
           Deferred.await(signInRequired).pipe(
-            Effect.andThen(
-              Effect.fail(
-                new AcpErrors.AcpTransportError({
-                  detail: "Sign in to Antigravity in Settings before continuing.",
-                  cause: undefined,
-                }),
-              ),
-            ),
+            Effect.andThen(Effect.suspend(() => Effect.fail(reconnect()))),
           ),
         ),
       setSessionModel: (model) => runtime.setModel(model).pipe(Effect.as({})),
     };
     antigravityLaunchedVersions.set(shaped, prepared.executable.version ?? null);
+    if (readOnlyGitGuard) antigravityReadOnlyGitGuards.set(shaped, readOnlyGitGuard);
     return shaped;
   });
+
+/** The Git guard of a runtime launched for a policy-enforced read-only stage. */
+const antigravityReadOnlyGitGuards = new WeakMap<object, ReadOnlyGitGuard>();
+export const antigravityReadOnlyGitGuard = (runtime: object): ReadOnlyGitGuard | undefined =>
+  antigravityReadOnlyGitGuards.get(runtime);
 
 /**
  * The Antigravity version each runtime was spawned from. Checks that depend on the version (the
@@ -515,7 +695,10 @@ export const applyAntigravityModelSelection = <E>(input: {
   readonly requestedThinking: string | null | undefined;
   readonly customModels?: ReadonlyArray<string>;
   readonly state: AntigravitySelectionState;
-  readonly mapError: (cause: AcpErrors.AcpError | AntigravityModelUnavailableError) => E;
+  readonly mapError: (
+    cause: AcpErrors.AcpError | AntigravityModelUnavailableError,
+    selectedModel?: string,
+  ) => E;
 }): Effect.Effect<AntigravitySelectionResult, E> =>
   Effect.gen(function* () {
     const read = input.runtime.getConfigOptions;
@@ -529,6 +712,10 @@ export const applyAntigravityModelSelection = <E>(input: {
       input.requestedModel && input.requestedModel !== ANTIGRAVITY_DEFAULT_MODEL
         ? input.requestedModel
         : undefined;
+    const setModel = (model: string) =>
+      input.runtime
+        .setModel(model)
+        .pipe(Effect.mapError((cause) => input.mapError(cause, requested)));
     let explicitLevel = input.requestedThinking?.trim() || undefined;
     let target = requested;
     let switched = false;
@@ -545,7 +732,7 @@ export const applyAntigravityModelSelection = <E>(input: {
       let translated = false;
       if (base && suffix) {
         const priorLevel = antigravityThinkingOption(options)?.currentValue || undefined;
-        if (base !== current) yield* lift(input.runtime.setModel(base));
+        if (base !== current) yield* setModel(base);
         const levels = antigravityThinkingLevels(yield* read);
         if (levels?.levels.some((level) => level.value === suffix)) {
           translated = true;
@@ -575,7 +762,7 @@ export const applyAntigravityModelSelection = <E>(input: {
         );
     }
     if (target && target !== current && !switched) {
-      yield* lift(input.runtime.setModel(target));
+      yield* setModel(target);
       switched = true;
     }
     const model = target ?? current;
@@ -749,6 +936,62 @@ const writeAntigravitySessionMode = <E>(input: {
         ),
       );
     return input.target;
+  });
+
+// ── Read-only workflow turns ─────────────────────────────────────────────────
+
+/**
+ * Permission policy for a read-only workflow turn. It runs before the access-mode policy, saved
+ * thread grants and Full access, and never opens an approval prompt. The policy itself is shared
+ * with Cursor: see `acpReadOnlyWorkflowDecision`.
+ */
+export function antigravityReadOnlyWorkflowDecision(
+  input: AcpReadOnlyWorkflowDecisionInput,
+): "allow" | "deny" {
+  return acpReadOnlyWorkflowDecision(input);
+}
+
+/** `antigravityReadOnlyWorkflowDecision` with the reason for a refusal. */
+export function antigravityReadOnlyWorkflowVerdict(
+  input: AcpReadOnlyWorkflowDecisionInput,
+): AcpReadOnlyWorkflowVerdict {
+  return acpReadOnlyWorkflowVerdict(input);
+}
+
+/** Read-only workflow sessions never run with native auto-approval, whatever the thread says. */
+export function antigravityWorkflowRuntimeMode(
+  runtimeMode: RuntimeMode,
+  workflowExecutionProfile: string | undefined,
+): RuntimeMode {
+  return workflowExecutionProfile ? "approval-required" : runtimeMode;
+}
+
+/**
+ * Enters Plan before a workflow prompt and confirms the session reports it. A runtime without
+ * Plan, or one that reports any other mode afterwards, fails the turn before anything is sent.
+ */
+export const enterAntigravityWorkflowPlanMode = <E>(input: {
+  readonly runtime: Pick<
+    AcpSessionRuntimeShape,
+    "getModeState" | "getConfigOptions" | "setNativeMode" | "setConfigOption"
+  >;
+  readonly mapError: (cause: AcpErrors.AcpError | AntigravityModeUnavailableError) => E;
+}): Effect.Effect<string, E> =>
+  Effect.gen(function* () {
+    yield* writeAntigravitySessionMode({ ...input, target: "plan" });
+    const effective = antigravityAdvertisedModes(
+      yield* input.runtime.getModeState,
+      yield* input.runtime.getConfigOptions,
+    ).current;
+    if (effective !== "plan")
+      return yield* Effect.fail(
+        input.mapError(
+          new AntigravityModeUnavailableError(
+            "Antigravity could not confirm Plan mode, so F5 cannot keep this workflow turn read-only. Start a new session to continue.",
+          ),
+        ),
+      );
+    return effective;
   });
 
 /**

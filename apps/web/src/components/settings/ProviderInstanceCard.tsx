@@ -17,6 +17,7 @@ import { Link } from "@tanstack/react-router";
 import { ChevronDownIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import {
+  ClaudeSettings,
   isProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -34,7 +35,7 @@ import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
-import { DraftInput } from "../ui/draft-input";
+import { DraftInput, type DraftInputProps } from "../ui/draft-input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -62,6 +63,56 @@ import {
 } from "./providerStatus";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+const CLAUDE_COMPACT_WINDOW_FIELD = {
+  key: "autoCompactWindow",
+  label: "Auto-compact window",
+  schema: ClaudeSettings.fields.autoCompactWindow,
+  format: "number",
+  defaultValue: "0",
+} satisfies DriverFieldDef;
+
+function ProviderConfigDraftInput({
+  value,
+  onCommit,
+  "aria-describedby": descriptionId,
+  ...props
+}: Omit<DraftInputProps, "onCommit"> & {
+  readonly onCommit: (value: string) => string | undefined;
+}) {
+  const errorId = useId();
+  const [rejected, setRejected] = useState<{
+    value: string;
+    message: string;
+    savedValue: string;
+  }>();
+  if (rejected && rejected.savedValue !== value) {
+    setRejected(undefined);
+  }
+  return (
+    <>
+      <DraftInput
+        {...props}
+        value={rejected?.value ?? value}
+        aria-invalid={rejected ? true : undefined}
+        aria-describedby={
+          rejected ? [descriptionId, errorId].filter(Boolean).join(" ") : descriptionId
+        }
+        onCommit={(next) => {
+          const message = onCommit(next);
+          setRejected(
+            message === undefined ? undefined : { value: next, message, savedValue: value },
+          );
+        }}
+      />
+      {rejected ? (
+        <span id={errorId} role="alert" className="mt-1 block text-xs text-destructive">
+          {rejected.message} It was not saved.
+        </span>
+      ) : null}
+    </>
+  );
+}
 
 const REDACTED_EMAIL_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -377,6 +428,9 @@ export function ProviderEnvironmentSection(props: {
         {rows.some((row) => row.valueRedacted === true)
           ? " Remove and re-add a saved variable to rename it or make it plain text."
           : null}
+        {rows.some((row) => row.name === "F5_CLIPROXY_API_KEY" && row.valueRedacted)
+          ? " Changing the CLIProxyAPI hub address clears the saved key unless you enter one."
+          : null}
       </span>
     </div>
   );
@@ -389,6 +443,10 @@ interface ProviderInstanceCardProps {
   readonly liveProvider: ServerProvider | undefined;
   readonly isExpanded: boolean;
   readonly onExpandedChange: (open: boolean) => void;
+  /** Open the inventory scrolled to its hooks (a link asked for this instance). */
+  readonly focusHooks?: boolean | undefined;
+  /** With `focusHooks`: the project whose hooks the inventory lists first. */
+  readonly focusHooksProjectId?: string | undefined;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => void;
   readonly dismissedProviderUpdateAdvisory?: string | undefined;
   readonly onDismissProviderUpdateAdvisory?: ((latestVersion: string) => void) | undefined;
@@ -449,6 +507,8 @@ export function ProviderInstanceCard({
   liveProvider,
   isExpanded,
   onExpandedChange,
+  focusHooks = false,
+  focusHooksProjectId,
   onUpdate,
   onDelete,
   onRunProviderUpdate,
@@ -603,12 +663,7 @@ export function ProviderInstanceCard({
           ? nextConfigBlobWithString(instance.config, field.key, "")
           : nextConfigBlobWithValue(instance.config, field.key, decoded);
     } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: "Check provider configuration",
-        description: error instanceof Error ? error.message : "Invalid field value.",
-      });
-      return;
+      return error instanceof Error ? error.message : "Invalid field value.";
     }
     // A secret field's presence flag: blank keeps nothing to send; a new value replaces the
     // stored secret, and an explicit clear deletes it on the server.
@@ -616,6 +671,18 @@ export function ProviderInstanceCard({
       nextConfig = nextConfigBlobWithValue(nextConfig, field.redactedKey, false);
     const { config: _omit, ...rest } = instance;
     onUpdate(nextConfig !== undefined ? { ...rest, config: nextConfig } : rest);
+    return undefined;
+  };
+
+  const updateConfigFieldWithToast = (field: DriverFieldDef, value: string) => {
+    const error = updateConfigField(field, value);
+    if (error) {
+      toastManager.add({
+        type: "error",
+        title: "Check provider configuration",
+        description: error,
+      });
+    }
   };
 
   const updateCustomModels = (next: ReadonlyArray<CustomModelSetting>) => {
@@ -887,6 +954,71 @@ export function ProviderInstanceCard({
                 />
               </label>
             ) : null}
+            {driverKind === "antigravity" &&
+            !(
+              typeof instance.config === "object" &&
+              instance.config !== null &&
+              "authMethod" in instance.config &&
+              instance.config.authMethod === "gemini-api-key"
+            ) ? (
+              <>
+                <label className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-5">
+                  <span className="text-xs">
+                    Read limits with the Antigravity CLI
+                    <span className="block text-muted-foreground">
+                      Runs Antigravity's own /usage and /credits commands, which Google's terms
+                      allow. F5 never calls Google's quota APIs or uses your sign-in token directly.
+                    </span>
+                  </span>
+                  <Switch
+                    aria-label="Read limits with the Antigravity CLI"
+                    // On by default: only an explicit false turns reads off.
+                    checked={
+                      !(
+                        typeof instance.config === "object" &&
+                        instance.config !== null &&
+                        "readLimitsWithCli" in instance.config &&
+                        instance.config.readLimitsWithCli === false
+                      )
+                    }
+                    onCheckedChange={(value) =>
+                      onUpdate({
+                        ...instance,
+                        config: nextConfigBlobWithValue(
+                          instance.config,
+                          "readLimitsWithCli",
+                          value,
+                        ),
+                      })
+                    }
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3 sm:px-5">
+                  <span className="text-xs">
+                    Use AI credits when quota runs out
+                    <span className="block text-muted-foreground">
+                      Lets Antigravity spend your Google AI credits after a 5-hour or weekly quota
+                      runs out. Applies to sessions started after the change.
+                    </span>
+                  </span>
+                  <Switch
+                    aria-label="Use AI credits when quota runs out"
+                    checked={
+                      typeof instance.config === "object" &&
+                      instance.config !== null &&
+                      "useAiCredits" in instance.config &&
+                      instance.config.useAiCredits === true
+                    }
+                    onCheckedChange={(value) =>
+                      onUpdate({
+                        ...instance,
+                        config: nextConfigBlobWithValue(instance.config, "useAiCredits", value),
+                      })
+                    }
+                  />
+                </label>
+              </>
+            ) : null}
             {driverKind === "claudeAgent" && (
               <div className="space-y-3 border-t px-4 py-3">
                 <label className="flex items-center justify-between gap-2 text-xs">
@@ -969,130 +1101,124 @@ export function ProviderInstanceCard({
                     }
                   />
                 </label>
-                <label className="block text-xs">
-                  Auto-compact window (tokens; 0 uses the CLI default)
-                  <input
-                    key={String(
-                      typeof instance.config === "object" &&
-                        instance.config !== null &&
-                        "autoCompactWindow" in instance.config
-                        ? instance.config.autoCompactWindow
-                        : 0,
-                    )}
-                    className="mt-1 block w-full rounded border p-2"
-                    type="number"
-                    min="0"
-                    step="1"
-                    defaultValue={
-                      typeof instance.config === "object" &&
-                      instance.config !== null &&
-                      "autoCompactWindow" in instance.config
-                        ? Number(instance.config.autoCompactWindow)
-                        : 0
+                <div>
+                  <label
+                    htmlFor={`provider-instance-${instanceId}-autoCompactWindow`}
+                    className="text-xs"
+                  >
+                    Auto-compact window (tokens; 0 uses the CLI default)
+                  </label>
+                  <ProviderConfigDraftInput
+                    id={`provider-instance-${instanceId}-autoCompactWindow`}
+                    className="mt-1"
+                    inputMode="numeric"
+                    value={
+                      readDriverConfigField(instance.config, CLAUDE_COMPACT_WINDOW_FIELD) ||
+                      CLAUDE_COMPACT_WINDOW_FIELD.defaultValue
                     }
-                    onBlur={(event) => {
-                      const value = Number(event.target.value);
-                      if (
-                        Number.isSafeInteger(value) &&
-                        (value === 0 || (value >= 100000 && value <= 1000000))
-                      )
-                        onUpdate({
-                          ...instance,
-                          config: nextConfigBlobWithValue(
-                            instance.config,
-                            "autoCompactWindow",
-                            value,
-                          ),
-                        });
-                    }}
+                    onCommit={(next) => updateConfigField(CLAUDE_COMPACT_WINDOW_FIELD, next)}
                   />
-                </label>
+                </div>
               </div>
             )}
             {driverOption?.fields
               .filter((field) =>
                 isDriverConfigFieldVisible(instance.config, field, driverOption.fields),
               )
-              .map((field) => (
-                <div key={field.key} className="border-t border-border/60 px-4 py-3 sm:px-5">
-                  <label htmlFor={`provider-instance-${instanceId}-${field.key}`} className="block">
-                    <span className="text-xs font-medium text-foreground">{field.label}</span>
-                    {field.type === "select" ? (
-                      <NativeSelect
-                        id={`provider-instance-${instanceId}-${field.key}`}
-                        className="mt-1.5 w-full"
-                        value={readDriverConfigField(instance.config, field)}
-                        onChange={(event) => updateConfigField(field, event.currentTarget.value)}
-                      >
-                        {(field.options ?? []).map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    ) : (
-                      <DraftInput
-                        id={`provider-instance-${instanceId}-${field.key}`}
-                        className="mt-1.5"
-                        type={field.type === "password" ? "password" : undefined}
-                        autoComplete={field.type === "password" ? "off" : undefined}
-                        value={readDriverConfigField(instance.config, field)}
-                        onCommit={(next) => {
-                          // Leaving a stored secret's blank field untouched keeps the secret.
-                          if (
-                            !next &&
-                            hasStoredDriverSecret(instance.config, field) &&
-                            !readDriverConfigField(instance.config, field)
-                          )
-                            return;
-                          updateConfigField(field, next);
-                        }}
-                        placeholder={
-                          hasStoredDriverSecret(instance.config, field)
-                            ? "Stored - enter a new value to replace"
-                            : field.placeholder
-                        }
-                        disabled={
-                          field.key === "binaryPath" &&
-                          driverKind === "claudeAgent" &&
-                          isolatedProfile
-                        }
-                        spellCheck={false}
-                      />
-                    )}
-                    {hasStoredDriverSecret(instance.config, field) ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        className="mt-1.5"
-                        onClick={() => updateConfigField(field, "")}
-                      >
-                        Remove stored key
-                      </Button>
-                    ) : null}
-                    {field.key === "binaryPath" &&
-                    driverKind === "claudeAgent" &&
-                    isolatedProfile ? (
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        Isolated profiles use the bundled Claude runtime to keep keychain sign-ins
-                        separate.
-                      </span>
-                    ) : null}
-                    {field.description ? (
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        {field.description}
-                      </span>
-                    ) : null}
-                    {field.key === "binaryPath" && driverKind === "codex" ? (
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        Default binary paths now use bundled Codex {CODEX_PROTOCOL_BASELINE_VERSION}
-                        , which may be older than your PATH install. Set an absolute path to keep a
-                        newer CLI or wrapper.
-                      </span>
-                    ) : null}
-                  </label>
-                </div>
-              ))}
+              .map((field) => {
+                const inputId = `provider-instance-${instanceId}-${field.key}`;
+                const showIsolatedNote =
+                  field.key === "binaryPath" && driverKind === "claudeAgent" && isolatedProfile;
+                const showCodexNote = field.key === "binaryPath" && driverKind === "codex";
+                const descriptionId =
+                  showIsolatedNote || field.description || showCodexNote
+                    ? `${inputId}-description`
+                    : undefined;
+                return (
+                  <div key={field.key} className="border-t border-border/60 px-4 py-3 sm:px-5">
+                    <div>
+                      <label htmlFor={inputId} className="text-xs font-medium text-foreground">
+                        {field.label}
+                      </label>
+                      {field.type === "select" ? (
+                        <NativeSelect
+                          id={inputId}
+                          aria-describedby={descriptionId}
+                          className="mt-1.5 w-full"
+                          value={readDriverConfigField(instance.config, field)}
+                          onChange={(event) =>
+                            updateConfigFieldWithToast(field, event.currentTarget.value)
+                          }
+                        >
+                          {(field.options ?? []).map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      ) : (
+                        <ProviderConfigDraftInput
+                          id={inputId}
+                          aria-describedby={descriptionId}
+                          className="mt-1.5"
+                          type={field.type === "password" ? "password" : undefined}
+                          autoComplete={field.type === "password" ? "off" : undefined}
+                          value={readDriverConfigField(instance.config, field)}
+                          onCommit={(next) => {
+                            // Leaving a stored secret's blank field untouched keeps the secret.
+                            if (
+                              !next &&
+                              hasStoredDriverSecret(instance.config, field) &&
+                              !readDriverConfigField(instance.config, field)
+                            )
+                              return;
+                            return updateConfigField(field, next);
+                          }}
+                          placeholder={
+                            hasStoredDriverSecret(instance.config, field)
+                              ? "Stored - enter a new value to replace"
+                              : field.placeholder
+                          }
+                          disabled={showIsolatedNote}
+                          spellCheck={false}
+                        />
+                      )}
+                      {hasStoredDriverSecret(instance.config, field) ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          className="mt-1.5"
+                          onClick={() => updateConfigFieldWithToast(field, "")}
+                        >
+                          Remove stored key
+                        </Button>
+                      ) : null}
+                      {descriptionId ? (
+                        <div id={descriptionId}>
+                          {showIsolatedNote ? (
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              Isolated profiles use the bundled Claude runtime to keep keychain
+                              sign-ins separate.
+                            </span>
+                          ) : null}
+                          {field.description ? (
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              {field.description}
+                            </span>
+                          ) : null}
+                          {showCodexNote ? (
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              Default binary paths now use bundled Codex{" "}
+                              {CODEX_PROTOCOL_BASELINE_VERSION}, which may be older than your PATH
+                              install. Set an absolute path to keep a newer CLI or wrapper.
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
 
             {customBinary ? (
               <div className="border-t px-4 py-3">
@@ -1159,7 +1285,11 @@ export function ProviderInstanceCard({
               />
             )}
             {providerRuntimeCapabilities(String(instance.driver)).instanceInventory && (
-              <ProviderInventorySection instanceId={instanceId} />
+              <ProviderInventorySection
+                instanceId={instanceId}
+                focusHooks={focusHooks}
+                focusProjectId={focusHooksProjectId}
+              />
             )}
             {driverOption !== undefined ? (
               <ProviderModelsSection

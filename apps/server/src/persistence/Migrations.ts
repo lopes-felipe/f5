@@ -6,9 +6,16 @@ import Migration0171 from "./Migrations/171_SessionAutoCompactThreshold.ts";
 import Migration0172 from "./Migrations/172_ThreadSideChat.ts";
 import Migration0173 from "./Migrations/173_SessionAuthFailure.ts";
 import Migration0174 from "./Migrations/174_WorktreeGroups.ts";
-import Migration0175 from "./Migrations/175_WorkflowBenchmark.ts";
-import Migration0176 from "./Migrations/176_WorkflowBenchmarkSubagents.ts";
-import Migration0177 from "./Migrations/177_RepairDuplicateWorkflowCosts.ts";
+import Migration0175 from "./Migrations/175_UsageSpeedAndExternalIdentity.ts";
+import Migration0176 from "./Migrations/176_McpHubGovernance.ts";
+import Migration0177 from "./Migrations/177_McpRepositoryTrust.ts";
+import Migration0178 from "./Migrations/178_MobileDevices.ts";
+import Migration0179 from "./Migrations/179_PendingApprovalActivityLookup.ts";
+import Migration0180 from "./Migrations/180_ThreadPullRequestLookupCollation.ts";
+import Migration0181 from "./Migrations/181_PullRequestWatchPermanentFailures.ts";
+import Migration0182 from "./Migrations/182_McpAppToolCallReceipts.ts";
+import Migration0183 from "./Migrations/183_AppContextDeliveries.ts";
+import Migration0184 from "./Migrations/184_HtmlRenderModelContext.ts";
 import Migration0161 from "./Migrations/161_UsageNativeIdentity.ts";
 import Migration0154 from "./Migrations/154_DesktopActivityPendingIndex.ts";
 import Migration0155 from "./Migrations/155_BackgroundWorkNativeParentSession.ts";
@@ -100,7 +107,15 @@ import Migration0077 from "./Migrations/077_PrHubAttentionVersion.ts";
  */
 
 import * as Migrator from "effect/unstable/sql/Migrator";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Layer from "effect/Layer";
+
+import {
+  BASELINE_DDL_STATEMENTS,
+  BASELINE_MIGRATION_ID,
+  BASELINE_SEED_STATEMENTS,
+  EFFECT_SQL_MIGRATIONS_TABLE_SQL,
+} from "./BaselineSchema.ts";
 
 // Import all migrations statically
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -202,6 +217,14 @@ import Migration0097 from "./Migrations/097_RestartTurnMarkers.ts";
 import Migration0098 from "./Migrations/098_StorageAutomationAudit.ts";
 
 import Migration0099 from "./Migrations/099_RewindDraftThreadIndex.ts";
+import Migration0185 from "./Migrations/185_QueueCheckpointOverlap.ts";
+import Migration0186 from "./Migrations/186_NextTurnQueueHolds.ts";
+import Migration0187 from "./Migrations/187_CheckpointCaptureAttempts.ts";
+import Migration0188 from "./Migrations/188_QueueSendConditions.ts";
+import Migration0189 from "./Migrations/189_QueueSessionFailureAcknowledgement.ts";
+import Migration0190 from "./Migrations/190_WorkflowBenchmark.ts";
+import Migration0191 from "./Migrations/191_WorkflowBenchmarkSubagents.ts";
+import Migration0192 from "./Migrations/192_RepairDuplicateWorkflowCosts.ts";
 
 import Migration0100 from "./Migrations/100_ProjectionThreadTitleState.ts";
 
@@ -216,9 +239,24 @@ export const MIGRATIONS = {
   "172_ThreadSideChat": Migration0172,
   "173_SessionAuthFailure": Migration0173,
   "174_WorktreeGroups": Migration0174,
-  "175_WorkflowBenchmark": Migration0175,
-  "176_WorkflowBenchmarkSubagents": Migration0176,
-  "177_RepairDuplicateWorkflowCosts": Migration0177,
+  "175_UsageSpeedAndExternalIdentity": Migration0175,
+  "176_McpHubGovernance": Migration0176,
+  "177_McpRepositoryTrust": Migration0177,
+  "178_MobileDevices": Migration0178,
+  "179_PendingApprovalActivityLookup": Migration0179,
+  "180_ThreadPullRequestLookupCollation": Migration0180,
+  "181_PullRequestWatchPermanentFailures": Migration0181,
+  "182_McpAppToolCallReceipts": Migration0182,
+  "183_AppContextDeliveries": Migration0183,
+  "184_HtmlRenderModelContext": Migration0184,
+  "185_QueueCheckpointOverlap": Migration0185,
+  "186_NextTurnQueueHolds": Migration0186,
+  "187_CheckpointCaptureAttempts": Migration0187,
+  "188_QueueSendConditions": Migration0188,
+  "189_QueueSessionFailureAcknowledgement": Migration0189,
+  "190_WorkflowBenchmark": Migration0190,
+  "191_WorkflowBenchmarkSubagents": Migration0191,
+  "192_RepairDuplicateWorkflowCosts": Migration0192,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,
@@ -415,18 +453,130 @@ const loader = Migrator.fromRecord(MIGRATIONS);
  */
 const run = Migrator.make({});
 
+const BASELINE_MIGRATION_ENTRIES: ReadonlyArray<{
+  readonly migrationId: number;
+  readonly name: string;
+}> = Object.keys(MIGRATIONS)
+  .map((key) => {
+    const separator = key.indexOf("_");
+    return {
+      migrationId: Number.parseInt(key.slice(0, separator), 10),
+      name: key.slice(separator + 1),
+    };
+  })
+  .filter((entry) => entry.migrationId <= BASELINE_MIGRATION_ID)
+  .toSorted((left, right) => left.migrationId - right.migrationId);
+
+if (LATEST_MIGRATION_ID < BASELINE_MIGRATION_ID) {
+  throw new Error(
+    `LATEST_MIGRATION_ID (${LATEST_MIGRATION_ID}) is behind BASELINE_MIGRATION_ID (${BASELINE_MIGRATION_ID}); regenerate BaselineSchema.ts.`,
+  );
+}
+
+/**
+ * Bootstraps a completely empty SQLite database directly to `BASELINE_MIGRATION_ID`
+ * in a single `BEGIN IMMEDIATE` transaction, recording all baseline migration IDs
+ * in `effect_sql_migrations`. The emptiness probe runs inside the transaction so
+ * concurrent openers cannot race into duplicate `CREATE TABLE` statements.
+ *
+ * @internal Exported for migration bootstrap tests.
+ */
+export const applyBaselineSchemaIfFresh = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const existingTables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+        LIMIT 1
+      `;
+      if (existingTables.length > 0) {
+        return false;
+      }
+      for (const statement of BASELINE_DDL_STATEMENTS) {
+        yield* sql.unsafe(statement);
+      }
+      for (const statement of BASELINE_SEED_STATEMENTS) {
+        yield* sql.unsafe(statement);
+      }
+      yield* sql.unsafe(EFFECT_SQL_MIGRATIONS_TABLE_SQL);
+      for (const entry of BASELINE_MIGRATION_ENTRIES) {
+        yield* sql`
+          INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (${entry.migrationId}, ${entry.name})
+        `;
+      }
+      return true;
+    }),
+  );
+});
+
+/**
+ * Run all migrations incrementally from scratch without the fresh-DB baseline
+ * fast path.
+ *
+ * @internal Test and baseline-regeneration helper only; production code must use `runMigrations`.
+ */
+export const runIncrementalMigrations = Effect.gen(function* () {
+  yield* run({ loader });
+});
+
+/** Reconstruct the reference schema for an imported backup's migration version. */
+export function runMigrationsThrough(version: number) {
+  const entries = Object.entries(MIGRATIONS).filter(([key]) => Number.parseInt(key, 10) <= version);
+  return run({ loader: Migrator.fromRecord(Object.fromEntries(entries)) });
+}
+
+// Preview builds used these IDs before main assigned them. Apply the missing
+// main migrations in order before running newer migrations that may need them.
+const repairBenchmarkPreviewMigrations = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [tracking] = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (!tracking) return;
+  const collisions = [
+    [168, "WorkflowBenchmark", "ProviderExtensionStatuses", Migration0168],
+    [169, "WorkflowBenchmarkSubagents", "ThreadContextBoundaries", Migration0169],
+    [170, "RepairDuplicateWorkflowCosts", "ProjectPinArchive", Migration0170],
+    [175, "WorkflowBenchmark", "UsageSpeedAndExternalIdentity", Migration0175],
+    [176, "WorkflowBenchmarkSubagents", "McpHubGovernance", Migration0176],
+    [177, "RepairDuplicateWorkflowCosts", "McpRepositoryTrust", Migration0177],
+  ] as const;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const recorded = yield* sql<{ migration_id: number; name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations
+        WHERE migration_id IN (168, 169, 170, 175, 176, 177)
+      `;
+      const byId = new Map(recorded.map(({ migration_id, name }) => [migration_id, name]));
+      for (const [id, previewName, mainName, migration] of collisions) {
+        if (byId.get(id) !== previewName) continue;
+        yield* migration;
+        yield* sql`
+          UPDATE effect_sql_migrations SET name = ${mainName} WHERE migration_id = ${id}
+        `;
+      }
+    }),
+  );
+});
+
 /**
  * Run all pending migrations.
  *
- * Creates the migrations tracking table (effect_sql_migrations) if it doesn't exist,
- * then runs any migrations with ID greater than the latest recorded migration.
- *
- * Returns array of [id, name] tuples for migrations that were run.
- *
- * @returns Effect containing array of executed migrations
+ * On a brand-new database, bootstraps directly from `BaselineSchema` (migrations
+ * 1..BASELINE_MIGRATION_ID) in a single transaction and then runs any newer
+ * incremental migrations. Existing databases skip the baseline and run any
+ * migrations with ID greater than the latest recorded migration.
  */
 export const runMigrations = Effect.gen(function* () {
   yield* Effect.log("Running migrations...");
+  const appliedBaseline = yield* applyBaselineSchemaIfFresh;
+  if (appliedBaseline) {
+    yield* Effect.log(`Applied squashed baseline schema (1..${BASELINE_MIGRATION_ID})`);
+  } else {
+    yield* repairBenchmarkPreviewMigrations;
+  }
   yield* run({ loader });
   yield* Effect.log("Migrations ran successfully");
 });

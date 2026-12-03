@@ -12,10 +12,13 @@ import { recallComposerMentions } from "~/composerMentionHistoryStore";
 import { collapseExpandedComposerCursor } from "~/composer-logic";
 import { type AppSettings, useAppSettingsSelector } from "~/appSettings";
 import { ComposerUsageLimits } from "../../usage/ComposerUsageLimits";
-import { useEffect, useRef, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useId, useState, useSyncExternalStore } from "react";
+import { usePendingQuestion } from "./usePendingQuestion";
+import { buildPendingUserInputAnswers } from "~/pendingUserInput";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { isKeyboardEventComposing } from "~/lib/keyboardComposition";
 import { hasVisibleFocusPopup } from "~/lib/keyboardFocus";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { stepPromptHistory, type PromptHistoryPosition } from "./promptHistory";
 import type * as React from "react";
 import { proposedPlanTitle } from "~/proposedPlan";
@@ -34,6 +37,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { relativePathForDisplay } from "~/lib/attachedFiles";
 import { ComposerPromptEditor } from "~/components/ComposerPromptEditor";
 import { buildExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import { findSnapshotContext } from "~/lib/snapshotClipboard";
+import { CopySnapshotButton } from "../CopySnapshotButton";
 import {
   ComposerCommandMenu,
   composerCommandMenuEmptyText,
@@ -207,15 +212,51 @@ export function ChatComposer({
     activePendingApproval,
     pendingUserInputs,
     respondingRequestIds,
-    activePendingProgress,
     isComposerApprovalState,
   } = pendingInteraction;
+  const pendingRequest = pendingUserInputs[0] ?? null;
+  const {
+    answers,
+    index,
+    progress: activePendingProgress,
+  } = usePendingQuestion(threadId, pendingRequest);
+  const pendingText = activePendingProgress?.customAnswer;
+  const pendingQuestionKey =
+    pendingRequest && activePendingProgress
+      ? JSON.stringify([pendingRequest.requestId, activePendingProgress.activeQuestion?.id])
+      : null;
+  const [pendingCursor, setPendingCursor] = useState<{
+    key: string;
+    value: string;
+    cursor: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (pendingText !== undefined) pendingInteraction.onSyncPendingAnswer(pendingText);
+  }, [pendingText, pendingQuestionKey, pendingInteraction.onSyncPendingAnswer]);
+  const editorCursor =
+    pendingText === undefined
+      ? composerCursor
+      : pendingCursor?.key === pendingQuestionKey && pendingCursor?.value === pendingText
+        ? pendingCursor.cursor
+        : collapseExpandedComposerCursor(
+            pendingText,
+            pendingText.length,
+            activePendingProgress?.activeDraft?.mentions,
+          );
+  const onEditorChange = useStableCallback<Parameters<ChatComposerProps["onPromptChange"]>, void>(
+    (...args) => {
+      if (pendingQuestionKey !== null) {
+        setPendingCursor({ key: pendingQuestionKey, value: args[0], cursor: args[1] });
+      }
+      onPromptChange(...args);
+    },
+  );
   const isComposerQuestionState = !activePendingApproval && pendingUserInputs.length > 0;
   const freshArm = useFreshSessionStore((state) => state.arms[threadId]);
   // The editor points at the highlighted option only while the list is on screen.
   const composerSuggestionsVisible = composerMenuOpen && !isComposerApprovalState;
   const { interactionMode, showPlanFollowUpPrompt, activeProposedPlan } = modeControls;
-  const { isConnecting, isPendingTurnDispatchBlocked, phase, revertInProgress } = sendControls;
+  const { isPendingTurnDispatchBlocked, phase, revertInProgress } = sendControls;
   const {
     composerImages,
     isDragOverComposer,
@@ -284,15 +325,15 @@ export function ChatComposer({
     threadId,
     blocked:
       expanded ||
-      !!attachmentStatus.error ||
+      // Errors, limit notices, failed uploads and unsaved images stay in view.
+      attachmentsNeedAttention ||
       composerMenuOpen ||
       isDragOverComposer ||
       sendControls.isPreparingWorktree ||
       !!activePendingApproval ||
       pendingUserInputs.length > 0 ||
       showPlanFollowUpPrompt ||
-      sendControls.pendingComposerImageImportCount > 0 ||
-      attachments.nonPersistedComposerImageIdSet.size > 0,
+      sendControls.pendingComposerImageImportCount > 0,
     formRef: composerFormRef,
     getTimeline,
   });
@@ -307,7 +348,6 @@ export function ChatComposer({
       const active = document.activeElement;
       if (
         collapsed ||
-        isConnecting ||
         isComposerApprovalState ||
         isPendingTurnDispatchBlocked ||
         // Refocusing an already focused editor collapses its live selection
@@ -325,14 +365,16 @@ export function ChatComposer({
     collapsed,
     composerEditorRef,
     composerFormRef,
-    isConnecting,
     isComposerApprovalState,
     isPendingTurnDispatchBlocked,
   ]);
 
   // Escape order: an open composer popup closes itself (it holds focus), then
   // ChatView dismisses suggestions, then an expanded editor shrinks.
-  const handleCommandKey: ChatComposerProps["onComposerCommandKey"] = (key, event) => {
+  const handleCommandKey = useStableCallback<
+    Parameters<ChatComposerProps["onComposerCommandKey"]>,
+    boolean
+  >((key, event) => {
     if (key === "Escape" && isKeyboardEventComposing(event)) return false;
     if (onComposerCommandKey(key, event)) return true;
     if (key === "Escape" && expanded) {
@@ -379,10 +421,10 @@ export function ChatComposer({
       { suppressAutocomplete: true },
     );
     return true;
-  };
+  });
 
   // Insert "@" at the caret so the file autocomplete opens, as if typed.
-  const handleMentionFile = () => {
+  const handleMentionFile = useStableCallback(() => {
     const current = composerEditorRef.current?.readSnapshot();
     if (!current) return;
     const next = insertComposerMentionTrigger(
@@ -395,7 +437,7 @@ export function ChatComposer({
       next.expandedCursor,
       next.mentions,
     );
-    onPromptChange(
+    onEditorChange(
       next.value,
       nextCursor,
       next.expandedCursor,
@@ -404,7 +446,7 @@ export function ChatComposer({
       next.mentions,
     );
     composerEditorRef.current?.focusAt(nextCursor);
-  };
+  });
 
   const expandToggleVisible =
     expandBudget !== null &&
@@ -414,7 +456,7 @@ export function ChatComposer({
     (expanded ||
       prompt.length >= EXPAND_TOGGLE_MIN_CHARS ||
       hasAtLeastNewlines(prompt, EXPAND_TOGGLE_MIN_NEWLINES));
-  const toggleExpanded = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const toggleExpanded = useStableCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     setExpandedFor(expanded ? null : threadId);
     // A pointer press never took focus (see onMouseDown), so the editor kept its
     // selection. Keyboard activation moved focus here: hand it back without
@@ -424,7 +466,7 @@ export function ChatComposer({
         ?.querySelector<HTMLElement>(EDITOR_SELECTOR)
         ?.focus({ preventScroll: true });
     }
-  };
+  });
 
   return (
     <PopupOwnerAttributesContext value={expanded ? EXPANDED_POPUP_OWNER_ATTRIBUTES : undefined}>
@@ -550,8 +592,8 @@ export function ChatComposer({
                   pendingUserInputs={pendingUserInputs}
                   cwd={threadWorkspaceCwd(activeThread, activeProject)}
                   respondingRequestIds={respondingRequestIds}
-                  answers={pendingInteraction.activePendingDraftAnswers}
-                  questionIndex={pendingInteraction.activePendingQuestionIndex}
+                  answers={answers}
+                  questionIndex={index}
                   onSelectOption={pendingInteraction.onSelectActivePendingUserInputOption}
                   onToggleOption={pendingInteraction.onToggleActivePendingUserInputOption}
                   onAdvance={pendingInteraction.onAdvanceActivePendingUserInput}
@@ -701,6 +743,8 @@ export function ChatComposer({
                                     src: image.previewUrl,
                                     name: image.name,
                                     mimeType: image.mimeType,
+                                    source: image.source,
+                                    snapshotContext: findSnapshotContext(image, composerImages),
                                     ...(image.uploadId ? {} : { sourceBlob: image.file }),
                                   },
                                   { x: event.clientX, y: event.clientY },
@@ -728,6 +772,20 @@ export function ChatComposer({
                               <span className="line-clamp-3">{name}</span>
                             </div>
                           )}
+                          {image?.source === "snapshot" && previewUrl ? (
+                            <CopySnapshotButton
+                              className="absolute left-1 top-1"
+                              threadId={threadId}
+                              item={{
+                                src: previewUrl,
+                                name: image.name,
+                                mimeType: image.mimeType,
+                                source: image.source,
+                                sourceBlob: image.file.size > 0 ? image.file : undefined,
+                                snapshotContext: findSnapshotContext(image, composerImages),
+                              }}
+                            />
+                          ) : null}
                           {image ? (
                             <AttachmentUploadProgress image={image} threadId={threadId} />
                           ) : (
@@ -811,8 +869,22 @@ export function ChatComposer({
               {collapsed && attachmentCount > 0 ? (
                 <button
                   type="button"
+                  data-composer-attachment-disclosure="true"
                   className="mb-1 flex motion-safe:animate-fade-in items-center gap-1 text-xs text-muted-foreground"
-                  onClick={expand}
+                  onClick={() => {
+                    expand();
+                    // This button unmounts on expand; keep keyboard focus in the composer.
+                    requestAnimationFrame(() => {
+                      const tray = document.getElementById(attachmentTrayId);
+                      const target = tray?.querySelector<HTMLElement>(
+                        "button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
+                      );
+                      target?.focus();
+                      // A chip still fading in from `visibility: hidden` can refuse focus.
+                      if (!target || document.activeElement !== target)
+                        composerEditorRef.current?.focus();
+                    });
+                  }}
                   aria-expanded={false}
                   aria-controls={attachmentTrayId}
                 >
@@ -821,6 +893,7 @@ export function ChatComposer({
                 </button>
               ) : null}
               <ComposerPromptEditor
+                workspaceCwd={threadWorkspaceCwd(activeThread, activeProject)}
                 richTextEnabled={settings.composerRichTextEnabled}
                 ref={composerEditorRef}
                 mentions={
@@ -837,14 +910,14 @@ export function ChatComposer({
                       ? activePendingProgress.customAnswer
                       : prompt
                 }
-                cursor={composerCursor}
+                cursor={editorCursor}
                 terminalContexts={
                   !isComposerApprovalState && pendingUserInputs.length === 0
                     ? composerTerminalContexts
                     : []
                 }
                 onRemoveTerminalContext={attachments.removeComposerTerminalContextFromDraft}
-                onChange={onPromptChange}
+                onChange={onEditorChange}
                 onCommandKeyDown={handleCommandKey}
                 onPaste={attachments.onComposerPaste}
                 placeholder={
@@ -865,7 +938,6 @@ export function ChatComposer({
                               : "Ask F5 to build, fix, or explain... (@ files, / commands)"
                 }
                 disabled={
-                  isConnecting ||
                   isComposerApprovalState ||
                   isPendingTurnDispatchBlocked ||
                   activePendingProgress?.activeQuestion?.allowCustomAnswer === false
@@ -914,7 +986,13 @@ export function ChatComposer({
                 prompt={prompt}
                 send={sendControls}
                 mode={modeControls}
-                pending={pendingInteraction}
+                pending={{
+                  ...pendingInteraction,
+                  activePendingProgress,
+                  activePendingResolvedAnswers: pendingRequest
+                    ? buildPendingUserInputAnswers(pendingRequest.questions, answers)
+                    : null,
+                }}
                 sendShortcutLabel={sendShortcutLabel}
                 leading={
                   isComposerFooterCompact ? null : (

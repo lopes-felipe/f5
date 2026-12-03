@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import { Effect, Exit, Layer, ManagedRuntime, Ref, Scope } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import WebSocket, { WebSocketServer } from "ws";
@@ -82,7 +81,10 @@ it("measures the production renderer, real WS backpressure and native terminal s
   const directory = mkdtempSync(path.join(tmpdir(), "f5-interactive-perf-"));
   // Old pinned builds predate the protocol constant; their welcome fixture uses v1.
   const protocolVersion = (Contracts as { F5_PROTOCOL_VERSION?: number }).F5_PROTOCOL_VERSION ?? 1;
-  const data = createBrowserFixture(protocolVersion);
+  const requestedBatch = process.env.F5_PERF_SIDEBAR_BATCH;
+  const sidebarBatch =
+    requestedBatch === "replay" || requestedBatch === "churn" ? requestedBatch : undefined;
+  const data = createBrowserFixture(protocolVersion, sidebarBatch);
   const clients = Effect.runSync(Ref.make(new Set<WebSocket>()));
   const controller = makeWebSocketSendController({ clients });
   const scope = Effect.runSync(Scope.make());
@@ -435,6 +437,7 @@ it("measures the production renderer, real WS backpressure and native terminal s
         browserOutput,
         smoke ? "smoke" : "measurement",
         String(minutes),
+        ...(sidebarBatch ? [sidebarBatch] : []),
       ],
       { stdio: ["ignore", "inherit", "inherit"] },
     );
@@ -447,6 +450,9 @@ it("measures the production renderer, real WS backpressure and native terminal s
     report.metadata.browser = browser.browser;
     report.metadata.browserConfig = browser.config;
     report.fixtureStats = browser.loaded;
+    for (const [name, value] of Object.entries(browser.diagnostics?.sidebarBatch ?? {})) {
+      if (typeof value === "number") report.diagnostics["browser.sidebarBatch." + name] = value;
+    }
     const final = browser.diagnostics?.final;
     for (const group of ["work", "gauges"])
       for (const [name, value] of Object.entries(final?.[group] ?? {}))

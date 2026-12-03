@@ -8,7 +8,8 @@ import { promisify } from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { assertSuccess } from "@effect/vitest/utils";
-import { Effect, FileSystem, Metric, Path } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Metric, Path } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import { afterEach, beforeEach, describe, expect, it as vitestIt, vi } from "vitest";
 import * as commandResolution from "./spawn/resolveCommand.ts";
 
@@ -20,10 +21,23 @@ import {
   launchDetached,
   launchedAppEnvironment,
   resolveAvailableEditors,
+  resolveAvailableEditorsForConfig,
   resolveBrowserLaunch,
   resolveEditorLaunch,
   resolveFileManagerRevealLaunch,
 } from "./open";
+
+it.effect("uses an empty editor list when config discovery takes five seconds", () =>
+  Effect.gen(function* () {
+    const interrupted = yield* Deferred.make<void>();
+    const fiber = yield* resolveAvailableEditorsForConfig(
+      Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("5 seconds");
+    assert.deepEqual(yield* Fiber.join(fiber), []);
+    yield* Deferred.await(interrupted);
+  }),
+);
 
 // An empty PATH on linux, which has no app-bundle lookup, so launches fall back
 // to bare commands regardless of what this host has installed.
@@ -127,11 +141,11 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       const command = path.join(dir, "cursor.CMD");
 
       for (const [cwd, args] of [
-        ["/tmp/workspace", ["--classic", "/tmp/workspace"]],
-        ["/tmp/workspace/AGENTS.md:48", ["--classic", "--goto", "/tmp/workspace/AGENTS.md:48"]],
+        ["C:\\workspace", ["--classic", "C:\\workspace"]],
+        ["C:\\workspace\\AGENTS.md:48", ["--classic", "--goto", "C:\\workspace\\AGENTS.md:48"]],
         [
-          "/tmp/workspace/src/open.ts:71:5",
-          ["--classic", "--goto", "/tmp/workspace/src/open.ts:71:5"],
+          "C:\\workspace\\src\\open.ts:71:5",
+          ["--classic", "--goto", "C:\\workspace\\src\\open.ts:71:5"],
         ],
       ] as const) {
         const launch = yield* resolveEditorLaunch({ cwd, editor: "cursor" }, "win32", env);
@@ -696,7 +710,7 @@ vitestIt.skipIf(process.platform === "win32")(
       expect(launches()).toEqual([
         { ...recovered, target: "/workspace" },
         { ...recovered, target: "/workspace" },
-        { ...base, target: "https://example.com" },
+        { ...base, target: "https://example.com/" },
         { ...base, target: "/invalid-response" },
         { ...base, target: "/timed-out-probe" },
         { ...base, target: "/existing-display", display: ":5" },

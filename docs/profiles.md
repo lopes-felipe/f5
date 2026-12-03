@@ -14,6 +14,9 @@ Account usage is read through each configured provider instance, using the same 
 
 ## Existing data and layout
 
+Host profiles can add [remote environments](remote-environments.md) to run
+individual projects on SSH hosts.
+
 Default keeps its existing paths and provider logins. No existing data moves. Default continues to inherit shell provider credentials. Other profiles discard ambient provider credentials and use their managed homes; explicit provider API tokens configured on an instance still take precedence. GitHub credentials are profile-owned in every profile, including Default; shell GitHub tokens and workstation gh logins are not inherited.
 
 For a resolved default state directory `D`, profile metadata lives in the sibling directory `D-profiles`, never inside `D`:

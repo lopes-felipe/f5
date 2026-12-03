@@ -6,6 +6,1251 @@ Unreleased entries now live as one file each under [`changes/`](changes/README.m
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-02
+
+### Added
+
+- Antigravity shows its 5-hour and weekly limits again, on by default for Google-account
+  instances. F5 runs the CLI's own `/usage` command for them, which Antigravity's terms now allow,
+  and still never calls Google's quota APIs directly. Turn off **Read limits with the Antigravity
+  CLI** in Settings → Providers to stop it. An "off" saved by an earlier beta is reset once.
+- When an Antigravity turn stops on an exhausted quota, the Limits card says so and shows when the
+  quota resets. The card also no longer claims the installed Antigravity version can't report
+  limits.
+- Copy a Snap Shot from its attachment or image preview and paste it into another composer in the same F5 profile with its capture context. Reloaded drafts retain Snap Shot context for copying.
+- Edit custom theme CSS in Appearance settings. In a full-access thread, ask an agent to apply a theme with custom colors and CSS to connected clients.
+- Find published themes in the Command Palette and ask an agent to remove themes you no longer use.
+- On macOS, drag file links and file mentions from a chat into Finder or another app.
+- Put a JPEG, PNG, or WebP up to 16 MiB beside a published theme to use it as wallpaper through the theme's CSS.
+- Published wallpapers update in connected clients when the image changes and retry after temporary download failures.
+- Pair the F5 iPhone companion over Tailscale from Settings → Phone access. See conversations that need attention, follow live responses, answer supported requests, and receive notifications from the host.
+- Keep iPhones paired across host restarts and temporary listener changes. Large transcripts can open with pending decisions, rewinds discard stale history, and approval cards show why the host is asking.
+- Register iPhone notifications after permission is granted and clear duplicate push registrations when a phone is paired again.
+- Added iPhone connection checks for saved Tailscale addresses, attachment transfers, and thread-list loading times.
+- Send text replies from the iPhone companion. F5 saves drafts on the phone and checks send receipts after a disconnect or app restart.
+- Claude can show full Markdown drafts and other messages before a turn ends. Quote that text directly from the conversation.
+- Agents can link up to 100 pull request URLs to a thread or unlink all thread links in selected states in one call. Batch results identify any updates that failed, and the work log shows the successful count.
+- Assign a keyboard shortcut to regenerate the focused thread’s title.
+- Click the version in Settings → About to copy it to the clipboard.
+- Agents can open a browser preview directly at a development server port. The work log shows the port and path used.
+- Choose whether to queue a reply, steer a supported running turn, or stop it from the iPhone composer.
+- Collapsed workflows in the sidebar list the threads that are running or waiting on you under
+  their row, so a follow-up turn in a finished workflow stays visible without expanding it.
+- Group iPhone conversations by project within each Home section and add actions to settle, snooze, or archive them.
+- Rename the paired phone and manage its notification preferences in the iPhone app.
+- Take or choose photos to attach to iPhone replies, with saved drafts and safe retries after a disconnect.
+- Implement a proposed plan from iPhone in Build mode. F5 checks that the plan still matches the one shown on the phone before the turn starts.
+- Start a text conversation from iPhone in an existing project checkout and recover the first send after a disconnect.
+- The Upstream page has a Mobile area, so upstream changes to the mobile app can be followed like
+  any other area.
+- An agent can update an HTML page it showed earlier instead of adding another copy. The earlier
+  version collapses to one line with **Show newest**, and stays available with
+  **Show this version**.
+- HTML pages agents show can be interactive. Turn on **Interactive HTML pages** in Conversation
+  settings, and a page can send a message from a click once you allow it, and tell the agent
+  what you chose in it with your next message. It is off by default, and turning it off keeps
+  stored page state from reaching the agent.
+- The iPhone app shows HTML pages agents publish as cards in the conversation. Tap one to open
+  it full screen. Pages never reach the network, and a page over 8 MiB asks you to open it on the
+  desktop. This needs a new iPhone build.
+- MCP app tool approvals offer **Allow for this session**, which stops asking for that tool in
+  that app until the agent's session changes.
+- Custom themes can now use `@position-try` rules for anchor positioning.
+- Open Settings → Performance to inspect resource usage, download a redacted report, or record a CPU profile. With background resource collection enabled, Home highlights sustained memory pressure and event-loop delays.
+- Sample server and child-process CPU and resident memory, track observed detached jobs, and summarize resource history with `f5 perf report`.
+- Settings › Conversation › Scroll to new messages chooses between gliding smoothly to new content
+  and jumping to it instantly. Reduce Motion always jumps.
+- The Antigravity Limits card shows your remaining Google AI credits, read with the CLI's own
+  `/credits` command. A new **Use AI credits when quota runs out** switch (off by default) lets
+  Antigravity spend them after a 5-hour or weekly quota is exhausted.
+- Let standalone servers listen on a private Unix socket, read an auth token from a private file, and suppress automatic network lookups.
+- Support installing or staging an update from a local runtime archive with a supplied size and SHA-256 digest.
+- Add managed Linux host lifecycle commands and a verified chunked upload path for remote runtime archives.
+- Add an experimental profile gateway for connecting to an F5 runtime over SSH.
+- Add experimental SSH environments to host profiles and choose where a project runs when adding it.
+- F5 can notify you when queued turns need attention in another conversation. Queue notifications are enabled by default and have their own notification preferences.
+- Queue turns for a specific time, after a successful turn, or until you release them.
+- Home shows queues across conversations and can release all manual pauses in one action.
+- **Endpoint-safe commands** (Settings → Threads, off by default) stops Claude, Cursor, Antigravity,
+  Grok and custom ACP threads from running shell commands that corporate endpoint-security software
+  tends to terminate F5 for, such as listing every process, scanning another vendor's executable,
+  reading `~/.ssh` or other agents' home folders, or deleting recursively outside the thread's
+  folder. Claude is told why the command did not run; the other agents only see that it was rejected.
+  It is a guardrail, not a sandbox: commands an agent runs without asking F5 are not checked.
+- Deny supported approval requests and reply to single free-text questions from iPhone notifications when request details are enabled.
+- Review changed files and read-only checkpoint diffs from an iPhone conversation.
+- Inspect, edit, reorder, cancel, promote, and pause or resume manually held queued turns in F5 for iPhone.
+- Follow planning, review, and investigation stages, open participant conversations, and retry failed workflows from iPhone.
+- The work log header has All / Tools / Hooks / Issues chips that filter the current chat only. A
+  filtered group shows how many steps it hides, with a "Show all" link, so the Settings default no
+  longer hides work silently.
+- Long work groups offer "Show all" next to "Show 6 more".
+- Failed or long work rows expand to show their full output, with a Copy button.
+- Finished tool rows show how long they ran, and collapsed work groups show their total duration.
+- A "Keep earlier turns' work" setting keeps reads, searches and other tool calls of finished turns
+  in the work log instead of only their edits. A call that never reported its completion no longer
+  shows a spinner there.
+- Work groups have a "⋯" menu that copies the group as Markdown, or only its issues.
+- Alt+Down and Alt+Up jump to the next or previous work log group with an error or warning, open it
+  and focus its header. They work outside text fields and can be rebound as `timeline.nextIssue` and
+  `timeline.previousIssue`.
+
+### Changed
+
+- The New Workflow dialog now opens on the workflow type you last started, with the models you
+  used for it (including extra authors or reviewers) and that type's options, such as own-model
+  review or the document type. Each type keeps its own setup, and switching type loads it. The
+  prompt, files, compare branch, plans directory, cost limit and reader persona still start
+  empty.
+- Turning on auto-post for a code review is remembered for that project only, and only after a
+  review that actually posted. The checkbox shows when it is on, even before a PR link is added,
+  so it can be turned off.
+- New branches are named `<prefix>/<type>/<slug>` (for example `f5/fix/login-redirect`), using the
+  Branch prefix setting or `f5` when it is empty. A new thread starts on a readable
+  `<prefix>/wip/<slug>` placeholder taken from its first message instead of `t3code/<hex>`, and
+  F5 gives it its final name before the first push. Pull request checkouts use
+  `<prefix>/pr-<n>/<head>`; existing `t3code/...` branches keep working.
+- Custom theme CSS supports up to 100,000 characters. An environment's published theme library can hold up to 2 MiB.
+- Desktop logs show which shutdown phases finished and how long they took, making slow quits
+  easier to diagnose.
+- What an MCP app tells the agent reaches it once per change instead of with every message,
+  which saves tokens on long threads, with Codex and Claude alike. It is sent again in a new
+  agent conversation, after a provider handoff, a compaction (including Codex's and Claude's
+  own) or a rewind. When state the agent received is cleared, replaced or rewound away, the next
+  message says so once. A Claude slash command does not count as delivering it. State from before a context
+  clear is no longer sent and no longer counts toward the app state limit.
+- Exported traces and metrics always appear under the `f5-server` service in the `f5` namespace,
+  even if you set a different service name or namespace in `OTEL_RESOURCE_ATTRIBUTES`.
+  Custom resource labels such as `host.name` still work.
+- The Jump to latest button is translucent with a higher-contrast label. It stays solid in
+  system high-contrast mode.
+- The README now links directly to the changelog fragment guide.
+- The next-turn queue shows each hold with the actions that can clear it, a recent history, and copyable diagnostics.
+
+### Performance
+
+- Typing an answer or moving between agent questions updates the composer without re-rendering the rest of the chat.
+- The first message sent to a cold thread loads its recent activity directly, saving a scan through older activity.
+- Terminal clients can request a smaller snapshot for their own connection. The web terminal and shared session events keep the full retained scrollback.
+- Streaming plans and thinking updates reuse the surrounding timeline rows, reducing work in long chats.
+- The chat and composer retain fewer old renders during long sessions.
+- Recently opened conversations keep their timeline visible while messages reload, reducing blank flashes when switching threads.
+- Remote browsers can reuse unchanged F5 web files when reconnecting or reloading. Only
+  fingerprinted files listed in the web build are cached as immutable.
+- ACP agents show the first text immediately and group subsequent chunks into short updates, reducing event traffic during long replies.
+- Desktop installers and updates are smaller because F5 bundles its JavaScript dependencies and
+  ships only the packages and native binaries needed at runtime.
+- macOS updates can reuse unchanged fonts and 3D models, reducing incremental download sizes.
+- Start new agent processes at lower priority by default and support configurable idle and memory-based session stopping.
+- Share overlapping Git status scans and show local changes before pull request metadata loads.
+- New thread opens the draft immediately while project settings load. Early sends wait for the workspace default and ask you to send again if the workspace is still being selected, the draft changes, or the default fails or switches to your local checkout. Reopened drafts keep their workspace.
+- Checkpoint capture skips repositories that exceed the capture budget and saves the repositories that completed. Capture activities include elapsed time and skipped repositories.
+- The checkpoint reactor attempts each finished turn once, including across restarts.
+- After a failed capture, retry the latest finished turn from the command palette to save the current files.
+- The worktree picker loads faster in repositories with many worktrees. F5 reuses each worktree's
+  change state for up to a minute while its Git index and HEAD are unchanged, runs more checks in
+  parallel, and no longer rescans every worktree when the window regains focus. Edits that don't
+  touch the index can take up to a minute to show; Refresh on the Worktrees page checks again
+  right away.
+- F5 now removes the Git checkpoint refs of deleted threads once a day. With storage cleanup on,
+  threads archived more than 30 days ago also keep only their newest checkpoint. Large
+  repositories with thousands of old refs list branches and run Git commands faster. Rewind stays
+  fully available for active and recently archived threads.
+
+### Fixed
+
+- The sidebar now lists workflow steps that have no thread yet, such as plan reviews waiting
+  behind the four that run at once, as "Waiting", "Starting" or "Failed" rows, and a phase's
+  count includes them. A three-author run with self-review shows "Reviews 9" instead of only
+  the reviews already running.
+- Planning and document workflows no longer fail an author for writing a long plan. Plans are
+  measured together before the merge, and only the ones that don't fit get a short follow-up turn
+  asking the author to condense them to their share. A branch that still doesn't fit after two
+  attempts stops with a Retry button.
+- Long question headers wrap in expanded cards so you can read them in full.
+- XLSX previews still open when a long cell would be shortened in the middle of an emoji.
+- Joining a running terminal preserves line breaks and tab stops when the saved history starts
+  inside a cut-off control sequence.
+- The Usage page's Claude card links to claude.ai's Usage settings when Claude keeps limit resets
+  to its own apps, instead of showing no limit resets with no explanation.
+- Agent preview tools forget closed tabs and use the active preview tab on subsequent calls.
+- MCP **Import → Detect configurations** no longer looks like it did nothing when it finds no
+  servers. It says so and lists the files it read. It now also reads VS Code's user `mcp.json`, and
+  warns that VS Code's `envFile` and sandbox settings are not imported.
+- In a separate profile, Detect reads only the profile's own home folder, where other clients'
+  configuration usually doesn't exist. It now offers **Also look in my home folder**, which adds
+  your own `~/.claude.json`, `~/.codex/config.toml` and other clients' files, all unselected.
+- Finished code reviews in the sidebar show the pull request they reviewed instead of whichever
+  PR the project folder's checked-out branch belongs to. Investigation and document workflows, and
+  a feature's planning threads, no longer show that branch's PR either. Existing reviews pick up
+  their reviewed PR the next time F5 starts.
+- On macOS, F5 replaces stale fnm directories in PATH when the login shell provides a usable Node
+  executable, preserving the inherited Node version when the replacement is missing.
+- Load a file's diff on demand when GitHub leaves it out of the changed-files list because of its size.
+- Fixed the Phone access buttons for saving APNs settings and renaming paired devices.
+- Antigravity keeps its discovered models after an update, a restart, a settings change or
+  turning the instance off and on, instead of falling back to only "Antigravity Default". If the
+  picker already lost them, refresh provider status on the Antigravity card once.
+- Keep the composer’s focus callbacks from retaining the chat’s initial render state.
+- Open PR Hub views refresh their linked threads when a link is added or removed.
+- If the Claude CLI exits as a turn starts, F5 reports the failure and clears the working or stopping state.
+- Claude replies stream as they arrive, and the final text corrects the streamed reply in place.
+- Turns that go silent during a provider retry now time out and show the retry error. Once the provider responds again, the turn can keep working or wait for an answer without the old retry interrupting it.
+- Include the iOS encryption declaration in F5 builds so TestFlight can process uploads without the recurring export-compliance questionnaire.
+- Keep typing and pasting in the chat composer while reconnecting. Sending resumes after the connection is ready.
+- Desktop profile windows reopen at their last position and size when the saved placement fits a connected display.
+- Switching a draft’s project carries its prompt, images, and reply reference while keeping terminal selections in the original draft.
+- Slow editor discovery no longer stalls server configuration indefinitely.
+- F5 servers can start on Linux ARM64 using the bundled terminal binary.
+- Keep editing a draft while a thread loads its messages. Sending becomes available when the thread’s details are ready.
+- Agent pull request tools and your own PR actions keep working while GitHub returns server
+  errors to background PR sync, instead of failing for minutes with "Thread tool failed. Check
+  the PR target, account and current thread".
+- When a forge refuses a pull request tool call, the agent now learns why, for example that
+  requests are paused and when to retry, or that the account needs reconnecting.
+- Antigravity keeps personal Google sign-ins in each provider instance’s credential file. Reconnect the instance in Settings → Providers if its sign-in was stored in the system keyring.
+- Existing personal OAuth threads keep their F5 history and start a fresh native session the first time they use isolated file storage.
+- Keep phone drafts recoverable across queue holds, rejected sends, and storage errors. Reject stale steering without turning it into a new send.
+- Prevent plan-authored links from granting transcript access when implementing a proposal.
+- Preserve unsaved phone names and improve unread completion tracking and Markdown rendering.
+- Refreshing pull request checks also updates PR Hub's status and merge availability.
+- On Windows, clicking a completed-thread notification opens the thread even after the
+  notification has moved into Notification Center.
+- When an ACP agent rejects a model selection, F5 names the selected model and explains how to retry.
+- Expanding stacked composer notices keeps the timeline in place while the agent is working.
+- Factory Droid accepts choices and custom text submitted through its AskUser cards.
+- Grok background commands that finish during a reply show their result when the reply ends, including failures followed by a duplicate completion notice.
+- Home-relative file links open in the read-only file panel outside your project, with media previews, browsable breadcrumbs, and editor handoff.
+- ACP command activity now shows a status or tool name in web chat and on iPhone when the agent provides no shell command.
+- Image reads by Antigravity and other ACP agents now offer a workspace image preview in chat.
+- Antigravity shows the provider error and tries to continue once when a 404 arrives after the model has replied.
+- F5 restores instructions after compaction on older Codex versions once the turn ends. Codex 0.171 and newer preserve those instructions themselves.
+- F5 protects worktrees with tracked edits hidden from Git status by index flags during storage cleanup and manual removal.
+- Git status and push use the correct remote tracking branch when a local branch shares its name.
+- Pull request watches recover after forge outages and stop after repeated access or confirmed not-found errors.
+- Turn and review diffs keep blank context lines and the correct line numbers even with Git's blank context suppression enabled.
+- Chat images reload when an agent changes the file at the same path.
+- Editing keyboard shortcuts preserves unreadable rules and reports where they appear in the configuration.
+- A failed plan follow-up preserves any newer draft and leaves the visible composer alone after you switch threads.
+- Background task Stop controls stay disabled while the stopped tasks wind down, with a timeout for retrying.
+- Pull request merge controls stay visible and explain why they're disabled while stack membership is being checked.
+- Word previews can open documents with embedded SVG pictures. A picture that resolves to SVG may
+  appear as a placeholder.
+- Unsigned macOS builds used for local development and CI receive a fresh ad hoc signature after
+  Electron applies its security settings.
+- Antigravity turns now finish when a subagent goes idle without sending a reply.
+- The Antigravity skill picker now shows skills from custom paths declared by installed plugins
+  and skips plugin folders that Antigravity cannot load because their manifest is missing or invalid.
+- Codex instances with shadow homes now start when their model caches are split by originator.
+- Imported Codex threads keep their saved names, including names at the start of a large session index’s recent entries.
+- Report an invalid Antigravity credential directory on Windows so F5 can distinguish a storage problem from a missing sign-in.
+- Relative times such as "just now" and "5m ago" in the sidebar, command palette, search, PR Hub,
+  Upstream, Usage and Settings now keep counting instead of freezing at the value first shown.
+- Clicking an image in an HTML render opens it in the image viewer with the page's other
+  images, so you can step through them.
+- Clicking a label inside an HTML render, or a page script that scrolls an element into view,
+  no longer scrolls the conversation.
+- Videos inside an HTML render can play and go full screen, and Escape always leaves full
+  screen in the desktop app.
+- Zooming a full-screen HTML render reflows the page to fit instead of enlarging it past the
+  edges, and full screen stays at a readable width on wide windows.
+- Agents are told to fix pages whose height follows the window through `vb` or `vmax` units,
+  signed or exponent values such as `+100vh` or `1e2vh`, or styles a script writes out, instead
+  of those pages growing until sizing pauses.
+- MCP apps keep working after their session goes idle or F5 restarts. The app loads right
+  away, and the first tool call you start in it resumes the session in the thread's
+  workspace, without sending a message.
+- An MCP app whose tool call fails while it waits for you to finish a form still opens, so
+  you can complete it.
+- MCP apps no longer flash white in dark mode while they load, and a full-screen app's header
+  stays clear of the desktop window controls.
+- Tool calls made from an open MCP app can return images, up to 8 MiB, instead of failing, and
+  app requests with empty values no longer fail.
+- Implementation reviews can start or retry after large checkpoint changes. Reviewers receive smaller file changes and a description of omitted content.
+- Working-tree and branch-range review previews also keep smaller complete file changes and name omitted files when the patch exceeds the preview limit.
+- Following a running conversation glides smoothly to new messages again, instead of jumping, and
+  new messages no longer leave an empty gap before they appear.
+- Sending a message and Jump to latest glide to the end when it is close by.
+- Local workflows with automatic reviews verify the implementation branch before queuing and sending feedback, including after a restart. Restoring the recorded branch lets reviews continue even if thread metadata is stale. Setup reports unreadable Git checkouts, detached HEAD, and temporary branches before implementation starts.
+- Implementation agents are reminded to keep changes in the checkout used by workflow reviews and checkpoints.
+- Local implementation turns and their retries verify the recorded checkout immediately before provider delivery. Restoring the recorded branch allows a blocked delivery to proceed.
+- Local implementations remember the assigned project folder even when another folder has the same branch. A rejected implementation delivery exposes Retry in the workflow and reuses the original delivery after the checkout is restored.
+- An Antigravity turn that stops on an exhausted quota without a reset time now takes the reset
+  from the account's limits, so the card shows it and a queued message resumes on time.
+- The slash menu defaults to an exact command match, so typing `/compact` can no longer default to `/autocompact`.
+- Typing digits in the file editor or its find field no longer selects an answer to a waiting question.
+- Re-importing a CLI session refreshes its existing thread before it has run in F5, even when the import limit retains fewer messages. Truncation notices stay visible after the first F5 turn.
+- The chat no longer jitters up and down at the bottom while any thread streams, and switching threads lands steadily at the end. Smooth scrolling still glides new and streaming content.
+- Queued turns send as soon as the previous turn ends and the agent is idle, even while F5 saves a checkpoint.
+- Rewind warns when restoring a checkpoint may restore edits from the following turn.
+- Queue pauses are tracked by cause, so retrying delivery or fixing a workspace preserves unrelated pauses.
+- Resuming after a failed turn acknowledges that turn and keeps later session updates from pausing the queue again.
+- Keep queued turns held for unresolved rewinds, recover queue controls after delivery or worktree failures, and preserve long send schedules and unsaved schedule edits.
+- Keep checkpoints on their own turns during overlapping captures and leave skipped repositories untouched during later captures and rewinds.
+- Pause queued turns when a provider fails before a turn starts, and keep Stop effective for later automatic submissions.
+- Rewind to the retained turn's checkpoint even when a later turn reserved its checkpoint number first.
+- Keep queued prompts and provider error details out of shareable queue diagnostics.
+- Settings → Performance now says why it cannot measure agents and terminals, for example that
+  the system refused to run `ps`, and the server log records it once. The downloaded report
+  includes the kind of failure and labels desktop processes (Main, Window, GPU).
+- Collapsed work log summaries count each edited or read file once, even when the agent touched it
+  several times, and show errors and warnings as separate pills instead of folding them into
+  "N more". Failed calls from earlier turns stay in the work log, so their errors still count.
+- Side-question (aside) rows in the work log match the other rows and expand to show the answer.
+- Filtering the work log no longer merges two separate computer or preview runs into one card.
+- On Windows, Codex profiles now reliably detach private files that were still hard-linked to the
+  shared Codex home, instead of leaving them shared on some disks.
+
+### Security
+
+- F5 omits HTTP usernames, passwords, and query tokens when identifying repositories. New fork
+  remotes added during pull-request checkout use the configured Git credentials instead of any
+  username or token embedded in the clone URL.
+- Changing an OpenCode server URL, a text generator endpoint, or Grok's CLIProxyAPI hub URL clears
+  its saved credential unless you enter a credential for the new address.
+- Desktop preview controls now accept requests only from an authorized F5 window’s top frame.
+- ZIP and Office previews enforce their XML size limits for uppercase and mixed-case file extensions.
+- Approving an MCP app tool call now gets a single-use token from the server, minted when you
+  choose Allow, that binds the arguments you reviewed to one call within 60 seconds, so changed
+  arguments or a new session are refused. This checks what F5 shows you; like before, any
+  signed-in F5 client can still approve calls. A request retried with the same operation id
+  never runs the tool a second time, and F5 keeps no copy of tool results.
+- Custom theme CSS can no longer load remote files through shorthand declarations with variable
+  fallbacks, even when a later declaration overrides part of the shorthand.
+- Close existing WebSockets, private downloads, and gateway tunnels when their browser session is logged out, expires, or is evicted.
+- Require authentication by default on local web servers and background services, and create single-use browser sign-in links with f5 web-url.
+- Check Host and browser origin before authentication. Reverse proxies must be configured with a trusted address and external origin.
+- Store the default loopback browser session under its exact origin so services on another port never receive F5's session credential.
+- Preserve exact browser origins for local web sessions, including trailing dots, and accept canonical default ports from trusted proxies.
+- Fix local sign-in links for development profiles and explicitly configured credentials. Keep attachment images and downloads working with browser sessions.
+
+## [0.1.14] - 2026-11-27
+
+### Added
+
+- Grok, Antigravity, custom ACP agents, OpenCode, Muse Code, and Pi now use your MCP servers.
+  F5 connects to each server and gives every session its own local endpoint, applying enabled and
+  disabled tools. Servers that need OAuth sign-in are not available to these agents yet, and a
+  conversation warns about any server its agent did not get.
+- Project MCP settings list the connections these agents use under **Other agents**, with their
+  state, errors, and a **Reconnect** button.
+- Choose the app icon in Settings > Appearance, including the classic one.
+- After an update that changes the icon, F5 offers to restart a macOS Dock that still shows the
+  old one.
+- MCP server commands, arguments, environment values, working directories, URLs, and headers can
+  use `${env:NAME}` or `${env:NAME:-default}`, resolved from the provider account's environment
+  when the server starts (a URL can take its port from one). A server that needs an unset variable is skipped, and settings name the
+  variable. Import converts `${NAME}` references to this form.
+- MCP import detects Cursor, VS Code, Claude Desktop, and OpenCode configuration, and accepts
+  pasted VS Code and OpenCode documents, including comments and trailing commas.
+- MCP settings can sign in to remote MCP servers used by Cursor, OpenCode, Muse Code, Pi, and ACP
+  agents, from either scope and with no conversation running. F5 opens the browser only when you
+  click Sign in, and you can paste the redirected address when the browser runs on another
+  machine. A sign-in is shared by every project that uses the same server, and access tokens
+  renew automatically. An abandoned or failed sign-in leaves the existing sign-in in place. Servers that send their own
+  Authorization never use this sign-in, and their headers never reach separate sign-in hosts.
+- The chat's MCP chip shows each server's status for Cursor and other agents that reach MCP
+  servers through F5, with a Sign in button when a server needs one. Every server in the chip
+  links to its panel in MCP settings.
+- MCP servers can have a description and can be turned off for individual agents. A server's
+  Overview lists each agent as Supported, Limited (with the options that agent ignores), or Off.
+  Sign-in results now appear in settings as soon as they finish, without polling.
+- Each MCP tool can be set to Allow, Ask or Block, with a server default for the rest. Ask shows
+  an approval in the conversation before every call, for every agent and mode; when Codex or
+  Claude would ask about the same call, you are asked once.
+- A tool whose definition changes, or that a server adds later, asks before every call until you
+  review it in MCP settings.
+- MCP settings have an Activity tab with recent tool calls, the last day's error rate and latency,
+  and the server's stderr. Arguments and results are never stored.
+- The chat's MCP details can turn a server off for one conversation, without restarting the agent.
+- Stored MCP secrets can be used inside a longer value (`Bearer ${f5-secret:…}`), in arguments and
+  in URLs.
+- The composer offers MCP prompts under `/` as `/<server>:<prompt>`, with a form for their
+  arguments; the prompt's text goes into the composer for review. `@` lists MCP resources, whose
+  text is added to the message when it is sent.
+- Add server has a Catalog tab that searches the official MCP Registry and fills the form from
+  a chosen entry; nothing is saved or started until you save. Launcher options a package listing
+  asks for are left out and listed for you to add back if you trust them.
+- Servers in a project's `.mcp.json` are listed under "From this repository" and start only once
+  their exact definition is approved; a changed definition needs approval again.
+- Added a skippable Quick Setup wizard to the first-run onboarding screen that shows auto-detected provider readiness, copyable sign-in commands, a live refresh action, and a plain-English default permission mode picker for new threads.
+- Added live execution telemetry to workflow pages, including a run telemetry bar (step progress, live elapsed timer, deduplicated context tokens, cost, and slowest step callout) plus per-step duration, token, and parallel bottleneck badges on workflow board cards.
+
+### Changed
+
+- Cursor now reaches your MCP servers through F5, so stdio servers work there too, and enabled
+  and disabled tools apply. Remote servers that relied on Cursor's own OAuth sign-in show
+  **Needs sign-in** until F5 can sign in to them.
+- Codex read-only workflow stages can run read-only shell commands again in the macOS desktop app
+  when your organisation's Codex requirements forbid the `untrusted` approval policy but allow
+  `on-request`. Codex asks to run a command outside its sandbox, and F5 approves only read-only
+  ones. Only an organisation that allows nothing but `never` still gets the forge-tools-only
+  fallback, now recorded on the thread as sandboxed.
+- On macOS, F5's Dock icon keeps the app icon you chose while F5 is quit, as long as F5 is kept
+  in the Dock. This starts working after your next login.
+- MCP settings follow the settings scope switcher instead of their own Scope and Provider
+  toggles. Each server is a row with its live status, tool count or failure reason, an on/off
+  switch, and a menu to edit, duplicate, move between common and project scope, reconnect,
+  export, or remove it. Selecting a server opens a side panel with Overview, Tools, Prompts and
+  resources, Sign-in, and Configuration tabs. Add server opens a dialog with a form, a paste box
+  for JSON or TOML, and import from other clients. In a project, servers inherited from common
+  scope have their own group, where you can turn them off for the project or override them.
+  Servers that Codex or Claude configure themselves, and F5's built-in servers, are in a
+  collapsed read-only "Provider-managed servers" section.
+- A server's Overview keeps read-only Diagnostics for the observed conversation. After an Apply
+  in common scope it lists conversations from every project, and each retry runs where that
+  conversation lives.
+- Codex and Claude now reach your MCP servers through F5, like the other agents. Claude's stdio
+  servers start in the conversation's folder, and Apply sends edits and removals to running Codex
+  and Claude sessions without a restart; Claude also picks up newly added servers.
+- Remote servers that Codex or Claude were signed in to ask for one sign-in in F5, since their
+  saved sign-ins are not carried over. The server's Sign-in tab and Runtime details say so.
+- Servers F5 could not pass to Codex or Claude (for example a server with an unset `${env:…}`
+  variable) are named in a warning in the conversation and in Apply results.
+- A server asking for a sign-in page (URL-mode elicitation) reaches agents that support it, and
+  questions wait for the tool call's own timeout instead of one minute.
+- Claude read-only workflow stages now run shell commands under the same read-only allowlist as
+  Cursor, Codex and Antigravity. Commands Claude's Plan mode used to let through, such as
+  `git fetch`, `mkdir` or output redirected to a scratch file, are refused with F5's reason, and
+  the stage is told the rules up front. Each refusal counts toward the stage's limit of 15
+  refused operations in a turn, so a stage that keeps trying them fails sooner than before.
+- Allow rules in Claude settings (`permissions.allow`) no longer stop a Claude read-only stage
+  from starting, and can no longer let one write, run a command outside the allowlist, or use a
+  built-in tool that acts outside the stage, such as creating a worktree or a schedule. A
+  settings file that sets a command setting, an unsafe `env` variable or a permissive
+  `defaultMode` still blocks the stage.
+- Claude read-only stages no longer start with a custom Claude executable older than 2.1.317,
+  which can't block a tool call when F5's check fails to answer. Skills loaded in a stage no
+  longer run their inline shell commands.
+- Added reusable focus restoration on panel close (`useRestoreFocusOnClose`) wired into `RightPanelSheet`, polite screen-reader status announcements for workflow phase and terminal transitions (`WorkflowStatusAnnouncer`), Arrow/Home/End keyboard navigation across workflow board step cards, and `motion-safe:` reduced-motion guards on onboarding spinner icons.
+- F5's own tools (preview, computer, thread, interaction, and the integrations F5 proxies) agree on
+  the newest MCP protocol version the agent supports instead of always using 2024-11-05.
+- A thread now follows whatever branch its folder is on. When the agent (or you) switches
+  branches or leaves a detached HEAD, the next message is sent without a "Thread branch changed"
+  dialog or a drift banner, the workspace picker shows the live branch, and the timeline notes
+  "Now on `<branch>` (was `<branch>`)". **Switch branch here…** in the picker still switches back.
+- Every thread that shares a worktree follows it, including idle ones: each gets the new branch
+  recorded and its own timeline note. This used to need the **Follow worktree branch switches**
+  setting, which is gone: following is always on.
+- Switching a worktree's branch in place is now refused only by live use (a running or queued
+  turn, setup, an open terminal or a starting agent), as in the project folder. Idle threads
+  sharing the worktree no longer block it, and they are re-recorded with the switch.
+- In a project with several repositories, a thread follows its main checkout. A nested checkout
+  left on another branch keeps that branch, and is restored on it.
+- A queue that an older version paused because the worktree was on another branch is released
+  when F5 starts and finds the worktree in place.
+- A workspace switch that fails, is cancelled or is cut off by a restart now settles itself
+  instead of blocking the thread. The "Workspace switching needs attention" banner and its
+  **Inspect workspace** → Accept / Keep / Continue / Retry flow are gone, and so is the
+  "A workspace transition already owns this conversation" refusal that left the other recovery
+  buttons dead: the thread stays in its old workspace or moves to the new one, sending is never
+  held afterwards, and you can start another switch straight away.
+- When a switch was cut off, or a move had to keep a copied folder, the thread's timeline says
+  so (for example "Switching to `topic` did not finish.") instead of a banner. A worktree that
+  was restored before a later step failed is kept and used, and so is a branch switch that Git
+  finished: the timeline says which later step failed. A restore is recorded only for the
+  worktree it asked for; anything else found at that path is left alone.
+- A move that fails and cannot be cleaned up now reports why it stopped and why the cleanup
+  failed, instead of a general "The move did not finish".
+- Threads left waiting for inspection by an earlier version are settled the same way on the
+  next start.
+- A thread whose worktree is not on disk now restores it on your next message without asking,
+  and the timeline says what happened: "Worktree restored on `topic`", "`topic` no longer
+  existed; recreated from `main` at `abc1234`" when the branch was gone too, or "Worktree moved
+  to `<folder>`" when the old folder now holds something else (that folder is left untouched).
+  A branch that is gone locally but still on a remote is restored from that remote copy
+  ("Worktree restored on `topic` from `origin/topic`"), not from the default branch.
+  The **Recreate now**, **Recreate from `<default branch>`** and header **Recreate worktree**
+  controls are gone; the header shows **Worktree restores on send** instead, and **Worktree not
+  on disk** when you have to decide first.
+- Everything about a thread's workspace now appears in one card above the composer, replacing
+  the workspace-switch banner, the missing-worktree banner and the queue's own workspace
+  messages, which could disagree and repeat each other. The card shows one line while a
+  worktree is being created, restored or switched, and asks only when you have to decide:
+  **Continue there** or **New worktree** when another checkout has the thread's branch, and
+  **Try again** or **Continue in Local** when a restore failed. **Continue there** is offered
+  only for the project folder and worktrees F5 manages, and the card says how many other
+  threads already use that folder. After a worktree setup failed, **Try again** and **Continue
+  in Local** now release the waiting message instead of being refused.
+- Cancelling an automatic restore leaves the message waiting; the restore does not start again
+  on its own.
+- A queue paused by an earlier version because a worktree was missing stays paused across
+  restarts while the worktree is still missing: nothing waiting is sent until you choose
+  **Try again** or **Continue in Local**. It is released only when the worktree is back.
+- Worktree setup that a restart interrupted before the agent started now resumes by itself
+  instead of failing and pausing the queue. Checkout and submodules that already finished are
+  not repeated; submodules that a restart cut off are initialized again.
+- A background setup script that a restart cut off no longer holds the thread. The setup card
+  marks it "interrupted by a restart", the agent starts, and a new **Rerun setup script** button
+  runs it again when you want; the button also appears after a setup script fails. With **Agent
+  waits** on, F5 reruns the script once by itself, whether the server was killed or shut down.
+- A setup that resumes by itself never runs a setup command that was edited in the meantime:
+  it stops and waits for **Retry**. In a project made of several repositories, a script that a
+  restart cut off is never run again unasked.
+- **Stop script** stops a setup script that is still running after the agent started, including
+  one you asked to run again. **Rerun setup script** now says so when there is nothing to run.
+- Checkout waits and tries again, up to three times, when another F5 window is using the
+  repository, instead of failing the setup at once. This now also covers projects made of
+  several repositories and projects with a worktree layout command.
+- The setup card's actions are renamed and reordered: **Cancel** while setup runs, then
+  **Retry**, **Continue in Local** (was **Work locally**) and **Discard message** (was
+  **Discard**) after a failure.
+- Deleting threads now removes their worktrees without a dialog when nothing can be lost: the
+  tree is clean, no other thread uses the worktree (archived threads count), and its only
+  ignored files are build and cache output such as `node_modules/` or `dist/`. The branch is
+  always kept, and a toast says "Removed N worktrees · branches kept". The removal dialog opens
+  only for the worktrees that need a decision.
+- F5 now looks inside build folders before deleting them unasked, here and in automatic and
+  storage cleanup: a `dist/` or `build/` that holds a `.env` file, a database, a key or a
+  credentials file keeps its worktree and is asked about in the removal dialog.
+- In the removal dialog, build and cache output no longer needs its own confirmation checkbox.
+  The checkbox appears only when other ignored files, such as `.env`, would be deleted.
+- The workspace picker says **`<branch>` · restores on send** instead of **· missing** for a
+  worktree that is not on disk, and **Creating worktree…** while a first send sets one up.
+  **Manage** gains **Restore worktree now** for when you want the files back before sending.
+
+### Performance
+
+- Checking Codex MCP status with no conversation running no longer starts every configured MCP
+  server, and saving MCP settings no longer starts a new Codex process for the next check.
+
+### Removed
+
+- The MCP settings switch that let Codex and Claude connect to servers themselves is gone. Codex
+  and Claude always reach servers configured in F5 through F5, and their own sign-in covers only
+  the servers they configure themselves; a server configured in F5 signs in from its Sign-in tab.
+- The MCP server form no longer warns that Codex cannot use SSE-only servers, since Codex reaches
+  them through F5.
+
+### Fixed
+
+- Codex read-only workflow stages no longer fail with "Codex did not apply the read-only sandbox
+  (reported approval policy on-request)" when your organisation's Codex requirements don't allow
+  the `untrusted` approval policy.
+- The app icon picker in Settings > Appearance works as one radio group from the keyboard, and a
+  reloaded window shows the current choice.
+- Choosing Lines again on macOS restores the Dock's built-in icon, and a choice that cannot be
+  saved is reported instead of applied.
+- The offer to restart a stale macOS Dock appears in one window at a time and is not used up by
+  a window that closes before you answer it.
+- The Dock tile plug-in follows a change of app icon even when the change notification arrives
+  before the saved choice, and release builds fail unless it is signed for distribution.
+- Codex read-only workflow stages no longer run commands your Codex `allow` rules match without
+  F5 checking them. Those stages use a Codex home without your `rules` folder, and a repository
+  with its own `.codex/rules` can't run them.
+- Read-only workflow stages no longer let a repository's own provider config run commands or skip
+  F5's checks. Claude runs them with hooks off and only F5's MCP servers, and refuses committed
+  settings that run helper commands, change the environment or allow writes. OpenCode starts them
+  without the repository's config. Pi refuses a workspace with its own extensions, and Antigravity
+  one with workspace hooks.
+- Beta update checks no longer fail with "Update information is unavailable" when the newest
+  beta release on GitHub hasn't finished publishing. F5 skips that release and offers the newest
+  one it can download.
+- Antigravity local usage resolves more Gemini model IDs and keeps cost estimates when the CLI
+  reports the same model with different effort names.
+- Usage keeps counting local Antigravity history from removed provider instances while their
+  managed profiles remain on disk and local provider history is enabled.
+- Read-only workflow stages whose commands F5 approves without a sandbox (Cursor, and Codex or
+  Antigravity in the macOS desktop app) no longer let an approved `git diff`, `git status` or
+  `git log` run a helper from a repository's own `.git/config`, such as an external diff, a
+  diff driver, a clean filter, a pager or an fsmonitor hook. In the stage's folder F5 turns those
+  helpers off when the stage starts. For any other repository a command reaches (`cd`, `git -C`,
+  a submodule), and for a helper added later, F5 refuses the command and says which setting it
+  found. These stages also no longer fetch a missing object from a partial clone's remote.
+- Read-only workflow stages no longer approve a command that uses a variable as `$NAME:…` or
+  `$NAME[…]`. zsh, which agents run commands in, reads those as modifiers that can rewrite the
+  value into a flag that writes files. Write `${NAME}` with braces instead. `nl` is now allowed.
+- Read-only workflow stages no longer approve a command that uses zsh's parameter flags, such as
+  `$=NAME`, `$~NAME` or `$^NAME`. They expand a variable, including one from your environment,
+  where the command looked like plain text.
+- Read-only workflow stages on Cursor, and on Codex and Antigravity in the macOS desktop app, no
+  longer refuse the commands reviewers run most. `git grep`, `base64` decoding, `shasum`,
+  `sed -n` with several ranges or `/regex/` addresses, `git branch` and `git tag` listings with
+  filters, `git worktree list`, `git stash list`, bare `git remote` and `git --no-lazy-fetch` now
+  run. So do a variable set anywhere in a command (after `&&`, only for the rest of that `&&`
+  chain) and a `for` loop over a written-out list of words.
+- Read-only workflow stages no longer approve `git branch name=value` or `uniq in=1 out=2`, which
+  created a branch or wrote a file: an argument shaped like `NAME=value` was left out of the check.
+- A refused command no longer ends a read-only workflow stage so easily. The stage now fails when
+  the model asks for the same refused operation three times, or is refused fifteen times in one
+  turn, instead of after any three refusals.
+- Read-only workflow stages on Cursor and Antigravity no longer refuse a shell command just
+  because its text mentions `mcp_`, `mcp/` or `mcp.`, such as a path under `src/mcp/`.
+- Refused commands on Cursor and Antigravity now show F5's reason in the thread, as they do on
+  Codex.
+- Read-only workflow stages that F5 enforces command by command now tell the model up front which
+  shell commands run and which don't.
+- An Antigravity read-only stage no longer finishes without a reply when a command is refused: F5
+  explains the refusal and asks the agent to finish. The stage fails if the agent then ends its
+  turn twice in a row on commands F5 had already explained.
+- Agents without HTTP MCP support, which reach F5's MCP servers through `t3 mcp-session-stdio`, are
+  no longer refused by the servers F5 serves.
+
+### Security
+
+- Stored MCP secrets and MCP sign-in tokens are encrypted at rest with AES-256-GCM. The desktop app
+  keeps each profile's key in the OS keychain; a server without one uses a key file readable only
+  by its user. Existing secrets are re-encrypted the first time they are read. Password-encrypted backups hold
+  these values decrypted, so they restore on another machine, and the key file is removed once the
+  keychain key protects every value.
+- MCP server secrets no longer appear on Codex's or Claude's command line: Codex gets only local
+  addresses, and Claude a per-session local credential that is revoked when the session ends.
+- F5 records each MCP tool's name, description and input schema the first time it lists them. If
+  a server later changes a tool, F5 asks before every call to it until you review and accept the
+  change in the server's Tools tab.
+- F5 no longer checks Antigravity subscription quotas, directly or through CLIProxyAPI, because
+  calls to Google's internal quota APIs can flag accounts. Local usage history remains available.
+- MCP servers from a repository's `.mcp.json` never start in F5 until you approve their exact
+  definition for the project. A changed definition is never started again until approved; F5
+  does not watch the file, so running conversations stop reaching it the next time settings
+  change. Symlinked files and stored-secret references in the file are refused. Review shows
+  every field and names each environment value the server would receive or send to a host, and
+  revoking an approval cuts the server off from running conversations at once.
+
+## [0.1.13] - 2026-11-26
+
+### Changed
+
+- New and renamed MCP servers may use letters, numbers, `_` and `-`, and must not start with `f5_`
+  or `__f5`. Existing servers keep their names and show a rename warning, and import proposes a
+  valid name.
+- Importing MCP configuration now warns when a value contains a `${VAR}` reference, which F5 passes
+  to the server literally.
+
+### Performance
+
+- Fresh SQLite databases now bootstrap directly from a squashed baseline schema (migrations 1 to 174) in a single transaction instead of replaying every historical migration, speeding up fresh-install first launch and test database setup while keeping existing databases on the standard incremental upgrade path.
+- Saving MCP settings no longer re-checks live server status, which could start a Codex process
+  that launched every configured server. Use Refresh status or Apply to check again.
+- MCP status requests reuse the resolved configuration instead of re-reading stored secrets several
+  times per request.
+
+### Fixed
+
+- The composer's model picker no longer covers the selected model when the window is short. It
+  always opens above the model button and gets shorter to fit the space there.
+- Adding a third author in the new-workflow dialog no longer shifts the model and effort fields,
+  and the effort fields' chevrons sit at their right edge for every provider.
+- Cursor read-only workflow stages no longer run commands from your Cursor allowlist or under an
+  `unrestricted` or `auto-review` approval mode without F5 checking them. They start with an
+  F5-owned copy of your Cursor CLI config that keeps only display, model and account settings.
+  Their session history is kept in F5's state folder instead of `~/.cursor`.
+- Read-only Cursor stages refuse to start, naming the file, in a repository whose
+  `.cursor/cli.json` sets an allowlist, a looser approval mode or any setting other than deny
+  rules, whose `.cursor/hooks.json` defines hooks, or whose `.cursor/mcp.json` defines servers.
+  A file F5 can't read as strict JSON is refused too. F5 checks again before every turn.
+- MCP settings without a selected project no longer show a "Checking..." provider badge that never
+  finishes.
+- MCP settings now label the bearer token environment variable, OAuth client ID and OAuth callback
+  port as used by Codex and Claude, and mark a stdio server's working directory as ignored by
+  Claude.
+- A Claude MCP server's bearer token environment variable is now sent as an `Authorization`
+  header, as it already was for Codex and Cursor. A literal `Authorization` header wins for every
+  agent and for Test, and variables reserved for F5 and provider credentials (`F5_*`,
+  `ANTHROPIC_*`, `CLAUDE_*`, `AWS_*`, `OPENAI_*`, `CODEX_*`) are never sent. Import warns whenever
+  an entry sends a variable as a bearer token, and names the server it goes to.
+- Importing a server that is already saved under its original legacy name offers Replace, which
+  renames it, instead of adding a second copy. Two entries that import under the same name can
+  each be selected.
+- After a save, MCP settings no longer shows the previous configuration check's results as
+  current; it says the servers were not checked since the save.
+- Testing an MCP server while another test of the same server runs now says so, instead of
+  reporting the four-test limit as "A test is already running".
+
+## [0.1.12] - 2026-11-26
+
+### Added
+
+- Codex hooks that need approval after a plugin changed are marked "Needs approval" in Settings →
+  Providers → Hooks, plugins and connectors, with Trust and Trust all buttons that approve the
+  contents shown, through Codex. Hooks that changed again before you confirm are not trusted. If
+  Codex cannot save the approval (for example because `config.toml` breaks an administrator
+  requirement), its error appears next to the hooks. Conversations that are already running pick
+  up the approval when their Codex session restarts.
+- A turn's "hook approval required" failures now show as one warning row naming the changed
+  plugins, with a link to review those hooks for the conversation's provider and project, instead
+  of one red card per hook.
+- Workflows can run with more than two actors: up to 4 authors, document authors or
+  investigators, and up to 6 reviewers for code review and upstream port review. With three or
+  more authors or investigators, each one cross-reviews every other one's work. At most 4 review
+  turns run at once, and the dialog shows how many turns the workflow will start, including the
+  reader review and polish of a Document workflow.
+- The workflow dialog can't start a run whose merge, synthesis or consolidation model, or enabled
+  Document reader model, is on a provider that can't run read-only workflow turns; the row says
+  why.
+- Document authors and investigators each need a different model. Long reviews and
+  investigations are excerpted fairly when the consolidation, synthesis or (with three or more
+  authors) revision prompt would be too long, and each excerpt is marked as shortened.
+- Antigravity can run read-only workflow turns on versions F5 has certified: workflow turns run in
+  Plan with Supervised access, and edits, commands, computer use and MCP tools are denied. No
+  version is certified yet, so Antigravity stays unavailable for review and document stages.
+- PR Hub can delete the source branch of a closed or merged GitLab merge request when GitLab permits it and the branch still points to the reviewed commit.
+- Usage can include OpenCode and Antigravity history from local stores and Cursor account history from your CLI login. Enable the sources under Usage → Pricing.
+- Right-click a draft thread in the sidebar or press Shift+F10 to copy its path or branch, open project settings, or discard it with Undo.
+- Usage shows cost by token type and speed, with details for each model. Enable model list prices to estimate costs when the provider omits them.
+- Setting `DO_NOT_TRACK=1` stops F5's background requests: automatic provider CLI update lookups,
+  the remote model manifest and file icons from jsDelivr (icons are drawn locally instead).
+  Update checks you start still run. On macOS the desktop app also picks up `DO_NOT_TRACK` from
+  your login shell.
+- Added `f5 doctor` (`--json` and `--bundle <path>`) CLI command and matching **System health check (Doctor)** card in Settings → General with one-click redacted support bundle export.
+- Improved Settings search to match category names, `F5_*` environment variables, and all built-in providers (`antigravity`, `pi`, `acp`), added result descriptions, a `/` shortcut hint, screen-reader result counts, and keyboard arrow navigation across settings categories.
+
+### Changed
+
+- Pull request diffs follow the changed-file tree order. The pull request and chat diff panels share a Hide test files toggle.
+- Text generation through OpenCode defaults to Big Pickle when you choose OpenCode without specifying a model.
+- F5 exports traces and metrics only to the OTLP collector set in **Settings → Diagnostics**.
+  `OTEL_EXPORTER_OTLP_*` endpoints and headers from the environment are now ignored, so a
+  workstation-wide collector no longer receives F5 data; F5 logs a warning at startup when they
+  are set. `OTEL_RESOURCE_ATTRIBUTES` still labels exported data, for example to replace the
+  host name.
+- Agents now start with `DISABLE_ERROR_REPORTING=1`, opting Claude Code and other CLIs that honor
+  it out of vendor crash reports. A value in your environment or a provider instance's
+  **Environment** setting still wins. Terminals and git are unchanged.
+- On Windows, terminal activity and storage checks now ask Windows only for the process details
+  they use, rather than every process's full command line.
+- New side chat and existing side chats in the composer's + menu show icons.
+- Compact conversation is available from the + menu when the composer is wide, not only from the
+  compact composer's controls menu.
+- A scroll-collapsed composer stays open while an attachment notice or failed upload needs your
+  attention, and expanding its attachments from the keyboard keeps focus in the composer.
+- Added first-class `F5_*` server and build environment variables (`F5_MODE`, `F5_PORT`, `F5_HOST`, `F5_NO_BROWSER`, `F5_AUTH_TOKEN`, `F5_LOG_WS_EVENTS`, `F5_LOG_THREAD_OPEN_TIMINGS`, `F5_LOG_PROJECTION_TIMINGS`, `F5_OBSERVABILITY_ENABLED`, `F5_WEB_SOURCEMAP`) while retaining `T3CODE_*` aliases as automatic fallbacks.
+- Migrated theme, Agents panel, model preferences, terminal state, and notification-prompt browser storage keys to the `f5:*` namespace with silent one-way fallback from legacy `t3code:*` keys.
+- Read-only workflow stages can read pull requests, CI logs, review guides and repository files
+  through F5's forge tools on Codex, Claude, Cursor, Antigravity and Pi. Write tools such as
+  merge, review and re-run stay out of those stages, including on Pi. The new `repository_file_read` tool
+  reads a file or lists a directory at a branch, commit or PR head on GitHub. These reads also work
+  when the stage's folder holds several repositories, as long as the PR's host has a connected
+  account.
+- Each read-only stage's thread records how it is kept read-only: sandboxed, or policy-enforced.
+- Antigravity read-only workflow stages launch in Antigravity's OS sandbox, so where the sandbox
+  can start their shell commands have no network and can't write outside the workspace.
+  Certification now covers a minimum Antigravity version per platform, so F5's automatic
+  Antigravity updates keep certified workflows available. Antigravity 1.5.15 and later is
+  certified on Apple silicon Macs, so it can run workflow reviews, investigations and document
+  stages there.
+- Refreshed the F5 marketing site with the Graphite + Cobalt palette, real product screenshots, the full provider matrix (8 built-in providers plus custom ACP agents), and fixed Linux download detection on the landing page.
+- Read-only workflow stages on Cursor and Antigravity accept `if`/`elif`/`else` blocks, `{ …; }`
+  groups and `( … )` subshells when every command inside only reads, such as
+  `if [ -d repo/.git ]; then git -C repo status; else echo "No repo"; fi`. Loops, `case` and
+  functions are still refused. Their commands also run with `GIT_OPTIONAL_LOCKS=0`, so an
+  approved `git status` no longer rewrites the index or holds `index.lock`.
+- The model picker opens on one list: your three most recent models, then Favorites, then every
+  provider's models. Chips under the search field narrow the list to Favorites or one provider
+  (`mod+shift+↑/↓` cycles them), and search stays inside the chosen chip. Each model takes one
+  line with its slug, older models fold under a "Legacy" row per provider, and `mod+1` to
+  `mod+9` always pick your favorites in order.
+- The composer's Access menu is a compact autonomy ladder: one line per mode, from Full access at
+  the top to Supervised at the bottom, with a coloured bar filled up to the current mode and a short
+  tag on each row. Highlighting a row previews its fill, and a caption under the rows describes
+  that mode. Modes the provider doesn't support stay listed as Unavailable, and the caption says
+  why. Opening the menu from the keyboard starts on the current mode.
+- Access modes use the same names everywhere: "Auto-accept edits" is now "Accept edits", and
+  Settings shows "Supervised" instead of "Ask for approval".
+- F5 has a new app icon: the name drawn as five coloured lines.
+- Upgraded `@legendapp/list` from prerelease `3.0.0-beta.44` to stable `3.7.3` across all virtualized web lists (message timeline, command palette, file browser, workspace picker, PR Hub, upstream topic list, model picker, and agent transcript).
+
+### Performance
+
+- Queued messages in projects with many repositories are sent sooner after a turn ends:
+  repositories that did not change are no longer re-scanned for the turn's checkpoint.
+- Inactive preview tabs stop painting between browser automation and recording operations.
+- Graduated React Compiler in `apps/web` from `annotation` mode to `infer` mode across production web sources so React components and hooks receive automatic memoization without manual `"use memo"` directives.
+- Fixed three Rules-of-React / mutable-module-global reads uncovered during full browser verification: opted the preloaded inline-diff Suspense shims in `MessagesTimeline` out of memoization (`"use no memo"`), subscribed `PrLinkedPanel` to `prHubAccount` via `useSyncExternalStore`, and moved Home composer `chosenEnvMode` into Zustand (`useHomeComposerTextStore`).
+
+### Removed
+
+- F5 no longer contains product analytics. The dormant usage telemetry inherited from T3 Code,
+  its anonymous ID and its startup heartbeat are gone, and F5 deletes the leftover `anonymous-id`
+  and heartbeat lock files on startup. [Privacy](docs/privacy.md) lists every request F5 still
+  makes on its own.
+
+### Fixed
+
+- Expanded command cards highlight more file reads and searches:
+  - `git show <rev>:<path>` reads, including ones narrowed with `sed -n` or `head`.
+  - `git grep -n` results.
+  - Commands that chain several reads and searches. Each read becomes its own highlighted file
+    block, results are grouped by file, and output from other commands in the chain stays plain
+    text. Before, one unrecognized command made the whole output plain.
+- Choosing a reasoning effort for an Antigravity model, or a thinking level for Pi or Muse, now
+  takes effect. Before, the menu stayed on the model's default and the turn ran at that level.
+- Antigravity, Pi and Muse are kept as the last-used provider, in recent models and in favorites
+  after F5 reloads.
+- An experimental Linux VM profile's window no longer stops at "Profile changed" once its VM is
+  up: the backend in the VM now reports the profile it serves. Profiles can't be created,
+  changed or deleted from inside a VM profile; its window says so and disables those controls.
+  Manage profiles from a host profile.
+- Expanded command cards highlight more agent commands:
+  - Searches over a file from another revision or piped from a read, such as
+    `git show main:a.ts | grep -n x` or `sed -n 40,80p a.ts | grep -n x`, are grouped under that
+    file with its real line numbers.
+  - Chains that print labels or counts (`echo "== x"`, `wc -l a.ts`) keep highlighting the reads and
+    searches around them.
+  - Commands that use shell variables (`H=abc123; git show ${H}:a.ts`) or `|| true` are followed.
+  - Reads of a file written earlier in the same command show the original file's name, as in
+    `git show A:a.ts > /tmp/a.ts` followed by `sed -n 1,9p /tmp/a.ts`.
+  - A whole-file read followed by a search (`cat a.ts; grep -rn x src`), a search that finds
+    nothing in the middle of a chain, and patterns with escaped backticks or `$` no longer turn
+    the rest of the output plain.
+  - One command the card cannot follow, such as `a || b`, no longer turns the output before it
+    plain.
+- The Cursor model picker now lists the models your Cursor account can use, with their effort,
+  context and fast-mode options. Choosing Auto works again on current Cursor CLIs.
+- Antigravity edits now show their own file and an exact diff. Before, every edit row listed all
+  of the turn's changed files, showed the same diff and read "0 files".
+- An Antigravity thread left idle for about 30 minutes no longer loses its next reply and shows
+  "Provider output is incomplete" again after every message.
+- Antigravity file writes now show their diff, including new files, which Antigravity always marks as overwrites.
+- Antigravity edits in the latest turn no longer appear twice, once while running and once completed.
+- Pasting a thread link uses the current selection in the composer, even when the cursor has just moved.
+- The Forgejo and Gitea reviewer picker loads the full list of eligible reviewers, including read-only collaborators where the forge supports reviewer lookup. It excludes the pull request author.
+- Open PDF previews keep their reading position while the agent works and while the preview URL renews. Editing the PDF refreshes the preview, and removing it shows that the file is unavailable.
+- Changing provider settings still triggers a fresh check after a previous check failed.
+- Automatic worktree cleanup keeps checkouts for threads waiting to resume after a usage limit.
+- OpenCode shows the provider’s payment error when an account is out of funds, without treating it as a temporary usage limit.
+- OpenCode sessions and generated text authenticate to password-protected servers, including local servers with a custom username. A missing stored password is reported before F5 starts or connects to the server.
+- Short-lived Pi discovery and text-generation processes skip the startup catalog refresh that could lose a rotated OAuth token.
+- Pi status identifies the default model and provider when that provider has no available models. Supported Pi versions can confirm whether credentials are missing.
+- Pi status warns when discovery finds no usable models.
+- Stopping a Pi turn clears queued native messages on supported Pi versions and shows how many were cleared.
+- GitHub requests, including code review posts, recover on their own a minute or so after GitHub
+  briefly rejects a valid token, instead of failing with "The GitHub credential was rejected"
+  until F5 restarts.
+- Enable **Follow worktree branch switches** in Git settings to update a conversation’s recorded branch after an external checkout. The setting is off by default.
+- GitLab inline review threads now show as outdated when their diff revision differs from the merge request’s current revision.
+- Unresolved GitLab overview discussions now appear as review findings in PR Hub.
+- GitLab merge requests show head pipeline status in PR Hub, and review filters can find requests with changes requested.
+- GitLab pull request watches now react when a comment is edited in place. Resolving a discussion no longer counts as a comment edit.
+- A branch tracking another local branch no longer displays that branch’s pull request.
+- Generated pull request titles and descriptions stay focused on the code changes when the supplied context includes follow-up requests.
+- Thread CLI help identifies the remote default branch as the base to pass for independent worktrees.
+- Opening a work group with earlier activity fetches a bounded page. Load earlier keeps paging until it reaches an earlier user message or the end of message history.
+- Brief WebSocket connection attempts and reconnects no longer flash a connection warning.
+- Earlier chat work remains visible as you page back, and hidden previews retain their active viewport.
+- Usage retains complete history after a partial scan and clears Cursor history when the login changes or becomes unavailable.
+- Losing internet access no longer shows a disconnect warning while the local F5 server remains reachable.
+- Drafts stay available while attachments are preparing, and Usage opens while list prices refresh.
+- An Antigravity turn that hits the account quota now shows the usage-limit notice with its reset
+  time and can schedule "continue" for after the reset, as Codex and Claude turns do. Before, it
+  showed a generic "Antigravity stopped this turn because of an error", or completed silently.
+- The workflow model pickers (New Workflow, Implement and upstream port review) now use the same
+  model picker and effort controls as the chat composer. Antigravity models are listed instead of
+  "No models found": in New Workflow and port review they stay disabled with "Read-only workflow
+  turns are not certified for this Antigravity version" until a version is certified, and the
+  Implement dialog can pick them. Codex Fast Mode stays available in workflow slots. Workflow slots
+  leave out traits a workflow turn can't use: Claude Ultrathink and Ultracode, and OpenCode and
+  Muse traits, which workflow turns never apply.
+- The model picker's search moves through results with the arrow keys and skips models that can't
+  be picked, so Enter picks the highlighted model rather than always the first result.
+- Copy and Save work for images embedded as data URLs.
+- New threads recover when the conversation loads before the server has saved the thread.
+- Checking out a fork pull request looks up the fork on the pull request's host.
+- Ctrl+Left and Ctrl+Right in the terminal send the shell's modified arrow keys on Windows and Linux.
+- Expanding a collapsed work log near the bottom of a conversation keeps the heading in view.
+- The Antigravity CLI no longer updates itself behind F5's back; F5 now disables its
+  auto-update with the value the CLI actually accepts.
+- Thoughts an agent such as Antigravity has between tool calls now show as compact Thought rows
+  instead of "Thought" plus "(empty response)" messages. A turn that ends on a thought without
+  ever replying says "Finished without a reply".
+- Cursor and Antigravity reviewers in workflows can run read-only commands such as `gh pr view`,
+  `gh pr diff` and `git log`, and fetch web pages, instead of failing with "Workflow read-only
+  profile violation". Anything that would change files is refused and the model keeps working; a
+  stage fails only after three refused operations in one turn. Claude read-only stages get the
+  same allowance instead of failing on the first refused tool.
+- A workflow stage that failed for a read-only violation stays failed even if the provider
+  finishes the turn afterwards, and shows the first violation instead of the last. A provider
+  that keeps working after the interrupt has its session stopped after 10 seconds.
+- Screenshots pasted into the New Workflow requirement field now attach as file chips instead of
+  showing "File attachments require the desktop app". F5 keeps a copy for 30 days so the workflow's
+  agents can open it.
+- An Antigravity turn stopped by the account quota now keeps its usage-limit notice, with the
+  reset countdown and the option to continue after the reset. Before, the turn showed a plain
+  error banner because its usage limit was cleared as soon as the turn ended.
+- Guarded theme and client-settings `localStorage` writes so switching themes or completing settings migration no longer throws when browser storage is restricted or full.
+- Bounded long-lived in-memory tracking maps in server runtime ingestion and the Claude adapter to prevent unbounded memory growth during extended uptime.
+- Memoized document sanitization and iframe source generation in the document preview viewer so zooming or changing themes no longer re-sanitizes the entire document on every click.
+- When Antigravity's saved sign-in expires between sessions, Usage now says so and asks you to
+  start an Antigravity turn to renew it. It keeps showing the last-known limits, including after a
+  restart, instead of claiming the installed version does not expose account usage.
+- Codex read-only workflow stages (reviews, investigations, documents) now run in Codex's
+  read-only sandbox with no network for shell commands. They used to run with the thread's access
+  mode, so only the prompt kept them from writing. A stage fails to start if Codex reports any
+  other sandbox.
+- Codex read-only workflow stages get only F5's read-only forge and thread tools. Your own Codex MCP
+  servers, the preview browser and Codex plugins are left out of those stages, since Codex uses MCP
+  tools without asking and they run outside its sandbox.
+- Read-only stages on Cursor and Antigravity allow F5's forge tools only when the call really
+  targets them, and Antigravity's own calls to those tools are no longer refused.
+- `repository_file_read` reads files whose names contain spaces, `#`, `:` or parentheses, and the
+  forge tools look up the thread's repository without running `git status`.
+- A pre-release of a certified provider version is no longer treated as certified, and an excluded
+  version also excludes its hotfix and build variants.
+- Read-only workflow stages on Antigravity and Cursor refuse a command that asks to run outside
+  the provider's sandbox, even when the command itself only reads. Before, an Antigravity
+  reviewer could retry an allowed command such as `gh api zen` with `BypassSandbox` and reach
+  the network from outside the sandbox.
+- The workspace picker no longer spills outside its popup when the checkout has a long path. The
+  path at the top is shortened in the middle, so the worktree folder name stays visible.
+- Messages that were sent just as the connection dropped stay pending and are retried
+  automatically up to twice after reconnecting, without adding the message twice.
+  If reconnection or synchronization fails, you can restore the draft.
+- Invalid provider settings, such as an out-of-range Claude auto-compact window, show an inline error while F5 keeps using the saved configuration. Resetting the provider clears rejected edits.
+- Shell hooks that update the terminal title no longer corrupt the environment F5 uses to find provider CLIs.
+- F5 desktop on Windows honors a saved `DO_NOT_TRACK` setting even when the launcher started before it was set.
+- Workspace filename and content search are unavailable when the project folder is your home
+  directory or a filesystem root. Open a subfolder to search it, or browse folders directly.
+- The Models section of the new-workflow dialog, the Implement dialog and the port review options
+  now show each model and its effort as two matching fields. Model names are left-aligned, the
+  columns line up on every row (including removable rows), and the run estimate sits on one line
+  under the merge row. In a phone-width dialog, the row label moves above its fields so the model
+  name stays readable.
+- Read-only workflow stages on Antigravity and Codex work in the macOS desktop app again. Their
+  sandboxes can't start inside the app's own sandbox, so every command failed with
+  `sandbox_apply: Operation not permitted`. F5 now checks once and, where the sandbox can't start,
+  runs these stages without it and approves only commands on its read-only allowlist. The stage
+  shows **Read-only stage: policy-enforced**.
+- Read-only stages on Cursor and Antigravity no longer refuse scripts that set a variable to a
+  literal and use it later, such as `HEAD_SHA=abc123` followed by `git show "$HEAD_SHA"`.
+  Variables like `PATH`, `HOME`, `PAGER` or `GIT_DIR` still can't be set.
+
+### Security
+
+- Provider logs no longer store API keys, access tokens, JWTs, `Bearer` and `Basic` credentials,
+  passwords in URLs or private keys that appear in agent output; they are written as
+  `[REDACTED]`.
+- The Upstream page and its remote-mismatch error no longer show a token or password embedded in
+  the upstream remote's URL.
+- Added defense-in-depth `Content-Security-Policy`, `Referrer-Policy`, and `Permissions-Policy` headers on static HTML responses and enforced Origin checks uniformly across all private `/api/` HTTP routes.
+- Capped active in-memory session and per-source authentication failure tracking maps in the server auth layer to guard against memory exhaustion under repeated login or failed-auth traffic.
+- Centralized Electron main-process app IPC handler registration (including credential bootstrap `desktop:get-ws-url`) behind a mandatory F5 app main-frame origin and ownership guard so preview webviews, HTML sandboxes, and foreign-origin navigations cannot invoke covered desktop channels.
+- Scrubbed `F5_AUTH_TOKEN` alongside `T3CODE_AUTH_TOKEN` from server process environment and child provider/terminal spawn environments, and isolated desktop/dev-runner launchers from inherited `F5_*` server variables.
+- On Windows and macOS, the desktop app now encrypts its cookies, including cookies imported into
+  the preview browser, with the operating system's key (DPAPI on Windows, the Keychain on macOS).
+  Cookies written or replaced after the update are encrypted; older ones keep working and are
+  encrypted the next time they change. Reinstalling an older F5 release afterwards loses these
+  cookies. Linux is unchanged for now.
+
+## [0.1.11] - 2026-11-23
+
+### Added
+
+- Claude threads warn, once per session, when the Claude login may end within 7 days. Claude's reported end date can be up to 3 days late, so the warning gives the earliest date.
+- When Claude refuses to start because one of its config files is not valid JSON, F5 names the file and, when Claude found one, the backup to check before restoring it.
+- Full access for Claude stays off while a managed policy source on this machine (a macOS profile, the Windows registry policy or the managed settings file) fails to load, and F5 says which one.
+- The composer's usage limits popover shows the same pace marker as the Usage page: each limit bar marks how much of the window has elapsed, and the reset line says whether usage is on pace, ahead of it or under it.
+- Add opt-in Codex audio attachments for models reporting audio input support and opt-in animated image generation; preserve generated GIF files.
+- Configure Codex gateways, Bedrock and Vertex AI from provider settings, choose a native provider for new conversations, and sign in to gateways with browser or device authorization.
+- Display Codex account security setup notices without changing account security.
+- Antigravity usage limits can read Gemini and shared Claude/GPT subscription quotas directly from the signed-in CLI account, without a separate usage hub.
+- Expanded timeline commands highlight shell syntax and embedded scripts, including Python heredocs and PowerShell commands.
+- Use Cmd+F or Ctrl+F in workspace and pull-request diffs to search virtualized lines. Navigating to a match opens its collapsed file.
+- The model picker separates current and legacy models using a bundled manifest. An opt-in remote refresh keeps classification current, with an on-disk fallback when offline.
+- Signed macOS builds with the required entitlements support Touch ID and system passkeys in preview tabs, with an account picker when a site offers multiple credentials.
+- The welcome screen now links to agent setup and lets you discover projects from configured Codex and Claude homes, with optional recent-thread history import. Imports preserve profile isolation, approval settings, and existing conversations.
+- Configure OpenAI-compatible or Anthropic text generators in Providers settings to write titles, commit messages, pull request text, and structured text without launching an agent. API keys stay in the server secret store.
+- Claude models offer an independent Ultracode toggle that preserves the selected effort level.
+- Type @ and part of a model or provider name to name a model for the agent. Model references appear as provider-icon chips in the composer and messages.
+- /clear arms a fresh provider session for the next message in the same conversation. Earlier messages stay visible, with a New session divider.
+- Conversation-bound scheduled tasks can start each run with fresh context; this option is off by default.
+- GitLab merge request reviews can request changes, with server refusals reported instead of claiming success.
+- Agents can preview and publish HTML from a local file path in full-access conversations, without copying the page into tool arguments.
+- Pi extension status messages appear above the composer, update by key, and clear when the provider session stops.
+- Pi models that advertise service tiers offer Standard, Fast, and Ultrafast speeds independently of thinking effort.
+- Add pull request comments to chat as context without asking the agent to fix them. Use the adjacent composer, select a linked conversation, or create a conversation in a local project.
+- Scheduled tasks can be moved to another conversation in the same project from the task editor.
+- New and existing tasks can target an existing conversation. Changing projects clears the destination, and moving a task cancels runs still waiting for its previous conversation.
+- Claude's model picker includes models reported by Claude Code gateways, preserving their selectable IDs, context-window variants and supported reasoning efforts. Gateway discovery can finish in the background after a model probe.
+- Complete user mentions and issue or pull request references with a keyboard-accessible suggestion list in PR composers. GitLab also supports merge request references beginning with an exclamation mark.
+- Pin favorite projects from project rows, the command palette, or Settings → Projects. Pinned projects come first in project pickers. Archive projects to hide them from pickers, and restore them from Settings.
+- Open a side chat with its own composer in a right-panel tab using /side, /btw, or Add. Side chats copy the current conversation context while the main thread keeps running, and stay out of the main thread lists.
+- When a Claude or Codex turn fails because the account's login expired, the thread now offers **Sign in again**. It runs the provider's sign-in in place. Once the login succeeds, it resends the message with its original settings, but only if the turn hadn't started working yet.
+- Choose Standard or a Daybreak Cyber Access program in Codex model traits when the model advertises support.
+- Managed Antigravity can update from Google's CLI release channel without waiting for an F5 release. Fresh installations use F5's pinned checksum; later updates trust Google's HTTPS manifest and check downloads against its SHA-512 checksum, rather than an independently signed manifest.
+- Enable “Keep usage limits visible” in Conversation settings to keep provider limit windows and thread context usage above the composer.
+- Enable “Keep the server awake while agents work” in Threads settings for standalone servers, with a one-minute grace period after runs finish. Linux also inhibits manual suspend while active. Desktop servers keep using their existing Keep Awake controls and safeguards.
+- Drop folders from your file manager onto the desktop sidebar to open them as projects and start a thread. Existing projects are reused.
+- Press Cmd+Shift+B on macOS or Ctrl+Shift+B on Windows and Linux to toggle the Agents panel
+  in the main thread view. The default shortcut is inactive in terminals and dialogs, and
+  your custom keybindings take priority.
+- On Node-based servers with tracing enabled, traces show significant heap growth on individual
+  operations and list likely contributing operations when the server heap spikes.
+- An opt-in Appearance setting renders LaTeX equations in chat, with lazy-loaded typesetting and copyable TeX source.
+- Claude approvals explain whether an ask rule or a provider safety check prompted for approval in Full access.
+- Pull request change totals show a breakdown of code, tests, mocks, generated files, and documentation on hover or keyboard focus.
+- Startup failures now show reload and update actions, terminal debugging guidance, and copyable crash details with a link to report the problem.
+- Projects discover Git repositories inside their folder. Use the repository picker to review and
+  commit changes in each repository, and review turn changes across the whole project.
+- Choose which repositories to include in a new thread worktree, including when the project root
+  is a plain folder. Files outside repositories in a plain-folder worktree link back to the
+  original project folder. You can also add an external repository in Project Settings.
+- Review and approve repository-defined worktree layout commands in Project Settings.
+- Agents can read pull requests and CI on the thread's forge and make changes in the thread's repository through F5's forge sign-in, including re-running jobs and merging GitHub stacks.
+- Settings can unassign an individual default keyboard shortcut while keeping the action's other shortcuts.
+- Set usageHistoryRetentionDays in settings.json to keep imported Muse usage history for a custom number of days or indefinitely. The 182-day default preserves both periods in the 90-day comparison.
+- Antigravity can sign in with a Gemini API key as well as a Google account. The key is kept in
+  F5's secret store, threads start only after a successful Connect, and the Usage page shows
+  "Billed per token" for it.
+- The Antigravity provider card shows the runtime version and source, model catalog freshness,
+  the kind of the last discovery failure, and whether F5's native readers are on. Quota,
+  turn-failure details and native child work now run only on Antigravity versions F5 has
+  certified.
+- Antigravity models show a Thinking control with the levels each Gemini model supports, and the
+  composer's context meter now works for Antigravity threads.
+- Antigravity supports Auto-accept edits, the composer's Plan toggle, and Auto when the installed
+  version offers its own reviewer.
+- Cursor threads show subagent task cards, keep the to-do list when Cursor sends partial updates,
+  and show images Cursor generates inside the workspace.
+- Cursor threads pick up the title Cursor assigns, pass non-image file attachments to Cursor, and
+  list the skills Cursor installs in `~/.cursor/skills-cursor`.
+- Remote project MCP servers are passed to Cursor, with a warning naming any server F5 left out.
+- For a Cursor CLI installed with Cursor's installer, the provider update notice now shows how to
+  update it (`agent update`).
+- In Plan mode, Antigravity's plan appears as F5's plan card, with Implement and refine, as it does for Claude, Codex and Cursor.
+- Antigravity asks its questions in F5's question card instead of in its reply. The card stays open, and Antigravity keeps waiting, until you answer or its turn ends.
+- Antigravity's own plan, task and walkthrough files show as "Updated artifact" entries, not as changed files in F5's profile folder.
+
+### Changed
+
+- Update the bundled Claude runtime to Claude Code 2.1.326 (Agent SDK 0.3.326). In Full access, commands that contain your signed-in account email (for example a request header your team's tooling requires) no longer stop for an approval. Claude Code now refuses only calls that send the address as a client's identity, such as a User-Agent, and tells Claude to try again without it.
+- Claude MCP servers' environment variables and headers now reach the bundled runtime over its input instead of its command line. Custom Claude executables older than 2.1.326 keep F5's earlier private setup path.
+- Claude approval cards offer **Always allow this session** only when accepting it would actually save something. Otherwise only one-time approval is offered.
+- Upgrade bundled Codex from 0.166.0 to 0.170.0, including upstream OAuth, reconnect, sandbox inheritance and Windows fixes. Custom executable paths remain supported.
+- Update the managed Antigravity runtime to the supported 1.5 CLI, surface quota errors as failed turns, show native child work in the Agents panel, and preserve native file reads and diff edits without creating a workflow skill in the project. Updates remain explicit in Settings.
+- The context meter shows used tokens against the model limit, warns at 80% and 90%, and marks Claude's configured auto-compaction point when available. Context remains separate from provider Usage limits.
+- Copy a thread link separately from its raw ID, or use the copy-reference shortcut to copy its PR link when available and its thread link otherwise. Pasting a thread link inserts a context chip at the cursor or replaces the selection.
+- Images and videos appear above message text, and multiple images share a collage. Files sent on their own appear as file cards, pasted text is labeled “Pasted text”, audio attachments have playback controls, snapshots retain their aspect ratio, and pending file sends show “Sending…”.
+- The composer's reasoning chip shows only what differs from the defaults: "High" instead of "High · Ultracode Off", with icons for Fast mode and Ultracode when on.
+- The context meter is now just the ring. Hovering it shows the percentage inside the ring and the exact token counts in the popup.
+- Projects are pinned and unpinned from their actions menu. The always-visible pin button in the sidebar header is gone; pinned projects show a small pin next to their name.
+- Pending approvals appear on their timeline row with the full request and approval actions, keeping the composer free of approval banners.
+- When you reference another thread in a message, F5 gives the agent the exact arguments for
+  `thread_read`, even when long titles fill the reference context.
+- Find in thread highlights matches across nearby messages and plans as you scroll, including
+  matches deeper in long messages. The count still includes the whole thread, and the selected
+  match stays highlighted while its row is rendered.
+- Sidebar titles shimmer as they regenerate.
+- Hover or focus the conversation header's Diff button to see how the working tree's changes break down across code, tests, mocks, generated files, and docs.
+- Searching for "Gemini" or "Google" in Add provider and the model picker finds Antigravity, and
+  the separate Gemini "coming soon" entry is gone.
+- Antigravity lists Orchestrator first, uses a light Gemini model for titles and commit messages,
+  and reads `skills.json` and plugin skills.
+- Each Antigravity instance now reads your `~/.gemini/AGENTS.md` and `GEMINI.md`, as Antigravity
+  does outside F5. Files and links of your own in the instance profile are kept.
+- Changing Antigravity's sign-in method, key or Google account starts fresh native sessions on the
+  next message instead of resuming the previous account's session.
+- Switching provider in Home or the workflow Implement dialog now keeps the access mode when the
+  new provider offers it, narrows it when it doesn't, and never widens it to Full access. When only
+  wider modes remain, you pick one before starting.
+- ACP providers (Grok and custom ACP agents included) now apply configuration changes the agent
+  reports on its own, such as a model or mode it switched itself.
+- Updating Git file counts refreshes the chat header without re-rendering the conversation and composer.
+- Switching conversations is smoother in sidebars with many threads.
+- Antigravity is now listed in Settings → Providers and turned on by default, like the other
+  built-in providers. F5 still installs it only when you click **Install Antigravity**, and nothing
+  starts until you sign in. Switch it off there if you don't use it.
+- In Antigravity plan mode, commands and read-only tools follow the thread's access mode: Full
+  access runs them without asking, and Supervised asks and offers "Allow for this thread". File
+  edits and unrecognized tools still always ask in plan mode.
+- Expanded command cards present output by what it contains: file reads show their file's syntax
+  colors and, when known, its line numbers; `grep -n`/`rg -n` results are grouped by file with
+  matches marked; diffs are tinted; JSON is highlighted; and terminal colors show instead of escape
+  codes. When the output names a file and line, clicking it opens the file there. Very long output
+  stays plain text.
+
+### Performance
+
+- F5's HTTP MCP catalogs advertise smaller input schemas while keeping full validation when tools run, reducing tool context for HTTP MCP clients. Claude's in-process catalogs keep their existing schemas.
+- Agent instructions no longer encourage routine exploration and verification subagents, and use less context for HTML tool guidance.
+- Pull request queues render the first rows sooner. Hovering or using the keyboard to rest on a
+  row warms any available cached detail without contacting the forge.
+- Pull request link previews show known titles and status immediately. After a reload, recently
+  opened timelines, checks, and diffs can show cached data while they refresh.
+- Clearing PR Hub data, removing a forge account, or disconnecting GitHub also clears saved
+  pull request reads in the browser.
+- Codex can start tool calls while a detailed reasoning summary is still being generated. Reasoning summaries appear one section at a time.
+- F5 stays responsive on Windows while looking up executables for providers, terminals, and editors.
+- Repeated checks for missing Windows commands are faster. F5 reuses unchanged PATH directory listings across command checks and launches.
+- Reconnect faster on unreliable networks and catch up on recent thread changes without reloading the thread list.
+- Keep large thread and settings updates moving on slow connections.
+- The desktop thread list can reuse a recent snapshot from the same server on startup. Remote connections reload larger sync gaps over compressed HTTP.
+
+### Fixed
+
+- Reloading MCP servers in a running Claude thread no longer disconnects F5's own thread, preview and computer tools.
+- When an agent waits for its turn at the computer (because you are using the app or another agent holds it), the wait now shows as a step in the **Used the computer** card, with an hourglass and the result, instead of a separate MCP row that split the card in two.
+- OpenCode native slash commands receive only the arguments you typed. Images, plain-text files and PDFs are still attached; other file types are omitted from native commands.
+- Agent Bridge's list_scheduled_tasks tool now honors scheduledTaskId within the projects shared with the caller.
+- Apply Reviews recognizes the implementation worktree’s automatic branch rename and can retry
+  a failed context recovery without sending an already delivered review turn again.
+- Apply Reviews keeps recovered context when Claude resumes, reports later session resets, and
+  preserves completed workflows when older revision history cannot be verified.
+- Apply Reviews can recover context on the implementation thread when the saved reviews do not
+  fit. It sends both reviews in full and waits for the revision turn to finish before marking the
+  workflow complete.
+- A Codex command with large output no longer stops the turn with "notification admission was
+  exhausted" when the next command starts. If that error still happens, the turn now finishes
+  instead of leaving the conversation stuck on "Waiting for the active turn to finish". Stop works
+  on such a conversation too, and on the next app start F5 clears a stuck turn it can still
+  identify from its saved session state.
+- Preserve other assistant items when moderation replaces one item, and sanitize native child-task inspection output.
+- Keep ordinary audio files usable when optional native-audio configuration reads fail.
+- Restart gateway sign-in polling for each attempt and bound how long configuration reads wait for dispatch.
+- Require a fresh one-time decision for Codex human-required commands, regardless of session allowances.
+- Keep MCP app resource reads tied to their originating Codex call and connector account.
+- Replace provisional Codex answer text when the final native presentation hides or blocks the response, including history and child transcript reads.
+- Apply the selected native Codex provider through managed process options for conversations and auxiliary title, branch, commit and PR generation.
+- Resolve startup service tiers after Codex opens the conversation's native provider, preventing recovery from applying another provider's tier.
+- Preserve ordinary audio-file attachments when native audio is disabled or unsupported, and validate the exact model sent with a recording.
+- Replace moderated text and reasoning in current and earlier turns, including one-off summaries and persisted conversation views.
+- Keep gateway sign-in polling and cancellation available while inspecting other providers, and isolate successive OAuth attempts.
+- Keep native provider settings recoverable after an unavailable provider selection and avoid duplicate gateway creation after refresh errors.
+- Reject invalid MCP account targets and refresh provider catalogs after configuration changes.
+- Preview tabs restored before entitlement checks finish gain passkey support when the check completes. Set F5_DISABLE_PREVIEW_PASSKEYS=1 before starting the desktop to disable F5's passkey integration.
+- Stopped desktop profiles no longer cause repeated synchronous IPC on every URL lookup.
+- History imports advance one thread at a time with visible progress, and active multi-project imports keep their scan alive. Projects with large Codex instruction records can be discovered, and import toasts use the correct singular form.
+- Model lists ignore caches from a different manifest source. Expanding another command can retry a failed highlighting download, and large commands use bounded coloring without loading the full renderer.
+- Turning off online model classification restores the bundled lists. Model refreshes finish pending cache writes before the backend shuts down.
+- Newly reported models keep their normal picker placement instead of being labelled legacy merely because they are absent from the bundled catalog. Optional manifest updates come from F5 and update connected pickers immediately.
+- Diff cards show both paths for renamed files and fold when their header is clicked. App navigation shortcuts remain available while diff search has focus.
+- Importing CLI history limits message and thread text, reports shortened history, and consistently resumes Claude sessions by their transcript filename. Leaving a failed import restores the previous onboarding state.
+- Expanded commands retain lightweight coloring while full highlighting loads or fails, including a bounded preview for large commands. Failed embedded-script downloads can be retried.
+- Desktop startup no longer waits for macOS passkey entitlement inspection; passkeys become available once the signed entitlement check finishes.
+- Find in workspace diffs now receives Cmd+F/Ctrl+F beside the chat, and typing in diff search keeps conflicting text-editing shortcuts from interrupting it. Unchanged files retain their render versions, and collapsed headers keep their theme without highlighting file contents.
+- Antigravity usage preserves partial quotas when an endpoint stalls and returns within the usage refresh deadline.
+- Project history imports avoid checkpoint snapshots and clean up unclaimed bindings after a rejected import. Syntax highlighting can retry a failed grammar download.
+- Timeline command rows show the script inside simple Windows cmd launchers, matching existing PowerShell launcher handling.
+- Fresh sessions recover safely after failed starts; model mentions keep files first, Pi speeds survive optionless turns, and extension banners clear when switching providers.
+- Canceling API text generation cancels its HTTP request. Stored API keys no longer follow a changed endpoint origin or API type, and plaintext endpoints are limited to loopback hosts.
+- Fresh sessions exclude earlier plans, task lists and recovery summaries, including immediately after a clear. Pi extension status updates are coalesced.
+- Review guides can select API text generators. Clearing a replacement key field keeps the stored key, generator ids cannot shadow provider ids, and unreadable HTML paths show actionable errors.
+- Terminal output containing URLs such as `redis://`, `postgres://`, and `s3://` no longer shows broken editor links.
+- Open in Editor and Reveal in File Manager can reach the Linux desktop session when the server starts at boot before you log in.
+- Reveal in File Explorer selects files from links with forward-slash paths, including paths with spaces.
+- Stopping the server during Windows startup also stops the background PowerShell PATH probe.
+- Windows startup can read PATH through PowerShell 7 if Windows PowerShell fails to run the probe.
+- Typing into a search box or combobox with computer control no longer pauses the thread with
+  **Needs recovery** when the typed text moves focus to a list option. If focus really moves
+  partway through the text, typing stops and the agent is told how much was sent and why.
+- Claude's removal safety checks in Full access mode return their warning and safe-rewrite guidance to the agent instead of asking you to override the check. Explicit approval rules still ask for your decision.
+- Project picker options keep their project names for assistive technology and keyboard selection when pin buttons are shown.
+- Planning revisions use the context window reported by the authoring provider. If a revision runs out of room, its branch shows how to recover while the other branch can continue. Retrying reuses the saved reviews.
+- The Claude Ultracode switch now stays on when turned on, in the composer and in workflow model slots.
+- The Profiles card no longer lists every removed thread worktree as an unavailable project folder. It checks only live project folders and groups several into one collapsible warning.
+- ACP providers show session notices separately from the assistant's reply, including warnings about skipped skills.
+- Server keep-awake preserves Linux screen locking and prevents Windows host sleep when F5 runs in WSL.
+- Approval requests respect the typing guard, retain timeline row reuse, and avoid empty composer-header spacing.
+- Desktop activation and sidebar folder-drop handling load on demand, keeping the initial bundle within its budget and thread file-drop targets visible.
+- Antigravity update output reports the installed version and avoids oversized free-space estimates.
+- Cyber Access defaults to Standard and drops choices unavailable on the selected model.
+- Pending approvals retain provider explanations and paths, with a composer shortcut to reach off-screen requests.
+- Managed Antigravity recovers from missing active releases and serializes release selection across server processes.
+- Startup ACP notices retain their titles and details, and persistent usage shows short-term limits and stale-data warnings.
+- HTTP MCP schemas preserve each action variant's required fields and keep nullable-only inputs valid.
+- Atomic saves of settings and other app state preserve existing file permissions on macOS and Linux and give new files owner-only access. Settings and keybinding saves also sync to disk to reduce data loss after a crash.
+- Math rendering preserves shell variables, prices, escaped dollars and table columns; copying or quoting equations keeps their TeX source.
+- PR change breakdowns reuse cached statistics without downloading GitHub patch bodies, and queue hovers wait for intent before loading.
+- Startup recovery avoids a theme flash, preserves useful stack locations in copied reports, and only offers verified terminal commands.
+- Keep multiline equations and rich clipboard formatting intact, and leave shell variables beside links as prose.
+- Redact URL credentials from startup reports while retaining useful stack locations.
+- Verify the revision behind PR change breakdowns, avoid changing saved PRs when reading statistics, and preserve queue keyboard navigation.
+- Link shell-created PRs only from unambiguous successful create commands and known forge hosts; explain organization-managed Claude approval rules.
+- An opt-in Git setting links merge requests created with GitLab's shell CLI to the thread. Shell PR detection now ignores quoted examples, comments, and ambiguous output.
+- Dragging with a mouse or pen to select conversation text now works across the turn rails and minimap without opening a turn preview or unexpectedly extending the selection.
+- Claude’s context meter shows the auto-compaction point from Claude’s own settings when F5 has no override.
+  An explicit F5 override also takes precedence over Claude’s environment variable for the compaction window.
+- Claude’s context meter uses the context window reported by Claude for models outside F5’s catalog.
+- Commands that are still running when Codex closes their thread show as interrupted.
+- Images embedded in Codex tool output appear inline in the conversation.
+- Side chats started with /side or /btw carry along the first message's attachments and context. If the send fails, the original draft stays in the main chat.
+- Cancelling a command while F5 is looking up its executable prevents the process from starting.
+- Cursor and VS Code links to local files open the named editor at the specified line and column when clicked in chat.
+- F5 checks and updates supported mise-managed providers through mise. Version-pinned installs and OpenCode 1.x stay manual.
+- Model and reasoning-option picks on the current provider instance are saved for the next turn. Switching provider instances takes effect when you send. Answers to pending questions stay with the running session.
+- Pi keeps other extensions’ system prompt changes when adding F5’s orchestration guidance.
+- Antigravity shows as signed in after a Google sign-in with Antigravity 1.5.x, which keeps the
+  sign-in in a file F5 didn't read. Usage limits read it too, and sign-out removes it.
+- Turn checkpoints work in a separate profile that has no Git author set. They failed with
+  "Checkpoint capture failed … Author identity unknown", which removed per-turn diffs and undo.
+  Your own commits still need the profile's Git author in Settings → Integrations.
+- Antigravity updates no longer turn off subscription quota, turn-failure details and sub-agent
+  work. F5 now reads them on any Antigravity from 1.5.13 up instead of only on versions it listed,
+  and it reads the new way 1.5.15 records sub-agent launches.
+- The chat header's View PR, Git action and project action buttons keep their dropdown chevron
+  inside the button group instead of pushing it past the group's edge.
+- Prevent unrelated terminal state and slow macOS test setup from blocking beta release checks.
+- ACP permission requests that include the tool's input, such as Antigravity asking before a
+  command in plan mode, now show an approval card instead of failing and ending the turn with no
+  output.
+- Antigravity approval cards show the command being approved instead of `run_command`.
+- Switching threads after opening a search result, a "Replying to" card or an Agents panel item no
+  longer shows "That message is no longer available." on every thread you open next.
+- "Quote reply" now appears as soon as you finish selecting assistant text, including keyboard
+  and touch selections, instead of only after copying it. Escape closes it, Back from the comment
+  keeps the selection, and adding a quote keeps the composer's cursor.
+- Sent messages no longer show extra blank lines between a quoted response card and the text
+  around it.
+- New threads in a project folder that is not a git repository but holds repositories start in the
+  project folder again instead of failing on the first message. A worktree of selected repositories
+  is now a choice in a searchable workspace picker under the composer.
+- Keep focus in project search and preserve the composer's caret or selection when a thread finishes loading.
+- Preserve selected draft text when the app window regains focus so pasting replaces the selection.
+- Keep automatic composer focus after thread navigation without letting closing popups or hovered tooltips block typing.
+- The experimental Linux VM profiles (`F5_EXPERIMENTAL_LINUX_VM=1`) can start from the released
+  Apple silicon app: it now ships Lima, signed for virtualization, and downloads the matching
+  Linux backend from its own release the first time a VM needs it. A slow download no longer
+  trips the startup timeout while it keeps making progress.
+- macOS and Windows packages no longer carry a second, unused copy of the native helper inside
+  the app archive.
+- Cursor questions now send the answers you picked instead of an empty reply, and skipping or
+  stopping tells Cursor the question was skipped or cancelled.
+- Cursor questions that arrive as permission prompts are no longer approved automatically in
+  full-access threads.
+- Cursor no longer leaves an abandoned session in `~/.cursor` for every commit message, PR text or
+  title F5 generates with it. That text is now generated in a private scratch folder, so project
+  rules do not apply to it.
+- Cursor shell commands that exit with an error now show as failed, and tools still running when a
+  turn is stopped or fails show as interrupted. Backgrounded commands stay open across turns until
+  Cursor reports them, and their updates stay with the turn that started them.
+- Cursor threads refuse runtime modes Cursor cannot enforce instead of silently running with
+  different permissions.
+- Steer now stays available for queued turns after the agent switches branch or worktree mid-turn,
+  instead of being disabled until the turn ends.
+- `grep -n`/`rg -n` results in expanded command cards are grouped by file and highlighted when
+  the output goes through `head`, `tail` or another `grep`/`rg` filter (such as `| grep -v test`),
+  instead of showing as plain text.
+- A message sent to Antigravity, Grok or Cursor no longer shows as queued for the whole turn. It
+  leaves the queue as soon as the agent starts working on it.
+- Command cards for Antigravity, Grok and Cursor now show the command's output instead of
+  "(no output)". A command Antigravity was not allowed to run shows the reason.
+- Antigravity and Grok commands that exit with a non-zero code now show as failed, with the exit
+  code, instead of completed.
+- Antigravity command cards are headed with Antigravity's own summary of the command, such as
+  "Inspect repository top-level layout", instead of a generic label.
+- Antigravity's 5-hour and weekly limits on the Usage page now show the pace marker, and the
+  composer's limits gauge shows Antigravity's most-used weekly limit.
+- Commands on command cards keep the same syntax colors when a card is expanded or collapsed.
+
+### Security
+
+- Grok commit, PR, branch and title generation no longer inherits always-approve settings. Grok, custom ACP and Antigravity metadata generation deny tool approval requests.
+- Other websites can no longer embed the F5 web app in a frame to disguise approval or thread actions.
+- Preview, computer, thread, and integration MCP endpoints now refuse browser requests with 403 before checking credentials, including preflight requests.
+- Desktop connection tokens rotate every 12 hours. Reconnecting windows obtain a fresh token, including after a backend restart or a long sleep.
+- A profile recorded as running in a Linux VM now refuses to start on the host, from desktop,
+  server and CLI profile selection alike, and shows why. The profile registry is written in its
+  newer format only while such a profile exists, so installations without one stay readable by
+  older F5 builds.
+- The desktop preview requires a trusted click to attach an element annotation. Page scripts and
+  F5 browser automation cannot submit a pick. Start picking after the preview page finishes loading.
+  Leaving the tab or leaving a pick idle for a minute cancels it.
+- The desktop preview asks before a local app can access your location and remembers your choice for that origin until F5 restarts.
+  The choice follows the origin, including its port. Permission queries report denied until an app
+  requests location directly and you allow it.
+- Antigravity no longer inherits Google application-default credentials or Google Cloud project
+  settings from the server environment, and Full access approves each action once instead of
+  switching the agent to its own unattended mode.
+
 ## [0.1.10] - 2026-11-17
 
 ### Added

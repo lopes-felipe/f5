@@ -3,6 +3,10 @@ import {
   $createPullRequestReferenceNode,
 } from "./chat/composer/ComposerPullRequestReferenceNode";
 import {
+  ComposerMcpResourceReferenceNode,
+  $createMcpResourceReferenceNode,
+} from "./chat/composer/ComposerMcpResourceReferenceNode";
+import {
   ComposerModelReferenceNode,
   $createModelReferenceNode,
 } from "./chat/composer/ComposerModelReferenceNode";
@@ -29,6 +33,7 @@ import {
   $addUpdateTag,
   HISTORY_PUSH_TAG,
   $createRangeSelection,
+  $createRangeSelectionFromDom,
   $getSelection,
   $setSelection,
   $isElementNode,
@@ -91,8 +96,12 @@ import {
   type TerminalContextDraft,
 } from "~/lib/terminalContext";
 import { cn, randomUUID } from "~/lib/utils";
+import { nativeFileDrag } from "~/lib/nativeFileDrag";
+import { resolvePathLinkTarget } from "~/terminal-links";
 import { isKeyboardEventComposing } from "~/lib/keyboardComposition";
 import { basenameOfPath, getVscodeIconUrlForEntry, inferEntryKindFromPath } from "~/vscode-icons";
+import { useRemoteFileIconsEnabled } from "~/lib/remoteFileIcons";
+import { FileIcon, FolderIcon } from "lucide-react";
 import {
   COMPOSER_INLINE_CHIP_CLASS_NAME,
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
@@ -123,28 +132,39 @@ type SerializedComposerTerminalContextNode = Spread<
   SerializedLexicalNode
 >;
 
-const ComposerTerminalContextActionsContext = createContext<{
+const ComposerEditorContext = createContext<{
   onRemoveTerminalContext: (contextId: string) => void;
+  workspaceCwd?: string | undefined;
 }>({
   onRemoveTerminalContext: () => {},
 });
 
 function ComposerMentionDecorator(props: { path: string }) {
+  const { workspaceCwd: cwd } = useContext(ComposerEditorContext);
+  const dragPath = cwd ? resolvePathLinkTarget(props.path, cwd) : props.path;
   const theme = resolvedThemeFromDocument();
+  const remoteIcons = useRemoteFileIconsEnabled();
+  const entryKind = inferEntryKindFromPath(props.path);
+  const EntryIcon = entryKind === "directory" ? FolderIcon : FileIcon;
   const chip = (
     <span
+      {...nativeFileDrag(dragPath)}
       className={COMPOSER_INLINE_CHIP_CLASS_NAME}
       contentEditable={false}
       spellCheck={false}
       data-composer-mention-chip="true"
     >
-      <img
-        alt=""
-        aria-hidden="true"
-        className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME}
-        loading="lazy"
-        src={getVscodeIconUrlForEntry(props.path, inferEntryKindFromPath(props.path), theme)}
-      />
+      {remoteIcons ? (
+        <img
+          alt=""
+          aria-hidden="true"
+          className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME}
+          loading="lazy"
+          src={getVscodeIconUrlForEntry(props.path, entryKind, theme)}
+        />
+      ) : (
+        <EntryIcon aria-hidden="true" className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
+      )}
       <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>{basenameOfPath(props.path)}</span>
     </span>
   );
@@ -304,6 +324,7 @@ type ComposerInlineTokenNode =
   | ComposerTerminalContextNode
   | ComposerPullRequestReferenceNode
   | ComposerThreadReferenceNode
+  | ComposerMcpResourceReferenceNode
   | ComposerModelReferenceNode
   | ComposerAssistantQuoteNode;
 
@@ -313,6 +334,7 @@ function isComposerInlineTokenNode(candidate: unknown): candidate is ComposerInl
     candidate instanceof ComposerTerminalContextNode ||
     candidate instanceof ComposerPullRequestReferenceNode ||
     candidate instanceof ComposerThreadReferenceNode ||
+    candidate instanceof ComposerMcpResourceReferenceNode ||
     candidate instanceof ComposerModelReferenceNode ||
     candidate instanceof ComposerAssistantQuoteNode
   );
@@ -669,6 +691,10 @@ function $setComposerEditorPrompt(
       paragraph.append($createThreadReferenceNode(segment.raw));
       continue;
     }
+    if (segment.type === "mcp-resource") {
+      paragraph.append($createMcpResourceReferenceNode(segment.raw));
+      continue;
+    }
     if (segment.type === "model-reference") {
       paragraph.append($createModelReferenceNode(segment.raw));
       continue;
@@ -722,6 +748,7 @@ export interface ComposerPromptEditorHandle {
 }
 
 interface ComposerPromptEditorProps {
+  workspaceCwd?: string | undefined;
   mentions?: readonly ComposerMention[];
   richTextEnabled?: boolean;
   value: string;
@@ -987,7 +1014,7 @@ function ComposerInlineTokenSelectionNormalizePlugin() {
 
 function ComposerInlineTokenBackspacePlugin() {
   const [editor] = useLexicalComposerContext();
-  const { onRemoveTerminalContext } = useContext(ComposerTerminalContextActionsContext);
+  const { onRemoveTerminalContext } = useContext(ComposerEditorContext);
 
   useEffect(() => {
     return editor.registerCommand(
@@ -1128,6 +1155,7 @@ function ComposerSurroundSelectionPlugin() {
 }
 
 function ComposerPromptEditorInner({
+  workspaceCwd,
   richTextEnabled = false,
   mentions = EMPTY_COMPOSER_MENTIONS,
   value,
@@ -1159,9 +1187,9 @@ function ComposerPromptEditorInner({
     terminalContextIds: terminalContexts.map((context) => context.id),
   });
   const isApplyingControlledUpdateRef = useRef(false);
-  const terminalContextActions = useMemo(
-    () => ({ onRemoveTerminalContext }),
-    [onRemoveTerminalContext],
+  const editorContext = useMemo(
+    () => ({ onRemoveTerminalContext, workspaceCwd }),
+    [onRemoveTerminalContext, workspaceCwd],
   );
 
   useEffect(() => {
@@ -1333,22 +1361,35 @@ function ComposerPromptEditorInner({
       },
       readSnapshot,
       readSelectionRange: () =>
-        editor.getEditorState().read(() => {
-          const selection = $getSelection();
-          if (!$isRangeSelection(selection)) {
-            const cursor = readSnapshot().expandedCursor;
-            return { start: cursor, end: cursor };
-          }
-          const anchor = getExpandedAbsoluteOffsetForPoint(
-            selection.anchor.getNode(),
-            selection.anchor.offset,
-          );
-          const focus = getExpandedAbsoluteOffsetForPoint(
-            selection.focus.getNode(),
-            selection.focus.offset,
-          );
-          return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
-        }),
+        editor.getEditorState().read(
+          () => {
+            const root = editor.getRootElement();
+            const domSelection = root?.ownerDocument.getSelection();
+            // Paste can arrive before Lexical has committed the browser's selectionchange.
+            const selection =
+              (root &&
+              domSelection?.anchorNode &&
+              domSelection.focusNode &&
+              root.contains(domSelection.anchorNode) &&
+              root.contains(domSelection.focusNode)
+                ? $createRangeSelectionFromDom(domSelection, editor)
+                : null) ?? $getSelection();
+            if (!$isRangeSelection(selection)) {
+              const cursor = readSnapshot().expandedCursor;
+              return { start: cursor, end: cursor };
+            }
+            const anchor = getExpandedAbsoluteOffsetForPoint(
+              selection.anchor.getNode(),
+              selection.anchor.offset,
+            );
+            const focus = getExpandedAbsoluteOffsetForPoint(
+              selection.focus.getNode(),
+              selection.focus.offset,
+            );
+            return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+          },
+          { editor },
+        ),
     }),
     [editor, focusAt, readSnapshot],
   );
@@ -1412,7 +1453,7 @@ function ComposerPromptEditorInner({
   }, []);
 
   return (
-    <ComposerTerminalContextActionsContext.Provider value={terminalContextActions}>
+    <ComposerEditorContext.Provider value={editorContext}>
       <div className="composer-editor-surface relative">
         <PlainTextPlugin
           contentEditable={
@@ -1430,7 +1471,10 @@ function ComposerPromptEditorInner({
                     ariaAutoComplete: "list" as const,
                     "aria-haspopup": "listbox" as const,
                     ...(activeSuggestionId
-                      ? { ariaControls: suggestionListId, ariaActiveDescendant: activeSuggestionId }
+                      ? {
+                          ariaControls: suggestionListId,
+                          ariaActiveDescendant: activeSuggestionId,
+                        }
                       : {}),
                   }
                 : {})}
@@ -1457,7 +1501,7 @@ function ComposerPromptEditorInner({
         <ComposerMarkdownStylePlugin enabled={richTextEnabled} />
         <HistoryPlugin />
       </div>
-    </ComposerTerminalContextActionsContext.Provider>
+    </ComposerEditorContext.Provider>
   );
 }
 
@@ -1467,6 +1511,7 @@ export const ComposerPromptEditor = forwardRef<
 >(function ComposerPromptEditor(
   {
     richTextEnabled = false,
+    workspaceCwd,
     mentions = EMPTY_COMPOSER_MENTIONS,
     value,
     cursor,
@@ -1498,6 +1543,7 @@ export const ComposerPromptEditor = forwardRef<
         ComposerAssistantQuoteNode,
         ComposerPullRequestReferenceNode,
         ComposerThreadReferenceNode,
+        ComposerMcpResourceReferenceNode,
         ComposerModelReferenceNode,
       ],
       editorState: () => {
@@ -1517,6 +1563,7 @@ export const ComposerPromptEditor = forwardRef<
   return (
     <LexicalComposer key={COMPOSER_EDITOR_HMR_KEY} initialConfig={initialConfig}>
       <ComposerPromptEditorInner
+        workspaceCwd={workspaceCwd}
         richTextEnabled={richTextEnabled}
         value={value}
         mentions={mentions}

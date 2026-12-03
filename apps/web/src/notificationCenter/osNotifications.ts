@@ -1,6 +1,6 @@
 import type { DesktopNotificationsBridge } from "@t3tools/contracts";
 
-import { isMacPlatform } from "../lib/utils";
+import { isMacPlatform, isWindowsPlatform } from "../lib/utils";
 import type { AppNotificationConstructor } from "../notifications";
 import type { NotificationTarget } from "./openTarget";
 
@@ -10,6 +10,7 @@ export interface OsNotificationInput {
   readonly body?: string;
   readonly tag?: string;
   readonly silent?: boolean;
+  readonly requireInteraction?: boolean;
   /** Any image URL. macOS shows the app icon for desktop notifications instead. */
   readonly icon?: string;
   readonly target: NotificationTarget;
@@ -76,6 +77,9 @@ function presentInBrowser(
       ...(input.tag ? { tag: input.tag } : {}),
       ...(input.icon ? { icon: input.icon } : {}),
       ...(input.silent ? { silent: true } : {}),
+      ...(input.requireInteraction && isWindowsPlatform(navigator.platform)
+        ? { requireInteraction: true }
+        : {}),
       data: { id: input.id, target: input.target },
     });
     notification.addEventListener("click", () => {
@@ -114,6 +118,7 @@ export async function presentOsNotification(
         ...(input.body ? { body: input.body } : {}),
         ...(input.tag ? { tag: input.tag } : {}),
         ...(input.silent ? { silent: true } : {}),
+        ...(input.requireInteraction ? { requireInteraction: true } : {}),
         ...(icon ? { icon } : {}),
       })
       .catch(() => false);

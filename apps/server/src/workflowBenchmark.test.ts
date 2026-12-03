@@ -733,7 +733,7 @@ it.layer(SqliteClient.layerMemory())("workflow benchmark usage", (it) => {
         assert.strictEqual(result.kind, "summary");
         if (result.kind !== "summary") return;
         assert.strictEqual(result.total.tokens, 200);
-        assert.strictEqual(result.total.costUsd, 80 / 1_000_000);
+        assert.closeTo(result.total.costUsd!, 80 / 1_000_000, 1e-12);
         assert.isTrue(result.total.estimated);
         assert.strictEqual(result.total.estimatedCodexCredits, 5_575 / 1_000_000);
         assert.strictEqual(result.ambiguous, 1);

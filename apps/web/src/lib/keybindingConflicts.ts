@@ -166,6 +166,8 @@ export function formatKeybindingCommandLabel(
       return "Focus previous workspace area";
     case "thread.stop":
       return "Stop active turn";
+    case "thread.regenerateTitle":
+      return "Regenerate thread title";
     case "thread.toggleSettled":
       return "Toggle thread settlement";
     case "thread.togglePin":
@@ -283,6 +285,10 @@ export function formatKeybindingCommandLabel(
       return "Scroll to bottom";
     case "chat.find":
       return "Find in thread";
+    case "timeline.nextIssue":
+      return "Jump to next work log issue";
+    case "timeline.previousIssue":
+      return "Jump to previous work log issue";
     case "chat.queueTurn":
       return "Queue turn at end";
     case "chat.queueTurnNext":

@@ -6,7 +6,9 @@ import { prAttentionText } from "@t3tools/shared/prHub";
 
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
 import { prHubDetailQueryOptions } from "../../lib/prHubReactQuery";
-import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { useNowMinute } from "../../lib/nowTicker";
+import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { ensureNativeApi } from "../../nativeApi";
 import { OpenLinkAnchor } from "../OpenLinkAnchor";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
@@ -84,13 +86,14 @@ function SideSection({ title, children }: { title: string; children: ReactNode }
 
 /** How the hub last read this pull request: for diagnosing a wrong status, not for daily use. */
 function SyncDetails({ pr }: { pr: TrackedPullRequest }) {
-  const waiting = waitingLabel(pr);
+  const now = useNowMinute();
+  const waiting = waitingLabel(pr, now);
   return (
     <dl className="flex flex-col gap-3">
       <Fact label="Verified">
         {pr.lastVerifiedAt ? (
           <span title={formatAbsoluteTimeLabel(pr.lastVerifiedAt)}>
-            {formatRelativeTimeLabel(pr.lastVerifiedAt)}
+            <RelativeTimeLabel iso={pr.lastVerifiedAt} />
           </span>
         ) : (
           "Not verified yet"
@@ -163,7 +166,7 @@ function SyncDetails({ pr }: { pr: TrackedPullRequest }) {
       </Fact>
       <Fact label="Opened">
         <span title={formatAbsoluteTimeLabel(pr.createdAt)}>
-          {formatRelativeTimeLabel(pr.createdAt)}
+          <RelativeTimeLabel iso={pr.createdAt} />
         </span>
       </Fact>
     </dl>
@@ -306,6 +309,7 @@ export function PrOverviewTab({
             ) : null}
           </section>
 
+          {onOpenThread ? <LinkedThreads pr={pr} onOpenThread={onOpenThread} /> : null}
           <PrStackSection pr={pr} />
 
           {advisory ? (
@@ -368,7 +372,6 @@ export function PrOverviewTab({
               </div>
             </SideSection>
           ) : null}
-          {onOpenThread ? <LinkedThreads pr={pr} onOpenThread={onOpenThread} /> : null}
           <Disclosure title="Sync details">
             <SyncDetails pr={pr} />
           </Disclosure>

@@ -9,13 +9,16 @@ export const HTML_RENDER_THEME_GUIDE =
 export const HTML_RENDER_LAYOUT_GUIDE =
   "Fluid reply width (default " +
   HTML_RENDER_COLUMN_WIDTH +
-  "px, about 360px on phones). Leave html, body and the outermost element without a background, card or side padding; F5 adds an 8px gutter. Colored boxes: 16px of padding and var(--radius) corners. Charts: fixed pixel heights. Content sets height; no vh units or height:100% on html/body. Remote content needs reader permission.";
+  "px, about 360px on phones). Leave html, body and the outermost element without a background, card or side padding; F5 adds an 8px gutter. Colored boxes: 16px of padding and var(--radius) corners. Charts: fixed pixel heights. Content sets height; no vh, vb or vmax units or height:100% on html/body. Remote content needs reader permission.";
 
 export const HTML_RENDER_IMAGE_GUIDE =
   "Pass inline html OR an absolute .html path (full-access only; snapshotted). Local images must be absolute project/worktree/attachment paths; F5 inlines them. JavaScript is sandboxed.";
 
 export const HTML_RENDER_CHART_GUIDANCE =
   "Show data trends and comparisons with html_render unless text only or an exportable image was requested.";
+
+export const HTML_RENDER_INTERACTIVE_GUIDE =
+  "If the reader enabled interactive pages, window.f5 exists: await f5.sendMessage(text) from a click sends text as the user's next message after they confirm (resolves false if declined); await f5.setState(object) tells you the page's current state on the next turn (null clears, 64 KiB max). Call setState only from a click or key press: other calls are refused, and on load a reloaded page would overwrite the reader's choice. Check for window.f5 first; pages must work without it.";
 
 export const HTML_RENDER_DESCRIPTION = [
   "Show finished HTML inline above your reply (height cap " +
@@ -25,6 +28,7 @@ export const HTML_RENDER_DESCRIPTION = [
   HTML_RENDER_IMAGE_GUIDE,
   HTML_RENDER_LAYOUT_GUIDE,
   HTML_RENDER_THEME_GUIDE,
+  HTML_RENDER_INTERACTIVE_GUIDE,
 ].join("\n\n");
 
 export const HTML_PREVIEW_DESCRIPTION =

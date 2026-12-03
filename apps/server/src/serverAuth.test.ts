@@ -2,7 +2,12 @@ import * as Http from "node:http";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { makeServerAuth, makeTrustedProxyCheck, requestUsesTls } from "./serverAuth.ts";
+import {
+  makeServerAuth,
+  makeTrustedProxyCheck,
+  requestUsesTls,
+  webLaunchBearer,
+} from "./serverAuth.ts";
 import {
   currentDesktopBootstrapToken,
   DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS,
@@ -40,6 +45,32 @@ afterEach(async () => {
 });
 
 describe("server authentication", () => {
+  it("scopes a generated browser session to the frontend and backend origins", async () => {
+    const auth = makeServerAuth("local-owner", { originBoundBrowserSessions: true });
+    const first = await startAuthServer(auth);
+    const second = await startAuthServer(auth);
+    const login = await fetch(first + "/auth/session", {
+      method: "POST",
+      headers: { Origin: first, "Content-Type": "application/json" },
+      body: JSON.stringify({ launchCode: auth.issueLaunchCode() }),
+    });
+    expect(login.status).toBe(200);
+    expect(login.headers.has("set-cookie")).toBe(false);
+    const { session } = (await login.json()) as { session: string };
+    const headers = { Authorization: "Bearer " + session };
+    try {
+      expect((await fetch(first + "/auth/status", { headers })).status).toBe(200);
+      expect((await fetch(second + "/auth/status", { headers })).status).toBe(401);
+      expect(
+        (await fetch(first + "/auth/status", { headers: { ...headers, Origin: second } })).status,
+      ).toBe(401);
+      expect((await fetch(first + "/auth/logout", { method: "POST", headers })).status).toBe(204);
+      expect((await fetch(first + "/auth/status", { headers })).status).toBe(401);
+    } finally {
+      auth.close();
+    }
+  });
+
   it("accepts rotating desktop tokens across restart and rejects expired tokens", () => {
     const secret = "desktop-process-secret";
     let now = DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS * 10;
@@ -98,7 +129,7 @@ describe("server authentication", () => {
   });
 
   it("marks proxy-terminated HTTPS sessions Secure and accepts bearer credentials", async () => {
-    const auth = makeServerAuth("correct-token");
+    const auth = makeServerAuth("correct-token", { trustedProxies: ["127.0.0.1"] });
     const origin = await startAuthServer(auth);
     const session = await fetch(`${origin}/auth/session`, {
       method: "POST",
@@ -134,13 +165,13 @@ describe("server authentication", () => {
     ).toBe(true);
   });
 
-  it("honors forwarded headers only from loopback and listed proxies", () => {
+  it("honors forwarded headers only from listed proxies", () => {
     const request = (remoteAddress: string, headers: Record<string, string>) =>
       ({ headers, socket: { remoteAddress } }) as unknown as Http.IncomingMessage;
     const https = { "x-forwarded-proto": "https" };
 
-    expect(requestUsesTls(request("127.0.0.1", https))).toBe(true);
-    expect(requestUsesTls(request("::ffff:127.0.0.1", https))).toBe(true);
+    expect(requestUsesTls(request("127.0.0.1", https))).toBe(false);
+    expect(requestUsesTls(request("::ffff:127.0.0.1", https))).toBe(false);
     // A direct client wrote this header itself.
     expect(requestUsesTls(request("10.0.0.5", https))).toBe(false);
     const listed = makeTrustedProxyCheck(["10.0.0.5", " 172.16.0.0/12 ", "fd00::/8", ""]);
@@ -173,9 +204,8 @@ describe("server authentication", () => {
     expect(auth.externalRequestOrigin(proxied("10.0.0.6"))).toBe("http://f5.example");
     expect(auth.ignoredForwardedProtoPeer(proxied("10.0.0.6"))).toBe("10.0.0.6");
     expect(auth.ignoredForwardedProtoPeer(request("10.0.0.6", {}))).toBeNull();
-    // A proxy on this machine reports the scheme without being listed.
-    expect(auth.isWebSocketOriginAllowed(proxied("127.0.0.1"))).toBe(true);
-    expect(auth.ignoredForwardedProtoPeer(proxied("127.0.0.1"))).toBeNull();
+    expect(auth.isWebSocketOriginAllowed(proxied("127.0.0.1"))).toBe(false);
+    expect(auth.ignoredForwardedProtoPeer(proxied("127.0.0.1"))).toBe("127.0.0.1");
 
     // The query token is for clients on this machine, not ones a local proxy forwards for,
     // whatever address the forwarded request claims.
@@ -362,11 +392,10 @@ describe("server authentication", () => {
       "127.0.0.1:3773",
       "127.8.9.10",
       "[::1]:3773",
-      // Non-browser clients may omit Host; only browsers can be rebound.
-      undefined,
     ]) {
       expect(open.isRequestHostAllowed(request(host)), String(host)).toBe(true);
     }
+    expect(open.isRequestHostAllowed(request(undefined))).toBe(false);
     for (const host of [
       "attacker.example:3773",
       "attacker.example",
@@ -381,14 +410,20 @@ describe("server authentication", () => {
       expect(open.isRequestHostAllowed(request(host)), host).toBe(false);
     }
 
-    // With a token the name no longer matters: the credential authorizes the request.
     const remote = makeServerAuth("correct-token-correct-token");
-    expect(remote.isRequestHostAllowed(request("f5.tailnet.example:3773"))).toBe(true);
+    expect(remote.isRequestHostAllowed(request("f5.tailnet.example:3773"))).toBe(false);
+    const configuredRemote = makeServerAuth("correct-token-correct-token", {
+      bindHost: "0.0.0.0",
+      externalOrigin: "http://f5.tailnet.example:4433",
+    });
+    expect(configuredRemote.isRequestHostAllowed(request("f5.tailnet.example:4433"))).toBe(true);
+    expect(configuredRemote.isRequestHostAllowed(request("f5.tailnet.example:3773"))).toBe(false);
   });
 
   it("allows configured websocket origins without weakening same-origin checks", () => {
     const auth = makeServerAuth("correct-token", {
       allowedWebSocketOrigins: ["t3://app", "http://localhost:5173"],
+      trustedProxies: ["127.0.0.1"],
     });
     const request = (origin: string, host = "127.0.0.1:52243", forwardedProto?: "http" | "https") =>
       ({
@@ -415,6 +450,100 @@ describe("server authentication", () => {
   });
 });
 
+it("issues a local bearer holder a single-use login code that survives a login lockout", async () => {
+  let now = 100;
+  const auth = makeServerAuth("owner-token", { now: () => now });
+  const origin = await startAuthServer(auth);
+  const issue = (headers?: Record<string, string>) =>
+    fetch(origin + "/auth/launch-code", { method: "POST", ...(headers ? { headers } : {}) });
+  const login = (launchCode: string) =>
+    fetch(origin + "/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ launchCode }),
+    });
+  const bearer = { Authorization: "Bearer owner-token" };
+  expect((await issue()).status).toBe(403);
+  expect((await issue({ ...bearer, "X-Forwarded-For": "127.0.0.1" })).status).toBe(403);
+  const { launchCode } = (await (await issue(bearer)).json()) as { launchCode: string };
+  expect(
+    (await fetch(origin + "/private", { headers: { Authorization: "Bearer " + launchCode } }))
+      .status,
+  ).toBe(401);
+  for (let i = 0; i < 4; i += 1) expect((await login("invalid")).status).toBe(401);
+  expect((await login("invalid")).status).toBe(429);
+  expect((await login(launchCode)).status).toBe(204);
+  expect((await login(launchCode)).status).toBe(401);
+  const expired = auth.issueLaunchCode();
+  now += 10 * 60 * 1000;
+  expect((await login(expired)).status).toBe(401);
+});
+
+it("accepts a scoped recovery bearer only once and only on its intended authority", async () => {
+  const owner = "owner-token";
+  let now = Date.now();
+  const origin = await startAuthServer(makeServerAuth(owner, { now: () => now }));
+  const proof = webLaunchBearer(owner, new URL(origin).host, now);
+  const headers = { Authorization: "Bearer " + proof };
+  expect((await fetch(origin + "/private", { headers })).status).toBe(401);
+  const issued = await fetch(origin + "/auth/launch-code", { method: "POST", headers });
+  expect(issued.status).toBe(200);
+  await issued.body?.cancel();
+  expect((await fetch(origin + "/auth/launch-code", { method: "POST", headers })).status).toBe(403);
+  expect(
+    (
+      await fetch(origin + "/auth/launch-code", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + webLaunchBearer(owner, "localhost:1", now) },
+      })
+    ).status,
+  ).toBe(403);
+  const expired = webLaunchBearer(owner, new URL(origin).host, now);
+  now += 5_001;
+  expect(
+    (
+      await fetch(origin + "/auth/launch-code", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + expired },
+      })
+    ).status,
+  ).toBe(403);
+});
+
+it("validates the loopback authority regardless of the authentication credential", () => {
+  const auth = makeServerAuth("owner-token", {
+    bindHost: "127.0.0.1",
+    bindPort: 3773,
+    trustedProxies: ["127.0.0.2"],
+    externalOrigin: "https://f5.example",
+  });
+  const request = (host: string, remoteAddress = "127.0.0.1", scheme?: string, origin?: string) =>
+    ({
+      headers: { host, ...(scheme ? { "x-forwarded-proto": scheme } : {}), origin },
+      socket: { remoteAddress },
+    }) as unknown as Http.IncomingMessage;
+  expect(auth.isRequestHostAllowed(request("localhost:3773"))).toBe(true);
+  expect(auth.isRequestHostAllowed(request("localhost:3774"))).toBe(false);
+  expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.1", "https"))).toBe(false);
+  expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.2", "https"))).toBe(true);
+  expect(auth.isRequestHostAllowed(request("f5.example", "127.0.0.2", "https, http"))).toBe(false);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("f5.example:443", "127.0.0.2", "https", "https://f5.example"),
+    ),
+  ).toBe(true);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("f5.example:444", "127.0.0.2", "https", "https://f5.example"),
+    ),
+  ).toBe(false);
+  expect(
+    auth.isWebSocketOriginAllowed(
+      request("localhost:3773", "127.0.0.1", undefined, "http://localhost.:3773"),
+    ),
+  ).toBe(false);
+});
+
 it("keeps two authenticated profiles on one hostname independent", async () => {
   const a = await startAuthServer(makeServerAuth("shared-token", { profileId: "a".repeat(32) }));
   const b = await startAuthServer(makeServerAuth("shared-token", { profileId: "b".repeat(32) }));
@@ -437,4 +566,154 @@ it("keeps two authenticated profiles on one hostname independent", async () => {
   expect(logout.headers.get("set-cookie")).toContain("f5_session_" + "b".repeat(32));
   expect((await fetch(`${a}/private`, { headers: { cookie } })).status).toBe(200);
   expect((await fetch(`${b}/private`, { headers: { cookie } })).status).toBe(401);
+});
+
+it("caps active sessions by evicting the oldest session on overflow", async () => {
+  const origin = await startAuthServer(makeServerAuth("secret-token", { maxActiveSessions: 2 }));
+  const login = async () => {
+    const result = await fetch(`${origin}/auth/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "secret-token" }),
+    });
+    expect(result.status).toBe(204);
+    return result.headers.get("set-cookie")!.split(";")[0]!;
+  };
+
+  const first = await login();
+  const second = await login();
+  const third = await login();
+
+  expect((await fetch(`${origin}/private`, { headers: { cookie: first } })).status).toBe(401);
+  expect((await fetch(`${origin}/private`, { headers: { cookie: second } })).status).toBe(200);
+  expect((await fetch(`${origin}/private`, { headers: { cookie: third } })).status).toBe(200);
+});
+
+it("caps per-source auth failure buckets without losing blocked peers", async () => {
+  const origin = await startAuthServer(
+    makeServerAuth("secret-token", {
+      trustedProxies: ["127.0.0.1"],
+      maxFailuresPerSource: 2,
+      maxFailuresGlobal: 100,
+      maxFailureSources: 2,
+    }),
+  );
+  const badLogin = (forwardedFor: string) =>
+    fetch(`${origin}/auth/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": forwardedFor,
+      },
+      body: JSON.stringify({ token: "wrong-token" }),
+    });
+
+  // Lock out 198.51.100.1 (2 failures).
+  expect((await badLogin("198.51.100.1")).status).toBe(401);
+  expect((await badLogin("198.51.100.1")).status).toBe(429);
+  // Record one non-blocked failure for 198.51.100.2, then a third source 198.51.100.3.
+  expect((await badLogin("198.51.100.2")).status).toBe(401);
+  expect((await badLogin("198.51.100.3")).status).toBe(401);
+  // 198.51.100.1 stays blocked because non-blocked buckets are evicted first.
+  expect((await badLogin("198.51.100.1")).status).toBe(429);
+});
+
+it("preserves all active lockouts when every failure bucket is locked out", async () => {
+  const auth = makeServerAuth("secret-token", {
+    trustedProxies: ["127.0.0.1"],
+    maxFailuresPerSource: 2,
+    maxFailuresGlobal: 100,
+    maxFailureSources: 2,
+  });
+  const bearerRequest = (forwardedFor: string, token: string) =>
+    ({
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-forwarded-for": forwardedFor,
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    }) as unknown as Http.IncomingMessage;
+
+  // Lock out two sources, filling maxFailureSources = 2 with active lockouts.
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.1", "wrong"))).toBe(false);
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.1", "wrong"))).toBe(false);
+  expect(
+    auth.bearerRetryAfterSeconds(bearerRequest("198.51.100.1", "secret-token")),
+  ).not.toBeNull();
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.2", "wrong"))).toBe(false);
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.2", "wrong"))).toBe(false);
+  expect(
+    auth.bearerRetryAfterSeconds(bearerRequest("198.51.100.2", "secret-token")),
+  ).not.toBeNull();
+
+  // Overflow failures from new sources must not evict existing active lockouts,
+  // and must not block an untracked client presenting a valid bearer token.
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.3", "wrong"))).toBe(false);
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.4", "wrong"))).toBe(false);
+  expect(auth.bearerRetryAfterSeconds(bearerRequest("198.51.100.5", "secret-token"))).toBeNull();
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.5", "secret-token"))).toBe(true);
+
+  // Both originally locked-out sources remain rejected even with the valid token.
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.1", "secret-token"))).toBe(
+    false,
+  );
+  expect(auth.isHttpRequestAuthenticated(bearerRequest("198.51.100.2", "secret-token"))).toBe(
+    false,
+  );
+
+  // Overflow bearer failures must also never trip the shared login overflow lockout.
+  const origin = await startAuthServer(auth);
+  const loginRes = await fetch(`${origin}/auth/session`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Forwarded-For": "203.0.113.9",
+    },
+    body: JSON.stringify({ token: "secret-token" }),
+  });
+  expect(loginRes.status).toBe(204);
+});
+
+it("keeps an active login overflow lockout enforced after tracked buckets expire and recovers on expiry", async () => {
+  let clock = 1_000;
+  const origin = await startAuthServer(
+    makeServerAuth("secret-token", {
+      trustedProxies: ["127.0.0.1"],
+      maxFailuresPerSource: 2,
+      maxFailuresGlobal: 100,
+      maxFailureSources: 2,
+      failureWindowMs: 30_000,
+      lockoutMs: 60_000,
+      now: () => clock,
+    }),
+  );
+  const login = (forwardedFor: string, token: string) =>
+    fetch(`${origin}/auth/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": forwardedFor,
+      },
+      body: JSON.stringify({ token }),
+    });
+
+  // Lock out two tracked sources at t = 1_000 (blocked until 61_000).
+  expect((await login("198.51.100.1", "wrong")).status).toBe(401);
+  expect((await login("198.51.100.1", "wrong")).status).toBe(429);
+  expect((await login("198.51.100.2", "wrong")).status).toBe(401);
+  expect((await login("198.51.100.2", "wrong")).status).toBe(429);
+
+  // Advance to t = 20_000 and trip the overflow lockout (blocked until 80_000).
+  clock = 20_000;
+  expect((await login("198.51.100.3", "wrong")).status).toBe(401);
+  expect((await login("198.51.100.4", "wrong")).status).toBe(429);
+
+  // Advance to t = 65_000: both tracked buckets have expired (map shrinks below capacity),
+  // but the overflow lockout (until 80_000) must still apply to untracked login sources.
+  clock = 65_000;
+  expect((await login("198.51.100.5", "wrong")).status).toBe(429);
+
+  // Advance past 80_000: overflow lockout expires and login recovers normally.
+  clock = 81_000;
+  expect((await login("198.51.100.5", "secret-token")).status).toBe(204);
 });

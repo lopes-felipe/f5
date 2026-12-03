@@ -36,6 +36,11 @@ import { useAppSettingsSelector } from "../appSettings";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { openInPreferredEditor } from "../editorPreferences";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { keepDraftWorkspaceChoice } from "../hooks/useCreateProjectBackedDraftThread";
+import {
+  isDraftWorkspaceChoicePending,
+  resolveDraftWorkspaceChoice,
+} from "../lib/draftWorkspaceChoice";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
@@ -46,6 +51,8 @@ import {
 import { switchConversationWorkspace } from "../lib/workspaceTransitions";
 import { cn } from "../lib/utils";
 import { ensureNativeApi, readNativeApi } from "../nativeApi";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
+import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { parsePullRequestReference } from "../pullRequestReference";
 import { useWorktreeRemovalDialogStore } from "../worktreeRemovalDialogStore";
 import { WsRequestError } from "../wsTransport";
@@ -117,6 +124,7 @@ export interface WorkspacePickerProps {
     branch: string | null,
     worktreePath: string | null,
     sharedFilesystemConfirmed?: boolean,
+    automatic?: boolean,
   ) => void;
   readonly onDraftChange: (patch: WorkspaceDraftPatch) => void;
   readonly onOpenTerminal?: () => void;
@@ -176,6 +184,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     onComposerFocusRequest,
     onCheckoutPullRequestRequest,
   } = props;
+  const environmentId = useThreadEnvironmentId(threadId);
   const refreshSeconds = useAppSettingsSelector(
     (settings) => settings.gitStatusAutoRefreshIntervalSeconds,
   );
@@ -202,11 +211,12 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
   useEffect(() => setCheckoutConflict(null), [context]);
 
   const branchesQuery = useQuery(
-    gitBranchesQueryOptions({ cwd: branchCwd, autoRefresh: refreshSeconds > 0 }),
+    gitBranchesQueryOptions({ cwd: branchCwd, environmentId, autoRefresh: refreshSeconds > 0 }),
   );
   const statusQuery = useQuery(
     gitStatusQueryOptions({
       cwd: branchCwd,
+      environmentId,
       autoRefresh: refreshSeconds > 0,
       refetchIntervalMs: refreshSeconds * 1000,
     }),
@@ -250,7 +260,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
   // A draft set to a new worktree always has a base; default to the current branch.
   const needsBase = isDraft && state.kind === "newWorktree" && !state.base;
   useEffect(() => {
-    if (needsBase && currentGitBranch) onSetThreadBranch(currentGitBranch, null);
+    if (needsBase && currentGitBranch) onSetThreadBranch(currentGitBranch, null, false, true);
   }, [currentGitBranch, needsBase, onSetThreadBranch]);
 
   useEffect(() => {
@@ -348,9 +358,16 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     reset();
     onComposerFocusRequest?.();
   };
+  const runWorkspaceChoice = (action: () => Promise<void>) =>
+    isDraft
+      ? resolveDraftWorkspaceChoice(threadId, () => {
+          keepDraftWorkspaceChoice(threadId);
+          return action();
+        })
+      : action();
   const runBranchAction = (cwd: string, action: () => Promise<void>) =>
     startTransition(async () => {
-      await action().catch(() => undefined);
+      await runWorkspaceChoice(action).catch(() => undefined);
       await invalidateGitQueries(queryClient, { cwd }).catch(() => undefined);
       await queryClient.invalidateQueries({ queryKey: ["worktrees"] }).catch(() => undefined);
     });
@@ -390,7 +407,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     close();
     runBranchAction(cwd, async () => {
       try {
-        if (isDraft) await api.git.checkout({ cwd, branch });
+        if (isDraft) await api.git.checkout({ cwd, branch, environmentId });
         else await switchConversationWorkspace(threadId, { intent: "checkout_branch", branch });
       } catch (error) {
         handleCheckoutError(error, { cwd, branch, creating: false });
@@ -398,7 +415,8 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
       }
       if (!isDraft) return;
       let next = isRemote ? deriveLocalBranchNameFromRemoteRef(branch) : branch;
-      if (isRemote) next = (await api.git.status({ cwd }).catch(() => null))?.branch ?? next;
+      if (isRemote)
+        next = (await api.git.status({ cwd, environmentId }).catch(() => null))?.branch ?? next;
       if (canApplyWorkspace()) onSetThreadBranch(next, worktreePath);
     });
   };
@@ -413,7 +431,7 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
       try {
         // The server creates the branch only once the switch is allowed, so a
         // refused switch leaves no stray branch behind.
-        if (isDraft) await api.git.checkout({ cwd, branch: name, create: true });
+        if (isDraft) await api.git.checkout({ cwd, branch: name, create: true, environmentId });
         else
           await switchConversationWorkspace(threadId, {
             intent: "create_branch_and_checkout",
@@ -452,7 +470,8 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
 
   const pick = (row: SelectableWorkspaceRow) => {
     // The send lock may turn on while the popup is open.
-    if (props.disabled === true) return close();
+    if (props.disabled === true || (isDraft && isDraftWorkspaceChoicePending(threadId)))
+      return close();
     switch (row.kind) {
       case "local":
         // A typed worktree branch name belongs to the worktree it was typed for.
@@ -488,26 +507,29 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         return close();
       case "openWorktree":
         if (row.selected) return close();
-        void sharedCount(row.path, row.threadCount).then(
-          (count) => {
-            if (!canApplyWorkspace()) return;
-            if (isDraft)
-              onDraftChange({
-                envMode: "worktree",
-                branch: row.branch,
-                worktreePath: row.path,
-                sharedFilesystemConfirmed: count > 0,
-                worktreeBranchName: null,
-              });
-            else onSetThreadBranch(row.branch, row.path, count > 0);
-          },
-          () =>
+        void runWorkspaceChoice(async () => {
+          let count: number;
+          try {
+            count = await sharedCount(row.path, row.threadCount);
+          } catch {
             toastManager.add({
               type: "error",
               title: "Workspace inventory unavailable",
               description: "Refresh before switching shared checkouts.",
-            }),
-        );
+            });
+            return;
+          }
+          if (!canApplyWorkspace()) return;
+          if (isDraft)
+            onDraftChange({
+              envMode: "worktree",
+              branch: row.branch,
+              worktreePath: row.path,
+              sharedFilesystemConfirmed: count > 0,
+              worktreeBranchName: null,
+            });
+          else onSetThreadBranch(row.branch, row.path, count > 0);
+        });
         return close();
       case "newBranchWorktree":
         onDraftChange({
@@ -549,6 +571,39 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
       case "manageWorktrees":
         close();
         void navigate({ to: "/worktrees", search: { projectId, threadId } });
+        return;
+      case "restoreWorktree":
+        close();
+        void (async () => {
+          const api = ensureNativeApi();
+          let status: Awaited<ReturnType<typeof api.worktrees.recover>>;
+          try {
+            status = await api.worktrees.recover({ threadId, action: "restore" });
+          } catch (error) {
+            // Only the restore itself failing is a failed restore.
+            toastManager.add({
+              type: "error",
+              title: "Could not restore the worktree",
+              description: errorMessage(error),
+            });
+            return;
+          }
+          // The folder is back whatever the queue read below does: refresh what shows it.
+          void queryClient.invalidateQueries({ queryKey: ["worktrees"] });
+          void queryClient.invalidateQueries({ queryKey: ["git"] });
+          if (status.kind === "attention")
+            toastManager.add({
+              type: "warning",
+              title: "Worktree not restored",
+              description: status.message,
+            });
+          // The workspace card says what is needed when the restore has to ask.
+          // If this read fails, the queue's next update brings the card up to date.
+          await api.nextTurnQueue
+            .list({ threadId })
+            .then((snapshot) => useNextTurnQueueStore.getState().applySnapshot(snapshot))
+            .catch(() => undefined);
+        })();
         return;
       case "removeWorktree":
         close();
@@ -592,9 +647,11 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
         setMode("pick");
         return;
       }
-      void refreshCheckedOutGitBranch(queryClient, branchCwd);
+      void refreshCheckedOutGitBranch(queryClient, branchCwd, environmentId);
+      // The inventory no longer refetches on focus; revalidate it when stale.
+      void queryClient.prefetchQuery(worktreesListQueryOptions(projectId));
     },
-    [branchCwd, queryClient],
+    [branchCwd, environmentId, projectId, queryClient],
   );
 
   useEffect(() => {
@@ -615,6 +672,11 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
     activeThreadBranch,
     projectBranch,
     checkoutMissing,
+    // Known only once Git has answered for the worktree itself.
+    liveBranch:
+      state.kind === "worktree" && branchCwd === state.path && statusQuery.data
+        ? statusQuery.data.branch
+        : undefined,
   });
   const displayPath = state.kind === "worktree" ? state.path : projectCwd;
   const TriggerIcon = state.kind === "local" && !creatingWorktree ? FolderIcon : GitForkIcon;
@@ -754,8 +816,8 @@ export function WorkspacePicker(props: WorkspacePickerProps) {
             <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
               {state.kind === "worktree"
                 ? activeThreadBranch
-                  ? `Worktree missing. Send a message to recreate it on ${activeThreadBranch}.`
-                  : "Worktree missing."
+                  ? `This worktree is not on disk. Your next message restores it on ${activeThreadBranch}.`
+                  : "This worktree is not on disk."
                 : "The project folder could not be found."}
             </p>
           )}
@@ -852,7 +914,6 @@ function blockedReason(blockers: ReadonlyArray<{ kind: string; title: string | n
     queued: "queued messages",
     setup: "workspace setup",
     terminal: "open terminal",
-    thread: "uses this worktree",
     session: "agent session",
   };
   if (blockers.some((blocker) => blocker.kind === "unknown"))
@@ -982,11 +1043,13 @@ function WorkspaceHeaderStrip(props: {
   );
   return (
     <div className="flex items-center gap-1 border-b py-1 ps-3 pe-1">
+      {/* Middle-truncated: the folder name is what tells checkouts apart. */}
       <span
-        className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground"
+        data-slot="workspace-path"
+        className="flex min-w-0 flex-1 overflow-hidden font-mono text-2xs text-muted-foreground"
         title={props.path}
       >
-        {props.path}
+        <MiddleTruncate text={props.path} maxTailLength={40} />
       </span>
       {iconButton("Copy path", <CopyIcon />, () =>
         run("Could not copy the path", () => writeTextToClipboard(props.path)),
@@ -1049,6 +1112,7 @@ function NewWorktreeFooter(props: {
           onChange={(event) => {
             const next = event.target.value;
             setName(next);
+            keepDraftWorkspaceChoice(props.threadId);
             // Store exactly what was typed, invalid or not: the server rejects an
             // invalid name before creating anything and keeps the draft, rather
             // than send silently creating the last valid prefix.
@@ -1061,7 +1125,10 @@ function NewWorktreeFooter(props: {
           <input
             type="checkbox"
             checked={draft.runSetupScript ?? true}
-            onChange={(event) => update(props.threadId, { runSetupScript: event.target.checked })}
+            onChange={(event) => {
+              keepDraftWorkspaceChoice(props.threadId);
+              update(props.threadId, { runSetupScript: event.target.checked });
+            }}
           />
           Run setup script
         </label>

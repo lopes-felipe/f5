@@ -158,8 +158,8 @@ it("checks the custom instance's account instead of the default instance", async
     const account = join(antigravityProfileDirectory(root, "custom-account"), "antigravity-acp");
     await mkdir(account, { recursive: true });
     await writeFile(
-      join(account, "acp_token.json"),
-      '{"client_id":"synthetic","refresh_token":"synthetic"}',
+      join(account, "antigravity-oauth-token"),
+      '{"token":{"refresh_token":"synthetic"}}',
     );
     const settings = Schema.decodeSync(AntigravitySettings)({ enabled: true });
     const custom = await Effect.runPromise(

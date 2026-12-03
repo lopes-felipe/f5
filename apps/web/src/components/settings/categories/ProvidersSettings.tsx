@@ -78,7 +78,15 @@ export function ProvidersSettings() {
   const serverConfigQuery = useQuery(serverConfigQueryOptions());
   const liveProviders = serverConfigQuery.data?.providers ?? [];
   const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
+  const { focusedProviderInstanceId, focusedProviderInstanceProjectId } = useSettingsRouteContext();
   const [openInstanceDetails, setOpenInstanceDetails] = useState<Record<string, boolean>>({});
+  const [instanceResetCounts, setInstanceResetCounts] = useState<Record<string, number>>({});
+  // A link to one instance's hooks (e.g. "Review hooks" in the work log) opens its card.
+  const [expandedFocus, setExpandedFocus] = useState<string | null>(null);
+  if (focusedProviderInstanceId && expandedFocus !== focusedProviderInstanceId) {
+    setExpandedFocus(focusedProviderInstanceId);
+    setOpenInstanceDetails((existing) => ({ ...existing, [focusedProviderInstanceId]: true }));
+  }
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -301,6 +309,10 @@ export function ProvidersSettings() {
         defaultInstanceId,
       ),
     });
+    setInstanceResetCounts((counts) => ({
+      ...counts,
+      [defaultInstanceId]: (counts[defaultInstanceId] ?? 0) + 1,
+    }));
   };
   const refreshProviders = () => {
     if (isRefreshingProviders) return;
@@ -424,7 +436,7 @@ export function ProvidersSettings() {
             const resetLabel = driverOption?.label ?? String(row.driver);
             return (
               <ProviderInstanceCard
-                key={row.instanceId}
+                key={`${row.instanceId}:${instanceResetCounts[row.instanceId] ?? 0}`}
                 instanceId={row.instanceId}
                 instance={row.instance}
                 driverOption={driverOption}
@@ -441,6 +453,12 @@ export function ProvidersSettings() {
                   applyProviders(result.providers);
                   return result;
                 }}
+                focusHooks={focusedProviderInstanceId === row.instanceId}
+                focusHooksProjectId={
+                  focusedProviderInstanceId === row.instanceId
+                    ? (focusedProviderInstanceProjectId ?? undefined)
+                    : undefined
+                }
                 isExpanded={openInstanceDetails[row.instanceId] ?? false}
                 onExpandedChange={(open) =>
                   setOpenInstanceDetails((existing) => ({

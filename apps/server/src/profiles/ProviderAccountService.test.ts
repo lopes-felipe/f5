@@ -349,18 +349,23 @@ describe("Antigravity account ownership", () => {
         async () => {},
         async () => false,
       );
+    const { AntigravityInstallation } = await import("../provider/AntigravityInstallation.ts");
+    const resolver = vi
+      .spyOn(AntigravityInstallation.prototype, "resolve")
+      .mockResolvedValue({ version: "1.5.19", executablePath: "fixture" });
     try {
       const a = Path.join(root, "a");
       const b = Path.join(root, "b");
       const token = Path.join(antigravityProfileDirectory(a, instanceId), "antigravity-acp");
       await FS.mkdir(token, { recursive: true });
       await FS.writeFile(
-        Path.join(token, "acp_token.json"),
-        '{"client_id":"synthetic","refresh_token":"synthetic"}',
+        Path.join(token, "antigravity-oauth-token"),
+        '{"token":{"refresh_token":"synthetic"}}',
       );
       expect((await make(a).status(instanceId)).status).toBe("authenticated");
       expect((await make(b).status(instanceId)).status).toBe("unauthenticated");
     } finally {
+      resolver.mockRestore();
       await FS.rm(root, { recursive: true, force: true });
     }
   });

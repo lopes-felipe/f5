@@ -14,10 +14,11 @@ import { F5_THREAD_REFERENCE_MIME, writeThreadReferenceDrag } from "../lib/threa
 import { promptLinkScheme } from "./promptLinks/copyPromptLink";
 import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { projectSettingsQueryOptions } from "../lib/projectSettingsQuery";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resetProtocolStateForTests, setServerBootstrap } from "../protocolState";
-import { resetNativeApiForTests } from "../nativeApi";
-import { resetWsConnectionStateForTests } from "../wsConnectionState";
+import { ensureNativeApi, resetNativeApiForTests } from "../nativeApi";
+import { getWsConnectionState, resetWsConnectionStateForTests } from "../wsConnectionState";
 import { serverBootstrapFixture as baseServerBootstrapFixture } from "../test/serverBootstrap";
 // Production CSS is part of the behavior under test because row height depends on it.
 import "../index.css";
@@ -34,6 +35,7 @@ import {
   EventId,
   ORCHESTRATION_WS_CHANNELS,
   ORCHESTRATION_WS_METHODS,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   PR_HUB_WS_METHODS,
   type OrchestrationFileChange,
   type OrchestrationGetThreadCommandExecutionResult,
@@ -50,6 +52,7 @@ import {
   ProviderDriverKind,
   type ServerConfig,
   ThreadId,
+  type ThreadWorkspaceStatus,
   TurnId,
   type WsWelcomePayload,
   WS_CHANNELS,
@@ -58,6 +61,7 @@ import {
 } from "@t3tools/contracts";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { HttpResponse, http, ws } from "msw";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import { setupWorker } from "msw/browser";
 import type { ReactNode } from "react";
 import type {} from "@vitest/browser-playwright"; // Types cdp() as a Playwright CDPSession.
@@ -68,6 +72,7 @@ import { toastManager } from "./ui/toast";
 import { render } from "vitest-browser-react";
 
 import { type ComposerImageAttachment, useComposerDraftStore } from "../composerDraftStore";
+import { useFreshSessionStore } from "../freshSessionStore";
 import { resetThreadModelOptionsSeedsForTests } from "../threadModelOptionsSeeds";
 import {
   clearAllPendingTurnDispatchArtifacts,
@@ -1377,9 +1382,8 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
       items: [],
       revision: 0,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     };
@@ -1564,6 +1568,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({
@@ -1738,6 +1743,7 @@ async function waitForProductionStyles(): Promise<void> {
 async function waitForElement<T extends Element>(
   query: () => T | null,
   errorMessage: string,
+  timeout = 8_000,
 ): Promise<T> {
   let element: T | null = null;
   await vi.waitFor(
@@ -1746,7 +1752,7 @@ async function waitForElement<T extends Element>(
       expect(element, errorMessage).toBeTruthy();
     },
     {
-      timeout: 8_000,
+      timeout,
       interval: 16,
     },
   );
@@ -1772,10 +1778,11 @@ async function waitForURL(
   return pathname;
 }
 
-async function waitForComposerEditor(): Promise<HTMLElement> {
+async function waitForComposerEditor(timeout?: number): Promise<HTMLElement> {
   return waitForElement(
     () => document.querySelector<HTMLElement>('[contenteditable="true"]'),
     "Unable to find composer editor.",
+    timeout,
   );
 }
 
@@ -1786,10 +1793,11 @@ async function waitForComposerShell(): Promise<HTMLElement> {
   );
 }
 
-async function waitForSendButton(): Promise<HTMLButtonElement> {
+async function waitForSendButton(timeout?: number): Promise<HTMLButtonElement> {
   return waitForElement(
     () => document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]'),
     "Unable to find send button.",
+    timeout,
   );
 }
 
@@ -1839,13 +1847,14 @@ function getStartImplementationRequests(): WsRequestEnvelope["body"][] {
   );
 }
 
-async function waitForButtonByText(text: string): Promise<HTMLButtonElement> {
+async function waitForButtonByText(text: string, timeout?: number): Promise<HTMLButtonElement> {
   return waitForElement(
     () =>
       Array.from(document.querySelectorAll("button")).find(
         (button) => button.textContent?.trim() === text,
       ) as HTMLButtonElement | null,
     `Unable to find ${text} button.`,
+    timeout,
   );
 }
 
@@ -2047,6 +2056,10 @@ async function waitForTimelineRowVisible(rowSelector: string, message: string): 
  * height hold still.
  */
 async function waitForTimelineScrollToSettle(): Promise<void> {
+  await waitForElement(
+    () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+    "Messages scroll container must mount before settling.",
+  );
   await waitForTimelineLayout(() =>
     document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
   );
@@ -2359,22 +2372,24 @@ describe("ChatView timeline (full app)", () => {
           await vi.waitFor(() => expect(editor.textContent).toBe(prompt));
           await page.getByRole("button", { name: "Submit answers", exact: true }).click();
         } else {
-          (await waitForSendButton()).click();
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
         }
-        await vi.waitFor(() =>
-          expect(getDispatchCommandRequests("thread.turn.start")).toEqual([
-            expect.objectContaining({
-              command: expect.objectContaining({
-                threadId: childId,
-                message: expect.objectContaining({
-                  text: pending
-                    ? "Review this file"
-                    : appendAttachedFilesToPrompt("Review this file", ["src/example.ts"]),
-                  attachments: pending ? [] : [expect.objectContaining({ type: "upload" })],
+        await vi.waitFor(
+          () =>
+            expect(getDispatchCommandRequests("thread.turn.start")).toEqual([
+              expect.objectContaining({
+                command: expect.objectContaining({
+                  threadId: childId,
+                  message: expect.objectContaining({
+                    text: pending
+                      ? "Review this file"
+                      : appendAttachedFilesToPrompt("Review this file", ["src/example.ts"]),
+                    attachments: pending ? [] : [expect.objectContaining({ type: "upload" })],
+                  }),
                 }),
               }),
-            }),
-          ]),
+            ]),
+          { timeout: 8_000, interval: 16 },
         );
         const readDraft = () => useComposerDraftStore.getState().draftsByThreadId[THREAD_ID];
         await vi.waitFor(() => {
@@ -3282,6 +3297,9 @@ describe("ChatView timeline (full app)", () => {
         const text = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode()!;
         selection.setBaseAndExtent(text, 2, text, 8);
         await waitForLayout();
+        // Mark the reader's upward intent before positioning the virtual list.
+        // A bare scrollTop assignment can race with the pending tail pin.
+        timeline.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
         timeline.scrollTop = (timeline.scrollHeight - timeline.clientHeight) / 2;
         timeline.dispatchEvent(new Event("scroll"));
         await waitForLayout();
@@ -3745,6 +3763,25 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
+    it("keeps keyboard focus in the composer after expanding hidden attachments", async () => {
+      const { mounted, form, wheel } = await composerScrollFixture();
+      try {
+        useComposerDraftStore.getState().setFilePaths(THREAD_ID, ["/repo/project/notes.md"]);
+        await waitForLayout();
+        wheel();
+        await vi.waitFor(() => expect(form.dataset.composerCollapsed).toBe("true"));
+        page.getByRole("button", { name: "1 attachment", exact: true }).element().focus();
+        await userEvent.keyboard("{Enter}");
+        await vi.waitFor(() => expect(form.dataset.composerCollapsed).toBe("false"));
+        await vi.waitFor(() => {
+          expect(document.activeElement).not.toBe(document.body);
+          expect(form.contains(document.activeElement)).toBe(true);
+        });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
     it("expands a resting composer when an attachment validation error arrives", async () => {
       const { mounted, form, wheel } = await composerScrollFixture();
       const image = createComposerImageAttachment({
@@ -4182,8 +4219,12 @@ describe("ChatView timeline (full app)", () => {
       await page.getByText("Use option", { exact: true }).click();
       await expect.element(page.getByText("Anything else?", { exact: true })).toBeVisible();
       const editor = await waitForComposerEditor();
+      await page.elementLocator(editor).click();
+      const chat = editor.closest("[data-chat-view-thread-id]")!;
+      const beforeAnswer = chat.getAttribute("data-render-count");
       await page.elementLocator(editor).fill("Keep this answer");
       await vi.waitFor(() => expect(editor.textContent).toContain("Keep this answer"));
+      expect(chat.getAttribute("data-render-count")).toBe(beforeAnswer);
 
       await mounted.router.navigate({ to: "/" });
       await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe("/"));
@@ -4374,24 +4415,26 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  const missingWorktreeState = {
-    recovery: "none",
-    worktreePath: "/wt/gone",
-    branch: "fix/gone",
-    directoryExists: false,
-    registration: "none",
-    branchExists: true,
-    defaultBranch: "main",
+  const dormantWorkspace = { kind: "dormant", path: "/wt/gone", branch: "fix/gone" } as const;
+  const branchInUse = {
+    kind: "attention",
+    reason: "branch_in_use",
+    message:
+      "fix/gone is checked out in the project folder, so this thread's worktree cannot be restored on it.",
+    actions: ["attach", "newWorktree"],
   } as const;
 
+  /** A thread whose worktree folder is not on disk; the queue snapshot carries its status. */
   const mountMissingWorktree = (
     archived: boolean,
     options: {
-      threadState?: () => MaybePromise<WsRequestResolution>;
+      workspace?: ThreadWorkspaceStatus;
       recover?: () => MaybePromise<WsRequestResolution>;
       sessionStatus?: OrchestrationSessionStatus;
     } = {},
   ) => {
+    let workspace: ThreadWorkspaceStatus = options.workspace ?? dormantWorkspace;
+    let revision = 0;
     const base = createSnapshotForTargetUser({
       targetMessageId: "msg-missing-worktree" as MessageId,
       targetText: "Missing worktree",
@@ -4423,50 +4466,59 @@ describe("ChatView timeline (full app)", () => {
                 branches: [],
               },
             };
-          if (body._tag === WS_METHODS.worktreesThreadState)
-            return options.threadState?.() ?? { type: "result", result: missingWorktreeState };
-          if (body._tag === WS_METHODS.worktreesRecover)
-            return (
-              options.recover?.() ?? {
-                type: "result",
-                result: {
-                  ...missingWorktreeState,
-                  directoryExists: true,
-                  registration: "matching",
-                },
-              }
-            );
+          if (body._tag === WS_METHODS.nextTurnQueueList)
+            return {
+              type: "result",
+              result: {
+                threadId: THREAD_ID,
+                items: [],
+                revision: ++revision,
+                paused: false,
+                holds: [],
+                wait: null,
+                maxItems: 20,
+                quarantinedCount: 0,
+                workspace,
+              },
+            };
+          if (body._tag === WS_METHODS.worktreesRecover) {
+            const answer = options.recover?.();
+            if (answer) return answer;
+            // The server did what was asked; the queue reports the new status next.
+            workspace = {
+              kind: "ready",
+              location: "worktree",
+              path: "/wt/new",
+              branch: "t3code/1",
+            };
+            return { type: "result", result: workspace };
+          }
           return null;
         };
       },
     });
   };
+  const workspaceCards = () => page.getByRole("region", { name: "Workspace status" });
+  const recoverRequests = () =>
+    wsRequests.filter((request) => request._tag === WS_METHODS.worktreesRecover);
 
-  it("offers to recreate a missing worktree from the header instead of Git initialization", async () => {
+  it("says a cleaned-up worktree restores on send, and asks for nothing", async () => {
     const mounted = await mountMissingWorktree(false);
     try {
-      const recreate = page.getByRole("button", { name: "Recreate worktree", exact: true });
-      await expect.element(recreate).toBeEnabled();
+      await expect
+        .element(page.getByText("Worktree restores on send", { exact: true }))
+        .toHaveAttribute(
+          "title",
+          "This thread's worktree was cleaned up. Your next message restores it.",
+        );
       await expect
         .element(page.getByRole("button", { name: "Initialize Git" }))
         .not.toBeInTheDocument();
-      await recreate.click();
-      await vi.waitFor(() =>
-        expect(
-          wsRequests.find((request) => request._tag === WS_METHODS.worktreesRecover),
-        ).toMatchObject({ threadId: THREAD_ID, action: "recreate" }),
-      );
-
-      await page.getByRole("button", { name: "More recovery options" }).click();
-      await expect
-        .element(page.getByRole("menuitem", { name: "Recreate from main" }))
-        .toBeVisible();
-      await page.getByRole("menuitem", { name: "Continue in Local" }).click();
-      await vi.waitFor(() =>
-        expect(
-          wsRequests.filter((request) => request._tag === WS_METHODS.worktreesRecover).at(-1),
-        ).toMatchObject({ action: "useProjectCheckout" }),
-      );
+      // Nothing to decide: no card, no recovery buttons, and no recovery request.
+      expect(workspaceCards().elements()).toHaveLength(0);
+      for (const name of ["Recreate worktree", "Continue in Local", "Try again"])
+        expect(page.getByRole("button", { name, exact: true }).elements()).toHaveLength(0);
+      expect(recoverRequests()).toHaveLength(0);
     } finally {
       await mounted.cleanup();
     }
@@ -4477,120 +4529,81 @@ describe("ChatView timeline (full app)", () => {
     try {
       await expect
         .element(page.getByText("Worktree removed", { exact: true }))
-        .toHaveAttribute("title", "Unarchive to recreate it");
-      expect(
-        page.getByRole("button", { name: "Recreate worktree", exact: true }).elements(),
-      ).toHaveLength(0);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  const headerRecovery = () => page.getByRole("group", { name: "Worktree recovery" });
-
-  it("names the default branch on the header button when the thread's branch is gone", async () => {
-    const mounted = await mountMissingWorktree(false, {
-      threadState: () => ({
-        type: "result",
-        result: { ...missingWorktreeState, branchExists: false },
-      }),
-    });
-    try {
-      const recreate = headerRecovery().getByRole("button", { name: "Recreate from main" });
-      await expect.element(recreate).toBeEnabled();
-      await expect
-        .element(recreate)
-        .toHaveAttribute("title", "Branch fix/gone is gone. Recreate from main.");
-      await recreate.click();
-      await vi.waitFor(() =>
-        expect(
-          wsRequests.find((request) => request._tag === WS_METHODS.worktreesRecover),
-        ).toMatchObject({ action: "recreateFromBase" }),
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("does not recreate from the default branch while another branch holds the path", async () => {
-    const mounted = await mountMissingWorktree(false, {
-      threadState: () => ({
-        type: "result",
-        result: { ...missingWorktreeState, directoryExists: true, registration: "otherBranch" },
-      }),
-    });
-    try {
-      const recreate = headerRecovery().getByRole("button", { name: "Recreate worktree" });
-      await expect.element(recreate).toBeDisabled();
-      await expect
-        .element(recreate)
         .toHaveAttribute(
           "title",
-          "This checkout no longer matches the recorded worktree. Choose another workspace to continue.",
+          "This thread's worktree was removed. Unarchive the thread and send a message to restore it.",
         );
     } finally {
       await mounted.cleanup();
     }
   });
 
-  it("waits for the worktree state before offering to recreate it", async () => {
-    const pending = createDeferred<WsRequestResolution>();
-    const mounted = await mountMissingWorktree(false, { threadState: () => pending.promise });
+  it("asks once, in the composer, when only the user can decide where the thread continues", async () => {
+    const mounted = await mountMissingWorktree(false, { workspace: branchInUse });
     try {
-      const recreate = headerRecovery().getByRole("button", { name: "Recreate worktree" });
-      await expect.element(recreate).toBeDisabled();
-      await expect
-        .element(headerRecovery().getByRole("button", { name: "More recovery options" }))
-        .toBeDisabled();
-      pending.resolve({ type: "result", result: missingWorktreeState });
-      await expect.element(recreate).toBeEnabled();
+      await expect.element(workspaceCards()).toHaveTextContent(branchInUse.message);
+      // The card is the only workspace surface, and its buttons are the server's actions.
+      expect(workspaceCards().elements()).toHaveLength(1);
+      expect(
+        [...workspaceCards().element().querySelectorAll("button")].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Continue there", "New worktree"]);
+      await workspaceCards().getByRole("button", { name: "New worktree" }).click();
+      await vi.waitFor(() =>
+        expect(recoverRequests().at(-1)).toMatchObject({
+          threadId: THREAD_ID,
+          action: "newWorktree",
+        }),
+      );
+      // The status the queue reports afterwards needs nothing, so the card goes away.
+      await vi.waitFor(() => expect(workspaceCards().elements()).toHaveLength(0));
     } finally {
       await mounted.cleanup();
     }
   });
 
-  it("offers only Continue in Local when the worktree state cannot be read", async () => {
+  it("holds the workspace actions while the session is running", async () => {
     const mounted = await mountMissingWorktree(false, {
-      threadState: () => ({ type: "error", message: "state unavailable" }),
+      workspace: branchInUse,
+      sessionStatus: "running",
     });
     try {
-      const local = page.getByRole("button", { name: "Continue in Local", exact: true }).first();
-      await expect.element(local).toBeEnabled();
-      expect(
-        page.getByRole("button", { name: "Recreate worktree", exact: true }).elements(),
-      ).toHaveLength(0);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("keeps header recovery disabled while the session is running", async () => {
-    const mounted = await mountMissingWorktree(false, { sessionStatus: "running" });
-    try {
-      const recreate = headerRecovery().getByRole("button", { name: "Recreate worktree" });
-      await expect.element(recreate).toBeDisabled();
       await expect
-        .element(recreate)
-        .toHaveAttribute("title", "Available after the current turn finishes.");
-      await expect
-        .element(headerRecovery().getByRole("button", { name: "More recovery options" }))
+        .element(workspaceCards().getByRole("button", { name: "Continue there" }))
         .toBeDisabled();
+      await expect
+        .element(workspaceCards().getByRole("button", { name: "New worktree" }))
+        .toBeDisabled();
+      await expect
+        .element(workspaceCards().getByText("Available after the current turn finishes."))
+        .toBeVisible();
     } finally {
       await mounted.cleanup();
     }
   });
 
-  it("reports a failed header recovery in a toast", async () => {
+  it("reports a failed recovery on the card and stays ready for another try", async () => {
     const mounted = await mountMissingWorktree(false, {
+      workspace: {
+        kind: "attention",
+        reason: "restore_failed",
+        message: "The worktree could not be restored.",
+        actions: ["retry", "useProjectFolder"],
+      },
       recover: () => ({ type: "error", message: "Branch fix/gone is locked." }),
     });
     try {
-      const recreate = headerRecovery().getByRole("button", { name: "Recreate worktree" });
-      await expect.element(recreate).toBeEnabled();
-      await recreate.click();
-      await expect.element(page.getByText("Could not recover the worktree")).toBeVisible();
-      await expect.element(page.getByText("Branch fix/gone is locked.")).toBeVisible();
-      await expect.element(recreate).toBeEnabled();
+      const retry = workspaceCards().getByRole("button", { name: "Try again" });
+      await retry.click();
+      await vi.waitFor(() => expect(recoverRequests().at(-1)).toMatchObject({ action: "restore" }));
+      await expect
+        .element(workspaceCards().getByRole("alert"))
+        .toHaveTextContent("Branch fix/gone is locked.");
+      await expect.element(retry).toBeEnabled();
+      await expect
+        .element(workspaceCards().getByRole("button", { name: "Continue in Local" }))
+        .toBeEnabled();
     } finally {
       await mounted.cleanup();
     }
@@ -4712,7 +4725,7 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("applies persisted worklog preferences without rendering per-chat controls", async () => {
+  it("starts each chat's work log on the persisted mode and filter", async () => {
     persistAppSettings({
       workLogMode: "diagnostics",
       workLogFilter: "hooks",
@@ -4773,11 +4786,77 @@ describe("ChatView timeline (full app)", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="worklog-controls"]')).toBeNull();
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
         expect(document.body.textContent).not.toContain("Read file tool");
+        // The chat's own filter starts on the Settings value.
+        const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
+        expect(pressed?.textContent).toBe("Hooks");
       });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves Alt+arrows to text fields and jumps between work log issues elsewhere", async () => {
+    const baseSnapshot = createSnapshotForTargetUser({
+      targetMessageId: "msg-user-issue-keys" as MessageId,
+      targetText: "issue keys",
+      fillerPairCount: 2,
+      targetPairIndex: 1,
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...baseSnapshot,
+      threads: baseSnapshot.threads.map((thread) =>
+        thread.id !== THREAD_ID
+          ? thread
+          : {
+              ...thread,
+              activities: [
+                createThreadActivity({
+                  id: "activity-issue-key-failure",
+                  createdAt: isoAt(100),
+                  kind: "runtime.error",
+                  summary: "Issue key failure",
+                  tone: "error",
+                  payload: { message: "Stream closed" },
+                }),
+              ],
+            },
+      ),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = { ...next.serverConfig, keybindings: DEFAULT_RESOLVED_KEYBINDINGS };
+      },
+    });
+    const altArrowUp = (target: Element) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    try {
+      const editor = await waitForComposerEditor();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Issue key failure");
+      });
+      editor.focus();
+      // In the composer, Option+Up keeps moving the caret.
+      expect(altArrowUp(editor)).toBe(false);
+      editor.blur();
+      const timeline = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Timeline missing",
+      );
+      expect(altArrowUp(timeline)).toBe(true);
     } finally {
       await mounted.cleanup();
     }
@@ -4875,6 +4954,12 @@ describe("ChatView timeline (full app)", () => {
       expect(document.body.textContent).not.toContain(hiddenPlanTitle);
       expect(document.body.textContent).not.toContain(hiddenWorkSummary);
       expect(document.body.textContent).not.toContain("Send a message to start the conversation.");
+      const timeline = document.querySelector('[data-slot="messages-scroll-container"]');
+      expect(timeline).not.toBeNull();
+      const editor = page.getByRole("textbox", { name: "Message", exact: true });
+      await editor.fill("Draft while messages load");
+      const send = page.getByRole("button", { name: /send message/i });
+      await expect.element(send).toBeDisabled();
 
       fixture.snapshot = {
         ...fixture.snapshot,
@@ -4907,6 +4992,8 @@ describe("ChatView timeline (full app)", () => {
         expect(document.body.textContent).toContain(hiddenWorkSummary);
         expect(document.body.textContent).not.toContain("Loading thread details...");
       });
+      expect(document.querySelector('[data-slot="messages-scroll-container"]')).toBe(timeline);
+      await expect.element(send).toBeEnabled();
     } finally {
       await mounted.cleanup();
     }
@@ -6181,6 +6268,235 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it.each([
+    { isRepo: true, send: "Enter" },
+    { isRepo: false, send: "button" },
+    { isRepo: true, send: "edit after sending" },
+    { isRepo: true, send: "/clear" },
+    { isRepo: true, send: "/plan" },
+    { isRepo: true, send: "/usage-limits" },
+    { isRepo: true, send: "worktree to local" },
+    { isRepo: true, send: "changed base branch" },
+  ])("opens before project settings and handles $send (git: $isRepo)", async ({ isRepo, send }) => {
+    const settings = createDeferred<WsRequestResolution>();
+    const branches = createDeferred<WsRequestResolution>();
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-new-thread-default" as MessageId,
+        targetText: "Existing conversation",
+      }),
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.serverGetProjectSettings) return settings.promise;
+          if (body._tag === USAGE_WS_METHODS.getAccounts) return { type: "result", result: [] };
+          if (
+            (!isRepo || send === "changed base branch") &&
+            body._tag === WS_METHODS.gitListBranches
+          )
+            return branches.promise;
+          return null;
+        };
+      },
+    });
+    try {
+      if (send === "worktree to local") {
+        mounted.router.options.context.queryClient.setQueryData(
+          projectSettingsQueryOptions(PROJECT_ID).queryKey,
+          resolveProjectSettings({
+            projectId: PROJECT_ID,
+            checkedIn: { defaultThreadEnvMode: "worktree" },
+            sourceFile: "f5.json",
+          }),
+          { updatedAt: 1 },
+        );
+      }
+      await page.getByTestId("new-thread-button").click();
+      const readDraft = () =>
+        useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID);
+      await vi.waitFor(() => expect(readDraft()?.threadId).toBeDefined());
+      const draftId = readDraft()!.threadId;
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${draftId}`));
+      const editor = await waitForComposerEditor();
+      expect(readDraft()?.envMode).toBe(send === "worktree to local" ? "worktree" : "local");
+      const localCommand = send.startsWith("/");
+      if (send === "changed base branch")
+        useComposerDraftStore.getState().setDraftThreadContext(draftId, { branch: "old-base" });
+      useComposerDraftStore
+        .getState()
+        .setPrompt(draftId, localCommand ? send : "Continue in the right workspace");
+      const sendButton = await waitForSendButton();
+      await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
+      if (send === "Enter" || send === "/clear") {
+        editor.focus();
+        await userEvent.keyboard("{Enter}");
+      } else {
+        sendButton.click();
+      }
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      if (localCommand) {
+        await vi.waitFor(() => {
+          if (send === "/clear")
+            expect(useFreshSessionStore.getState().arms[draftId]).toBeDefined();
+          if (send === "/plan") expect(readDraft()?.interactionMode).toBe("plan");
+          if (send === "/usage-limits")
+            expect(wsRequests).toContainEqual(
+              expect.objectContaining({ _tag: USAGE_WS_METHODS.getAccounts }),
+            );
+          expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt ?? "").toBe("");
+        });
+      }
+      if (send === "edit after sending")
+        useComposerDraftStore.getState().setPrompt(draftId, "Edited while settings load");
+
+      settings.resolve({
+        type: "result",
+        result: resolveProjectSettings({
+          projectId: PROJECT_ID,
+          checkedIn: { defaultThreadEnvMode: send === "worktree to local" ? "local" : "worktree" },
+          sourceFile: "t3.json",
+        }),
+      });
+      if (!isRepo || send === "changed base branch") {
+        await vi.waitFor(() =>
+          expect(useComposerDraftStore.getState().getDraftThread(draftId)?.envMode).toBe(
+            "worktree",
+          ),
+        );
+        if (send === "changed base branch")
+          useComposerDraftStore.getState().setDraftThreadContext(draftId, { branch: "new-base" });
+        branches.resolve({
+          type: "result",
+          result: { isRepo, hasOriginRemote: false, branches: [] },
+        });
+      }
+      if (localCommand) {
+        await vi.waitFor(() => expect(readDraft()?.envMode).toBe("worktree"));
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      if (send === "worktree to local") {
+        await expect
+          .element(
+            page.getByText(
+              "The project default changed to the local checkout. Review the workspace and send again.",
+            ),
+          )
+          .toBeVisible();
+        expect(readDraft()?.envMode).toBe("local");
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      if (send === "edit after sending") {
+        await expect
+          .element(
+            page.getByText("Draft changed while preparing this message. Review it and send again."),
+          )
+          .toBeVisible();
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+        expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt).toBe(
+          "Edited while settings load",
+        );
+        return;
+      }
+      await vi.waitFor(
+        () => {
+          const requests = getDispatchCommandRequests("thread.turn.start");
+          expect(requests).toHaveLength(1);
+          const command = requests[0]?.command as {
+            threadId?: ThreadId;
+            bootstrap?: { prepareWorktree?: unknown };
+          };
+          expect(command?.threadId).toBe(draftId);
+          const bootstrap = command.bootstrap;
+          if (isRepo)
+            expect(bootstrap?.prepareWorktree).toMatchObject({
+              baseBranch: send === "changed base branch" ? "new-base" : "main",
+            });
+          else expect(bootstrap?.prepareWorktree).toBeUndefined();
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("blocks Enter and Send while a draft worktree pick checks inventory", async () => {
+    const inventory = createDeferred<WsRequestResolution>();
+    const worktreePath = "/repo/worktrees/ready";
+    useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, THREAD_ID, {
+      envMode: "local",
+      branch: "main",
+    });
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createDraftOnlySnapshot(),
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.worktreesList) return inventory.promise;
+          if (body._tag === WS_METHODS.gitListBranches)
+            return {
+              type: "result",
+              result: {
+                isRepo: true,
+                hasOriginRemote: true,
+                branches: [
+                  { name: "main", current: true, isDefault: true, worktreePath: null },
+                  { name: "ready", current: false, isDefault: false, worktreePath },
+                ],
+              },
+            };
+          return null;
+        };
+      },
+    });
+    try {
+      const editor = await waitForComposerEditor();
+      await page.getByLabelText("Workspace: Local · main", { exact: true }).click();
+      await page.getByRole("option", { name: /^ready/ }).click();
+      useComposerDraftStore.getState().setPrompt(THREAD_ID, "Continue in the selected worktree");
+      await vi.waitFor(() => expect(editor.textContent).toBe("Continue in the selected worktree"));
+      editor.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .element(page.getByText("The workspace is still being selected.", { exact: false }))
+        .toBeVisible();
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+
+      inventory.resolve({
+        type: "result",
+        result: {
+          projects: [
+            {
+              projectId: PROJECT_ID,
+              name: "Project",
+              workspaceRoot: "/repo/project",
+              error: null,
+              entries: [{ path: worktreePath, canonicalPath: worktreePath, linkedThreads: [] }],
+            },
+          ],
+        },
+      });
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().getDraftThread(THREAD_ID)?.worktreePath).toBe(
+          worktreePath,
+        ),
+      );
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(getDispatchCommandRequests("thread.turn.start")[0]?.command).toMatchObject({
+          bootstrap: { createThread: { worktreePath } },
+        }),
+      );
+    } finally {
+      inventory.resolve({ type: "result", result: { projects: [] } });
+      await mounted.cleanup();
+    }
+  });
+
   it("dispatches a single bootstrap turn-start for a draft worktree first send", async () => {
     useComposerDraftStore.setState({
       draftThreadsByThreadId: {
@@ -6272,7 +6588,8 @@ describe("ChatView timeline (full app)", () => {
             projectCwd: "/repo/project",
             baseBranch: "main",
           });
-          expect(bootstrap?.prepareWorktree?.branch).toMatch(/^t3code\/[0-9a-f]{8}$/);
+          // The server names the placeholder branch from the first message.
+          expect(bootstrap?.prepareWorktree?.branch).toBeUndefined();
           expect(bootstrap?.runSetupScript).toBe(true);
 
           expect(
@@ -7096,9 +7413,8 @@ describe("ChatView timeline (full app)", () => {
                   threadId: THREAD_ID,
                   revision: 1,
                   paused: false,
-                  blockedKind: null,
-                  reasonCode: null,
-                  reasonDetail: null,
+                  holds: [],
+                  wait: null,
                   maxItems: 20,
                   quarantinedCount: 0,
                   items: [
@@ -7305,14 +7621,8 @@ describe("ChatView timeline (full app)", () => {
       );
 
       const composerEditor = await waitForComposerEditor();
-      composerEditor.focus();
-      composerEditor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Backspace",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+      await userEvent.click(composerEditor);
+      await userEvent.keyboard("{End}{Backspace}");
 
       await vi.waitFor(
         () => {
@@ -7367,6 +7677,13 @@ describe("ChatView timeline (full app)", () => {
         "Waiting for connecting button",
       );
       expect(connecting.disabled).toBe(true);
+      const editor = page.getByRole("textbox", { name: "Message", exact: true });
+      await editor.fill("Typed while reconnecting");
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt).toBe(
+          "Typed while reconnecting",
+        ),
+      );
       connecting.click();
       setServerBootstrap(serverBootstrapFixture);
       const button = await waitForSendButton();
@@ -8061,9 +8378,9 @@ describe("ChatView timeline (full app)", () => {
       try {
         const editor = await waitForComposerEditor();
         editor.focus();
+        await waitForLayout();
         const text = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()!.setBaseAndExtent(text, start, text, end);
-        await waitForLayout();
         if (windowFocus) {
           window.dispatchEvent(new Event("focus"));
           await waitForLayout();
@@ -8403,6 +8720,69 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it("offers Attach files in the + menu rather than as a separate footer button", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "attach-menu" as MessageId,
+        targetText: "existing",
+        fillerPairCount: 1,
+        targetPairIndex: 0,
+      }),
+    });
+    try {
+      await waitForComposerShell();
+      const footer = document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+      expect(
+        Array.from(footer.querySelectorAll("button")).some((button) =>
+          /attach files/i.test(button.getAttribute("aria-label") ?? button.textContent ?? ""),
+        ),
+      ).toBe(false);
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect
+        .element(page.getByRole("menuitem", { name: "Attach files…", exact: true }))
+        .toBeVisible();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("offers Compact conversation at every composer width", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "compact-entry" as MessageId,
+        targetText: "existing",
+        fillerPairCount: 1,
+        targetPairIndex: 0,
+      }),
+    });
+    const compactItem = page.getByRole("menuitem", { name: "Compact conversation", exact: true });
+    try {
+      await waitForComposerShell();
+      // Wide: the + menu carries it.
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect.element(compactItem).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(compactItem).not.toBeInTheDocument();
+
+      // Compact: the controls menu carries it, and the + menu does not repeat it.
+      await mounted.setViewport({ name: "narrow", width: 560, height: 1_100 });
+      const more = page.getByRole("button", { name: "More composer controls" });
+      await expect.element(more).toBeVisible();
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect
+        .element(page.getByRole("menuitem", { name: "Attach files…", exact: true }))
+        .toBeVisible();
+      expect(compactItem.elements()).toHaveLength(0);
+      await userEvent.keyboard("{Escape}");
+      await more.click();
+      await expect.element(compactItem).toBeVisible();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("sends file-only drafts with workspace-relative attachment paths and a filename title fallback", async () => {
     const absoluteFilePath = "/repo/project/apps/web/src/components/file-only-send.tsx";
     useComposerDraftStore.setState({
@@ -8581,6 +8961,103 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
+  it("queues the exact Claude /compact command during a running turn", async () => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const model = "claude-sonnet-4-6";
+    const idle = createSnapshotForTargetUser({
+      targetMessageId: "compact-while-running" as MessageId,
+      targetText: "Existing conversation",
+      fillerPairCount: 1,
+      targetPairIndex: 0,
+    });
+    const snapshot = {
+      ...idle,
+      threads: idle.threads.map((thread) => ({
+        ...thread,
+        model,
+        modelSelection: { instanceId, model },
+        session: {
+          ...thread.session!,
+          providerName: "claudeAgent" as const,
+          providerInstanceId: instanceId,
+        },
+      })),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (fixture) => {
+        fixture.serverConfig = {
+          ...fixture.serverConfig,
+          providers: [
+            createTestServerProvider("claudeAgent", {
+              checkedAt: NOW_ISO,
+              models: [
+                { slug: model, name: "Claude Sonnet 4.6", isCustom: false, capabilities: null },
+              ],
+              slashCommands: [
+                { name: "autocompact", description: "Configure automatic compaction" },
+                { name: "compact", description: "Compact this conversation" },
+              ],
+            }),
+          ],
+        };
+      },
+    });
+    try {
+      const editor = page.getByTestId("composer-editor");
+      const compact = page.getByRole("option", { name: /^\/compact\b/ });
+      const autoCompact = page.getByRole("option", { name: /^\/autocompact\b/ });
+      await editor.fill("/compa");
+      await expect.element(autoCompact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("c");
+      await expect.element(editor).toHaveTextContent(/^\/compac$/);
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await editor.fill("");
+      await expect.element(compact).not.toBeInTheDocument();
+      await editor.fill("/compa");
+      await expect.element(compact).toBeVisible();
+
+      useStore.getState().syncServerReadModel({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          session: {
+            ...thread.session,
+            status: "running",
+            activeTurnId: TurnId.makeUnsafe("compact-running-turn"),
+          },
+        })),
+      });
+      await expect
+        .element(page.getByRole("button", { name: "Stop generation", exact: true }))
+        .toBeVisible();
+      await expect.element(compact).toBeVisible();
+      await userEvent.keyboard("ct");
+      await expect.element(editor).toHaveTextContent(/^\/compact$/);
+      await expect.element(compact).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(editor).toHaveTextContent(/^\/compact\s*$/);
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(getDispatchCommandRequests("thread.turn.start")).toContainEqual(
+          expect.objectContaining({
+            _tag: WS_METHODS.nextTurnQueueSubmit,
+            intent: "auto",
+            command: expect.objectContaining({
+              message: expect.objectContaining({ text: "/compact" }),
+            }),
+          }),
+        );
+      });
+      expect(getDispatchCommandRequests("thread.compact.request")).toHaveLength(0);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("inserts a Codex skill mid-prompt with dollar syntax", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -8631,6 +9108,137 @@ describe("ChatView timeline (full app)", () => {
       await page.elementLocator(editor).fill("Look in /Users/me/project");
       await vi.waitFor(() =>
         expect(document.querySelector("[data-composer-command-drawer]")).toBeNull(),
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("inserts an MCP prompt for review and sends a chosen MCP resource's text with the message", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-mcp-composer" as MessageId,
+        targetText: "mcp composer",
+      }),
+      configureFixture: (current) => {
+        current.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.mcpListComposerPrompts)
+            return {
+              type: "result",
+              result: {
+                servers: [
+                  {
+                    serverName: "docs",
+                    prompts: [
+                      {
+                        name: "summarize",
+                        title: "Summarize a topic",
+                        arguments: [{ name: "topic", required: true }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          if (body._tag === WS_METHODS.mcpCompleteComposerPrompt)
+            return { type: "result", result: { values: ["release notes"] } };
+          if (body._tag === WS_METHODS.mcpGetComposerPrompt)
+            return {
+              type: "result",
+              result: {
+                text: `Summarize ${(body as { arguments?: { topic?: string } }).arguments?.topic}`,
+                omitted: 0,
+              },
+            };
+          if (body._tag === WS_METHODS.mcpListComposerResources)
+            return {
+              type: "result",
+              result: {
+                servers: [
+                  {
+                    serverName: "docs",
+                    resources: [{ uri: "doc://guide", name: "guide", title: "Style guide" }],
+                    truncated: false,
+                  },
+                ],
+              },
+            };
+          if (body._tag === WS_METHODS.mcpReadComposerResource)
+            return {
+              type: "result",
+              result: {
+                contents: [
+                  {
+                    kind: "text",
+                    uri: "doc://guide",
+                    // Larger than a whole message: cut to fit instead of blocking the send.
+                    text: `Use short sentences.\n${"x".repeat(150_000)}`,
+                    truncated: false,
+                  },
+                ],
+                omitted: 0,
+              },
+            };
+          return null;
+        };
+      },
+    });
+
+    try {
+      const editor = await waitForComposerEditor();
+      await page.elementLocator(editor).fill("/docs:sum");
+      const commands = page.getByRole("listbox", { name: "Commands" });
+      await expect.element(commands.getByText("/docs:summarize")).toBeVisible();
+      await commands.getByText("/docs:summarize").click();
+
+      const dialog = page.getByRole("dialog", { name: "/docs:summarize" });
+      await expect.element(dialog).toBeVisible();
+      await dialog.getByLabelText(/topic/).fill("release notes");
+      await vi.waitFor(() =>
+        expect(wsRequests).toContainEqual(
+          expect.objectContaining({
+            _tag: WS_METHODS.mcpCompleteComposerPrompt,
+            serverName: "docs",
+            argument: "topic",
+          }),
+        ),
+      );
+      await dialog.getByRole("button", { name: "Insert prompt" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      // The prompt is put in the composer for review, never sent.
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt).toBe(
+          "Summarize release notes",
+        ),
+      );
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+
+      await page.elementLocator(editor).fill("Follow @sty");
+      const files = page.getByRole("listbox", { name: "Files and folders" });
+      await expect.element(files.getByText("Style guide")).toBeVisible();
+      await files.getByText("Style guide").click();
+      await expect.element(page.getByText("docs: Style guide", { exact: true })).toBeVisible();
+
+      const sendButton = await waitForSendButton();
+      await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
+      sendButton.click();
+      await vi.waitFor(
+        () => {
+          const command = getDispatchCommandRequests("thread.turn.start")[0]?.command as
+            | { message?: { text?: string } }
+            | undefined;
+          expect(command?.message?.text).toContain(
+            "Follow [@docs: Style guide](mcp-resource://docs/",
+          );
+          const text = command?.message?.text ?? "";
+          expect(text).toContain(
+            "MCP resource doc://guide from docs:\n```\nUse short sentences.\n",
+          );
+          expect(text).toContain("[Truncated: the rest did not fit in the message.]");
+          expect(text.length).toBeLessThanOrEqual(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+        },
+        { timeout: 8_000, interval: 16 },
       );
     } finally {
       await mounted.cleanup();
@@ -8757,6 +9365,73 @@ describe("ChatView timeline (full app)", () => {
       await mounted.cleanup();
     }
   });
+
+  it.each([false, true])(
+    "regenerates the active title only when idle (pending: %s)",
+    async (pending) => {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: MessageId.makeUnsafe("title-shortcut"),
+        targetText: "Regenerate title shortcut",
+        fillerPairCount: 1,
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: {
+          ...snapshot,
+          threads: snapshot.threads.map((thread) => ({
+            ...thread,
+            titleRegeneration: pending
+              ? { requestId: "pending-title" as never, startedAt: isoAt(201) }
+              : null,
+          })),
+        },
+        configureFixture: (next) => {
+          next.serverConfig = {
+            ...next.serverConfig,
+            keybindings: [createModKeybinding("thread.regenerateTitle", "y")],
+          };
+        },
+      });
+      try {
+        const thread = await waitForElement(
+          () =>
+            getWsConnectionState().synchronized
+              ? document.querySelector(`[data-chat-thread="${THREAD_ID}"]`)
+              : null,
+          "Waiting for the active thread to synchronize",
+          25_000,
+        );
+        const useMetaForMod = isMacPlatform(navigator.platform);
+        const pressShortcut = () => {
+          const shortcut = new KeyboardEvent("keydown", {
+            key: "y",
+            metaKey: useMetaForMod,
+            ctrlKey: !useMetaForMod,
+            bubbles: true,
+            cancelable: true,
+          });
+          thread.dispatchEvent(shortcut);
+          expect(shortcut.defaultPrevented).toBe(true);
+        };
+        pressShortcut();
+        pressShortcut();
+        // Wait for a later command on the same connection before counting the shortcut writes.
+        await ensureNativeApi().orchestration.dispatchCommand({
+          type: "thread.meta.update",
+          commandId: CommandId.makeUnsafe("title-shortcut-test-marker"),
+          threadId: THREAD_ID,
+          title: "Title shortcut test marker",
+        });
+        expect(getDispatchCommandRequests("thread.meta.update")).toMatchObject([
+          ...(pending ? [] : [{ command: { threadId: THREAD_ID, regenerateTitle: true } }]),
+          { command: { threadId: THREAD_ID, title: "Title shortcut test marker" } },
+        ]);
+      } finally {
+        await mounted.cleanup();
+      }
+    },
+    60_000,
+  );
 
   it("keeps bare shortcuts away from a steered working ribbon", async () => {
     const plainKeybinding = (
@@ -9056,6 +9731,13 @@ describe("ChatView timeline (full app)", () => {
     });
 
     try {
+      await expect.element(page.getByTestId("new-thread-button")).toBeInTheDocument();
+      await vi.waitFor(() =>
+        expect(wsRequests.some((request) => request._tag === WS_METHODS.serverGetConfig)).toBe(
+          true,
+        ),
+      );
+      await waitForLayout();
       const useMetaForMod = isMacPlatform(navigator.platform);
       window.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -9336,6 +10018,124 @@ describe("ChatView timeline (full app)", () => {
       }
     },
   );
+
+  it("glides a started send near the end instead of jumping", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-glide-send" as MessageId,
+        targetText: "glide send target",
+        fillerPairCount: 40,
+        targetPairIndex: 34,
+      }),
+      configureFixture: (nextFixture) => {
+        nextFixture.resolveWsRequest = (body) =>
+          body._tag === WS_METHODS.nextTurnQueueSubmit && getSubmittedTurnCommand(body)
+            ? {
+                type: "result",
+                result: { disposition: "started", submissionId: body.submissionId, sequence: 1 },
+              }
+            : null;
+      },
+    });
+
+    let recording = true;
+    try {
+      await waitForTimelineScrollToSettle();
+      const scrollContainer = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Messages scroll container should render before sending.",
+      );
+      useComposerDraftStore
+        .getState()
+        .setPrompt(THREAD_ID, "a send near the end ".repeat(40).trim());
+      const sendButton = await waitForSendButton();
+      await vi.waitFor(() => expect(sendButton.disabled).toBe(false), {
+        timeout: 8_000,
+        interval: 16,
+      });
+      const tops: number[] = [];
+      const sample = () => {
+        if (!recording) return;
+        tops.push(scrollContainer.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      sendButton.click();
+      await vi.waitFor(
+        () => expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(1),
+        { timeout: 8_000, interval: 16 },
+      );
+      const messageId = getSubmittedTurnCommand(getDispatchCommandRequests("thread.turn.start")[0]!)
+        ?.message?.messageId;
+      await waitForTimelineRowVisible(
+        `[data-message-id="${messageId}"]`,
+        "The started send should come into view.",
+      );
+      await vi.waitFor(
+        () =>
+          expect(
+            scrollContainer.scrollHeight - scrollContainer.clientHeight - scrollContainer.scrollTop,
+          ).toBeLessThan(8),
+        { timeout: 8_000, interval: 16 },
+      );
+      for (let frame = 0; frame < 4; frame += 1) await waitForLayout();
+      recording = false;
+      let moving = 0;
+      for (let index = 1; index < tops.length; index += 1) {
+        if (tops[index]! - tops[index - 1]! > 0.5) moving += 1;
+      }
+      // An instant ChatView jump would reach the end in one frame and leave
+      // the timeline's glide nothing to do.
+      expect(
+        moving,
+        `the send glides over several frames: ${JSON.stringify(tops.map(Math.round))} sh=${scrollContainer.scrollHeight} ch=${scrollContainer.clientHeight}`,
+      ).toBeGreaterThanOrEqual(2);
+    } finally {
+      recording = false;
+      await mounted.cleanup();
+    }
+  });
+
+  it("lets the wheel cancel a smooth Jump to latest without being pulled back", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-cancel-jump" as MessageId,
+        targetText: "cancel jump target",
+        fillerPairCount: 40,
+        targetPairIndex: 34,
+      }),
+    });
+
+    try {
+      const scrollContainer = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Messages scroll container should render before jumping.",
+      );
+      await waitForTimelineScrollToSettle();
+      scrollContainer.scrollTo({ top: 0, behavior: "auto" });
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      const jumpButton = await waitForButtonContainingText("Jump to latest");
+      jumpButton.click();
+      const distance = () =>
+        scrollContainer.scrollHeight - scrollContainer.clientHeight - scrollContainer.scrollTop;
+      // The far jump lands half a screen short of the end before gliding.
+      await vi.waitFor(() => expect(distance()).toBeLessThan(scrollContainer.clientHeight * 1.5), {
+        timeout: 8_000,
+        interval: 4,
+      });
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      scrollContainer.scrollTop -= 200;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      const stoppedAt = scrollContainer.scrollTop;
+      for (let frame = 0; frame < 30; frame += 1) await waitForLayout();
+      expect(scrollContainer.scrollTop).toBeLessThanOrEqual(stoppedAt + 1);
+      expect(distance()).toBeGreaterThan(100);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   it("does not scroll the background chat from cmd+enter inside a dialog popup", async () => {
     const mounted = await mountChatView({
@@ -9972,7 +10772,7 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("recovers a draft first send after reconnect when snapshot proves acceptance", async () => {
+  it("automatically resends a draft first send after reconnect with the same IDs", async () => {
     const sentText = "Recover this first send";
     let dispatchedMessageId: MessageId | null = null;
 
@@ -10000,6 +10800,7 @@ describe("ChatView timeline (full app)", () => {
         nextFixture.resolveWsRequest = (body, _client) => {
           const command = getSubmittedTurnCommand(body);
           if (!command) return null;
+          if (getDispatchCommandRequests("thread.turn.start").length > 1) return null;
 
           dispatchedMessageId = command.message?.messageId ?? null;
           nextFixture.snapshot = createSnapshotForTargetUser({
@@ -10014,7 +10815,7 @@ describe("ChatView timeline (full app)", () => {
     try {
       useComposerDraftStore.getState().setPrompt(THREAD_ID, sentText);
 
-      const sendButton = await waitForSendButton();
+      const sendButton = await waitForSendButton(16_000);
       await vi.waitFor(
         () => {
           expect(sendButton.disabled).toBe(false);
@@ -10026,6 +10827,12 @@ describe("ChatView timeline (full app)", () => {
       await vi.waitFor(
         () => {
           expect(dispatchedMessageId).not.toBeNull();
+          const [original, replay] = getDispatchCommandRequests("thread.turn.start");
+          expect(replay).toEqual(original);
+          expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(2);
+          expect(
+            usePendingTurnDispatchStore.getState().pendingByThreadId[THREAD_ID],
+          ).toBeUndefined();
           expect(useRecoveryStateStore.getState().recoveryEpoch).toBeGreaterThan(0);
           const recoveredThread = useStore
             .getState()
@@ -10114,7 +10921,7 @@ describe("ChatView timeline (full app)", () => {
     },
   );
 
-  it.each(["transport", "rejected"] as const)(
+  it.each(["accepted", "rejected"] as const)(
     "shows recovery actions after reconnect and retries the original command: %s",
     async (outcome) => {
       const sentText = "Retry this pending send";
@@ -10147,13 +10954,10 @@ describe("ChatView timeline (full app)", () => {
             if (!command) return null;
             firstCommandId ??= command.commandId ?? null;
             firstMessageId ??= command.message?.messageId ?? null;
-            if (
-              outcome === "rejected" &&
-              getDispatchCommandRequests("thread.turn.start").length > 1
-            ) {
-              return { type: "error", message: "Admission rejected" };
+            if (getDispatchCommandRequests("thread.turn.start").length <= 3) {
+              return { type: "close" };
             }
-            return { type: "close" };
+            return outcome === "rejected" ? { type: "error", message: "Admission rejected" } : null;
           };
         },
       });
@@ -10170,7 +10974,8 @@ describe("ChatView timeline (full app)", () => {
         );
         sendButton.click();
 
-        const retryButton = await waitForButtonByText("Retry send");
+        await waitForButtonByText("Retry send", 16_000);
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(3);
         await vi.waitFor(
           () => {
             expect(firstMessageId).not.toBeNull();
@@ -10181,13 +10986,15 @@ describe("ChatView timeline (full app)", () => {
           { timeout: 12_000, interval: 16 },
         );
 
-        retryButton.click();
+        const retryButton = page.getByRole("button", { name: "Retry send", exact: true });
+        await expect.element(retryButton, { timeout: 8_000 }).toBeEnabled();
+        await retryButton.click();
 
         await vi.waitFor(
           () => {
             const dispatchRequests = getDispatchCommandRequests("thread.turn.start");
-            expect(dispatchRequests).toHaveLength(2);
-            const retriedCommand = dispatchRequests[1]?.command as
+            expect(dispatchRequests).toHaveLength(4);
+            const retriedCommand = dispatchRequests[3]?.command as
               | {
                   commandId?: string;
                   message?: { messageId?: MessageId };
@@ -10207,9 +11014,9 @@ describe("ChatView timeline (full app)", () => {
               );
               return;
             }
-            expect(useComposerDraftStore.getState().getDraftThread(THREAD_ID)?.promoting).toBe(
-              true,
-            );
+            expect(
+              usePendingTurnDispatchStore.getState().pendingByThreadId[THREAD_ID]?.acceptedSequence,
+            ).not.toBeNull();
             expect(document.querySelectorAll(`[data-message-id="${firstMessageId}"]`)).toHaveLength(
               1,
             );
@@ -10282,7 +11089,7 @@ describe("ChatView timeline (full app)", () => {
       );
       sendButton.click();
 
-      await waitForButtonByText("Restore draft");
+      await waitForButtonByText("Restore draft", 16_000);
       await mounted.router.navigate({
         to: "/$threadId",
         params: { threadId: otherThreadId },
@@ -10360,7 +11167,7 @@ describe("ChatView timeline (full app)", () => {
       const implementButton = await waitForButtonByText("Implement");
       implementButton.click();
 
-      await waitForButtonByText("Retry send");
+      await waitForButtonByText("Retry send", 16_000);
       expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.interactionMode).toBe(
         "default",
       );
@@ -10639,6 +11446,60 @@ describe("ChatView timeline (full app)", () => {
       await mounted.cleanup();
     }
   });
+
+  it.each([
+    { nextDraft: "", leaveThread: false },
+    { nextDraft: "A newer draft", leaveThread: false },
+    { nextDraft: "", leaveThread: true },
+  ])(
+    "restores failed plan feedback only into an empty draft (draft=$nextDraft, left=$leaveThread)",
+    async ({ nextDraft, leaveThread }) => {
+      resetNativeApiForTests();
+      resetWsConnectionStateForTests();
+      const original = "Tighten the retry handling.";
+      let resolve!: (resolution: WsRequestResolution) => void;
+      const promise = new Promise<WsRequestResolution>((settle) => {
+        resolve = settle;
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: nextDraft
+          ? createPlanFollowUpSnapshot()
+          : createMergeWorkflowPlanFollowUpSnapshot(),
+        configureFixture: (nextFixture) => {
+          nextFixture.resolveWsRequest = (body) => (getSubmittedTurnCommand(body) ? promise : null);
+        },
+      });
+      try {
+        const editor = await waitForComposerEditor(20_000);
+        if (!nextDraft) await page.elementLocator(editor).fill(original);
+        (await waitForButtonByText(nextDraft ? "Implement" : "Refine")).click();
+        await vi.waitFor(() =>
+          expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(1),
+        );
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.interactionMode).toBe(
+          nextDraft ? "default" : "plan",
+        );
+        useComposerDraftStore.getState().setPrompt(THREAD_ID, nextDraft);
+        if (leaveThread) await mounted.router.navigate({ to: "/" });
+        resolve({ type: "error", message: "Plan feedback was rejected." });
+        if (!leaveThread)
+          await vi.waitFor(() =>
+            expect(document.body.textContent).toContain("Plan feedback was rejected."),
+          );
+        await vi.waitFor(() =>
+          expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]).toMatchObject({
+            prompt: nextDraft || original,
+            interactionMode: "plan",
+          }),
+        );
+        if (leaveThread) expect(mounted.router.state.location.pathname).toBe("/");
+      } finally {
+        resolve({ type: "error", message: "Plan feedback was rejected." });
+        await mounted.cleanup();
+      }
+    },
+  );
 
   it("hides the merge-chat Implement button once workflow implementation exists", async () => {
     const mounted = await mountChatView({
@@ -11025,9 +11886,12 @@ describe("ChatView timeline (full app)", () => {
         },
       });
       await waitForLayout();
+      // Starting a new turn via explicit send follows the tail (followNewTurn); scrolling
+      // back confirms the historical file-change row was neither dropped nor evicted.
+      await scrollTimelineRowIntoView('[data-timeline-row-id="activity-remote-file-change"]');
       await waitForTimelineRowVisible(
         '[data-timeline-row-id="activity-remote-file-change"]',
-        "Historical file-change row should stay visible after the optimistic user message and next-turn assistant commentary are appended.",
+        "Historical file-change row should remain intact after the optimistic user message and next-turn assistant commentary are appended.",
       );
     } finally {
       await mounted.cleanup();
@@ -11170,9 +12034,12 @@ describe("ChatView timeline (full app)", () => {
         },
       });
       await waitForLayout();
+      // Starting a new turn via explicit send follows the tail (followNewTurn); scrolling
+      // back confirms the historical file-change row was neither dropped nor evicted.
+      await scrollTimelineRowIntoView('[data-timeline-row-id="activity-remote-file-change"]');
       await waitForTimelineRowVisible(
         '[data-timeline-row-id="activity-remote-file-change"]',
-        "Historical file-change row should stay visible after the optimistic user message and next-turn assistant commentary are appended.",
+        "Historical file-change row should remain intact after the optimistic user message and next-turn assistant commentary are appended.",
       );
       await waitForTimelineRowVisible(
         '[data-testid="inline-file-diff"][data-work-entry-id="activity-remote-file-change"]',

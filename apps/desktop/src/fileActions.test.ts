@@ -1,5 +1,5 @@
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import * as Path from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
@@ -33,6 +33,8 @@ async function fixture() {
     assertCaller: vi.fn((_event: IpcMainInvokeEvent) => {}),
     openExternal: vi.fn(async (_url: string) => {}),
     revealFile: vi.fn(async (_path: string) => {}),
+    startDrag: vi.fn(async (_event: IpcMainInvokeEvent, _path: string) => true),
+    canStartDrag: vi.fn(() => true),
   };
   const authority = registerDesktopFileActions(ipc, actions);
   return {
@@ -63,10 +65,38 @@ it("opens VS Code through its native file URL, preserving positions and escaping
   );
 });
 
+it("authorizes and resolves home-relative VS Code targets with their positions", async () => {
+  const f = await fixture();
+  const file = await mkdtemp(Path.join(homedir(), "f5-editor-home-"));
+  roots.push(file);
+  await writeFile(Path.join(file, "report.md"), "# Report");
+  const raw = "~/" + Path.basename(file) + "/report.md:4:2";
+  const token = (await f.invoke("desktop:prepare-editor-open", raw)) as string;
+  await f.invoke("desktop:open-in-vscode", raw, false, token);
+  expect(f.actions.openExternal).toHaveBeenCalledWith(
+    vscodeFileUrl((await realpath(Path.join(file, "report.md"))) + ":4:2"),
+  );
+});
+
 it("reveals the canonical file using one native operation", async () => {
   const f = await fixture();
   await f.invoke("desktop:reveal-file", f.file);
   expect(f.actions.revealFile).toHaveBeenCalledWith(f.canonical);
+});
+
+it("starts a native drag only with a trusted gesture and an existing local path", async () => {
+  const f = await fixture();
+  expect(await f.invoke("desktop:start-file-drag", f.file, false)).toBe(false);
+  expect(await f.invoke("desktop:start-file-drag", f.file + ".missing")).toBe(false);
+  f.actions.canStartDrag.mockReturnValueOnce(false);
+  expect(await f.invoke("desktop:start-file-drag", f.file)).toBe(false);
+  expect(f.actions.startDrag).not.toHaveBeenCalled();
+  expect(await f.invoke("desktop:start-file-drag", f.file)).toBe(true);
+  expect(f.actions.startDrag).toHaveBeenCalledWith(expect.anything(), f.canonical);
+  f.actions.assertCaller.mockImplementationOnce(() => {
+    throw new Error("Untrusted frame");
+  });
+  await expect(f.invoke("desktop:start-file-drag", f.file)).rejects.toThrow("Untrusted frame");
 });
 
 it("reveals on macOS through LaunchServices with the path as its own argument", () => {

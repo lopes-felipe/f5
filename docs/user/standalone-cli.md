@@ -36,6 +36,10 @@ below remains available for servers without the desktop app.
 Git and provider sign-in are still needed for agents. See
 [Provider prerequisites](../provider-prerequisites.md).
 
+Loopback web servers authenticate by default. If the browser did not open, request a fresh
+single-use link with `f5 web-url --state-dir ~/.f5/cli-state`. Keep that link private and open
+it within ten minutes.
+
 ## Open a project in the desktop app
 
 With the desktop app running on the same machine, run `f5 app [path]` or
@@ -59,6 +63,8 @@ Linux uses a user systemd unit and macOS a user launchd agent. Windows uses a pe
 Scheduler task, which runs while that user is signed in and restarts after sign-in or a failure.
 Windows installation does not require administrator rights. On macOS and Windows, logs go to
 the state directory's `logs` folder (`service.log` on Windows).
+The service uses the same local sign-in flow. The owner credential stays in the profile's
+`web-auth-token` file across service restarts.
 Installing fails rather than replacing an existing service definition.
 Uninstalling removes only the service, never your data.
 

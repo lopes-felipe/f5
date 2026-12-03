@@ -1,4 +1,9 @@
-import type { CommandId, NextTurnQueueItem, NextTurnQueueSnapshot } from "@t3tools/contracts";
+import type {
+  CommandId,
+  NextTurnQueueItem,
+  NextTurnQueueSnapshot,
+  QueueReasonCode,
+} from "@t3tools/contracts";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerSendText";
 
 import {
@@ -114,12 +119,33 @@ export function mergeVisibleOrder(
   );
 }
 
+const WORKSPACE_REASON_CODES: ReadonlySet<QueueReasonCode> = new Set([
+  "workspace_switch",
+  "worktree_missing",
+  "worktree_setup",
+  "worktree_setup_failed",
+  "worktree_setup_cancelled",
+  "worktree_setup_cancelled_kept",
+]);
+
 export function describeQueueBlockedState(
   snapshot: NextTurnQueueSnapshot,
-  options: { readonly workspaceBannerShown?: boolean } = {},
+  options: { readonly workspaceCardShown?: boolean } = {},
 ): string | null {
-  const fallback = snapshot.reasonDetail;
-  switch (snapshot.reasonCode) {
+  const reason = snapshot.holds[0] ?? snapshot.wait;
+  // The workspace status card owns everything about the workspace: what it is
+  // doing, what it needs and the actions. Saying it twice only adds noise.
+  if (options.workspaceCardShown && reason && WORKSPACE_REASON_CODES.has(reason.reasonCode))
+    return null;
+  return describeQueueReason(reason?.reasonCode ?? null, reason?.detail ?? null, snapshot.paused);
+}
+
+export function describeQueueReason(
+  reasonCode: QueueReasonCode | null,
+  fallback: string | null = null,
+  paused = true,
+): string | null {
+  switch (reasonCode) {
     case "scheduled_task_wait":
       return "Waiting for scheduled execution capacity or scheduler enablement.";
     case "scheduled_task_canceled":
@@ -158,27 +184,28 @@ export function describeQueueBlockedState(
       return "Queue paused after conversation compaction.";
     case "workspace_switch":
       return "Switching workspace. Queued turns will wait.";
-    case "workspace_switch_failed":
-      return fallback ?? "Inspect and resolve the interrupted workspace switch.";
     case "worktree_missing":
-      // The workspace banner above the composer owns the details and recovery
-      // actions; it only renders for a thread that records a worktree.
-      return snapshot.paused && options.workspaceBannerShown
-        ? "Queue paused: workspace needs attention (see above)."
-        : (fallback ?? "Queue paused because the worktree is missing.");
+      return paused
+        ? (fallback ?? "Queue paused: the worktree could not be restored.")
+        : "Restoring the worktree.";
     case "dispatch_rejected":
+      return fallback ?? "The queued turn could not start.";
     case "delivery_rejected":
+      return fallback ?? "The provider rejected the queued turn. Retry or discard it.";
     case "delivery_ambiguous":
-    case "post_processing_stalled":
-      return fallback ?? "The queue needs attention.";
-    case "turn_post_processing":
-      return "Waiting for turn post-processing to finish.";
+      return fallback ?? "The provider may have received the queued turn. Recheck delivery.";
     case "thread_deleted":
       return "This thread was deleted.";
+    case "scheduled_send":
+      return "Waiting for the scheduled send time.";
+    case "item_held":
+      return "Waiting for you to release the next turn.";
+    case "condition_unmet":
+      return "The next turn requires a successful previous turn.";
     case "worktree_setup":
       return "Waiting for the worktree setup to finish.";
     case "worktree_setup_failed":
-      return fallback ?? "Worktree setup failed. Retry it, work locally, or discard.";
+      return fallback ?? "Worktree setup failed. Retry, continue in Local, or discard the message.";
     case "worktree_setup_cancelled":
       return fallback ?? "Worktree setup was cancelled.";
     case "worktree_setup_cancelled_kept":
@@ -198,7 +225,8 @@ export function deriveQueueAnnouncement(
   if (delta < 0) return `${Math.abs(delta)} queued turn${delta === -1 ? "" : "s"} removed.`;
   if (previous.paused !== current.paused)
     return current.paused ? "Queue paused." : "Queue resumed.";
-  if (previous.reasonCode !== current.reasonCode && current.reasonCode) {
+  const reason = current.holds[0]?.reasonCode ?? current.wait?.reasonCode;
+  if ((previous.holds[0]?.reasonCode ?? previous.wait?.reasonCode) !== reason && reason) {
     return describeQueueBlockedState(current) ?? "Queue status changed.";
   }
   return "";

@@ -1,4 +1,5 @@
 import { gitConfigArgs, topLiteralGitPathspec } from "@t3tools/shared/git";
+import { stripRemoteUrlCredentials } from "@t3tools/shared/sourceControl";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { Option } from "effect";
 import {
@@ -8,7 +9,7 @@ import {
   allocationWorktreesDirectory,
   isFilesystemRoot,
 } from "../../worktreesDirectory.ts";
-import { resolveTemporaryWorktreeBranch } from "../temporaryWorktreeBranch.ts";
+import { resolveLegacyPlaceholderBranch } from "../placeholderBranch.ts";
 import { makeRefSnapshotCache } from "../refSnapshotCache.ts";
 import { gitMutatesRefSnapshot } from "../refMutation.ts";
 import { makeMoveSnapshotOperations } from "../moveSnapshot.ts";
@@ -19,9 +20,12 @@ import {
   type IgnoredFilesRemovalPolicy,
 } from "../worktreeIgnoredFiles.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { parseCleanupSafetyStatus } from "../cleanupSafety.ts";
 import { basename, dirname, relative } from "node:path";
 import {
+  SUBMODULES_INITIALIZING,
+  SUBMODULES_UNFINISHED,
   WorktreePreparations,
   type WorktreePreparationReceipt,
   type WorktreeGroupPlan,
@@ -29,6 +33,7 @@ import {
 import {
   lstat as inspectPath,
   readFile,
+  readlink,
   writeFile,
   rm,
   rmdir,
@@ -58,6 +63,7 @@ import {
   withRepositoryLifecycleLock,
   repositoryIdentityHash,
   pathContains,
+  RepositoryBusyError,
 } from "../../project/Layers/WorktreeLifecycleCoordinator.ts";
 import {
   parseRemoteFetchUrls,
@@ -102,6 +108,8 @@ import {
 import { ServerConfig } from "../../config.ts";
 import {
   canonicalWorktreePath,
+  dropLeftoverWorktreeRegistration,
+  isLeftoverWorktreeFolder,
   worktreePathSlug,
   worktreePathExceedsWindowsLimit,
 } from "../worktreePaths.ts";
@@ -408,6 +416,15 @@ const makeGitCore = Effect.gen(function* () {
         Effect.flatMap((result) => {
           if (options.allowNonZeroExit || result.code === 0) {
             return Effect.succeed(result);
+          }
+          if (args[0] === "remote") {
+            // Keep the config-lock retry without reporting potentially credentialed Git output.
+            const detail = isGitConfigLockedError({ detail: result.stderr })
+              ? "could not lock config file (repository config): File exists"
+              : "Git could not inspect or update the repository remotes.";
+            return Effect.fail(
+              createGitCommandError(operation, cwd, args.map(stripRemoteUrlCredentials), detail),
+            );
           }
           if (["fetch", "push", "pull", "ls-remote"].includes(args[0] ?? "")) {
             return Effect.fail(
@@ -760,6 +777,14 @@ const makeGitCore = Effect.gen(function* () {
       ),
     );
 
+  const readFullUpstreamRef = (cwd: string) =>
+    runGitStdout(
+      "GitCore.resolveCurrentUpstream",
+      cwd,
+      ["rev-parse", "--symbolic-full-name", "@{upstream}"],
+      true,
+    ).pipe(Effect.map((stdout) => stdout.trim()));
+
   const resolveCurrentUpstream = (
     cwd: string,
   ): Effect.Effect<
@@ -767,17 +792,13 @@ const makeGitCore = Effect.gen(function* () {
     GitCommandError
   > =>
     Effect.gen(function* () {
-      const upstreamRef = yield* runGitStdout(
-        "GitCore.resolveCurrentUpstream",
-        cwd,
-        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-        true,
-      ).pipe(Effect.map((stdout) => stdout.trim()));
+      const fullRef = yield* readFullUpstreamRef(cwd);
 
-      if (upstreamRef.length === 0 || upstreamRef === "@{upstream}") {
+      if (!fullRef.startsWith("refs/remotes/")) {
         return null;
       }
 
+      const upstreamRef = fullRef.slice("refs/remotes/".length);
       const { remoteNames } = yield* readStatusStaticMetadata(cwd);
       const parsedRemoteRef = parseRemoteRefWithRemoteNames(upstreamRef, remoteNames);
       if (!parsedRemoteRef) {
@@ -1133,14 +1154,17 @@ const makeGitCore = Effect.gen(function* () {
   const ensureRemote: GitCoreShape["ensureRemote"] = (input) =>
     Effect.gen(function* () {
       const preferredName = sanitizeRemoteName(input.preferredName);
-      const normalizedTargetUrl = normalizeRemoteUrl(input.url);
+      const url = stripRemoteUrlCredentials(input.url);
+      const normalizedTargetUrl = normalizeRemoteUrl(url);
       const listRemoteFetchUrls = runGitStdout("GitCore.ensureRemote.listRemoteUrls", input.cwd, [
         "remote",
         "-v",
-      ]).pipe(Effect.map((stdout) => parseRemoteFetchUrls(stdout)));
+      ]).pipe(Effect.map((stdout) => parseRemoteFetchUrls(stdout, { includeCredentials: true })));
       const findMatchingRemote = (remoteFetchUrls: Map<string, string>) =>
         [...remoteFetchUrls].find(
-          ([, remoteUrl]) => normalizeRemoteUrl(remoteUrl) === normalizedTargetUrl,
+          ([, remoteUrl]) =>
+            stripRemoteUrlCredentials(remoteUrl) === remoteUrl &&
+            normalizeRemoteUrl(remoteUrl) === normalizedTargetUrl,
         )?.[0];
 
       const remoteFetchUrls = yield* listRemoteFetchUrls;
@@ -1159,7 +1183,7 @@ const makeGitCore = Effect.gen(function* () {
         "add",
         "--",
         remoteName,
-        input.url,
+        url,
       ]).pipe(
         Effect.as(remoteName),
         // A parallel launch for the same fork may have added it since the listing above.
@@ -1330,19 +1354,19 @@ const makeGitCore = Effect.gen(function* () {
           executeGit(
             "GitCore.statusDetails.unstagedNumstat",
             cwd,
-            ["diff-files", "-M", "--numstat", "-z"],
+            ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.stagedNumstat",
             cwd,
-            ["diff", "--cached", "--numstat", "-z"],
+            ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.headNumstat",
             cwd,
-            ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+            ["diff-index", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z", "HEAD", "--"],
             { allowNonZeroExit: true, maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ),
           runGitStdout("GitCore.statusDetails.root", cwd, [
@@ -1400,6 +1424,12 @@ const makeGitCore = Effect.gen(function* () {
         }
       }
 
+      // Porcelain normally gives the short name. When Git adds a namespace to
+      // disambiguate it, resolve the full ref before stripping the namespace.
+      if (upstreamRef && /^(?:remotes|heads|refs)\//.test(upstreamRef)) {
+        const fullRef = yield* readFullUpstreamRef(cwd).pipe(Effect.orElseSucceed(() => ""));
+        upstreamRef = fullRef.replace(/^refs\/(?:remotes|heads)\//, "") || upstreamRef;
+      }
       if (!upstreamRef && branch) {
         aheadCount = yield* computeAheadCountAgainstBase(cwd, branch).pipe(
           Effect.catch(() => Effect.succeed(0)),
@@ -1595,19 +1625,19 @@ const makeGitCore = Effect.gen(function* () {
         if (yield* checkoutExists(input.path)) {
           const inspected = yield* inspectCheckoutIdentity(input.path);
           const common = yield* canonicalPath(yield* resolveCommonDir(input.cwd));
+          // The folder is the identity: an existing checkout is kept on whatever
+          // HEAD it is on, so a branch the agent switched to is never an error.
           if (
             !registration ||
             registration.isMain ||
             inspected.canonicalRoot !== target ||
-            inspected.commonDir !== common ||
-            inspected.branch !== input.branch ||
-            registration.branch !== input.branch
+            inspected.commonDir !== common
           ) {
             return yield* createGitCommandError(
               "GitCore.ensureWorktree",
               input.cwd,
               [],
-              "The target is not the registered checkout of the expected repository and branch.",
+              "The target is not a registered worktree of the expected repository.",
             );
           }
           return { recreated: false };
@@ -1646,29 +1676,58 @@ const makeGitCore = Effect.gen(function* () {
                 `Worktree branch ${input.branch} is missing.`,
               );
             }
-            if (
-              registration &&
-              (registration.branch !== input.branch ||
-                registration.isMain ||
-                registration.locked !== null)
-            ) {
+            // A stale registration may name a branch the checkout switched to
+            // before its folder was removed; only main and locked ones are kept.
+            if (registration && (registration.isMain || registration.locked !== null)) {
               return yield* createGitCommandError(
                 "GitCore.ensureWorktree",
                 input.cwd,
                 [],
-                "The missing worktree registration does not match the requested branch or is locked.",
+                "The missing worktree registration is locked or is the main checkout.",
               );
             }
-            const other = entries.find(
+            // Every other registration on the branch is looked at, not only the
+            // first: a leftover one can sit in front of a live checkout.
+            const holders = entries.filter(
               (entry) => entry.canonicalPath !== target && entry.branch === input.branch,
             );
-            if (other)
-              return yield* createGitCommandError(
+            const cannotInspect = () =>
+              createGitCommandError(
                 "GitCore.ensureWorktree",
                 input.cwd,
                 [],
-                `Branch ${input.branch} is checked out at ${other.path}.`,
+                "Cannot inspect the checkout that holds the branch.",
               );
+            for (const holder of holders) {
+              // A registration whose folder is no checkout any more holds nothing.
+              const leftover =
+                !holder.isMain &&
+                holder.locked === null &&
+                (yield* Effect.tryPromise({
+                  try: () => isLeftoverWorktreeFolder(holder.path),
+                  catch: cannotInspect,
+                }));
+              if (!leftover)
+                return yield* createGitCommandError(
+                  "GitCore.ensureWorktree",
+                  input.cwd,
+                  [],
+                  `Branch ${input.branch} is checked out at ${holder.path}.`,
+                );
+            }
+            // Only the registrations just verified are dropped. The checkout
+            // below is added without `--force`, so Git itself refuses a holder
+            // that is live, or that appeared since.
+            if (holders.length > 0) {
+              const commonDir = yield* resolveCommonDir(input.cwd).pipe(
+                Effect.flatMap(canonicalPath),
+              );
+              for (const holder of holders)
+                yield* Effect.tryPromise({
+                  try: () => dropLeftoverWorktreeRegistration(commonDir, holder.path),
+                  catch: cannotInspect,
+                });
+            }
             yield* clearMissingRegistrationUnlocked(input.cwd, input.path);
             const prior = yield* preparations
               .latest(target)
@@ -1751,8 +1810,21 @@ const makeGitCore = Effect.gen(function* () {
       ),
     );
 
-  const groupError = (path: string, detail: string) =>
-    createGitCommandError("GitCore.worktreeGroup", path, [], detail);
+  /**
+   * `from` is the error being reported again. A repository that is only busy
+   * stays recognisable as the cause, so the caller can wait and try again
+   * instead of failing a worktree group on a lock held for a moment.
+   */
+  const groupError = (path: string, detail: string, from?: unknown) => {
+    const inner = (from as { readonly cause?: unknown } | null | undefined)?.cause;
+    const busy =
+      from instanceof RepositoryBusyError
+        ? from
+        : inner instanceof RepositoryBusyError
+          ? inner
+          : undefined;
+    return createGitCommandError("GitCore.worktreeGroup", path, [], detail, busy);
+  };
   const listProjectRepositoryRoots: NonNullable<GitCoreShape["listProjectRepositoryRoots"]> = (
     id,
   ) =>
@@ -1776,12 +1848,15 @@ const makeGitCore = Effect.gen(function* () {
       if (checkout.canonicalRoot !== path)
         return yield* groupError(path, "Choose the repository root.");
       yield* preparations.setProjectRepositoryRoot(input.projectId, path, true);
-    }).pipe(Effect.mapError((error) => groupError(input.path, error.message)));
+    }).pipe(Effect.mapError((error) => groupError(input.path, error.message, error)));
 
-  const inspectWorktreeGroup: NonNullable<GitCoreShape["inspectWorktreeGroup"]> = (input) =>
+  const inspectWorktreeGroup = (
+    input: Parameters<NonNullable<GitCoreShape["inspectWorktreeGroup"]>>[0],
+    observedGroup?: WorktreeGroupPlan,
+  ) =>
     Effect.gen(function* () {
       const target = yield* canonicalPath(input.path);
-      const group = yield* preparations.getGroup(target);
+      const group = observedGroup ?? (yield* preparations.getGroup(target));
       if (!group) return null;
       if (
         group.projectRoot !== (yield* canonicalPath(input.projectRoot)) ||
@@ -1802,9 +1877,14 @@ const makeGitCore = Effect.gen(function* () {
           )) !== group.root.identity
         )
           return { ready: false, recoverable: false };
+        // The folder is the thread's identity: a root the agent left on another
+        // branch or a detached HEAD is still this group's checkout.
+        const anyHead = input.anyHead === true;
         const root = (yield* listWorktrees(group.projectRoot)).find(
           (entry) =>
-            !entry.isMain && entry.canonicalPath === target && entry.branch === group.branch,
+            !entry.isMain &&
+            entry.canonicalPath === target &&
+            (anyHead || entry.branch === group.branch),
         );
         if (workspaceExists) {
           const checkout = yield* inspectCheckoutIdentity(target);
@@ -1812,7 +1892,7 @@ const makeGitCore = Effect.gen(function* () {
             !root ||
             checkout.canonicalRoot !== target ||
             checkout.commonDir !== group.root.identity ||
-            checkout.branch !== group.branch
+            (!anyHead && checkout.branch !== group.branch)
           )
             return { ready: false, recoverable: false };
         } else {
@@ -1833,7 +1913,9 @@ const makeGitCore = Effect.gen(function* () {
         if (destination.kind === "missing" || destination.kind === "empty") {
           ready = false;
           const receipt = yield* preparations.latest(member.path);
-          const branch = yield* branchExists(member.source, group.branch);
+          // A member is recreated on the branch its own receipt records: it may
+          // not have moved with the root.
+          const branch = yield* branchExists(member.source, receipt?.branch ?? group.branch);
           recoverable &&= branch ? receipt?.owner === nestedWorktreeOwner(target) : !receipt;
           continue;
         }
@@ -1848,7 +1930,10 @@ const makeGitCore = Effect.gen(function* () {
         if (
           Option.isNone(checkout) ||
           checkout.value.commonDir !== member.identity ||
-          checkout.value.canonicalRoot !== member.path
+          checkout.value.canonicalRoot !== member.path ||
+          // A group with a root follows its root; only a group made of members
+          // alone has to be on the observed branch as a whole.
+          (observedGroup !== undefined && !group.root && checkout.value.branch !== group.branch)
         )
           return { ready: false, recoverable: false };
         const registered = yield* listWorktrees(member.source);
@@ -1863,11 +1948,99 @@ const makeGitCore = Effect.gen(function* () {
           return { ready: false, recoverable: false };
       }
       return { ready, recoverable };
-    }).pipe(Effect.mapError((error) => groupError(input.path, error.message)));
+    }).pipe(Effect.mapError((error) => groupError(input.path, error.message, error)));
+
+  const prepareObservedWorktreeBranch: NonNullable<
+    GitCoreShape["prepareObservedWorktreeBranch"]
+  > = (input) =>
+    Effect.gen(function* () {
+      const path = yield* canonicalPath(input.path);
+      const group = yield* preparations.getGroup(path);
+      const checkoutPaths = !group || group.root ? [path] : [];
+      const receipts: WorktreePreparationReceipt[] = [];
+      if (group) {
+        if (group.branch !== input.previousBranch)
+          return yield* groupError(path, "The worktree group does not match the observed branch.");
+        const memberBranches = new Map<string, string | null>();
+        for (const member of group.members)
+          memberBranches.set(
+            member.path,
+            yield* inspectCheckoutIdentity(member.path).pipe(
+              Effect.map((checkout) => checkout.branch),
+              Effect.orElseSucceed(() => null),
+            ),
+          );
+        // A group made of members alone moves once every member is on the
+        // branch. Until then there is nothing to record, and nothing has failed.
+        if (!group.root && [...memberBranches.values()].some((branch) => branch !== input.branch))
+          return null;
+        if (!(yield* inspectWorktreeGroup(input, { ...group, branch: input.branch }))?.ready)
+          return yield* groupError(path, "The worktree group does not match the observed branch.");
+        for (const member of group.members) {
+          const receipt = yield* preparations.latest(member.path);
+          if (!receipt && group.root) continue;
+          if (
+            receipt?.owner !== nestedWorktreeOwner(path) ||
+            receipt.repositoryIdentity !== member.identity ||
+            !receipt.createdCheckout ||
+            (receipt.phase !== "completed" &&
+              receipt.phase !== "skipped" &&
+              !(receipt.phase === "checkout_created" && !receipt.runSetupScript))
+          )
+            return yield* groupError(member.path, "The worktree preparation changed.");
+          // A member that stayed behind keeps its receipt, which is the branch
+          // it is recreated on.
+          if (memberBranches.get(member.path) !== input.branch) continue;
+          checkoutPaths.push(member.path);
+          if (receipt.branch !== input.branch) receipts.push(receipt);
+        }
+      } else {
+        const checkout = yield* inspectCheckoutIdentity(path);
+        const commonDir = yield* resolveCommonDir(input.projectRoot).pipe(
+          Effect.flatMap(canonicalPath),
+        );
+        if (
+          checkout.canonicalRoot !== path ||
+          checkout.commonDir !== commonDir ||
+          checkout.branch !== input.branch ||
+          !(yield* listWorktrees(input.projectRoot)).some(
+            (entry) =>
+              !entry.isMain && entry.canonicalPath === path && entry.branch === input.branch,
+          )
+        )
+          return yield* groupError(
+            path,
+            "The checkout no longer matches the observed worktree branch.",
+          );
+      }
+      const verifyBranch = Effect.gen(function* () {
+        for (const checkoutPath of checkoutPaths) {
+          const head = yield* runGitStdout("GitCore.observeWorktreeBranch", checkoutPath, [
+            "symbolic-ref",
+            "--quiet",
+            "HEAD",
+          ]);
+          if (branchNameFromHeadRef(head.trim()) !== input.branch)
+            return yield* groupError(checkoutPath, "The observed checkout branch changed.");
+        }
+      }).pipe(Effect.mapError((error) => groupError(path, error.message, error)));
+      const commit = Effect.gen(function* () {
+        for (const receipt of receipts) {
+          yield* preparations.update(receipt, { branch: input.branch });
+        }
+        if (group) yield* preparations.updateGroupBranch(group, input.branch);
+      }).pipe(Effect.mapError((error) => groupError(path, error.message, error)));
+      return { verifyBranch, commit };
+    }).pipe(Effect.mapError((error) => groupError(input.path, error.message, error)));
 
   const materializeWorktreeGroup = (
     group: WorktreeGroupPlan,
-    options: { custom?: boolean; adopt?: boolean } = {},
+    /**
+     * `anyHead` is for repairing a group that already existed: its root may be
+     * on another branch or detached, and is verified as readiness verifies it.
+     * Creating a group leaves it unset, so the root must be on the group's branch.
+     */
+    options: { custom?: boolean; adopt?: boolean; anyHead?: boolean } = {},
   ) =>
     Effect.gen(function* () {
       if (!group.root && !options.custom)
@@ -1931,13 +2104,12 @@ const makeGitCore = Effect.gen(function* () {
           continue;
         }
         const prior = yield* preparations.latest(member.path);
-        const existing = yield* branchExists(member.source, group.branch);
-        if (
-          existing &&
-          (prior?.owner !== owner ||
-            prior.repositoryIdentity !== member.identity ||
-            prior.branch !== group.branch)
-        )
+        const ours = prior?.owner === owner && prior.repositoryIdentity === member.identity;
+        // A member this group created comes back on the branch its receipt
+        // records, which is not the root's when the root moved on without it.
+        const memberBranch = ours && prior ? prior.branch : group.branch;
+        const existing = yield* branchExists(member.source, memberBranch);
+        if (existing && !ours)
           return yield* groupError(member.path, "The planned branch belongs to another checkout.");
         if (destination.kind === "empty") yield* Effect.tryPromise(() => rmdir(member.path));
         yield* fileSystem.makeDirectory(dirname(member.path), { recursive: true });
@@ -1945,7 +2117,7 @@ const makeGitCore = Effect.gen(function* () {
           yield* ensureSingleWorktree({
             cwd: member.source,
             path: member.path,
-            branch: group.branch,
+            branch: memberBranch,
             owner,
           });
         } else {
@@ -1953,11 +2125,11 @@ const makeGitCore = Effect.gen(function* () {
             cwd: member.source,
             path: member.path,
             branch: member.baseOid,
-            newBranch: group.branch,
+            newBranch: memberBranch,
             baseRefName: member.baseOid,
             preparation: { owner, runSetupScript: false, setupIdentity: null },
           });
-          if (created.worktree.branch !== group.branch)
+          if (created.worktree.branch !== memberBranch)
             return yield* groupError(member.path, "The planned branch changed during checkout.");
         }
       }
@@ -1966,6 +2138,7 @@ const makeGitCore = Effect.gen(function* () {
         projectRoot: group.projectRoot,
         branch: group.branch,
         threadId: group.threadId,
+        ...(options.anyHead ? { anyHead: true } : {}),
       });
       if (!state?.ready)
         return yield* groupError(group.path, "The worktree group failed verification.");
@@ -1987,12 +2160,18 @@ const makeGitCore = Effect.gen(function* () {
           group.path,
           "Retry explicitly to rerun an interrupted layout command.",
         );
-      yield* preparations.setGroupLayoutPhase(group.path, "running");
-      yield* fileSystem.makeDirectory(group.path, { recursive: true });
+      // The layout is marked as running only once the repository is held: a
+      // refusal because another window has it must not look like a command
+      // that was cut off, which only an explicit retry may run again.
+      const layoutCreate = options.layoutCreate;
       yield* withRepositoryLifecycleLock(
         baseDir,
         group.projectRoot,
-        runApprovedWorktreeLayout(group, options.layoutCreate, options.baseBranch),
+        Effect.gen(function* () {
+          yield* preparations.setGroupLayoutPhase(group.path, "running");
+          yield* fileSystem.makeDirectory(group.path, { recursive: true });
+          yield* runApprovedWorktreeLayout(group, layoutCreate, options.baseBranch);
+        }),
       );
       yield* materializeWorktreeGroup(group, { custom: true, adopt: true });
       yield* preparations.setGroupLayoutPhase(group.path, "done");
@@ -2094,7 +2273,7 @@ const makeGitCore = Effect.gen(function* () {
         yield* preparations.saveGroup(group);
         yield* prepareWorktreeGroupLayout(group, input);
       }),
-    ).pipe(Effect.mapError((error) => groupError(input.path, error.message)));
+    ).pipe(Effect.mapError((error) => groupError(input.path, error.message, error)));
 
   const ensureWorktree: GitCoreShape["ensureWorktree"] = (input) =>
     withWorktreeLifecycleLock(
@@ -2109,11 +2288,14 @@ const makeGitCore = Effect.gen(function* () {
             group.projectRoot !== (yield* canonicalPath(input.cwd))
           )
             return yield* groupError(target, "The worktree group owner does not match.");
+          // Whether the folders are there, not which branch they are on: an
+          // intact group on another branch needs nothing recreated.
           const state = yield* inspectWorktreeGroup({
             path: target,
             projectRoot: input.cwd,
             branch: input.branch,
             threadId: group.threadId,
+            anyHead: true,
           });
           if (state?.ready) return { recreated: false };
           if (!state?.recoverable)
@@ -2125,7 +2307,9 @@ const makeGitCore = Effect.gen(function* () {
               target,
               "Retry the interrupted approved layout from the setup card.",
             );
-          yield* materializeWorktreeGroup(group, { custom: phase === "done" });
+          // The inspection above allowed the repair with the root on any HEAD;
+          // the check after it must accept the same root.
+          yield* materializeWorktreeGroup(group, { custom: phase === "done", anyHead: true });
           return { recreated: true };
         }
         const result = yield* ensureSingleWorktree(input);
@@ -2814,7 +2998,7 @@ const makeGitCore = Effect.gen(function* () {
         (yield* remoteBranchExists(cwd, primaryRemoteName, baseBranch).pipe(
           Effect.catch(() => Effect.succeed(false)),
         ))
-          ? `${primaryRemoteName}/${baseBranch}`
+          ? `refs/remotes/${primaryRemoteName}/${baseBranch}`
           : baseBranch;
       const commitRange = `${remoteRangeBase}..HEAD`;
       // PR content is the change introduced since the merge base. A two-dot tree diff also
@@ -3151,14 +3335,14 @@ const makeGitCore = Effect.gen(function* () {
       if (input.newBranch) {
         input = {
           ...input,
-          newBranch: yield* resolveTemporaryWorktreeBranch(
+          newBranch: yield* resolveLegacyPlaceholderBranch(
             { branchExists },
             input.cwd,
             input.newBranch,
           ),
         };
       }
-      const targetBranch = input.newBranch ?? input.branch;
+      let targetBranch = input.newBranch ?? input.branch;
       const baseRefName = input.baseRefName ?? input.branch;
       // worktree add can invoke git branch internally; a terminator before
       // the path does not protect the new branch argument passed to that command.
@@ -3174,6 +3358,11 @@ const makeGitCore = Effect.gen(function* () {
         input.path ?? (yield* allocateWorktreePath({ cwd: input.cwd, branch: targetBranch }));
       const operationId = input.preparation?.operationId ?? crypto.randomUUID();
       const create = Effect.gen(function* () {
+        if (input.resolveAvailableNewBranch && input.newBranch) {
+          const available = yield* resolveAvailableBranchName(input.cwd, input.newBranch);
+          input = { ...input, newBranch: available };
+          targetBranch = available;
+        }
         const resolvedBase = yield* runGitStdout(
           "GitCore.createWorktree.verifyBaseRef",
           input.cwd,
@@ -3343,7 +3532,14 @@ const makeGitCore = Effect.gen(function* () {
           .update(receipt, { phase: "checkout_created", createdCheckout: true })
           .pipe(
             // Submodule initialization runs outside locks but still owns the checkout.
-            Effect.flatMap((created) => preparations.update(created, { phase: "setup_running" })),
+            // The mark says what is running, so a restart during it is not
+            // taken for a setup script that was cut off.
+            Effect.flatMap((created) =>
+              preparations.update(created, {
+                phase: "setup_running",
+                result: SUBMODULES_INITIALIZING,
+              }),
+            ),
             Effect.mapError((error) =>
               createGitCommandError("GitCore.createWorktree", input.cwd, [], error.message, error),
             ),
@@ -3411,9 +3607,7 @@ const makeGitCore = Effect.gen(function* () {
       yield* initializeSubmodules(worktreePath, input.submodules, input.progress).pipe(
         Effect.onExit((exit) =>
           exit._tag === "Failure"
-            ? finishInitialization(
-                "Submodule initialization did not finish. Retry preparation.",
-              ).pipe(Effect.ignoreCause({ log: true }))
+            ? finishInitialization(SUBMODULES_UNFINISHED).pipe(Effect.ignoreCause({ log: true }))
             : Effect.void,
         ),
       );
@@ -3478,11 +3672,12 @@ const makeGitCore = Effect.gen(function* () {
   const inspectCheckoutIdentity: GitCoreShape["inspectCheckoutIdentity"] = (cwd) =>
     inspectionSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const root = yield* runGitStdout("GitCore.inspectCheckoutIdentity", cwd, [
-          "rev-parse",
-          "--path-format=absolute",
-          "--show-toplevel",
-        ]);
+        const { stdout: root } = yield* executeGit(
+          "GitCore.inspectCheckoutIdentity",
+          cwd,
+          ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+          { env: { LC_ALL: "C" } },
+        );
         const symbolic = yield* executeGit(
           "GitCore.inspectCheckoutIdentity",
           cwd,
@@ -3580,22 +3775,77 @@ const makeGitCore = Effect.gen(function* () {
             "Cannot inspect symbolic HEAD.",
           );
         // Stream the index: ordinary repositories can exceed the buffered output cap.
-        // Retain only gitlinks and the current (possibly split) NUL-delimited record.
+        // Retain gitlinks, flagged entries for removal checks, and the current partial record.
         const gitlinks: string[] = [];
+        const hiddenEntries: Array<{
+          mode: string;
+          id: string;
+          file: string;
+        }> = [];
+        const verifyHidden = options?.verifyHiddenTrackedChanges === true;
+        let hiddenOverflow = false;
+        const hiddenOperation = "GitCore.inspectCheckout.hiddenTrackedChanges";
+        const sparse =
+          verifyHidden &&
+          (yield* runGitStdout(hiddenOperation, cwd, [
+            "config",
+            "--type=bool",
+            "--default=false",
+            "core.sparseCheckout",
+          ])).trim() === "true";
         const indexFingerprint =
           options?.recoveryFingerprint || options?.changesFingerprint ? createHash("sha256") : null;
         const decoder = new TextDecoder();
         let pending = "";
+        let absentSparseDirectory: string | undefined;
         yield* git.execute({
           operation: "GitCore.inspectCheckout.submodules",
           cwd,
-          args: ["ls-files", "--stage", "-z"],
+          args: ["ls-files", "--stage", ...(verifyHidden ? ["-v"] : []), "-z"],
           onStdoutChunk: (chunk) => {
             indexFingerprint?.update(chunk);
             const records = (pending + decoder.decode(chunk, { stream: true })).split("\0");
             pending = records.pop()!;
-            for (const entry of records)
+            for (const taggedEntry of records) {
+              if (!taggedEntry) continue;
+              const entry = verifyHidden ? taggedEntry.slice(2) : taggedEntry;
               if (entry.startsWith("160000 ")) gitlinks.push(entry.slice(entry.indexOf("\t") + 1));
+              else if (verifyHidden && /^[Sa-z] /.test(taggedEntry)) {
+                const match = /^(\d+) ([0-9a-f]+) 0\t(.+)$/s.exec(entry);
+                if (!match) {
+                  hiddenOverflow = true;
+                  continue;
+                }
+                const file = match[3]!;
+                // Exclude absent sparse paths before they use the bounded inspection budget.
+                // Present S entries still need hashing on Git versions that keep their flags.
+                if (sparse && taggedEntry[0]?.toLowerCase() === "s" && !file.includes("\uFFFD")) {
+                  if (absentSparseDirectory && file.startsWith(absentSparseDirectory)) continue;
+                  try {
+                    if (!lstatSync(joinPath(cwd, file), { throwIfNoEntry: false })) {
+                      // Index paths are sorted, so a missing directory usually accounts for
+                      // a whole run of consecutive files.
+                      const parent = file.slice(0, file.lastIndexOf("/") + 1);
+                      if (
+                        parent &&
+                        !lstatSync(joinPath(cwd, parent.slice(0, -1)), { throwIfNoEntry: false })
+                      )
+                        absentSparseDirectory = parent;
+                      continue;
+                    }
+                  } catch {
+                    // Keep paths with inspection errors so the verification fails closed.
+                  }
+                }
+                if (hiddenEntries.length >= 10_000) hiddenOverflow = true;
+                else
+                  hiddenEntries.push({
+                    mode: match[1]!,
+                    id: match[2]!,
+                    file,
+                  });
+              }
+            }
           },
         });
         if (pending.length || decoder.decode().length)
@@ -3619,6 +3869,94 @@ const makeGitCore = Effect.gen(function* () {
         );
         const hasInitializedSubmodules = populated.some(Boolean);
         const safety = yield* cleanupSafetyProbe(cwd, options?.statusTimeoutMs);
+        if (hiddenOverflow)
+          return yield* createGitCommandError(
+            hiddenOperation,
+            cwd,
+            [],
+            "tracked files hidden from Git status exceed the inspection limit",
+          );
+        if (hiddenEntries.length > 0) {
+          const operation = hiddenOperation;
+          const fileMode =
+            (yield* runGitStdout(operation, cwd, [
+              "config",
+              "--type=bool",
+              "--default=true",
+              "core.fileMode",
+            ])).trim() === "true";
+          const symlinks =
+            !hiddenEntries.some(({ mode }) => mode === "120000") ||
+            (yield* runGitStdout(operation, cwd, [
+              "config",
+              "--type=bool",
+              "--default=true",
+              "core.symlinks",
+            ])).trim() === "true";
+          const changed = (cause?: unknown) =>
+            createGitCommandError(
+              operation,
+              cwd,
+              [],
+              "has changes hidden from Git status or an unverifiable hidden tracked path",
+              cause,
+            );
+          const regularFiles = yield* Effect.forEach(
+            hiddenEntries,
+            (entry) =>
+              Effect.gen(function* () {
+                // Git uses UTF-8 paths in this interface. An undecodable path cannot be inspected safely.
+                if (entry.file.includes("\uFFFD")) return yield* changed();
+                const path = joinPath(cwd, entry.file);
+                const info = yield* Effect.tryPromise({
+                  try: () => inspectPath(path),
+                  catch: changed,
+                });
+                if (info.isSymbolicLink() && entry.mode === "120000") {
+                  const target = yield* Effect.tryPromise({
+                    try: () => readlink(path, { encoding: "buffer" }),
+                    catch: changed,
+                  });
+                  const id = createHash(entry.id.length === 64 ? "sha256" : "sha1")
+                    .update("blob " + target.length + "\0")
+                    .update(target)
+                    .digest("hex");
+                  if (id !== entry.id) return yield* changed();
+                  return null;
+                } else if (info.isFile()) {
+                  if (entry.mode === "120000" && symlinks) return yield* changed();
+                  if (
+                    entry.mode !== "120000" &&
+                    fileMode &&
+                    ((info.mode & 0o100) !== 0) !== (entry.mode === "100755")
+                  )
+                    return yield* changed();
+                  if (/[\r\n]/.test(entry.file)) return yield* changed();
+                  return entry;
+                } else return yield* changed();
+              }),
+            { concurrency: 8 },
+          );
+          for (const noFilters of [false, true]) {
+            const batch = regularFiles
+              .filter((entry) => entry !== null)
+              .filter((entry) => (entry.mode === "120000") === noFilters);
+            if (batch.length === 0) continue;
+            const result = yield* git.execute({
+              operation,
+              cwd,
+              args: ["hash-object", ...(noFilters ? ["--no-filters"] : []), "--stdin-paths"],
+              // A leading quote makes Git interpret the input as a C-quoted filename.
+              stdin:
+                batch.map(({ file }) => (file.startsWith('"') ? "./" + file : file)).join("\n") +
+                "\n",
+              maxOutputBytes: 1024 * 1024,
+            });
+            const ids = result.stdout.trimEnd().split("\n");
+            if (ids.length !== batch.length || batch.some(({ id }, index) => id !== ids[index]))
+              return yield* changed();
+          }
+        }
         const { hasTrackedChanges, hasUntrackedChanges } = safety;
         const status = indexFingerprint
           ? (yield* executeGit(
@@ -4076,10 +4414,10 @@ const makeGitCore = Effect.gen(function* () {
       if (
         !(yield* fileSystem
           .exists(path)
-          .pipe(Effect.mapError((error) => groupError(path, error.message))))
+          .pipe(Effect.mapError((error) => groupError(path, error.message, error))))
       )
         return;
-      const checkout = yield* inspectCheckout(path);
+      const checkout = yield* inspectCheckout(path, { verifyHiddenTrackedChanges: true });
       if (
         checkout.canonicalRoot !== path ||
         checkout.commonDir !== identity ||
@@ -4104,7 +4442,7 @@ const makeGitCore = Effect.gen(function* () {
       const target = yield* canonicalPath(resolvePath(input.cwd, input.path));
       const group = yield* preparations
         .getGroup(target)
-        .pipe(Effect.mapError((error) => groupError(target, error.message)));
+        .pipe(Effect.mapError((error) => groupError(target, error.message, error)));
       const memberIgnoredFiles = (path: string) =>
         scopeIgnoredFilesRemovalPolicy(relative(target, path), input.ignoredFiles);
       const runLayoutRemoval =
@@ -4113,7 +4451,7 @@ const makeGitCore = Effect.gen(function* () {
               baseDir,
               group.projectRoot,
               runApprovedWorktreeLayout(group, input.layoutRemove, ""),
-            ).pipe(Effect.mapError((error) => groupError(target, error.message)))
+            ).pipe(Effect.mapError((error) => groupError(target, error.message, error)))
           : null;
       if (group && !group.root) {
         const managed = yield* managedWorktreesRoots;
@@ -4125,7 +4463,7 @@ const makeGitCore = Effect.gen(function* () {
         for (const member of group.members) {
           const owner = yield* preparations
             .latest(member.path)
-            .pipe(Effect.mapError((error) => groupError(target, error.message)));
+            .pipe(Effect.mapError((error) => groupError(target, error.message, error)));
           if (
             !owner ||
             owner.owner !== nestedWorktreeOwner(target) ||
@@ -4149,7 +4487,7 @@ const makeGitCore = Effect.gen(function* () {
         )
           yield* runLayoutRemoval;
         yield* Effect.tryPromise(() => cleanPlainWorktreeLayout(group, false)).pipe(
-          Effect.mapError((error) => groupError(target, error.message)),
+          Effect.mapError((error) => groupError(target, error.message, error)),
         );
         for (const member of group.members)
           yield* removeWorktree({
@@ -4158,11 +4496,11 @@ const makeGitCore = Effect.gen(function* () {
             ...(input.ignoredFiles ? { ignoredFiles: memberIgnoredFiles(member.path)! } : {}),
           });
         yield* Effect.tryPromise(() => cleanPlainWorktreeLayout(group, true)).pipe(
-          Effect.mapError((error) => groupError(target, error.message)),
+          Effect.mapError((error) => groupError(target, error.message, error)),
         );
         yield* preparations
           .deleteGroup(group)
-          .pipe(Effect.mapError((error) => groupError(target, error.message)));
+          .pipe(Effect.mapError((error) => groupError(target, error.message, error)));
         return;
       }
       const entry = (yield* listWorktrees(input.cwd)).find(
@@ -4250,10 +4588,10 @@ const makeGitCore = Effect.gen(function* () {
           ["worktree", "remove", "--", input.path],
           `The target ${input.path} is not an unlocked linked worktree.`,
         );
-      const inspection = yield* inspectCheckout(
-        target,
-        input.discardChanges || children.length > 0 ? { changesFingerprint: true } : undefined,
-      );
+      const inspection = yield* inspectCheckout(target, {
+        ...(input.discardChanges || children.length > 0 ? { changesFingerprint: true } : {}),
+        verifyHiddenTrackedChanges: true,
+      });
       if (inspection.hasInitializedSubmodules)
         return yield* createGitCommandError(
           "GitCore.removeWorktree",
@@ -4337,6 +4675,9 @@ const makeGitCore = Effect.gen(function* () {
             { timeoutMs: 60_000 },
           );
       }
+      // Layout hooks and reviewed discards can run between inspection and removal.
+      if (runLayoutRemoval || discardsReviewedChanges || children.length > 0)
+        yield* inspectCheckout(target, { verifyHiddenTrackedChanges: true });
       const changedDetail = discardsReviewedChanges
         ? "The reviewed changes were discarded, but new local changes appeared, so the worktree was kept."
         : undefined;
@@ -4632,12 +4973,13 @@ const makeGitCore = Effect.gen(function* () {
     allocateWorktreePath,
     prepareWorktreeGroup,
     inspectWorktreeGroup,
+    prepareObservedWorktreeBranch,
     listProjectRepositoryRoots,
     setProjectRepositoryRoot,
     readWorktreeGroup: (path) =>
       canonicalPath(path).pipe(
         Effect.flatMap(preparations.getGroup),
-        Effect.mapError((error) => groupError(path, error.message)),
+        Effect.mapError((error) => groupError(path, error.message, error)),
       ),
     isValidBranchName,
     resolveAvailableBranchName,

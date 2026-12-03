@@ -210,6 +210,7 @@ async function createHarness(input?: {
     respondToRequest: () => unsupported(),
     respondToUserInput: () => unsupported(),
     respondToElicitation: () => unsupported(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession:
       input?.stopSession ?? (() => Effect.void as ReturnType<ProviderServiceShape["stopSession"]>),
     withStoppedSessionForCompaction: ({ validate, commit, threadId }) =>

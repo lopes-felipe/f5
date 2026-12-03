@@ -283,6 +283,60 @@ describe("ProviderInstanceCard advisory", () => {
       await screen.unmount();
     }
   });
+
+  it("reads Antigravity limits by default, keeps AI credits opt-in, and hides both for API keys", async () => {
+    const onUpdate = vi.fn();
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const screen = await renderCard({
+      instance: makeInstance({ driver: antigravity }),
+      isExpanded: true,
+      onUpdate,
+    });
+    try {
+      const toggle = page.getByRole("switch", { name: "Read limits with the Antigravity CLI" });
+      await expect.element(toggle).toBeChecked();
+      await toggle.click();
+      expect(onUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { readLimitsWithCli: false } }),
+      );
+      const credits = page.getByRole("switch", { name: "Use AI credits when quota runs out" });
+      await expect.element(credits).not.toBeChecked();
+      await credits.click();
+      expect(onUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { useAiCredits: true } }),
+      );
+    } finally {
+      await screen.unmount();
+    }
+    const off = await renderCard({
+      instance: makeInstance({ driver: antigravity, config: { readLimitsWithCli: false } }),
+      isExpanded: true,
+    });
+    try {
+      await expect
+        .element(page.getByRole("switch", { name: "Read limits with the Antigravity CLI" }))
+        .not.toBeChecked();
+    } finally {
+      await off.unmount();
+    }
+    const keyed = await renderCard({
+      instance: makeInstance({ driver: antigravity, config: { authMethod: "gemini-api-key" } }),
+      isExpanded: true,
+    });
+    try {
+      await expect
+        .element(page.getByRole("switch", { name: "Enable native /compact command" }))
+        .toBeInTheDocument();
+      expect(
+        page.getByRole("switch", { name: "Read limits with the Antigravity CLI" }).elements(),
+      ).toHaveLength(0);
+      expect(
+        page.getByRole("switch", { name: "Use AI credits when quota runs out" }).elements(),
+      ).toHaveLength(0);
+    } finally {
+      await keyed.unmount();
+    }
+  });
   beforeEach(() => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -752,6 +806,74 @@ it("keeps server progress visible when the original update RPC disconnects", asy
   }
 });
 
+it("keeps a rejected Claude auto-compact window in the field and saves a valid correction", async () => {
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const onUpdate = vi.fn();
+  function ClaudeSettingsCard() {
+    const [instance, setInstance] = useState(
+      makeInstance({ driver, config: { autoCompactWindow: 200_000, launchArgs: "--chrome" } }),
+    );
+    return card({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      instance,
+      driverOption: DRIVER_OPTIONS.find((option) => option.value === driver),
+      isExpanded: true,
+      headerAction: (
+        <button onClick={() => setInstance(makeInstance({ driver }))}>
+          Reset Claude provider settings
+        </button>
+      ),
+      onUpdate: (next) => {
+        onUpdate(next);
+        setInstance(next);
+      },
+    });
+  }
+  const screen = await renderCardContent(<ClaudeSettingsCard />);
+  try {
+    const input = page.getByRole("textbox", { name: /Auto-compact window/ });
+    const message = "Invalid value for Auto-compact window. It was not saved.";
+    const error = page.getByText(message);
+    await expect.element(input).toHaveValue("200000");
+
+    for (const invalid of ["300k", "50000", "0x493e0"]) {
+      await input.fill(invalid);
+      await userEvent.keyboard("{Enter}");
+      await expect.element(input).toHaveValue(invalid);
+      await expect.element(input).toHaveAttribute("aria-invalid", "true");
+      await expect.element(input).toHaveAccessibleDescription(message);
+      await expect.element(error).toBeVisible();
+      expect(onUpdate).not.toHaveBeenCalled();
+    }
+
+    await input.fill("300000");
+    await userEvent.keyboard("{Tab}");
+    await expect.element(error).not.toBeInTheDocument();
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ config: { autoCompactWindow: 300_000, launchArgs: "--chrome" } }),
+    );
+
+    await input.fill("300k");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(error).toBeVisible();
+    await page.getByRole("button", { name: "Reset Claude provider settings" }).click();
+    await expect.element(input).toHaveValue("0");
+    await expect.element(input).not.toHaveAttribute("aria-invalid");
+    await expect.element(error).not.toBeInTheDocument();
+
+    await input.fill("200000");
+    await userEvent.keyboard("{Enter}");
+    await input.fill("");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).toHaveValue("0");
+    expect(onUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ config: { autoCompactWindow: 0 } }),
+    );
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it("edits custom ACP arguments as a typed array while retaining environment and unknown config", async () => {
   const driver = ProviderDriverKind.make("acp"),
     onUpdate = vi.fn();
@@ -773,7 +895,9 @@ it("edits custom ACP arguments as a typed array while retaining environment and 
   });
   try {
     const args = page.getByRole("textbox", { name: "Arguments (JSON)" });
+    const help = "Each array item is one argument; shell expansion is not used.";
     await expect.element(args).toHaveValue('["--old"]');
+    await expect.element(args).toHaveAccessibleDescription(help);
     await args.fill('["--acp","one argument with spaces"]');
     await userEvent.keyboard("{Tab}");
     expect(onUpdate).toHaveBeenCalledWith(
@@ -789,6 +913,12 @@ it("edits custom ACP arguments as a typed array while retaining environment and 
     onUpdate.mockClear();
     await args.fill("[42]");
     await userEvent.keyboard("{Tab}");
+    await expect.element(args).toHaveValue("[42]");
+    await expect
+      .element(args)
+      .toHaveAccessibleDescription(
+        `${help} Arguments (JSON) must be a JSON array of arguments. It was not saved.`,
+      );
     expect(onUpdate).not.toHaveBeenCalled();
   } finally {
     await screen.unmount();

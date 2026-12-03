@@ -3,7 +3,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { CheckIcon, EyeIcon, HelpCircleIcon, SkipForwardIcon } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode } from "react";
 
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -185,7 +185,7 @@ const UpstreamTopicRowView = (props: {
             {props.row.commitCount} commit{props.row.commitCount === 1 ? "" : "s"}
           </span>
           {areas.length > 0 && <span className="truncate">{areas.join(", ")}</span>}
-          <span className="shrink-0">{formatRelativeTimeLabel(topic.createdAt)}</span>
+          <span className="shrink-0"><RelativeTimeLabel iso={topic.createdAt} /></span>
           <RowExtras row={props.row} reasonLabels={props.reasonLabels} />
         </div>
       </div>

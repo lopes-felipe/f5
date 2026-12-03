@@ -1,11 +1,12 @@
 import type { ProjectId, WorkflowRunKind } from "@t3tools/contracts";
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CircleAlertIcon, CircleIcon, LoaderIcon, type LucideIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatUsd } from "../../lib/formatUsd";
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
 import { cn } from "../../lib/utils";
 import {
@@ -27,6 +28,9 @@ import {
   restoreBenchmarkScroll,
   saveBenchmarkBookmark,
 } from "./workflowBenchmarkViewState";
+import { WorkflowStatusAnnouncer } from "./WorkflowStatusAnnouncer";
+import { computeWorkflowRunTelemetry } from "./workflowTelemetry";
+import { WorkflowTelemetryBar } from "./WorkflowTelemetryBar";
 import { WorkflowTimelinePhaseList } from "./WorkflowTimelinePhaseList";
 import type { WorkflowOverallState, WorkflowTimelinePhase } from "./workflowTimelineTypes";
 
@@ -62,21 +66,38 @@ function WorkflowStatusChip(props: { state: WorkflowOverallState; label: string 
   );
 }
 
+function isSettledRun(state: WorkflowOverallState): boolean {
+  return state === "completed" || state === "error";
+}
+
+/** "Started 5m ago", counting with the minute clock while it is mounted. */
+function WorkflowStartedLabel(props: { readonly createdAt: string }) {
+  const now = useNowMinute();
+  const started = formatRelativeTimeLabel(props.createdAt, now);
+  return started ? <>{`Started ${started}`}</> : null;
+}
+
 /**
  * "Ran 12m" once the run stopped (finished or failed); "Started 5m ago"
- * while it is still going or has not started.
+ * while it is still going or has not started. Only the live label subscribes
+ * to the clock, so a settled run leaves the ticker stopped.
  */
-export function workflowElapsedLabel(input: {
+function WorkflowHeaderElapsed(props: {
   readonly state: WorkflowOverallState;
   readonly createdAt: string;
   readonly updatedAt: string;
-}): string | null {
-  if (input.state === "completed" || input.state === "error") {
-    const elapsed = formatElapsed(input.createdAt, input.updatedAt);
-    return elapsed ? `Ran ${elapsed}` : null;
-  }
-  const started = formatRelativeTimeLabel(input.createdAt);
-  return started ? `Started ${started}` : null;
+}) {
+  const settled = isSettledRun(props.state);
+  const elapsed = settled ? formatElapsed(props.createdAt, props.updatedAt) : null;
+  if (settled && !elapsed) return null;
+  return (
+    <>
+      <span aria-hidden="true">·</span>
+      <span title={formatAbsoluteTimeLabel(props.createdAt) || undefined}>
+        {settled ? `Ran ${elapsed}` : <WorkflowStartedLabel createdAt={props.createdAt} />}
+      </span>
+    </>
+  );
 }
 
 function useWorkflowProject(projectId: ProjectId) {
@@ -111,7 +132,7 @@ export function WorkflowPageNotFound() {
  */
 interface WorkflowPageLayoutProps {
   readonly projectId: ProjectId;
-  readonly workflowId: string;
+  readonly workflowId?: string | undefined;
   readonly workflowType: WorkflowTypeValue;
   /** Type crumb text, e.g. "Feature", "Code Review" or "Document · RFC". */
   readonly typeLabel: string;
@@ -139,8 +160,10 @@ function WorkflowPageContent(
   props: WorkflowPageLayoutProps & { readonly runKind: WorkflowRunKind; readonly runKey: string },
 ) {
   const navigate = useNavigate();
-  const client = useQueryClient();
-  const [bookmark] = useState(() => readBenchmarkBookmark(client, props.runKey));
+  const client = useContext(QueryClientContext);
+  const [bookmark] = useState(() =>
+    client && props.workflowId ? readBenchmarkBookmark(client, props.runKey) : undefined,
+  );
   const [benchmarkView, setBenchmarkView] = useState(() => bookmark?.view ?? initialBenchmarkView);
   const benchmarkTrigger = useRef<HTMLButtonElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -151,24 +174,32 @@ function WorkflowPageContent(
   const isWide = useMediaQuery("lg");
   const view = props.view ?? (isWide ? "board" : "list");
   const TypeIcon = WORKFLOW_TYPE_ICON[props.workflowType];
-  const elapsed = workflowElapsedLabel({
-    state: props.overallState,
-    createdAt: props.createdAt,
-    updatedAt: props.updatedAt,
-  });
+  const telemetry = useMemo(
+    () =>
+      computeWorkflowRunTelemetry({
+        phases: props.phases,
+        threadById: props.threadById,
+        createdAt: props.createdAt,
+        updatedAt: props.updatedAt,
+      }),
+    [props.createdAt, props.phases, props.threadById, props.updatedAt],
+  );
+  // Show elapsed in the header only when the telemetry bar is absent, avoiding duplicate figures.
+  const showHeaderElapsed = telemetry.totalSteps === 0;
   const cost =
     props.totalCostUsd !== null && props.totalCostUsd !== undefined
       ? formatUsd(props.totalCostUsd)
       : null;
-  const benchmark = (
-    <WorkflowBenchmark
-      runKind={props.runKind}
-      workflowId={props.workflowId}
-      view={benchmarkView}
-      setView={setBenchmarkView}
-      triggerRef={benchmarkTrigger}
-    />
-  );
+  const benchmark =
+    client && props.workflowId ? (
+      <WorkflowBenchmark
+        runKind={props.runKind}
+        workflowId={props.workflowId}
+        view={benchmarkView}
+        setView={setBenchmarkView}
+        triggerRef={benchmarkTrigger}
+      />
+    ) : null;
 
   return (
     <div
@@ -176,6 +207,15 @@ function WorkflowPageContent(
       data-view={view}
       className="flex h-full min-h-0 flex-col bg-background"
     >
+      <WorkflowStatusAnnouncer
+        workflowKey={
+          props.workflowId ?? `${props.projectId}:${props.workflowType}:${props.createdAt}`
+        }
+        title={props.title}
+        overallState={props.overallState}
+        statusLabel={props.statusLabel}
+        phases={props.phases}
+      />
       <AppTitlebar
         breadcrumb={[
           {
@@ -216,6 +256,7 @@ function WorkflowPageContent(
           if (event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey)
             return;
           if (
+            client &&
             event.target instanceof Element &&
             event.target.closest("a[data-benchmark-thread-link]")
           ) {
@@ -234,31 +275,39 @@ function WorkflowPageContent(
                 className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui text-muted-foreground"
               >
                 <span>{props.statusLabel}</span>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  className="tabular-nums underline-offset-2 hover:underline"
-                  aria-label={
-                    cost
-                      ? `Budget spend ${cost}, open workflow benchmark`
-                      : "Open workflow benchmark"
-                  }
-                  title={cost ? "Budget spend" : undefined}
-                  onClick={() => {
-                    setBenchmarkView((view) => ({ ...view, open: true }));
-                    benchmarkTrigger.current?.scrollIntoView({ block: "nearest" });
-                    benchmarkTrigger.current?.focus({ preventScroll: true });
-                  }}
-                >
-                  {cost ?? "Workflow benchmark"}
-                </button>
-                {elapsed ? (
+                {benchmark ? (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span title={formatAbsoluteTimeLabel(props.createdAt) || undefined}>
-                      {elapsed}
-                    </span>
+                    <button
+                      type="button"
+                      className="tabular-nums underline-offset-2 hover:underline"
+                      aria-label={
+                        cost
+                          ? `Budget spend ${cost}, open workflow benchmark`
+                          : "Open workflow benchmark"
+                      }
+                      title={cost ? "Budget spend" : undefined}
+                      onClick={() => {
+                        setBenchmarkView((view) => ({ ...view, open: true }));
+                        benchmarkTrigger.current?.scrollIntoView({ block: "nearest" });
+                        benchmarkTrigger.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {cost ?? "Workflow benchmark"}
+                    </button>
                   </>
+                ) : cost ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{cost}</span>
+                  </>
+                ) : null}
+                {showHeaderElapsed ? (
+                  <WorkflowHeaderElapsed
+                    state={props.overallState}
+                    createdAt={props.createdAt}
+                    updatedAt={props.updatedAt}
+                  />
                 ) : null}
                 {project ? (
                   <>
@@ -272,9 +321,14 @@ function WorkflowPageContent(
               <div className="flex flex-wrap items-center gap-2">{props.actions}</div>
             ) : null}
           </header>
+          <WorkflowTelemetryBar telemetry={telemetry} />
           {view === "board" ? (
             <>
-              <WorkflowBoard phases={props.phases} threadById={props.threadById} />
+              <WorkflowBoard
+                phases={props.phases}
+                threadById={props.threadById}
+                stepTelemetryByKey={telemetry.stepTelemetryByKey}
+              />
               <main className="flex min-w-0 flex-col gap-6">
                 {benchmark}
                 {props.children}

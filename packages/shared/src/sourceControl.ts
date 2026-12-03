@@ -330,6 +330,35 @@ export function userlessScpRemoteHost(remoteUrl: string): string | null {
   return /^([^@:/\\\s]{2,}):(?!:)\/?[^/\s]+(?:\/[^/\s]+)+\/?$/u.exec(remoteUrl.trim())?.[1] ?? null;
 }
 
+/**
+ * A remote URL safe to show, log or trace. An http(s) remote loses its userinfo, query and
+ * fragment, where tokens live (`https://x-access-token:…@host/repo.git`). Other URL schemes
+ * lose only a password: the SSH user is not a secret, and scp-style remotes have no password.
+ * For Git's explicit helper form, strip credentials from the URL after the transport prefix.
+ * Unparseable input is returned unchanged.
+ */
+export function stripRemoteUrlCredentials(url: string): string {
+  const trimmed = url.trim();
+  const helper = /^[a-z][a-z0-9+.-]*::/i.exec(trimmed)?.[0] ?? "";
+  const address = trimmed.slice(helper.length);
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) return url;
+  let parsed: URL;
+  try {
+    parsed = new URL(address);
+  } catch {
+    return url;
+  }
+  const http = parsed.protocol === "http:" || parsed.protocol === "https:";
+  if (!parsed.password && !(http && (parsed.username || /[?#]/.test(address)))) return url;
+  parsed.password = "";
+  if (http) {
+    parsed.username = "";
+    parsed.search = "";
+    parsed.hash = "";
+  }
+  return helper + parsed.toString();
+}
+
 export function parseSourceControlRemoteUrl(
   url: string | null | undefined,
 ): ParsedSourceControlRemote {
@@ -459,4 +488,28 @@ export function parseSourceControlPullRequestUrl(
   } catch {
     return null;
   }
+}
+/** Private media endpoints that may receive a forge credential. */
+export function isGitHubAttachmentUrl(url: URL, accountHost: string): boolean {
+  const host = accountHost.toLowerCase();
+  return (
+    url.origin === "https://" + host &&
+    !url.username &&
+    !url.password &&
+    !/%(?:2f|5c|25)/iu.test(url.pathname) &&
+    (url.pathname.startsWith("/user-attachments/") ||
+      (host !== "github.com" && url.pathname.startsWith("/uploads/")))
+  );
+}
+
+const GITHUB_PUBLIC_MEDIA_ORIGINS = new Set([
+  "https://avatars.githubusercontent.com",
+  "https://github.githubassets.com",
+  "https://private-user-images.githubusercontent.com",
+  "https://raw.githubusercontent.com",
+  "https://user-images.githubusercontent.com",
+]);
+
+export function isGitHubPublicMediaUrl(url: URL): boolean {
+  return !url.username && !url.password && GITHUB_PUBLIC_MEDIA_ORIGINS.has(url.origin);
 }

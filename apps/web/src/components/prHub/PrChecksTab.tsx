@@ -16,7 +16,12 @@ import {
   XCircleIcon,
   type LucideIcon,
 } from "lucide-react";
-import type { PrHubCheckRun, PrHubCheckStatus, TrackedPullRequest } from "@t3tools/contracts";
+import type {
+  PrHubCheckRun,
+  PrHubChecksResult,
+  PrHubCheckStatus,
+  TrackedPullRequest,
+} from "@t3tools/contracts";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
@@ -307,14 +312,24 @@ export function PrChecksTab({ pr, onRerun, onFixCi, isStartingFix = false }: PrC
   const [refreshing, setRefreshing] = useState(false);
   // The server reuses a recent read; Refresh asks the forge again.
   const refresh = async () => {
+    const generation = options.queryKey[2];
+    const accountGeneration = typeof generation === "string" ? generation : undefined;
     setRefreshing(true);
     try {
+      await client.cancelQueries({ queryKey: options.queryKey, exact: true });
       const data = await ensureNativeApi().prHub.getChecks({
         key: pr.key,
-        accountGeneration: getPrHubAccountGeneration(),
+        accountGeneration,
         mode: "force",
       });
-      client.setQueryData(options.queryKey, data);
+      // The hub can publish a change while the force read is in flight. Retire any
+      // older background fetch before installing the verified result.
+      await client.cancelQueries({ queryKey: options.queryKey, exact: true });
+      if (accountGeneration === getPrHubAccountGeneration()) {
+        client.setQueryData<PrHubChecksResult>(options.queryKey, (current) =>
+          !current || current.refreshedAt <= data.refreshedAt ? data : current,
+        );
+      }
     } catch (error) {
       toastManager.add({
         type: "error",

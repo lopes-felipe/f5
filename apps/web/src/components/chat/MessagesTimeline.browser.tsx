@@ -278,6 +278,56 @@ describe("MessagesTimeline (LegendList)", () => {
     await expect.element(page.getByText("Skill: team:review", { exact: true })).toBeVisible();
   });
 
+  it("keeps a collapsed thought collapsed and unquotable once it settles into a Thought row", async () => {
+    persistAppSettings({ showReasoningExpanded: true });
+    const thought = (streaming: boolean) => {
+      const entry = makeAssistantEntry("thought-settles", "", 1);
+      if (entry.kind !== "message") throw new Error("expected a message entry");
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          reasoningText: "Check the scroll anchor before the click.",
+          streaming,
+          ...(streaming ? { completedAt: undefined } : {}),
+        },
+      };
+    };
+    let api: TimelineHarnessApi | null = null;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await render(
+      <TimelineHarness
+        initialEntries={[makeUserEntry("thought-user", "Why?", 0), thought(true)]}
+        onIsAtEndChangeSpy={vi.fn()}
+        setApi={(nextApi) => {
+          api = nextApi;
+        }}
+      />,
+      { container: host },
+    );
+    try {
+      const reasoning = page.getByText("Check the scroll anchor before the click.");
+      await expect.element(reasoning).toBeVisible();
+      await page.getByRole("button", { name: "Thinking…" }).click();
+      await expect.element(reasoning).not.toBeInTheDocument();
+
+      api!.setEntries([makeUserEntry("thought-user", "Why?", 0), thought(false)]);
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-slot="assistant-thought-row"]')).not.toBeNull();
+      });
+      await expect.element(page.getByRole("button", { name: "Thought" })).toBeVisible();
+      await expect.element(reasoning).not.toBeInTheDocument();
+
+      await page.getByRole("button", { name: "Thought" }).click();
+      await expect.element(reasoning).toBeVisible();
+      expect(reasoning.element().closest("[data-assistant-quote-exclude]")).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
   it("restores a thread reading position after navigating away", async () => {
     const threadId = ThreadId.makeUnsafe("remember-reading-position");
     const entries = makeOverflowEntries(40);
@@ -757,6 +807,828 @@ describe("MessagesTimeline (LegendList)", () => {
     }
   });
 
+  it("counts a re-read file once and shows a prior turn's errors as a pill", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const failedAt = new Date(Date.parse("2026-03-04T12:00:03.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("pill-user-1", "Check it", 0),
+      makeReadWorkEntry("pill-read-1", "src/a.ts", 1),
+      makeReadWorkEntry("pill-read-2", "src/a.ts", 2),
+      {
+        id: "pill-failed",
+        kind: "work",
+        createdAt: failedAt,
+        entry: {
+          id: "pill-failed",
+          createdAt: failedAt,
+          label: "Command failed",
+          tone: "tool",
+          status: "failed",
+          isIssue: true,
+          itemType: "command_execution",
+          command: "bun run typecheck",
+        },
+      } as unknown as TimelineEntry,
+      makeAssistantEntry("pill-assistant-1", "Done.", 4),
+      makeUserEntry("pill-user-2", "Next", 5),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const summary = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+      await vi.waitFor(() => {
+        expect(summary()).not.toBeNull();
+      });
+      expect(summary()!.textContent).toContain("Read 1 file · Ran 1 command");
+      expect(summary()!.querySelector('[data-slot="work-group-issues"]')?.textContent).toBe(
+        "1 error",
+      );
+      // A screen reader hears the counts apart from the summary.
+      expect(summary()!.textContent).toContain("Ran 1 command, 1 error");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders an aside as a work row that expands to its answer", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const entries = [
+      makeUserEntry("aside-user-1", "Explain", 0),
+      {
+        id: "aside-1",
+        kind: "work",
+        createdAt,
+        entry: {
+          id: "aside-1",
+          createdAt,
+          label: "Aside: what does this flag do?",
+          detail: "It turns on verbose logging.",
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      } as unknown as TimelineEntry,
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const toggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-slot="native-aside"] button');
+      await vi.waitFor(() => {
+        expect(toggle()).not.toBeNull();
+      });
+      expect(host.querySelector("details")).toBeNull();
+      expect(toggle()!.textContent).toContain("Aside - what does this flag do?");
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+      expect(host.textContent).not.toContain("It turns on verbose logging.");
+      toggle()!.click();
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("It turns on verbose logging.");
+      });
+      expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  describe("work log controls", () => {
+    const at = (seconds: number) =>
+      new Date(Date.parse("2026-03-04T12:00:00.000Z") + seconds * 1000).toISOString();
+    const workEntry = (
+      id: string,
+      seconds: number,
+      entry: Record<string, unknown>,
+    ): TimelineEntry =>
+      ({
+        id,
+        kind: "work",
+        createdAt: at(seconds),
+        entry: { id, createdAt: at(seconds), tone: "tool", category: "tool", ...entry },
+      }) as unknown as TimelineEntry;
+    const readEntry = (id: string, seconds: number, path: string) =>
+      workEntry(id, seconds, { label: "Read file", requestKind: "file-read", readPaths: [path] });
+    const failedEntry = (id: string, seconds: number, detail = "exit 2") =>
+      workEntry(id, seconds, {
+        label: "bun run typecheck",
+        itemType: "command_execution",
+        command: "bun run typecheck",
+        status: "failed",
+        isIssue: true,
+        detail,
+      });
+    const noteEntry = (id: string, seconds: number) =>
+      workEntry(id, seconds, { label: "Workspace note", tone: "info", category: "other" });
+    const buttonWithText = (host: HTMLElement, text: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === text,
+      );
+
+    it("filters this thread from the group header and resets on another thread", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          threadId={ThreadId.makeUnsafe("filter-thread-1")}
+          initialEntries={[
+            makeUserEntry("filter-user", "Check it", 0),
+            noteEntry("filter-note", 1),
+            readEntry("filter-read", 2, "src/a.ts"),
+            failedEntry("filter-failed", 3),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-log-filter"]')).not.toBeNull();
+        });
+        expect(host.textContent).toContain("src/a.ts");
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("src/a.ts");
+        });
+        expect(host.querySelector('[data-slot="work-log-filter-count"]')?.textContent).toBe(
+          "1 of 3",
+        );
+        expect(
+          host.querySelector('[data-slot="work-log-hidden-by-filter"]')?.textContent,
+        ).toContain("2 steps hidden by filter");
+        expect(host.textContent).toContain("bun run typecheck");
+        // Hooks never appear in this thread, so its chip is not offered.
+        expect(buttonWithText(host, "Hooks")).toBeUndefined();
+
+        host.querySelector<HTMLButtonElement>('[data-slot="work-log-clear-filter"]')!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("src/a.ts");
+        });
+        expect(host.querySelector('[data-slot="work-log-hidden-by-filter"]')).toBeNull();
+
+        buttonWithText(host, "Tools")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("Workspace note");
+        });
+        api!.setThreadId(ThreadId.makeUnsafe("filter-thread-2"));
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("Workspace note");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("folds a group the filter empties into one muted line", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("muted-user", "Check it", 0),
+            noteEntry("muted-note-1", 1),
+            readEntry("muted-read-1", 2, "src/first.ts"),
+            makeAssistantEntry("muted-assistant", "Looking further.", 3),
+            noteEntry("muted-note-2", 4),
+            failedEntry("muted-failed", 5),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelectorAll('[data-slot="work-log-filter"]').length).toBe(2);
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-filtered-out"]')).not.toBeNull();
+        });
+        const muted = host.querySelector('[data-slot="work-group-filtered-out"]')!;
+        expect(muted.textContent).toContain("Read 1 file");
+        expect(muted.textContent).toContain("hidden by filter");
+        expect(host.textContent).not.toContain("src/first.ts");
+        expect(host.textContent).toContain("bun run typecheck");
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("matches hooks attached to a tool call under each filter", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const hook = {
+        id: "nested-hook",
+        createdAt: at(3),
+        label: "postToolUse hook (failed)",
+        tone: "error",
+        category: "hook",
+        isIssue: true,
+        activityKind: "hook.completed",
+        diagnostic: {
+          type: "hook",
+          id: "nested-hook",
+          status: "failed",
+          outcome: "error",
+          hookEvent: "postToolUse",
+        },
+      };
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("nested-user", "Edit it", 0),
+            noteEntry("nested-note", 1),
+            readEntry("nested-read", 2, "src/read.ts"),
+            workEntry("nested-tool", 3, {
+              label: "bun run lint",
+              itemType: "command_execution",
+              command: "bun run lint",
+              status: "completed",
+              nestedDiagnostics: [hook],
+            }),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        // The only hook is attached to the call, and the chip is still offered.
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Hooks")).toBeTruthy();
+        });
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+        buttonWithText(host, "Hooks")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("src/read.ts");
+        });
+        expect(host.textContent).toContain("bun run lint");
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+
+        // A successful call with a failed hook is an issue.
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-log-filter-count"]')?.textContent).toBe(
+            "1 of 3",
+          );
+        });
+        expect(host.textContent).toContain("postToolUse hook (failed)");
+
+        // Tools keeps the call and leaves its hooks out, as the old filter did.
+        buttonWithText(host, "Tools")!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).not.toContain("postToolUse hook (failed)");
+        });
+        expect(host.textContent).toContain("bun run lint");
+        expect(host.textContent).toContain("src/read.ts");
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("shows the filtered count on an expanded earlier-turn group", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("prior-user", "Check it", 0),
+            noteEntry("prior-note", 1),
+            readEntry("prior-read", 2, "src/prior.ts"),
+            failedEntry("prior-failed", 3),
+            makeUserEntry("later-user", "Thanks", 10),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(
+            host.querySelector(
+              '[data-slot="work-group-summary"], [data-slot="work-group-collapse"]',
+            ),
+          ).not.toBeNull();
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]')?.click();
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Issues")).toBeTruthy();
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(
+            host.querySelector(
+              '[data-slot="work-group-collapse"] [data-slot="work-log-filter-count"]',
+            )?.textContent,
+          ).toBe("1 of 3");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("keeps Load earlier work on a group the filter empties", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const onLoadEarlierWork = vi.fn();
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("boundary-user", "Look around", 0),
+            noteEntry("boundary-note", 1),
+            readEntry("boundary-read", 2, "src/boundary.ts"),
+          ]}
+          olderActivityBoundaryId="boundary-note"
+          onLoadEarlierWork={onLoadEarlierWork}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(buttonWithText(host, "Issues")).toBeTruthy();
+        });
+        buttonWithText(host, "Issues")!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-filtered-out"]')).not.toBeNull();
+        });
+        buttonWithText(host, "Load earlier work")!.click();
+        expect(onLoadEarlierWork).toHaveBeenCalledTimes(1);
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("reveals every row of a long group with Show all", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const reads = Array.from({ length: 20 }, (_, index) =>
+        readEntry(`all-read-${index}`, index + 1, `src/file-${index}.ts`),
+      );
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[makeUserEntry("all-user", "Read everything", 0), ...reads]}
+          initialHeight={2400}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-show-all"]')?.textContent).toBe(
+            "Show all 14",
+          );
+        });
+        expect(host.textContent).not.toContain("src/file-0.ts");
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-show-all"]')!.click();
+        await vi.waitFor(() => {
+          expect(host.textContent).toContain("src/file-0.ts");
+        });
+        expect(host.textContent).toContain("src/file-19.ts");
+        expect(host.querySelector('[data-slot="work-group-show-all"]')).toBeNull();
+        expect(buttonWithText(host, "Show less")).toBeTruthy();
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("opens a failed row's output, copies it, and keeps it open across scrolling", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const output = "src/session-logic.ts(1988,7): error TS2322\nFound 1 error in 1 file.";
+      // Rows on both sides, so the failed row leaves LegendList's draw window either way.
+      const filler = (prefix: string, start: number) =>
+        Array.from({ length: 60 }, (_, index) =>
+          makeAssistantEntry(
+            `${prefix}-${index}`,
+            `Filler reply ${index} `.repeat(30),
+            start + index,
+          ),
+        );
+      const entries = [
+        ...filler("scroll-before", 0),
+        makeUserEntry("detail-user", "Typecheck", 100),
+        failedEntry("detail-failed", 101, output),
+        ...filler("scroll-after", 200),
+      ];
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries}
+          initialHeight={400}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        const viewport = await waitForScrollContainer(host);
+        const toggle = () =>
+          host.querySelector<HTMLButtonElement>('[data-slot="work-entry-detail-toggle"]');
+        // Walk down from the top until the row is drawn, and remember where that was.
+        let rowOffset = 0;
+        await vi.waitFor(
+          () => {
+            scrollContainerToOffset(viewport, rowOffset);
+            const found = toggle();
+            if (!found) rowOffset += 200;
+            expect(found).not.toBeNull();
+          },
+          { timeout: 15_000, interval: 50 },
+        );
+        expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+        toggle()!.click();
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-entry-detail"]')?.textContent).toContain(
+            "Found 1 error in 1 file.",
+          );
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-entry-detail-copy"]')!.click();
+        await vi.waitFor(() => {
+          expect(writeText).toHaveBeenCalledWith(output);
+          expect(host.querySelector('[data-slot="work-entry-detail-copy"]')?.textContent).toBe(
+            "Copied",
+          );
+        });
+
+        // LegendList parks containers off-screen instead of unmounting them, so this checks
+        // the round trip; the open state lives above the rows either way.
+        scrollContainerToOffset(viewport, viewport.scrollHeight);
+        await waitForTimelineLayout(() => viewport);
+        await vi.waitFor(
+          () => {
+            scrollContainerToOffset(viewport, rowOffset);
+            expect(toggle()).not.toBeNull();
+          },
+          { timeout: 4000 },
+        );
+        expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+        expect(host.querySelector('[data-slot="work-entry-detail"]')).not.toBeNull();
+        // A re-derived entry (a new object for the same row) stays open too.
+        api!.setEntries([
+          ...entries.slice(0, -61),
+          failedEntry("detail-failed", 101, output),
+          ...entries.slice(-60),
+        ]);
+        await waitForTimelineLayout(() => viewport);
+        expect(host.querySelector('[data-slot="work-entry-detail"]')).not.toBeNull();
+      } finally {
+        await screen.unmount();
+        host.remove();
+        if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    });
+
+    it("shows a finished row's duration, hidden under the timestamp on hover", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={[
+            makeUserEntry("duration-user", "Test", 0),
+            workEntry("duration-slow", 20, {
+              label: "bun run test",
+              itemType: "command_execution",
+              command: "bun run test",
+              status: "completed",
+              startedAt: at(1),
+            }),
+            workEntry("duration-fast", 21, {
+              label: "ls",
+              itemType: "command_execution",
+              command: "ls",
+              status: "completed",
+              startedAt: at(20.5),
+            }),
+          ]}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelectorAll('[data-slot="work-entry-duration"]').length).toBe(1);
+        });
+        const duration = host.querySelector<HTMLElement>('[data-slot="work-entry-duration"]')!;
+        expect(duration.textContent).toBe("19s");
+        const row = duration.closest<HTMLElement>(".group\\/work-entry")!;
+        const time = row.querySelector<HTMLElement>("time")!;
+        expect(getComputedStyle(duration).opacity).toBe("1");
+        expect(getComputedStyle(time).opacity).toBe("0");
+        await userEvent.hover(row);
+        await vi.waitFor(() => {
+          expect(getComputedStyle(duration).opacity).toBe("0");
+          expect(getComputedStyle(time).opacity).toBe("1");
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+  });
+
+  describe("work log keyboard and export", () => {
+    const at = (seconds: number) =>
+      new Date(Date.parse("2026-03-04T12:00:00.000Z") + seconds * 1000).toISOString();
+    const failedEntry = (id: string, seconds: number): TimelineEntry =>
+      ({
+        id,
+        kind: "work",
+        createdAt: at(seconds),
+        entry: {
+          id,
+          createdAt: at(seconds),
+          label: "bun run typecheck",
+          tone: "tool",
+          category: "tool",
+          itemType: "command_execution",
+          command: "bun run typecheck",
+          status: "failed",
+          isIssue: true,
+          detail: "exit 2",
+        },
+      }) as unknown as TimelineEntry;
+    // A finished turn whose collapsed group holds a failure, then a long later turn.
+    const entries = (prefix: string) => [
+      makeUserEntry(`${prefix}-user-1`, "Typecheck", 0),
+      makeReadWorkEntry(`${prefix}-read`, "src/a.ts", 1),
+      failedEntry(`${prefix}-failed`, 2),
+      makeAssistantEntry(`${prefix}-assistant-1`, "It failed.", 3),
+      makeUserEntry(`${prefix}-user-2`, "Keep going", 4),
+      ...Array.from({ length: 30 }, (_, index) =>
+        makeAssistantEntry(
+          `${prefix}-filler-${index}`,
+          `Later reply ${index} `.repeat(20),
+          5 + index,
+        ),
+      ),
+    ];
+
+    it("opens and focuses the previous issue group from the end of the thread", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      let api: TimelineHarnessApi | null = null;
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("jump")}
+          initialHeight={400}
+          onIsAtEndChangeSpy={() => {}}
+          setApi={(next) => {
+            api = next;
+          }}
+        />,
+        { container: host },
+      );
+      try {
+        const viewport = await waitForScrollContainer(host);
+        await waitForTimelineLayout(() => viewport);
+        expect(host.textContent).not.toContain("bun run typecheck");
+        api!.requestIssueNavigation(-1);
+        await vi.waitFor(() => {
+          const active = document.activeElement as HTMLElement | null;
+          expect(active?.dataset.slot).toBe("work-group-collapse");
+          expect(active?.getAttribute("aria-expanded")).toBe("true");
+        });
+        expect(host.textContent).toContain("bun run typecheck");
+        // Nothing comes before it, so another press stays put.
+        api!.requestIssueNavigation(-1);
+        await waitForTimelineLayout(() => viewport);
+        expect((document.activeElement as HTMLElement | null)?.dataset.slot).toBe(
+          "work-group-collapse",
+        );
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("toggles a collapsed summary with Enter and Space", async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("keys").slice(0, 5)}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        const summary = () =>
+          host.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+        await vi.waitFor(() => expect(summary()).not.toBeNull());
+        summary()!.focus();
+        await userEvent.keyboard("{Enter}");
+        await vi.waitFor(() => {
+          expect(summary()).toBeNull();
+          expect(host.querySelector('[data-slot="work-group-collapse"]')).not.toBeNull();
+        });
+        host.querySelector<HTMLButtonElement>('[data-slot="work-group-collapse"]')!.focus();
+        await userEvent.keyboard(" ");
+        await vi.waitFor(() => expect(summary()).not.toBeNull());
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+
+    it("copies a collapsed group as Markdown from its menu", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await render(
+        <TimelineHarness
+          initialEntries={entries("copy").slice(0, 5)}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+        { container: host },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(host.querySelector('[data-slot="work-group-menu"]')).not.toBeNull();
+        });
+        await page.elementLocator(host.querySelector('[data-slot="work-group-menu"]')!).click();
+        await page.getByRole("menuitem", { name: "Copy issues only" }).click();
+        await vi.waitFor(() => {
+          expect(writeText).toHaveBeenCalledWith(
+            ["## Work log (1.0s)", "", "- `bun run typecheck`: failed"].join("\n"),
+          );
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    });
+  });
+
+  it("toggles an aside by keyboard while text elsewhere is selected", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const outside = document.createElement("p");
+    outside.textContent = "Selected elsewhere";
+    document.body.append(outside);
+    const createdAt = new Date(Date.parse("2026-03-04T12:00:01.000Z")).toISOString();
+    const aside = (id: string, detail: string | undefined) =>
+      ({
+        id,
+        kind: "work",
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          label: `Aside: question ${id}`,
+          ...(detail ? { detail } : {}),
+          tone: "info",
+          activityKind: "native.aside",
+        },
+      }) as unknown as TimelineEntry;
+    const entries = [
+      makeUserEntry("aside-kb-user", "Explain", 0),
+      aside("aside-answered", "The answer."),
+      aside("aside-pending", undefined),
+    ];
+    const screen = await render(
+      <TimelineHarness initialEntries={entries} onIsAtEndChangeSpy={() => {}} />,
+      { container: host },
+    );
+    try {
+      const rows = () => host.querySelectorAll<HTMLElement>('[data-slot="native-aside"]');
+      await vi.waitFor(() => {
+        expect(rows()).toHaveLength(2);
+      });
+      // An aside with no answer yet has nothing to expand.
+      expect(rows()[1]!.querySelector("button")).toBeNull();
+      expect(rows()[1]!.textContent).toContain("question aside-pending");
+
+      const toggle = rows()[0]!.querySelector<HTMLButtonElement>("button")!;
+      window.getSelection()!.selectAllChildren(outside);
+      expect(window.getSelection()!.isCollapsed).toBe(false);
+      toggle.focus();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("The answer.");
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      outside.remove();
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it.each(["active stream", "pending send"] as const)(
+    "preserves the work heading and tail following during a %s",
+    async (mode) => {
+      let api: TimelineHarnessApi | null = null;
+      const entries = [
+        ...Array.from({ length: 12 }, (_, index) =>
+          makeUserEntry("context-" + index, "Earlier context", index),
+        ),
+        ...Array.from({ length: 10 }, (_, index) =>
+          makeReadWorkEntry("expand-work-" + index, "src/file-" + index + ".ts", 12 + index),
+        ),
+        makeAssistantEntry("expand-answer", "Done", 23),
+        makeUserEntry("expand-next-turn", "Next task", 24),
+      ];
+      const reply = makeAssistantEntry("stream-reply", "Starting", 25);
+      if (reply.kind !== "message") throw new Error("Expected a message entry");
+      const streamingReply = { ...reply, message: { ...reply.message, streaming: true } };
+      if (mode === "active stream") entries.push(streamingReply);
+      const screen = await render(
+        <TimelineHarness
+          initialHeight={370}
+          initialEntries={entries}
+          initialIsWorking={mode === "active stream"}
+          setApi={(value) => {
+            api = value;
+          }}
+          onIsAtEndChangeSpy={() => {}}
+        />,
+      );
+      const viewport = () =>
+        document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]')!;
+      const summary = () =>
+        document.querySelector<HTMLButtonElement>('[data-slot="work-group-summary"]');
+      try {
+        await expect.poll(summary).not.toBeNull();
+        await waitForTimelineLayout(viewport);
+        const node = viewport();
+        const distanceFromEnd = () => node.scrollHeight - node.scrollTop - node.clientHeight;
+        expect(distanceFromEnd()).toBeLessThan(3);
+        if (mode === "pending send") {
+          const requestFrame = window.requestAnimationFrame.bind(window);
+          const frameSpy = vi
+            .spyOn(window, "requestAnimationFrame")
+            .mockImplementation((callback) =>
+              requestFrame((now) => {
+                if (callback.name === "scrollToEndWhenReady") summary()?.click();
+                callback(now);
+              }),
+            );
+          try {
+            api!.followNewTurn([...entries, makeUserEntry("pending-send", "Sent message", 25)]);
+            await expect.poll(summary).toBeNull();
+            await waitForTimelineLayout(viewport);
+            expect(distanceFromEnd()).toBeLessThan(3);
+          } finally {
+            frameSpy.mockRestore();
+          }
+          return;
+        }
+        const top = summary()!.getBoundingClientRect().top;
+        await page.elementLocator(summary()!).click();
+        await expect
+          .poll(() => document.querySelector('[data-slot="work-group-collapse"]'))
+          .not.toBeNull();
+        const expanded = page.elementLocator(
+          document.querySelector<HTMLButtonElement>('[data-slot="work-group-collapse"]')!,
+        );
+        await expect.element(expanded).toHaveAttribute("aria-expanded", "true");
+        await waitForTimelineLayout(viewport);
+        // Wait past the 2-rAF expansion settle window to confirm LegendList does
+        // not re-arm `maintainScrollAtEnd` and snap back to the bottom.
+        for (let frame = 0; frame < 4; frame += 1) {
+          await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        }
+        expect(distanceFromEnd()).toBeGreaterThan(40);
+        expect(Math.abs(expanded.element().getBoundingClientRect().top - top)).toBeLessThan(12);
+        api!.setEntries([
+          ...entries.slice(0, -1),
+          {
+            ...streamingReply,
+            message: { ...streamingReply.message, text: "More output\n\n".repeat(8) },
+          },
+        ]);
+        await expect.poll(distanceFromEnd).toBeLessThan(3);
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
+
   it("keeps a prior-turn MCP app visible while ordinary work logs collapse", async () => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -797,9 +1669,62 @@ describe("MessagesTimeline (LegendList)", () => {
         expect(
           host.querySelector('[data-slot="work-group-summary"]')?.getAttribute("aria-expanded"),
         ).toBe("false");
-        expect(host.textContent).toContain("Send a message to reconnect.");
+        // The harness thread has no session.
+        expect(host.textContent).toContain("Not connected; send a message to reconnect");
       });
       expect(host.textContent).not.toContain("src/weather.ts");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("collapses a page a newer version replaced and jumps to the newest one", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const page = (id: string, offset: number, replaces?: string) => {
+      const entry = makeReadWorkEntry(id, "unused", offset);
+      if (entry.kind !== "work") throw new Error("Expected work entry");
+      entry.entry = {
+        ...entry.entry,
+        label: "Trip plan",
+        readPaths: [],
+        changedFiles: [],
+        htmlRender: {
+          attachmentId: `html-${id}`,
+          title: "Trip plan",
+          height: 200,
+          ...(replaces ? { replaces: `html-${replaces}` } : {}),
+        },
+      };
+      return entry;
+    };
+    const screen = await render(
+      <TimelineHarness
+        threadId={INLINE_DIFF_THREAD_ID}
+        initialEntries={[
+          makeUserEntry("plan-user", "Plan a trip", 0),
+          page("v1", 1),
+          page("v2", 2, "v1"),
+          page("v3", 3, "v2"),
+        ]}
+        onIsAtEndChangeSpy={() => {}}
+      />,
+      { container: host },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(host.querySelectorAll('[role="note"]')).toHaveLength(2);
+        expect(host.querySelectorAll('[aria-label="HTML render: Trip plan"]')).toHaveLength(1);
+      });
+      expect(host.textContent).toContain("replaced by a newer version");
+      const showVersion = [...host.querySelectorAll("button")].find(
+        (button) => button.textContent === "Show this version",
+      )!;
+      showVersion.click();
+      await vi.waitFor(() =>
+        expect(host.querySelectorAll('[aria-label="HTML render: Trip plan"]')).toHaveLength(2),
+      );
     } finally {
       await screen.unmount();
       host.remove();
@@ -2048,9 +2973,13 @@ describe("MessagesTimeline (LegendList)", () => {
 
     const host = document.createElement("div");
     document.body.append(host);
+    // Only the header overflows the viewport. With many rows, LegendList keeps the visible
+    // rows in place as the header shrinks, so the reader stays short of the end and the test
+    // passed only on a transient `true`, depending on what earlier tests left behind. With
+    // one row the content fits once the header goes, so the reflow really reaches the end.
     const screen = await render(
       <TimelineHarness
-        initialEntries={makeOverflowEntries(16)}
+        initialEntries={makeOverflowEntries(1)}
         initialHeight={260}
         headerContent={<div data-testid="tall-header" style={{ height: 260 }} />}
         onIsAtEndChangeSpy={(value) => isAtEndCalls.push(value)}
@@ -4399,6 +5328,28 @@ describe("MessagesTimeline row stability", () => {
     return { ...entry, entry: { ...entry.entry, turnId } };
   }
 
+  it("keeps the load control and reveal state when the cursor is filtered and work prepends", () => {
+    const cache = createTimelineRowCache();
+    const work = makeReadWorkEntry("existing-work", "src/existing.ts", 2);
+    const inputs = externalsInputs({
+      olderActivityBoundaryId: "filtered-activity",
+      expandedWorkGroups: { "existing-work": Infinity },
+      workGroupCollapseOverrides: { "existing-work": true },
+    });
+    const before = buildRows([work], cache);
+    const previous = buildTimelineRowExternals(before, inputs, new Map());
+    expect(previous.get("existing-work")?.externals).toMatchObject({
+      containsOlderActivityBoundary: true,
+    });
+    const rows = buildRows([makeReadWorkEntry("earlier-work", "src/earlier.ts", 1), work], cache);
+    const next = buildTimelineRowExternals(rows, inputs, previous);
+    expect(next.get("earlier-work")?.externals).toMatchObject({
+      containsOlderActivityBoundary: true,
+      expandedCount: Infinity,
+      collapseOverride: true,
+    });
+  });
+
   it("keeps earlier row objects and versions when the last message streams", () => {
     const cache = createTimelineRowCache();
     const user = makeUserEntry("row-user", "hello", 0);
@@ -4898,6 +5849,699 @@ describe("MessagesTimeline HTML renders", () => {
     } finally {
       await screen.unmount();
       host.remove();
+    }
+  });
+});
+
+describe("MessagesTimeline tail-follow motion", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    persistAppSettings();
+    reducedMotionStore.set(false);
+  });
+
+  const activeRecorders = new Set<{ stop: () => void }>();
+  afterEach(() => {
+    for (const recorder of activeRecorders) recorder.stop();
+    activeRecorders.clear();
+    reducedMotionStore.set(false);
+  });
+
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const frames = async (count: number) => {
+    for (let index = 0; index < count; index += 1) await nextFrame();
+  };
+  const distanceFromEnd = (node: HTMLElement) =>
+    node.scrollHeight - node.clientHeight - node.scrollTop;
+  /**
+   * Waits up to `maxFrames` animation frames for the end; frame counts stay
+   * meaningful on a loaded runner where wall-clock deadlines do not.
+   */
+  async function reachEndWithin(node: HTMLElement, maxFrames: number, message?: string) {
+    for (let frame = 0; frame <= maxFrames; frame += 1) {
+      if (distanceFromEnd(node) < 8) return frame;
+      await nextFrame();
+    }
+    throw new Error(
+      `${message ?? "end not reached"}: ${Math.round(distanceFromEnd(node))}px short after ${maxFrames} frames`,
+    );
+  }
+
+  function streamingEntry(id: string, text: string, offset: number, streaming: boolean) {
+    const entry = makeAssistantEntry(id, text, offset);
+    if (entry.kind !== "message") throw new Error("Expected a message entry");
+    return { ...entry, message: { ...entry.message, streaming } } as TimelineEntry;
+  }
+
+  async function mountTimeline(options: { entries: TimelineEntry[]; height: number }) {
+    let api: TimelineHarnessApi | null = null;
+    let listRef: LegendListRef | null = null;
+    const host = document.createElement("div");
+    host.style.width = "900px";
+    document.body.append(host);
+    const screen = await render(
+      <TimelineHarness
+        initialEntries={options.entries}
+        initialHeight={options.height}
+        onIsAtEndChangeSpy={() => {}}
+        onListRefChange={(ref) => {
+          listRef = ref;
+        }}
+        setApi={(next) => {
+          api = next;
+        }}
+      />,
+      { container: host },
+    );
+    const node = await waitForScrollContainer(host);
+    await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8));
+    return {
+      host,
+      node,
+      api: () => api!,
+      listRef: () => listRef,
+      unmount: async () => {
+        await screen.unmount();
+        host.remove();
+      },
+    };
+  }
+
+  /** Records the scroll position on every animation frame until stopped. */
+  function recordScroll(node: HTMLElement, onFrame?: () => void) {
+    const tops: number[] = [];
+    let running = true;
+    const sample = () => {
+      if (!running) return;
+      tops.push(node.scrollTop);
+      onFrame?.();
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    const stop = () => {
+      running = false;
+      activeRecorders.delete(handle);
+    };
+    const handle = { stop };
+    activeRecorders.add(handle);
+    return {
+      tops,
+      stop,
+      motionFrames: (from = 0) => {
+        let moving = 0;
+        for (let index = Math.max(1, from); index < tops.length; index += 1) {
+          if (Math.abs(tops[index]! - tops[index - 1]!) > 0.5) moving += 1;
+        }
+        return moving;
+      },
+      largestStep: () => {
+        let largest = 0;
+        for (let index = 1; index < tops.length; index += 1) {
+          largest = Math.max(largest, Math.abs(tops[index]! - tops[index - 1]!));
+        }
+        return largest;
+      },
+    };
+  }
+
+  it("glides through a live turn with no blank band", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 700 });
+    const { host, node } = mounted;
+    const api = mounted.api();
+    try {
+      api.setDockHeight(120);
+      api.setTimelineState({ isWorking: true });
+      await waitForTimelineLayout(() => node);
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8));
+      const spacerHeight = () =>
+        host
+          .querySelector<HTMLElement>('[data-slot="timeline-dock-spacer"]')!
+          .getBoundingClientRect().height;
+
+      let newestId = "";
+      const faintTailFrames: number[] = [];
+      const blankBands: number[] = [];
+      const recorder = recordScroll(node, () => {
+        const viewport = node.getBoundingClientRect();
+        const contentBottom = viewport.bottom - spacerHeight() - 2;
+        const tail = newestId
+          ? node.querySelector<HTMLElement>(`[data-timeline-row-id="${newestId}"]`)
+          : null;
+        if (tail) {
+          const rect = tail.getBoundingClientRect();
+          const inView = rect.bottom > viewport.top && rect.top < contentBottom;
+          if (inView && Number(getComputedStyle(tail).opacity) < 0.5) {
+            faintTailFrames.push(recorder.tops.length);
+          }
+        }
+        // Space inside the viewport that no visible row covers.
+        const rows = [...node.querySelectorAll<HTMLElement>("[data-timeline-row-id]")]
+          .filter((row) => Number(getComputedStyle(row).opacity) >= 0.5)
+          .map((row) => row.getBoundingClientRect())
+          .filter((rect) => rect.height > 0 && rect.bottom > viewport.top)
+          .toSorted((left, right) => left.top - right.top);
+        let covered = viewport.top;
+        let band = 0;
+        for (const rect of rows) {
+          if (rect.top > covered)
+            band = Math.max(band, Math.min(rect.top, contentBottom) - covered);
+          covered = Math.max(covered, rect.bottom);
+          if (covered >= contentBottom) break;
+        }
+        if (distanceFromEnd(node) < 40) band = Math.max(band, contentBottom - covered);
+        blankBands.push(band);
+      });
+
+      newestId = "follow-send";
+      let entries = [...base, makeUserEntry(newestId, "Please do the thing ".repeat(6), 100)];
+      api.followNewTurn(entries);
+      await sleep(300);
+
+      newestId = "follow-stream";
+      let text = "First paragraph of the reply. ".repeat(6);
+      api.setEntries([...entries, streamingEntry(newestId, text, 101, true)]);
+      for (let chunk = 0; chunk < 30; chunk += 1) {
+        await sleep(50);
+        text += `\n\nParagraph ${chunk}: ` + "streamed words keep arriving here ".repeat(4);
+        api.setEntries([...entries, streamingEntry(newestId, text, 101, true)]);
+      }
+      entries = [...entries, streamingEntry(newestId, text, 101, false)];
+      api.setEntries(entries);
+      await sleep(300);
+
+      const appendStarts: number[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        newestId = `follow-append-${index}`;
+        entries = [
+          ...entries,
+          makeAssistantEntry(
+            newestId,
+            `Progress update ${index}. `.repeat(12 + index * 8),
+            110 + index,
+          ),
+        ];
+        appendStarts.push(recorder.tops.length);
+        api.setEntries(entries);
+        await sleep(400);
+      }
+      // τ is 80ms: a glide settles in well under 30 frames at 60fps.
+      await reachEndWithin(node, 30, "the glide settles after growth stops");
+      recorder.stop();
+
+      expect(faintTailFrames, "the newest row is never transparent while in view").toEqual([]);
+      for (let index = 0; index < blankBands.length - 1; index += 1) {
+        expect(
+          blankBands[index]! > 24 && blankBands[index + 1]! > 24,
+          `blank band of ${Math.round(blankBands[index]!)}px lasted more than one frame`,
+        ).toBe(false);
+      }
+      for (const [index, start] of appendStarts.entries()) {
+        const end = appendStarts[index + 1] ?? recorder.tops.length;
+        const tops = recorder.tops.slice(start, end);
+        let moving = 0;
+        for (let frame = 1; frame < tops.length; frame += 1) {
+          if (Math.abs(tops[frame]! - tops[frame - 1]!) > 0.5) moving += 1;
+        }
+        // Before the glide every append was a single jump.
+        expect(moving, `append ${index} glides over several frames`).toBeGreaterThanOrEqual(2);
+      }
+      expect(recorder.largestStep()).toBeLessThan(node.clientHeight * 0.5);
+    } finally {
+      await mounted.unmount();
+    }
+  }, 30_000);
+
+  it.each(["reduced motion", "instant setting"] as const)(
+    "jumps to new content at once with %s",
+    async (mode) => {
+      if (mode === "reduced motion") reducedMotionStore.set(true);
+      else persistAppSettings({ timelineFollowMotion: "instant" });
+      const base = makeOverflowEntries(16);
+      const mounted = await mountTimeline({ entries: base, height: 400 });
+      const { node } = mounted;
+      const api = mounted.api();
+      try {
+        // A new row.
+        const appended = recordScroll(node);
+        let entries = [...base, makeAssistantEntry("instant-tail", "Reply\n\n".repeat(20), 120)];
+        api.setEntries(entries);
+        await vi.waitFor(() => {
+          expect(node.querySelector('[data-message-id="instant-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        });
+        await frames(6);
+        appended.stop();
+        expect(distanceFromEnd(node)).toBeLessThan(8);
+        expect(appended.motionFrames(), "a new row").toBeLessThanOrEqual(2);
+
+        // Streamed growth of the last row.
+        let text = "Streaming reply. ".repeat(10);
+        entries = [...entries, streamingEntry("instant-stream", text, 121, true)];
+        api.setEntries(entries);
+        await reachEndWithin(node, 30);
+        const streamed = recordScroll(node);
+        for (let chunk = 0; chunk < 6; chunk += 1) {
+          text += "\n\nMore streamed words arrive here. ".repeat(3);
+          api.setEntries([
+            ...entries.slice(0, -1),
+            streamingEntry("instant-stream", text, 121, true),
+          ]);
+          await frames(3);
+          expect(distanceFromEnd(node), `chunk ${chunk} is followed at once`).toBeLessThan(8);
+        }
+        streamed.stop();
+        entries = [...entries.slice(0, -1), streamingEntry("instant-stream", text, 121, false)];
+        api.setEntries(entries);
+
+        // A send near the end.
+        await reachEndWithin(node, 30);
+        const sent = recordScroll(node);
+        entries = [...entries, makeUserEntry("instant-send", "Instant send ".repeat(30), 130)];
+        api.followNewTurn(entries);
+        await vi.waitFor(() => {
+          expect(node.querySelector('[data-message-id="instant-send"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        });
+        await frames(6);
+        sent.stop();
+        expect(sent.motionFrames(), "a send").toBeLessThanOrEqual(2);
+
+        // Jump to latest from far up goes straight to the end.
+        await scrollTimelineToOffset(mounted.listRef(), node, 0);
+        const distances: number[] = [];
+        const jumped = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+        api.jumpToLatest();
+        await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+        jumped.stop();
+        expect(
+          distances.some(
+            (distance) => distance > node.clientHeight * 0.3 && distance < node.clientHeight * 0.7,
+          ),
+          "no stop half a screen short of the end",
+        ).toBe(false);
+      } finally {
+        await mounted.unmount();
+      }
+    },
+  );
+
+  it("keeps following when the position moves up without reader input", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 240 });
+    const { node } = mounted;
+    try {
+      mounted
+        .api()
+        .setEntries([...base, makeAssistantEntry("layout-tail", "Long reply\n\n".repeat(30), 120)]);
+      await vi.waitFor(
+        () => {
+          expect(node.querySelector('[data-message-id="layout-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeGreaterThan(8);
+        },
+        { interval: 4 },
+      );
+      // A layout or anchoring correction, not a wheel/touch/key: following
+      // must not read it as the reader scrolling away.
+      node.scrollTop -= 30;
+      node.dispatchEvent(new Event("scroll"));
+      await reachEndWithin(node, 60, "the glide resumes after a programmatic upward move");
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("keeps the end in view at once when the composer dock grows", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    try {
+      await reachEndWithin(node, 30);
+      mounted.api().setDockHeight(160);
+      // Layout growth is pinned instantly; a glide would show the tail
+      // sliding under the composer.
+      await reachEndWithin(node, 3, "the dock growth is pinned");
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("stops a running glide at once when the wheel turns up, and never pulls back", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 240 });
+    const { node } = mounted;
+    try {
+      mounted
+        .api()
+        .setEntries([...base, makeAssistantEntry("glide-tail", "Long reply\n\n".repeat(30), 120)]);
+      await vi.waitFor(
+        () => {
+          expect(node.querySelector('[data-message-id="glide-tail"]')).not.toBeNull();
+          expect(distanceFromEnd(node)).toBeGreaterThan(8);
+        },
+        { interval: 4 },
+      );
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      node.scrollTop -= 150;
+      node.dispatchEvent(new Event("scroll"));
+      const stoppedAt = node.scrollTop;
+      await frames(12);
+      expect(node.scrollTop).toBeLessThanOrEqual(stoppedAt + 1);
+      expect(distanceFromEnd(node)).toBeGreaterThan(40);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("glides a send near the end and lands a send from far up exactly at the end", async () => {
+    const base = makeOverflowEntries(30);
+    const mounted = await mountTimeline({ entries: base, height: 300 });
+    const { node } = mounted;
+    const api = mounted.api();
+    try {
+      const recorder = recordScroll(node);
+      const nearSend = [...base, makeUserEntry("send-near", "Near send ".repeat(30), 100)];
+      api.followNewTurn(nearSend);
+      await vi.waitFor(() => {
+        expect(node.querySelector('[data-message-id="send-near"]')).not.toBeNull();
+        expect(distanceFromEnd(node)).toBeLessThan(8);
+      });
+      await frames(4);
+      recorder.stop();
+      expect(recorder.motionFrames()).toBeGreaterThanOrEqual(2);
+
+      await scrollTimelineToOffset(mounted.listRef(), node, 0);
+      api.followNewTurn([...nearSend, makeUserEntry("send-far", "Far send", 101)]);
+      await vi.waitFor(
+        () => {
+          const row = node.querySelector<HTMLElement>('[data-message-id="send-far"]');
+          expect(row).not.toBeNull();
+          expect(isElementVisibleWithinContainer(row!, node)).toBe(true);
+          expect(distanceFromEnd(node)).toBeLessThan(8);
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("jumps to latest from far up via half a screen short of the end, then glides", async () => {
+    const base = makeOverflowEntries(40);
+    const mounted = await mountTimeline({ entries: base, height: 300 });
+    const { node } = mounted;
+    try {
+      await scrollTimelineToOffset(mounted.listRef(), node, 0);
+      const distances: number[] = [];
+      const recorder = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+      mounted.api().jumpToLatest();
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+      await frames(2);
+      recorder.stop();
+      const halfway = distances.findIndex(
+        (distance) => distance > node.clientHeight * 0.3 && distance < node.clientHeight * 0.7,
+      );
+      expect(halfway, "lands about half a screen short of the end first").toBeGreaterThanOrEqual(0);
+      expect(recorder.motionFrames(halfway)).toBeGreaterThanOrEqual(2);
+
+      // Let the glide finish its last sub-pixel frames before scrolling away.
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+      await frames(2);
+      await scrollTimelineToOffset(
+        mounted.listRef(),
+        node,
+        node.scrollHeight - node.clientHeight - 100,
+      );
+      const near = recordScroll(node);
+      mounted.api().jumpToLatest();
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThan(8), { timeout: 3_000 });
+      near.stop();
+      expect(near.motionFrames()).toBeGreaterThanOrEqual(2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  /**
+   * Grows a rendered row by `px` without changing its data, the way a re-render
+   * from an unrelated store update re-measures a row, and returns an undo.
+   */
+  function growRow(node: HTMLElement, rowId: string, px: number) {
+    const row = node.querySelector<HTMLElement>(`[data-timeline-row-id="${rowId}"]`);
+    if (!row) throw new Error(`row ${rowId} is not rendered`);
+    const filler = document.createElement("div");
+    filler.style.height = `${px}px`;
+    row.append(filler);
+    return () => filler.remove();
+  }
+
+  /** Records distance from the end per frame, with frame marks for later slicing. */
+  function recordEndDistance(node: HTMLElement) {
+    const distances: number[] = [];
+    const recorder = recordScroll(node, () => distances.push(distanceFromEnd(node)));
+    return {
+      ...recorder,
+      distances,
+      mark: () => distances.length,
+    };
+  }
+
+  /** From `settleFrames` after each mark until the next one, the end must hold. */
+  function expectEndHeldAfter(distances: number[], marks: number[], settleFrames = 2) {
+    for (const [index, mark] of marks.entries()) {
+      const next = marks[index + 1] ?? distances.length;
+      for (let frame = mark + settleFrames; frame < next; frame += 1) {
+        expect(
+          distances[frame]!,
+          `change ${index}: ${Math.round(distances[frame]!)}px short of the end at frame ${frame - mark}`,
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+  }
+
+  it("pins a settled row re-measuring on an idle thread instead of gliding", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    try {
+      await reachEndWithin(node, 30);
+      // LegendList keeps its initial end target for 2s after mount and snaps to
+      // it on layout changes; the reader has been on the thread longer than that.
+      await sleep(2_100);
+      await frames(4);
+      const recorder = recordEndDistance(node);
+      const marks: number[] = [];
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        marks.push(recorder.mark());
+        const undo = growRow(node, "overflow-assistant-15", 40);
+        await frames(10);
+        marks.push(recorder.mark());
+        undo();
+        await frames(10);
+      }
+      recorder.stop();
+      expectEndHeldAfter(recorder.distances, marks);
+      // A snap per change (a second when LegendList's size sync lands a frame
+      // later); a glide moves on many frames.
+      expect(recorder.motionFrames()).toBeLessThanOrEqual(marks.length * 2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("pins a settled row above the live turn while working, and glides the live turn", async () => {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    const api = mounted.api();
+    try {
+      const entries = [
+        ...base,
+        makeUserEntry("live-user", "Do it", 100),
+        makeAssistantEntry("live-reply", "Working on it.", 101),
+      ];
+      api.setTimelineState({ entries, isWorking: true });
+      await vi.waitFor(() =>
+        expect(node.querySelector('[data-message-id="live-reply"]')).not.toBeNull(),
+      );
+      // Let the new rows' glide finish and their fresh window lapse; a glide
+      // still running would rightly absorb the change below.
+      await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+      await sleep(1_100);
+      await frames(4);
+
+      const settled = recordEndDistance(node);
+      const marks = [settled.mark()];
+      const undo = growRow(node, "overflow-assistant-15", 40);
+      await frames(10);
+      marks.push(settled.mark());
+      undo();
+      await frames(10);
+      settled.stop();
+      expectEndHeldAfter(settled.distances, marks);
+      expect(settled.motionFrames()).toBeLessThanOrEqual(marks.length * 2);
+
+      await reachEndWithin(node, 30);
+      const live = recordScroll(node);
+      growRow(node, "live-reply", 160);
+      await reachEndWithin(node, 60, "the live turn's growth is followed");
+      await frames(4);
+      live.stop();
+      expect(live.motionFrames(), "live growth glides over several frames").toBeGreaterThan(2);
+      expect(live.largestStep()).toBeLessThan(160);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  /** A working thread whose newest reply streams under the working row and a real dock. */
+  async function mountStreamingTurn() {
+    const base = makeOverflowEntries(16);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { node } = mounted;
+    const api = mounted.api();
+    api.setDockHeight(120);
+    const head = [...base, makeUserEntry("stream-user", "Go", 100)];
+    let text = "First line of the reply.";
+    const stream = () => api.setEntries([...head, streamingEntry("stream-reply", text, 101, true)]);
+    api.setTimelineState({
+      entries: [...head, streamingEntry("stream-reply", text, 101, true)],
+      isWorking: true,
+    });
+    await vi.waitFor(() =>
+      expect(node.querySelector('[data-message-id="stream-reply"]')).not.toBeNull(),
+    );
+    await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+    // Past LegendList's post-mount end snap and every row's fresh window.
+    await sleep(2_100);
+    return {
+      mounted,
+      node,
+      appendLine: (line: string) => {
+        text += `\n\n${line}`;
+        stream();
+      },
+    };
+  }
+
+  it("glides small streamed deltas under the working row instead of snapping", async () => {
+    const { mounted, node, appendLine } = await mountStreamingTurn();
+    try {
+      const gliding: number[] = [];
+      for (let chunk = 0; chunk < 6; chunk += 1) {
+        await vi.waitFor(() => expect(distanceFromEnd(node)).toBeLessThanOrEqual(0.5));
+        await frames(2);
+        const recorder = recordScroll(node);
+        appendLine(`Streamed line ${chunk}.`);
+        await frames(20);
+        recorder.stop();
+        if (recorder.motionFrames() >= 2) gliding.push(chunk);
+      }
+      await reachEndWithin(node, 30);
+      // A snap moves on one frame; allow one chunk to merge with a layout pass.
+      expect(gliding.length, `chunks that glided: ${gliding.join(", ")}`).toBeGreaterThanOrEqual(5);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("glides a measurement batch that grows a settled row and a live row together", async () => {
+    const { mounted, node } = await mountStreamingTurn();
+    try {
+      const recorder = recordScroll(node);
+      growRow(node, "overflow-assistant-15", 40);
+      growRow(node, "stream-reply", 120);
+      await reachEndWithin(node, 60, "the batch is followed");
+      await frames(4);
+      recorder.stop();
+      expect(recorder.motionFrames(), "the live row's growth glides").toBeGreaterThan(2);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("switches onto a streaming thread without stepping up while it is placed", async () => {
+    const { mounted, node: before, appendLine } = await mountStreamingTurn();
+    const { host } = mounted;
+    try {
+      const container = () =>
+        host.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]');
+      const tops: number[] = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        const node = container();
+        if (node && node !== before && distanceFromEnd(node) <= 1) tops.push(node.scrollTop);
+        else if (tops.length > 0 && node) tops.push(node.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      try {
+        mounted.api().setThreadId(ThreadId.makeUnsafe("streaming-thread-b"));
+        // The new thread keeps streaming while it is placed.
+        for (let chunk = 0; chunk < 10; chunk += 1) {
+          await frames(6);
+          appendLine(`Line streamed during placement ${chunk}.`);
+        }
+      } finally {
+        running = false;
+      }
+      expect(tops.length, "the remounted list lands at the end").toBeGreaterThan(0);
+      for (let index = 1; index < tops.length; index += 1) {
+        expect(tops[index]!, `frame ${index} after landing stepped up`).toBeGreaterThanOrEqual(
+          tops[index - 1]! - 1,
+        );
+      }
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("lands a thread switch at the end without oscillating", async () => {
+    const base = makeOverflowEntries(30);
+    const mounted = await mountTimeline({ entries: base, height: 400 });
+    const { host } = mounted;
+    try {
+      const container = () =>
+        host.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]');
+      const before = container();
+      const samples: Array<{ node: HTMLElement | null; top: number; distance: number }> = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        const node = container();
+        samples.push({
+          node,
+          top: node?.scrollTop ?? 0,
+          distance: node ? distanceFromEnd(node) : Number.POSITIVE_INFINITY,
+        });
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      try {
+        mounted.api().setThreadId(ThreadId.makeUnsafe("switch-thread-b"));
+        await vi.waitFor(() => {
+          const node = container();
+          expect(node).not.toBeNull();
+          expect(node).not.toBe(before);
+        });
+        await frames(60);
+      } finally {
+        running = false;
+      }
+      const after = samples.filter((entry) => entry.node && entry.node !== before);
+      const landed = after.findIndex((entry) => entry.distance <= 1);
+      expect(landed, "the remounted list reaches the end").toBeGreaterThanOrEqual(0);
+      for (let index = landed + 1; index < after.length; index += 1) {
+        expect(
+          after[index]!.top,
+          `frame ${index - landed} after landing moved up from the end`,
+        ).toBeGreaterThanOrEqual(after[index - 1]!.top - 1);
+        expect(after[index]!.distance).toBeLessThanOrEqual(1);
+      }
+    } finally {
+      await mounted.unmount();
     }
   });
 });

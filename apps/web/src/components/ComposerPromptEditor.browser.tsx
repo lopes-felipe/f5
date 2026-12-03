@@ -1,6 +1,8 @@
 import "../index.css";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { expect, it } from "vitest";
+import { serverQueryKeys } from "../lib/serverReactQuery";
+import { expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { PopupFocusContext } from "./ui/popupFocus";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "./ui/menu";
@@ -11,9 +13,11 @@ import { createComposerMention, type ComposerMention } from "../composer-editor-
 function Harness({
   initial = "**Bold** and `code` with @src/main.ts",
   initialMentions = [],
+  workspaceCwd,
 }: {
   initial?: string;
   initialMentions?: readonly ComposerMention[];
+  workspaceCwd?: string;
 }) {
   const [value, setValue] = useState(initial);
   const [mentions, setMentions] = useState(initialMentions);
@@ -25,6 +29,7 @@ function Harness({
     <>
       <ComposerPromptEditor
         ref={editor}
+        workspaceCwd={workspaceCwd}
         richTextEnabled={rich}
         value={value}
         mentions={mentions}
@@ -62,6 +67,32 @@ function Harness({
     </>
   );
 }
+it("uses the composer workspace to drag a relative file mention", async () => {
+  const startFileDrag = vi.fn(async () => true);
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  vi.stubGlobal("desktopBridge", { startFileDrag });
+  try {
+    const view = await render(
+      <Harness
+        initial="@src/main.ts"
+        initialMentions={[createComposerMention("src/main.ts", 0)]}
+        workspaceCwd="/checkout"
+      />,
+    );
+    const chip = view
+      .getByTestId("composer-editor")
+      .element()
+      .querySelector<HTMLElement>("[data-composer-mention-chip]");
+    expect(chip?.draggable).toBe(true);
+    chip?.dispatchEvent(new Event("dragstart", { bubbles: true, cancelable: true }));
+    expect(startFileDrag).toHaveBeenCalledWith("/checkout/src/main.ts");
+    await view.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+    platform.mockRestore();
+  }
+});
+
 it("keeps a retained quote comment outside the atomic token while editing", async () => {
   const screen = await render(<Harness initial="" />);
   try {
@@ -158,6 +189,24 @@ it("preserves only the selected occurrence through deletion and undo/redo", asyn
   await expect.element(screen.getByLabelText("Mentions")).toHaveTextContent(mention.id);
   await userEvent.keyboard("{" + modifier + ">}{Shift>}z{/Shift}{/" + modifier + "}");
   await expect.element(screen.getByLabelText("Mentions")).toHaveTextContent("[]");
+});
+
+it("renders mention chip icons locally while the server runs with DO_NOT_TRACK", async () => {
+  const mention = createComposerMention("src/main.ts", 0);
+  const client = new QueryClient();
+  client.setQueryData(serverQueryKeys.config(), { privacy: { doNotTrack: true } });
+  const screen = await render(
+    <QueryClientProvider client={client}>
+      <Harness initial="@src/main.ts" initialMentions={[mention]} />
+    </QueryClientProvider>,
+  );
+  const chip = screen
+    .getByTestId("composer-editor")
+    .element()
+    .querySelector("[data-composer-mention-chip]");
+  expect(chip).not.toBeNull();
+  expect(chip?.querySelector("img")).toBeNull();
+  expect(chip?.querySelector("svg")).not.toBeNull();
 });
 
 it("preserves explicitly quoted mention source when toggling editor mode", async () => {

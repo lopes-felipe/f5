@@ -9,7 +9,7 @@ import {
   type CursorSettings,
   type ModelSelection,
 } from "@t3tools/contracts";
-import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@t3tools/shared/git";
+import { sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { createModelSelection } from "@t3tools/shared/model";
 
 import { TextGenerationError } from "../Errors.ts";
@@ -19,6 +19,7 @@ import {
 } from "../Services/TextGeneration.ts";
 import {
   buildBranchNamePrompt,
+  toBranchNameGenerationResult,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
@@ -35,7 +36,7 @@ import {
 } from "../../provider/acp/CursorAcpSupport.ts";
 import { CURSOR_ACP_CLIENT_INFO } from "../../provider/cursor/cursorAcpClientInfo.ts";
 import {
-  cursorConfigDir,
+  cursorCliConfigDir,
   deleteCursorAcpSession,
 } from "../../provider/cursor/CursorNativeSessions.ts";
 
@@ -98,7 +99,8 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
   options: CursorTextGenerationOptions = {},
 ) {
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const configDir = cursorConfigDir(environment);
+  // The CLI writes `acp-sessions` and `chats` under its config dir.
+  const configDir = cursorCliConfigDir(environment);
   const scratchDir = options.scratchDir;
   const ensureScratchDir = (operation: string) =>
     scratchDir === undefined
@@ -342,9 +344,7 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       modelSelection: resolveInputModelSelection(input.modelSelection, input.model),
     });
 
-    return {
-      branch: sanitizeBranchFragment(generated.branch),
-    };
+    return toBranchNameGenerationResult(generated);
   });
 
   const generateThreadTitle: TextGenerationShape["generateThreadTitle"] = Effect.fn(

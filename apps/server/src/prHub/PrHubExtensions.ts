@@ -51,6 +51,9 @@ import { peekFactsFromRaw, peekIsoDate } from "./prHubPeekFacts.ts";
 import { excerptCheckLog } from "./checkLog.ts";
 import { GITHUB_CHECKS_QUERY, readGitHubChecks } from "./githubChecks.ts";
 
+const branchDeletionUrl = (ref: SourceControlPullRequestRef) =>
+  `https://${ref.host}/${ref.repository}/${ref.provider === "gitlab" ? "-/merge_requests" : "pull"}/${ref.number}`;
+
 /** Checks change while a pull request is open, so a read is reused only briefly. */
 const CHECKS_CACHE_MS = 15_000;
 const LOG_JOB_CACHE_MS = 10 * 60_000;
@@ -77,6 +80,7 @@ export class PrHubExtensions extends ServiceMap.Service<
   Effect.Success<typeof makePrHubExtensions>
 >()("t3/prHub/PrHubExtensions") {}
 export const makePrHubExtensions = Effect.gen(function* () {
+  const scope = yield* Effect.scope;
   const sql = yield* SqlClient.SqlClient;
   const federation = yield* PrHubFederation;
   const config = yield* ServerConfig;
@@ -89,6 +93,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
   const permit = yield* Semaphore.make(2);
   // A log download can hold its slot for half a minute; link previews must not wait on it.
   const checksPermit = yield* Semaphore.make(2);
+  const summaryRefreshes = new Map<string, { refreshAgain: boolean }>();
   const db = <A, E>(value: Effect.Effect<A, E>) =>
     value.pipe(Effect.mapError(() => failure("PR Hub storage is unavailable.")));
   const refFor = (key: string) => {
@@ -280,8 +285,8 @@ export const makePrHubExtensions = Effect.gen(function* () {
         );
       return yield* getViewedFiles(input);
     });
-  const getThreadLinks = (threadId: ThreadId) =>
-    readThreadPullRequestLinks(threadId).pipe(
+  const getThreadLinks = (threadId: ThreadId, limit: 50 | "all" = 50) =>
+    readThreadPullRequestLinks(threadId, limit).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.mapError((error) =>
         failure(
@@ -298,7 +303,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
         sql<{
           threadId: string;
           title: string;
-        }>`SELECT t.thread_id AS "threadId", t.title FROM projection_thread_pull_requests p JOIN projection_threads t ON t.thread_id=p.thread_id WHERE p.provider=${ref.provider} AND p.host=${ref.host} AND p.repository=${ref.repository} AND p.number=${ref.number} AND t.deleted_at IS NULL ORDER BY t.created_at DESC LIMIT 50`,
+        }>`SELECT DISTINCT t.thread_id AS "threadId", t.title FROM projection_thread_pull_requests p JOIN projection_threads t ON t.thread_id=p.thread_id WHERE p.provider=${ref.provider} AND p.host=${ref.host} AND p.repository=${ref.repository} COLLATE NOCASE AND p.number=${ref.number} AND t.deleted_at IS NULL ORDER BY t.created_at DESC LIMIT 50`,
       );
       return rows.map((row) => ({ ...row, threadId: ThreadId.makeUnsafe(row.threadId) }));
     });
@@ -316,11 +321,11 @@ export const makePrHubExtensions = Effect.gen(function* () {
           key: string;
           threadId: string;
           title: string;
-        }>`SELECT json_extract(k.value, '$.key') AS key, t.thread_id AS "threadId", t.title
+        }>`SELECT DISTINCT json_extract(k.value, '$.key') AS key, t.thread_id AS "threadId", t.title
           FROM json_each(${JSON.stringify(refs)}) k
           JOIN projection_thread_pull_requests p
             ON p.provider = json_extract(k.value, '$.provider') AND p.host = json_extract(k.value, '$.host')
-            AND p.repository = json_extract(k.value, '$.repository') AND p.number = json_extract(k.value, '$.number')
+            AND p.repository = json_extract(k.value, '$.repository') COLLATE NOCASE AND p.number = json_extract(k.value, '$.number')
           JOIN projection_threads t ON t.thread_id = p.thread_id
           WHERE t.deleted_at IS NULL
           ORDER BY t.created_at DESC`,
@@ -348,6 +353,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
         supported =
           (!p.deleteBranch ||
             ((p.action === "merge" || p.action === "close") &&
+              runtime.account.provider !== "gitlab" &&
               caps.actions.includes("delete-branch") &&
               !!runtime.provider.deletePullRequestBranch)) &&
           (p.action !== "delete-branch" || !!runtime.provider.deletePullRequestBranch) &&
@@ -494,7 +500,12 @@ export const makePrHubExtensions = Effect.gen(function* () {
       const { runtime, ref } = yield* resolve(input);
       yield* validate(runtime, input);
       yield* validateItem(runtime, ref, input.payload);
-      const detail = yield* runtime.provider.getDetail(ref);
+      const deletingBranch =
+        input.payload.kind === "action" && input.payload.action === "delete-branch";
+      const detail = yield* runtime.provider.getDetail(
+        ref,
+        deletingBranch ? { branchPermission: true } : undefined,
+      );
       if (
         input.payload.kind === "action" &&
         input.payload.action === "delete-branch" &&
@@ -503,6 +514,11 @@ export const makePrHubExtensions = Effect.gen(function* () {
       )
         return yield* failure(
           "Close or merge the PR before preparing branch deletion.",
+          "forbidden",
+        );
+      if (deletingBranch && ref.provider === "gitlab" && detail.viewerCanDeleteBranch !== true)
+        return yield* failure(
+          "GitLab does not allow you to delete this source branch.",
           "forbidden",
         );
       if (!input.expectedHeadOid || detail.headRefOid !== input.expectedHeadOid)
@@ -748,11 +764,12 @@ export const makePrHubExtensions = Effect.gen(function* () {
                     const deleted = yield* dispatch(
                       runtime.provider.deletePullRequestBranch({
                         cwd: config.cwd,
-                        url: `https://${ref.host}/${ref.repository}/pull/${ref.number}`,
+                        url: branchDeletionUrl(ref),
                         expectedHeadOid: saved.operation.expectedHeadOid,
                       }),
                     );
-                    branchWarning = yield* cleanupLocalPrBranch(deleted);
+                    if (ref.provider !== "gitlab")
+                      branchWarning = yield* cleanupLocalPrBranch(deleted);
                     return null;
                   }
                   const workflowRuns = runtime.provider.workflowRuns;
@@ -815,7 +832,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
                     const deleted = yield* dispatch(
                       runtime.provider.deletePullRequestBranch!({
                         cwd: config.cwd,
-                        url: `https://${ref.host}/${ref.repository}/pull/${ref.number}`,
+                        url: branchDeletionUrl(ref),
                         expectedHeadOid: saved.operation.expectedHeadOid,
                       }),
                     );
@@ -1110,7 +1127,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
               } else if (primaryDone && runtime.provider.deletePullRequestBranch) {
                 const inspected = yield* runtime.provider.deletePullRequestBranch({
                   cwd: config.cwd,
-                  url: `https://${ref.host}/${ref.repository}/pull/${ref.number}`,
+                  url: branchDeletionUrl(ref),
                   expectedHeadOid: saved.operation.expectedHeadOid,
                   inspectOnly: true,
                 });
@@ -1120,7 +1137,9 @@ export const makePrHubExtensions = Effect.gen(function* () {
                     input.operationId,
                     "succeeded",
                     undefined,
-                    "Remote branch absence was verified. Local cleanup is not replayed during recovery; inspect any remaining local branch.",
+                    ref.provider === "gitlab" && p.action === "delete-branch"
+                      ? "Remote branch absence was verified."
+                      : "Remote branch absence was verified. Local cleanup is not replayed during recovery; inspect any remaining local branch.",
                   );
               }
             } else if (p.kind === "stack" && saved.progress.uuid && runtime.github) {
@@ -1215,7 +1234,7 @@ export const makePrHubExtensions = Effect.gen(function* () {
           const detail = yield* runtime.provider.getDetail(ref);
           const candidatesSupported = runtime.provider.forgeCapabilities.reviewers.listCandidates;
           const candidates = candidatesSupported
-            ? yield* runtime.provider.listReviewerCandidates(ref)
+            ? yield* runtime.provider.listReviewerCandidates(ref, detail)
             : [];
           return {
             candidates,
@@ -1317,13 +1336,47 @@ export const makePrHubExtensions = Effect.gen(function* () {
       sourceControlPullRequestKeysEqual(pr.key, key),
     )?.headRefOid ?? null;
   const getChecks = (input: PrHubChecksInput) =>
-    checksPermit.withPermits(1)(
-      resolve(input).pipe(
-        Effect.flatMap(({ runtime, ref, snapshot }) =>
-          readChecks(runtime, ref, input, trackedHeadOf(snapshot, input.key)),
-        ),
-      ),
-    );
+    Effect.gen(function* () {
+      const { runtime, ref, snapshot } = yield* resolve(input);
+      const checks = yield* checksPermit.withPermits(1)(
+        readChecks(runtime, ref, input, trackedHeadOf(snapshot, input.key)),
+      );
+      const tracked = [...snapshot.pullRequests, ...snapshot.recentlyResolved].find((pr) =>
+        sourceControlPullRequestKeysEqual(pr.key, input.key),
+      );
+      // Other forges refresh the shared summary in the detail read used by readChecks.
+      if (input.mode === "force" && runtime.github && tracked) {
+        const identity = logJobIdentity(runtime, tracked.key, "summary");
+        yield* Effect.suspend(() => {
+          const existing = summaryRefreshes.get(identity);
+          if (existing) {
+            existing.refreshAgain = true;
+            return Effect.void;
+          }
+          const job = { refreshAgain: true };
+          summaryRefreshes.set(identity, job);
+          const refresh = runtime.hub.refreshTrackedSummary(input).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("PR Hub could not refresh the summary after reading checks", {
+                detail: error.detail,
+              }),
+            ),
+          );
+          return Effect.gen(function* () {
+            while (job.refreshAgain) {
+              job.refreshAgain = false;
+              yield* refresh;
+            }
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => summaryRefreshes.delete(identity))),
+            Effect.interruptible,
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          );
+        }).pipe(Effect.uninterruptible);
+      }
+      return checks;
+    });
   const getCheckLog = (input: PrHubCheckLogInput) =>
     checksPermit.withPermits(1)(
       Effect.gen(function* () {

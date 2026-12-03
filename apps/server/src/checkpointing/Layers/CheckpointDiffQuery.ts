@@ -2,9 +2,12 @@ import {
   OrchestrationGetTurnDiffResult,
   type OrchestrationGetFullThreadDiffInput,
   type OrchestrationGetFullThreadDiffResult,
+  type OrchestrationGetTurnDiffInput,
   type OrchestrationGetTurnDiffResult as OrchestrationGetTurnDiffResultType,
 } from "@t3tools/contracts";
+import { createHash } from "node:crypto";
 import { Effect, FileSystem, Layer, Option, Schema } from "effect";
+import { createPatchCollector } from "../../git/patchTruncation.ts";
 
 import { ProjectionCheckpointRepository } from "../../persistence/Services/ProjectionCheckpoints.ts";
 import { ProjectionProjectRepository } from "../../persistence/Services/ProjectionProjects.ts";
@@ -33,7 +36,7 @@ const make = Effect.gen(function* () {
   const git = yield* Effect.serviceOption(GitCore);
   const repositoryCache = makeWorkspaceRepositoryReadCache();
 
-  const getTurnDiff: CheckpointDiffQueryShape["getTurnDiff"] = (input) =>
+  const getTurnDiff = (input: OrchestrationGetTurnDiffInput, onText?: (text: string) => void) =>
     Effect.gen(function* () {
       const operation = "CheckpointDiffQuery.getTurnDiff";
 
@@ -158,26 +161,27 @@ const make = Effect.gen(function* () {
             ],
             { concurrency: 2 },
           );
-          const patch =
-            fromExists && toExists
-              ? yield* checkpointStore.diffCheckpoints({
-                  cwd,
-                  fromCheckpointRef: fromRef,
-                  toCheckpointRef: toRef,
-                  fallbackFromToHead: false,
-                  // Match the turn summary by excluding files only changed by Git imports.
-                  options: {
-                    ...input.options,
-                    excludeGitImports: true,
-                    ...(repository.relativePath === "."
-                      ? {}
-                      : { repositoryPath: repository.relativePath }),
-                  },
-                })
-              : null;
+          if (!fromExists || !toExists) return { fromExists, patch: null };
+          const range = {
+            cwd,
+            fromCheckpointRef: fromRef,
+            toCheckpointRef: toRef,
+            fallbackFromToHead: false,
+            // Match the turn summary by excluding files only changed by Git imports.
+            options: {
+              ...input.options,
+              excludeGitImports: true,
+              ...(repository.relativePath === "."
+                ? {}
+                : { repositoryPath: repository.relativePath }),
+            },
+          };
+          const patch = onText
+            ? yield* checkpointStore.streamCheckpointDiff(range, onText).pipe(Effect.as(""))
+            : yield* checkpointStore.diffCheckpoints(range);
           return { fromExists, patch };
         }),
-        { concurrency: 4 },
+        { concurrency: onText ? 1 : 4 },
       );
 
       if (sections.every((section) => !section.fromExists)) {
@@ -225,6 +229,22 @@ const make = Effect.gen(function* () {
   return {
     getTurnDiff,
     getFullThreadDiff,
+    getImplementationReviewPatch: ({ threadId, toTurnCount }) =>
+      Effect.gen(function* () {
+        const hash = createHash("sha256");
+        const collector = createPatchCollector();
+        yield* getTurnDiff({ threadId, toTurnCount, fromTurnCount: 0 }, (text) => {
+          hash.update(text);
+          collector.write(text);
+        });
+        const { patch, truncated, reason } = collector.finish();
+        return {
+          patchText: patch,
+          truncated,
+          truncationReason: reason,
+          fullPatchHash: hash.digest("hex"),
+        };
+      }),
   } satisfies CheckpointDiffQueryShape;
 });
 

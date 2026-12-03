@@ -4,6 +4,7 @@ import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../
 import {
   DOCUMENT_WORKFLOW_TEMPLATE_ID,
   DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS,
+  ThreadId,
   type WorkflowDocumentType,
 } from "@t3tools/contracts";
 import {
@@ -22,6 +23,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { PlusIcon, XIcon } from "lucide-react";
 import type {
   ModelSlug,
   ProjectId,
@@ -49,6 +51,8 @@ import {
   relativePathForDisplay,
   sanitizeAttachedFileReferencePaths,
 } from "../../lib/attachedFiles";
+import { uploadAttachment } from "../../lib/attachmentUploadQueue";
+import { getServerHttpOrigin } from "../../lib/serverHttpOrigin";
 import {
   collectComposerMentionPaths,
   createComposerMention,
@@ -69,19 +73,42 @@ import {
   type WorkflowTypeValue,
 } from "../../lib/workflowType";
 import { recordModelSelection, useModelPreferencesStore } from "../../modelPreferencesStore";
+import {
+  type SavedWorkflowSetup,
+  type SavedWorkflowSlot,
+  useWorkflowCreatePreferencesStore,
+} from "../../workflowCreatePreferencesStore";
 import { readNativeApi } from "../../nativeApi";
+import { normalizeLocalPath } from "../../localPathBridge";
 import { useStore } from "../../store";
 import {
   getWorkflowSlotDefaults,
+  getWorkflowSlotDefaultsForProvider,
   normalizeWorkflowSlotModelOptions,
   makeWorkflowSlotBuilder,
+  workflowModelOptionsByProvider,
 } from "./workflowSlots";
+import { useSettings } from "../../hooks/useSettings";
+import { selectModelCatalogSettings } from "../chat/composer/useComposerDispatchSettings";
+import {
+  firstUsableWorkflowProvider,
+  formatWorkflowTurnEstimate,
+  pickNewWorkflowActorProvider,
+  workflowActorDuplicateIndexes,
+  workflowActorDuplicateMessage,
+  workflowActorLimitMessage,
+  workflowActorMax,
+  workflowActorRowLabel,
+  workflowAddActorLabel,
+  type WorkflowActorRow,
+} from "./workflowActorRows";
+import { readOnlyWorkflowUnsupportedReason } from "@t3tools/shared/workflowProviders";
 import { basenameOfPath } from "../../vscode-icons";
 import {
   createCachedAbsolutePathComparisonNormalizer,
-  getCustomModelOptionsByProvider,
+  getComposerModelOptionsByInstance,
   getProviderDispatchModelsByProvider,
-  identityAbsolutePathNormalizer,
+  partitionAttachedFiles,
   resolveComposerPickerModel,
   resolveAttachedFileReferencePaths,
 } from "../ChatView.logic";
@@ -97,6 +124,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Kbd } from "../ui/kbd";
+import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import {
@@ -123,6 +151,110 @@ const WORKFLOW_TYPE_CARD_PRESSED_BORDER_CLASS: Record<WorkflowTypeValue, string>
   document: "data-pressed:border-attention/50",
 };
 
+let actorRowKeySequence = 0;
+function nextActorRowKey(): string {
+  actorRowKeySequence += 1;
+  return `actor-${actorRowKeySequence}`;
+}
+
+function actorRow(defaults: {
+  provider: ProviderKind;
+  model: string;
+  modelOptions: ProviderModelOptions | undefined;
+}): WorkflowActorRow {
+  return {
+    key: nextActorRowKey(),
+    provider: defaults.provider,
+    model: defaults.model,
+    modelOptions: defaults.modelOptions,
+  };
+}
+
+/**
+ * A workflow type's own options in dialog-state form. Options another type uses are absent and
+ * leave the dialog's current value alone when applied.
+ */
+interface WorkflowTypeOptions {
+  selfReviewEnabled?: boolean;
+  investigationSelfReviewEnabled?: boolean;
+  documentType?: WorkflowDocumentType;
+  readerReviewEnabled?: boolean;
+  readerSlot?: WorkflowModelSlot | null;
+}
+
+/** One workflow type's models and own options in dialog-state form. */
+interface WorkflowDialogSetup extends WorkflowTypeOptions {
+  actors: WorkflowActorRow[];
+  merge: {
+    provider: ProviderKind;
+    model: string;
+    modelOptions: ProviderModelOptions | undefined;
+  };
+}
+
+/**
+ * The options a type starts with when nothing was saved or edited for it. Feature and Document
+ * share the own-model review state, so a switch must set it rather than carry the other's value.
+ * Auto-post is per project and the plans directory is per repository, so neither is here.
+ */
+const WORKFLOW_TYPE_OPTION_DEFAULTS: Record<WorkflowTypeValue, WorkflowTypeOptions> = {
+  planning: { selfReviewEnabled: true },
+  document: {
+    selfReviewEnabled: true,
+    documentType: DEFAULT_WORKFLOW_DOCUMENT_TYPE,
+    readerReviewEnabled: true,
+    readerSlot: null,
+  },
+  codeReview: {},
+  investigation: { investigationSelfReviewEnabled: false },
+};
+
+/** Whether the user last chose to auto-post code reviews in this project. */
+function savedAutoPostReview(projectId: ProjectId): boolean {
+  return useWorkflowCreatePreferencesStore.getState().autoPostProjectIds.includes(projectId);
+}
+
+function savedSlot(slot: WorkflowModelSlot): SavedWorkflowSlot {
+  return {
+    provider: slot.provider,
+    model: slot.model,
+    ...(slot.modelOptions ? { modelOptions: slot.modelOptions } : {}),
+  };
+}
+
+/** The setup last submitted for `type`, with fresh row keys; `null` when it was never submitted. */
+function savedWorkflowSetup(type: WorkflowTypeValue): WorkflowDialogSetup | null {
+  const saved = useWorkflowCreatePreferencesStore.getState().setupsByType[type];
+  if (!saved) return null;
+  // Starts from the type's defaults, so an option that was not saved never keeps another
+  // type's value.
+  const setup: WorkflowDialogSetup = {
+    ...WORKFLOW_TYPE_OPTION_DEFAULTS[type],
+    actors: saved.actors.map((slot) =>
+      actorRow({ provider: slot.provider, model: slot.model, modelOptions: slot.modelOptions }),
+    ),
+    merge: {
+      provider: saved.merge.provider,
+      model: saved.merge.model,
+      modelOptions: saved.merge.modelOptions,
+    },
+  };
+  if (saved.selfReviewEnabled !== undefined) {
+    if (type === "investigation") setup.investigationSelfReviewEnabled = saved.selfReviewEnabled;
+    else if (type === "planning" || type === "document") {
+      setup.selfReviewEnabled = saved.selfReviewEnabled;
+    }
+  }
+  if (type === "document") {
+    if (saved.documentType !== undefined) setup.documentType = saved.documentType;
+    if (saved.readerReviewEnabled !== undefined) {
+      setup.readerReviewEnabled = saved.readerReviewEnabled;
+    }
+    if (saved.reader !== undefined) setup.readerSlot = saved.reader;
+  }
+  return setup;
+}
+
 interface WorkflowCreateDialogProps {
   open: boolean;
   projectId: ProjectId;
@@ -147,14 +279,30 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     () => allProjects.filter((entry) => !isScratchProject(entry)),
     [allProjects],
   );
-  const modelOptionsByProvider = useMemo(
+  const catalogSettings = useSettings(selectModelCatalogSettings);
+  // The composer's picker options, so workflow slots list exactly what threads list.
+  const modelOptionsByInstance = useMemo(
     () =>
-      getCustomModelOptionsByProvider(
+      getComposerModelOptionsByInstance(
         settings,
+        catalogSettings,
         serverConfigQuery.data?.providers,
         serverConfigQuery.data?.settings,
       ),
-    [settings, serverConfigQuery.data?.providers, serverConfigQuery.data?.settings],
+    [
+      catalogSettings,
+      settings,
+      serverConfigQuery.data?.providers,
+      serverConfigQuery.data?.settings,
+    ],
+  );
+  const modelOptionsByProvider = useMemo(
+    () =>
+      workflowModelOptionsByProvider(
+        modelOptionsByInstance,
+        serverConfigQuery.data?.providers ?? [],
+      ),
+    [modelOptionsByInstance, serverConfigQuery.data?.providers],
   );
   const dispatchModelsByProvider = useMemo(
     () =>
@@ -165,25 +313,40 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       ),
     [settings, serverConfigQuery.data?.providers, serverConfigQuery.data?.settings],
   );
-  const initialBranchADefaults = getWorkflowSlotDefaults(
-    "branchA",
-    "codex",
-    modelOptionsByProvider,
-    serverConfigQuery.data?.providers,
-  );
-  const initialBranchBDefaults = getWorkflowSlotDefaults(
-    "branchB",
-    "claudeAgent",
-    modelOptionsByProvider,
-    serverConfigQuery.data?.providers,
-  );
-  const initialMergeDefaults = getWorkflowSlotDefaults(
-    "merge",
-    "codex",
-    modelOptionsByProvider,
-    serverConfigQuery.data?.providers,
-  );
-  const [workflowType, setWorkflowType] = useState<WorkflowTypeValue>("planning");
+  // Each open starts on the last submitted type with the setup submitted for it, or with the
+  // remembered A/B/merge providers when that type was never submitted.
+  const initialSetup = (): WorkflowDialogSetup & { type: WorkflowTypeValue } => {
+    const type = useWorkflowCreatePreferencesStore.getState().lastWorkflowType ?? "planning";
+    const setup: WorkflowDialogSetup = savedWorkflowSetup(type) ?? {
+      actors: [
+        actorRow(
+          getWorkflowSlotDefaults(
+            "branchA",
+            "codex",
+            modelOptionsByProvider,
+            serverConfigQuery.data?.providers,
+          ),
+        ),
+        actorRow(
+          getWorkflowSlotDefaults(
+            "branchB",
+            "claudeAgent",
+            modelOptionsByProvider,
+            serverConfigQuery.data?.providers,
+          ),
+        ),
+      ],
+      merge: getWorkflowSlotDefaults(
+        "merge",
+        "codex",
+        modelOptionsByProvider,
+        serverConfigQuery.data?.providers,
+      ),
+    };
+    return { type, ...setup };
+  };
+  const [initial] = useState(initialSetup);
+  const [workflowType, setWorkflowType] = useState<WorkflowTypeValue>(initial.type);
   const [requirementDraft, setRequirementDraft] = useState<{
     text: string;
     mentions: readonly ComposerMention[];
@@ -191,11 +354,15 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   }>({ text: "", mentions: [], cursor: 0 });
   const requirementPrompt = requirementDraft.text;
   const [documentType, setDocumentType] = useState<WorkflowDocumentType>(
-    DEFAULT_WORKFLOW_DOCUMENT_TYPE,
+    initial.documentType ?? DEFAULT_WORKFLOW_DOCUMENT_TYPE,
   );
-  const [readerReviewEnabled, setReaderReviewEnabled] = useState(true);
+  const [readerReviewEnabled, setReaderReviewEnabled] = useState(
+    initial.readerReviewEnabled ?? true,
+  );
   const [readerPersona, setReaderPersona] = useState("");
-  const [readerSlot, setReaderSlot] = useState<WorkflowModelSlot | null>(null);
+  const [readerSlot, setReaderSlot] = useState<WorkflowModelSlot | null>(
+    initial.readerSlot ?? null,
+  );
   const documentProfile = WORKFLOW_DOCUMENT_PROFILES[documentType];
 
   const [attachedFilePaths, setAttachedFilePaths] = useState<string[]>([]);
@@ -203,30 +370,35 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const [projectChangeNote, setProjectChangeNote] = useState<string | null>(null);
   /** Bumped on every project change so late file-tree authorizations can tell they are stale. */
   const projectGenerationRef = useRef(0);
+  /** Path-less files still uploading; the workflow cannot start until they land as paths. */
+  const [pendingAttachmentCount, setPendingAttachmentCount] = useState(0);
+  /** Bumped on reset, project change and close so late uploads can tell they are stale. */
+  const attachmentGenerationRef = useRef(0);
+  /** Draft owner for path-less file uploads; one per dialog session. */
+  const attachmentDraftIdRef = useRef<ThreadId | null>(null);
+  /**
+   * Server copies of path-less files by chip path. Copies nothing will reference (removed
+   * chip, project change, dialog closed without starting) are discarded; a started
+   * workflow keeps its copies.
+   */
+  const materializedUploadIdsRef = useRef(new Map<string, string>());
   const [reviewBranch, setReviewBranch] = useState("");
   const [plansDirectory, setPlansDirectory] = useState("plans");
-  const [branchAProvider, setBranchAProvider] = useState<ProviderKind>(
-    initialBranchADefaults.provider,
-  );
-  const [branchAModel, setBranchAModel] = useState(initialBranchADefaults.model);
-  const [branchAModelOptions, setBranchAModelOptions] = useState<ProviderModelOptions | undefined>(
-    initialBranchADefaults.modelOptions,
-  );
-  const [branchBProvider, setBranchBProvider] = useState<ProviderKind>(
-    initialBranchBDefaults.provider,
-  );
-  const [branchBModel, setBranchBModel] = useState(initialBranchBDefaults.model);
-  const [branchBModelOptions, setBranchBModelOptions] = useState<ProviderModelOptions | undefined>(
-    initialBranchBDefaults.modelOptions,
-  );
-  const [mergeProvider, setMergeProvider] = useState<ProviderKind>(initialMergeDefaults.provider);
-  const [mergeModel, setMergeModel] = useState(initialMergeDefaults.model);
+  // A type switch loads that type's saved or stashed setup; with neither, the rows stay.
+  const [actors, setActors] = useState<WorkflowActorRow[]>(initial.actors);
+  const [mergeProvider, setMergeProvider] = useState<ProviderKind>(initial.merge.provider);
+  const [mergeModel, setMergeModel] = useState(initial.merge.model);
   const [mergeModelOptions, setMergeModelOptions] = useState<ProviderModelOptions | undefined>(
-    initialMergeDefaults.modelOptions,
+    initial.merge.modelOptions,
   );
-  const [selfReviewEnabled, setSelfReviewEnabled] = useState(true);
-  const [investigationSelfReviewEnabled, setInvestigationSelfReviewEnabled] = useState(false);
-  const [autoPostReview, setAutoPostReview] = useState(false);
+  const [selfReviewEnabled, setSelfReviewEnabled] = useState(initial.selfReviewEnabled ?? true);
+  const [investigationSelfReviewEnabled, setInvestigationSelfReviewEnabled] = useState(
+    initial.investigationSelfReviewEnabled ?? false,
+  );
+  // Restored only for the project the user opted in from, since it posts publicly.
+  const [autoPostReview, setAutoPostReview] = useState(() => savedAutoPostReview(props.projectId));
+  /** Each type's in-dialog setup from before switching away, for this dialog session only. */
+  const stashedSetupsRef = useRef(new Map<WorkflowTypeValue, WorkflowDialogSetup>());
   const [maxCostUsd, setMaxCostUsd] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -242,71 +414,93 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       providers: serverConfigQuery.data?.providers ?? null,
     }) as ModelSlug;
 
-  const branchASelection = resolveWorkflowModelSelection(branchAProvider, branchAModel);
-  const branchBSelection = resolveWorkflowModelSelection(branchBProvider, branchBModel);
+  const actorSelections = actors.map((row) =>
+    resolveWorkflowModelSelection(row.provider, row.model),
+  );
+  // Keyed by row so a resolved selection is applied to the row it was resolved for. JSON keeps
+  // slugs that contain delimiters intact.
+  const actorSelectionsKey = JSON.stringify(
+    actors.map((row, index) => [row.key, actorSelections[index]!] as const),
+  );
   const mergeSelection = resolveWorkflowModelSelection(mergeProvider, mergeModel);
   useEffect(() => {
     if (!serverConfigQuery.data) return;
 
-    if (branchAModel !== branchASelection) {
-      const preservesOptions =
-        normalizeModelSlug(branchAModel, branchAProvider) === branchASelection;
-      setBranchAModel(branchASelection);
-      if (!preservesOptions) setBranchAModelOptions(undefined);
-    }
-    if (branchBModel !== branchBSelection) {
-      const preservesOptions =
-        normalizeModelSlug(branchBModel, branchBProvider) === branchBSelection;
-      setBranchBModel(branchBSelection);
-      if (!preservesOptions) setBranchBModelOptions(undefined);
-    }
+    const selections = new Map(
+      JSON.parse(actorSelectionsKey) as ReadonlyArray<readonly [string, string]>,
+    );
+    setActors((current) => {
+      let changed = false;
+      const next = current.map((row) => {
+        const selection = selections.get(row.key);
+        if (selection === undefined || row.model === selection) return row;
+        changed = true;
+        const preservesOptions = normalizeModelSlug(row.model, row.provider) === selection;
+        return {
+          ...row,
+          model: selection,
+          modelOptions: preservesOptions ? row.modelOptions : undefined,
+        };
+      });
+      return changed ? next : current;
+    });
     if (mergeModel !== mergeSelection) {
       const preservesOptions = normalizeModelSlug(mergeModel, mergeProvider) === mergeSelection;
       setMergeModel(mergeSelection);
       if (!preservesOptions) setMergeModelOptions(undefined);
     }
-  }, [
-    branchAModel,
-    branchAProvider,
-    branchASelection,
-    branchBModel,
-    branchBProvider,
-    branchBSelection,
-    mergeModel,
-    mergeProvider,
-    mergeSelection,
-    serverConfigQuery.data,
-  ]);
+  }, [actorSelectionsKey, mergeModel, mergeProvider, mergeSelection, serverConfigQuery.data]);
+  const actorSlots = actors.map((row, index) => ({
+    provider: row.provider,
+    model: actorSelections[index]!,
+    ...(row.modelOptions ? { modelOptions: row.modelOptions } : {}),
+  }));
+  const providers = serverConfigQuery.data?.providers ?? [];
+  const actorCount = actors.length;
+  const actorMax = workflowActorMax(workflowType);
+  const actorsOverMax = actorCount > actorMax;
+  const duplicateActorIndexes = workflowActorDuplicateIndexes(workflowType, actorSlots);
+  const actorProviderErrors = actorSlots.map((slot) =>
+    serverConfigQuery.data ? readOnlyWorkflowUnsupportedReason(slot.provider, providers) : null,
+  );
+  const workflowProviderUnavailableReason = (provider: ProviderKind) =>
+    readOnlyWorkflowUnsupportedReason(provider, providers);
   const effectiveReaderSlot =
     readerSlot ??
-    defaultDocumentReaderSlot({
-      branchA: {
-        provider: branchAProvider,
-        model: branchASelection,
-        ...(branchAModelOptions ? { modelOptions: branchAModelOptions } : {}),
-      },
-      branchB: {
-        provider: branchBProvider,
-        model: branchBSelection,
-        ...(branchBModelOptions ? { modelOptions: branchBModelOptions } : {}),
-      },
-      merge: { provider: mergeProvider, model: mergeSelection },
-    });
+    defaultDocumentReaderSlot(actorSlots, { provider: mergeProvider, model: mergeSelection });
   // Resolved like the other slots so the picker shows what gets submitted.
   const readerSelection = resolveWorkflowModelSelection(
     effectiveReaderSlot.provider,
     effectiveReaderSlot.model,
   );
-  const sameDocumentAuthors =
-    workflowType === "document" &&
-    branchAProvider === branchBProvider &&
-    branchASelection === branchBSelection;
+  // A remembered reader model can fall back like the other slots; keep the chosen reader on the
+  // model that gets submitted, dropping options that belonged to the old model.
+  useEffect(() => {
+    if (!serverConfigQuery.data || !readerSlot || readerSlot.model === readerSelection) return;
+    const preservesOptions =
+      normalizeModelSlug(readerSlot.model, readerSlot.provider) === readerSelection;
+    setReaderSlot({
+      provider: readerSlot.provider,
+      model: readerSelection,
+      ...(preservesOptions && readerSlot.modelOptions
+        ? { modelOptions: readerSlot.modelOptions }
+        : {}),
+    });
+  }, [readerSelection, readerSlot, serverConfigQuery.data]);
+  // A remembered final-stage provider can lose support after it was picked; the picker only
+  // stops new picks. The Reader counts only while reader review is on.
+  const mergeProviderError = serverConfigQuery.data
+    ? readOnlyWorkflowUnsupportedReason(mergeProvider, providers)
+    : null;
+  const readerProviderError =
+    serverConfigQuery.data && workflowType === "document" && readerReviewEnabled
+      ? readOnlyWorkflowUnsupportedReason(effectiveReaderSlot.provider, providers)
+      : null;
+  const sameDocumentAuthors = workflowType === "document" && duplicateActorIndexes.size > 0;
   const titleGenerationModel = resolveThreadTitleModel(settings);
   const workspaceRoots = [project?.cwd];
   const sameInvestigationInvestigatorModel =
-    workflowType === "investigation" &&
-    branchAProvider === branchBProvider &&
-    branchASelection === branchBSelection;
+    workflowType === "investigation" && duplicateActorIndexes.size > 0;
   const reviewPullRequestTarget = useMemo(
     () =>
       workflowType === "codeReview" ? detectCodeReviewPullRequestTarget(requirementPrompt) : null,
@@ -327,7 +521,9 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           : "Posting supports GitHub pull requests only.";
   const autoPostReviewDescription = canAutoPostReview
     ? `${autoPostReviewTarget} It posts from your GitHub account without a review step, and the review can quote text from the PR.`
-    : autoPostReviewTarget;
+    : autoPostReview
+      ? `${autoPostReviewTarget} Nothing is posted until then; untick to turn auto-post off.`
+      : autoPostReviewTarget;
   const parsedMaxCostUsd = maxCostUsd.trim().length > 0 ? Number(maxCostUsd) : null;
   const validMaxCostUsd =
     parsedMaxCostUsd === null || (Number.isFinite(parsedMaxCostUsd) && parsedMaxCostUsd > 0);
@@ -338,14 +534,56 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const canSubmit =
     serverConfigQuery.data !== undefined &&
     (requirementPrompt.trim().length > 0 || attachedFilePaths.length > 0) &&
+    pendingAttachmentCount === 0 &&
     !sameInvestigationInvestigatorModel &&
     !sameDocumentAuthors &&
+    !actorsOverMax &&
+    actorProviderErrors.every((reason) => reason === null) &&
+    mergeProviderError === null &&
+    readerProviderError === null &&
     (workflowType !== "document" || submittedBriefLength <= DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS) &&
     validMaxCostUsd;
   const primaryActionShortcutLabel = useMemo(
     () => shortcutLabelForCommand(keybindings, "dialog.primaryAction"),
     [keybindings],
   );
+
+  const updateActor = (key: string, patch: Partial<Omit<WorkflowActorRow, "key">>) => {
+    setActors((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  };
+
+  // Removing a middle row relabels the later ones; their selections are kept.
+  const removeActor = (key: string) => {
+    if (submittingRef.current) return;
+    setActors((current) =>
+      current.length > 2 ? current.filter((row, index) => index < 2 || row.key !== key) : current,
+    );
+  };
+
+  // A new row starts on the first usable provider no other row uses. Feature and Code Review
+  // may repeat a model, so they copy the last row when every provider is taken.
+  const addActor = () => {
+    if (submittingRef.current) return;
+    setActors((current) => {
+      if (current.length >= actorMax) return current;
+      const unused = pickNewWorkflowActorProvider(current, providers);
+      const last = current[current.length - 1]!;
+      if (unused === null && (workflowType === "planning" || workflowType === "codeReview")) {
+        return [...current, actorRow(last)];
+      }
+      const provider = unused ?? firstUsableWorkflowProvider(providers) ?? last.provider;
+      return [
+        ...current,
+        actorRow(
+          getWorkflowSlotDefaultsForProvider(
+            provider,
+            modelOptionsByProvider,
+            serverConfigQuery.data?.providers,
+          ),
+        ),
+      ];
+    });
+  };
 
   const focusPromptEditor = () => {
     promptEditorRef.current?.focusAtEnd();
@@ -377,9 +615,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
 
     // Base UI moves roving focus for this group, but toggles are only pressed by click/Space/Enter.
     // Keep the selected workflow type in sync with the keyboard-focused segment.
-    if (nextType && nextType !== workflowType) {
-      setWorkflowType(nextType);
-    }
+    switchWorkflowType(nextType);
     const toggles = Array.from(
       event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]'),
     );
@@ -388,68 +624,124 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     });
   };
 
-  const reset = () => {
-    const branchADefaults = getWorkflowSlotDefaults(
-      "branchA",
-      "codex",
-      modelOptionsByProvider,
-      serverConfigQuery.data?.providers,
-    );
-    const branchBDefaults = getWorkflowSlotDefaults(
-      "branchB",
-      "claudeAgent",
-      modelOptionsByProvider,
-      serverConfigQuery.data?.providers,
-    );
-    const mergeDefaults = getWorkflowSlotDefaults(
-      "merge",
-      "codex",
-      modelOptionsByProvider,
-      serverConfigQuery.data?.providers,
-    );
+  /** Applies only the options present, leaving other types' options alone. */
+  const applyTypeOptions = (options: WorkflowTypeOptions) => {
+    if (options.selfReviewEnabled !== undefined) setSelfReviewEnabled(options.selfReviewEnabled);
+    if (options.investigationSelfReviewEnabled !== undefined) {
+      setInvestigationSelfReviewEnabled(options.investigationSelfReviewEnabled);
+    }
+    if (options.documentType !== undefined) setDocumentType(options.documentType);
+    if (options.readerReviewEnabled !== undefined) {
+      setReaderReviewEnabled(options.readerReviewEnabled);
+    }
+    if (options.readerSlot !== undefined) setReaderSlot(options.readerSlot);
+  };
 
-    setWorkflowType("planning");
-    setDocumentType(DEFAULT_WORKFLOW_DOCUMENT_TYPE);
-    setReaderReviewEnabled(true);
+  const applySetup = (setup: WorkflowDialogSetup) => {
+    setActors(setup.actors);
+    setMergeProvider(setup.merge.provider);
+    setMergeModel(setup.merge.model);
+    setMergeModelOptions(setup.merge.modelOptions);
+    applyTypeOptions(setup);
+  };
+
+  /** The current rows, merge and the options `type` uses, as the dialog shows them. */
+  const captureSetup = (type: WorkflowTypeValue): WorkflowDialogSetup => ({
+    actors,
+    merge: { provider: mergeProvider, model: mergeModel, modelOptions: mergeModelOptions },
+    ...(type === "planning" ? { selfReviewEnabled } : {}),
+    ...(type === "document"
+      ? { selfReviewEnabled, documentType, readerReviewEnabled, readerSlot }
+      : {}),
+    ...(type === "investigation" ? { investigationSelfReviewEnabled } : {}),
+  });
+
+  // Switching keeps the edits made to the type being left for a later switch back, then loads
+  // the next type's edits or its saved setup. With neither, the rows stay and the type's
+  // options start from their defaults.
+  const switchWorkflowType = (next: WorkflowTypeValue) => {
+    if (next === workflowType) return;
+    stashedSetupsRef.current.set(workflowType, captureSetup(workflowType));
+    const setup = stashedSetupsRef.current.get(next) ?? savedWorkflowSetup(next);
+    if (setup) applySetup(setup);
+    else applyTypeOptions(WORKFLOW_TYPE_OPTION_DEFAULTS[next]);
+    setWorkflowType(next);
+  };
+
+  const reset = () => {
+    const { type, ...setup } = initialSetup();
+    stashedSetupsRef.current.clear();
+    setWorkflowType(type);
+    // Every type's options go back to their defaults before the starting setup applies.
+    for (const options of Object.values(WORKFLOW_TYPE_OPTION_DEFAULTS)) applyTypeOptions(options);
+    setPlansDirectory("plans");
+    setAutoPostReview(savedAutoPostReview(props.projectId));
+    applySetup(setup);
     setReaderPersona("");
-    setReaderSlot(null);
     setRequirementDraft({ text: "", mentions: [], cursor: 0 });
     setAttachedFilePaths([]);
     setProjectChangeNote(null);
     setReviewBranch("");
-    setPlansDirectory("plans");
-    setBranchAProvider(branchADefaults.provider);
-    setBranchAModel(branchADefaults.model);
-    setBranchAModelOptions(branchADefaults.modelOptions);
-    setBranchBProvider(branchBDefaults.provider);
-    setBranchBModel(branchBDefaults.model);
-    setBranchBModelOptions(branchBDefaults.modelOptions);
-    setMergeProvider(mergeDefaults.provider);
-    setMergeModel(mergeDefaults.model);
-    setMergeModelOptions(mergeDefaults.modelOptions);
-    setSelfReviewEnabled(true);
-    setInvestigationSelfReviewEnabled(false);
-    setAutoPostReview(false);
     setMaxCostUsd("");
     setError(null);
     setIsDragOverPrompt(false);
     dragDepthRef.current = 0;
+    attachmentGenerationRef.current += 1;
+    attachmentDraftIdRef.current = null;
+    // Reset runs after a workflow started, and that workflow's prompt references the copies.
+    materializedUploadIdsRef.current.clear();
+    setPendingAttachmentCount(0);
     submittingRef.current = false;
     setSubmitting(false);
   };
+
+  const discardMaterializedUploads = (uploadIds: ReadonlyArray<string>) => {
+    if (uploadIds.length === 0) return;
+    void readNativeApi()
+      ?.attachments.discardMaterialized({ uploadIds: [...uploadIds] })
+      .catch(() => undefined);
+  };
+
+  const discardAllMaterializedUploads = () => {
+    const uploadIds = [...materializedUploadIdsRef.current.values()];
+    materializedUploadIdsRef.current.clear();
+    discardMaterializedUploads(uploadIds);
+  };
+
+  // The host unmounts the dialog on close. Copies of files that were never submitted are
+  // not referenced anywhere, and uploads still in flight must not land afterwards.
+  const discardOnUnmountRef = useRef(discardAllMaterializedUploads);
+  discardOnUnmountRef.current = discardAllMaterializedUploads;
+  useEffect(
+    () => () => {
+      attachmentGenerationRef.current += 1;
+      // A submission in flight may still create a workflow whose prompt references them.
+      if (!submittingRef.current) discardOnUnmountRef.current();
+    },
+    [],
+  );
 
   const changeProject = (projectId: ProjectId) => {
     if (projectId === props.projectId || submittingRef.current) return;
     // A file-tree drop still authorizing against the old project must not land afterwards.
     projectGenerationRef.current += 1;
+    attachmentGenerationRef.current += 1;
     // File chips, @-mentions and the review branch belong to the old project's repository.
-    const dropsFiles = attachedFilePaths.length > 0 || requirementDraft.mentions.length > 0;
+    // A file still attaching is dropped too, so it counts toward the note.
+    const dropsFiles =
+      attachedFilePaths.length > 0 ||
+      pendingAttachmentCount > 0 ||
+      requirementDraft.mentions.length > 0;
+    setPendingAttachmentCount(0);
+    discardAllMaterializedUploads();
     const dropsBranch = reviewBranch.trim().length > 0;
     if (requirementDraft.mentions.length > 0) {
       setRequirementDraft((current) => ({ ...current, mentions: [] }));
     }
     setAttachedFilePaths([]);
     setReviewBranch("");
+    // Auto-post is opted into per project, so the new project's own choice applies.
+    setAutoPostReview(savedAutoPostReview(projectId));
     setProjectChangeNote(
       dropsFiles && dropsBranch
         ? "File references and the review branch were cleared for the new project."
@@ -463,15 +755,84 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     props.onProjectChange?.(projectId);
   };
 
-  const addAttachedFiles = (files: File[]) => {
+  /**
+   * Clipboard screenshots and browser-mode drops have no filesystem path. Upload them,
+   * have the server copy them to durable storage, and reference the returned absolute
+   * paths like any dragged file.
+   */
+  const attachPathlessFiles = async (files: File[]) => {
+    const api = readNativeApi();
+    const generation = attachmentGenerationRef.current;
+    const threadId = (attachmentDraftIdRef.current ??= ThreadId.makeUnsafe(
+      `workflow-draft-${crypto.randomUUID()}`,
+    ));
+    const isCurrent = () => generation === attachmentGenerationRef.current;
+    const uploadIds: string[] = [];
+    let uploadsReleased = false;
+    setPendingAttachmentCount((count) => count + files.length);
+    try {
+      if (!api) throw new Error("Native API is unavailable.");
+      const results = await Promise.allSettled(
+        files.map((file) => uploadAttachment(getServerHttpOrigin(), threadId, file)),
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled") uploadIds.push(result.value.uploadId);
+      }
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+      const saved = await api.attachments.materializeUploads({ threadId, uploadIds });
+      // The server released the uploads once the copies were complete.
+      uploadsReleased = true;
+      if (!isCurrent()) {
+        discardMaterializedUploads(saved.files.map((file) => file.uploadId));
+        return;
+      }
+      for (const file of saved.files) {
+        materializedUploadIdsRef.current.set(file.path, file.uploadId);
+      }
+      setAttachedFilePaths((current) =>
+        normalizeAttachedFilePaths([...current, ...saved.files.map((file) => file.path)]),
+      );
+      setProjectChangeNote(null);
+      setError(null);
+    } catch (cause) {
+      if (api && !uploadsReleased && uploadIds.length > 0) {
+        void api.attachments.releaseUploads({ threadId, uploadIds }).catch(() => undefined);
+      }
+      if (!isCurrent()) return;
+      toastManager.add({
+        type: "error",
+        title: files.length === 1 ? "Couldn't attach the file." : "Couldn't attach the files.",
+        description: cause instanceof Error ? cause.message : undefined,
+      });
+    } finally {
+      if (isCurrent()) setPendingAttachmentCount((count) => Math.max(0, count - files.length));
+    }
+  };
+
+  const addAttachedFiles = (allFiles: File[]) => {
+    const { withPath: files, pathless } = partitionAttachedFiles(allFiles, {
+      isElectron,
+      desktopBridge: window.desktopBridge,
+    });
+    // Browsers report a dropped folder as an empty file; neither can be uploaded.
+    const uploadable = pathless.filter((file) => file.size > 0);
+    if (uploadable.length < pathless.length) {
+      toastManager.add({
+        type: "warning",
+        title: "Empty files and folders can't be attached.",
+      });
+    }
+    if (uploadable.length > 0) {
+      void attachPathlessFiles(uploadable);
+    }
     if (files.length === 0) {
       return;
     }
 
-    const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-      window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
-    );
-    const { filePaths, missingPathCount, invalidPathCount } = resolveAttachedFileReferencePaths({
+    const normalizeAbsolutePathForComparison =
+      createCachedAbsolutePathComparisonNormalizer(normalizeLocalPath());
+    const { filePaths, invalidPathCount } = resolveAttachedFileReferencePaths({
       files,
       isElectron,
       desktopBridge: window.desktopBridge,
@@ -485,12 +846,6 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       setError(null);
     }
 
-    if (missingPathCount > 0) {
-      toastManager.add({
-        type: "warning",
-        title: "File attachments require the desktop app to resolve filesystem paths.",
-      });
-    }
     if (invalidPathCount > 0) {
       toastManager.add({
         type: "warning",
@@ -501,11 +856,22 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
 
   const removeAttachedFilePath = (filePath: string) => {
     setAttachedFilePaths((current) => current.filter((entry) => entry !== filePath));
+    const uploadId = materializedUploadIdsRef.current.get(filePath);
+    if (uploadId !== undefined) {
+      materializedUploadIdsRef.current.delete(filePath);
+      discardMaterializedUploads([uploadId]);
+    }
   };
 
   const onPromptPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
     const files = Array.from(event.clipboardData.files);
-    if (files.length === 0 || !isElectron) {
+    if (files.length === 0) {
+      return;
+    }
+    // In a browser, copied spreadsheet cells or rich text carry a rendered image next to the
+    // text; paste the text as the composer does. The desktop app keeps attaching files, since
+    // a Finder copy also carries the file name as text.
+    if (!isElectron && event.clipboardData.getData("text/plain").trim().length > 0) {
       return;
     }
     event.preventDefault();
@@ -653,9 +1019,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const normalizeAbsolutePathForComparison = createCachedAbsolutePathComparisonNormalizer(
-        window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
-      );
+      const normalizeAbsolutePathForComparison =
+        createCachedAbsolutePathComparisonNormalizer(normalizeLocalPath());
       const {
         filePaths: attachedFilePathsSnapshot,
         invalidPathCount: invalidAttachedFilePathCount,
@@ -702,9 +1067,48 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         projectId: props.projectId,
         dispatchModelsByProvider,
       });
-      const branchASlot = buildSlot(branchAProvider, branchASelection, branchAModelOptions);
-      const branchBSlot = buildSlot(branchBProvider, branchBSelection, branchBModelOptions);
+      const [branchASlot, branchBSlot, ...extraActorSlots] = actors.map((row, index) =>
+        buildSlot(row.provider, actorSelections[index]!, row.modelOptions),
+      );
+      if (!branchASlot || !branchBSlot) throw new Error("A workflow needs at least two models.");
+      // Extras are sent only for runs with more than two actors.
+      const extras = <K extends string>(key: K) =>
+        (extraActorSlots.length > 0 ? { [key]: extraActorSlots } : {}) as Partial<
+          Record<K, WorkflowModelSlot[]>
+        >;
       const mergeSlot = buildSlot(mergeProvider, mergeSelection, mergeModelOptions);
+      // The models as submitted (resolved and normalized) and this type's options.
+      // A reader the user picked, built once so the run and the saved setup agree. Without
+      // one, the reader follows the authors and merge model and is saved as `null`.
+      const pickedReaderSlot = readerSlot
+        ? buildSlot(readerSlot.provider, readerSelection, readerSlot.modelOptions)
+        : null;
+      const submittedSetup: SavedWorkflowSetup = {
+        actors: [branchASlot, branchBSlot, ...extraActorSlots].map(savedSlot),
+        merge: savedSlot(mergeSlot),
+        ...(workflowType === "planning" ? { selfReviewEnabled } : {}),
+        ...(workflowType === "document"
+          ? {
+              selfReviewEnabled,
+              documentType,
+              readerReviewEnabled,
+              reader: pickedReaderSlot ? savedSlot(pickedReaderSlot) : null,
+            }
+          : {}),
+        ...(workflowType === "investigation"
+          ? { selfReviewEnabled: investigationSelfReviewEnabled }
+          : {}),
+      };
+      // Saved only once the run exists, so a cancelled or failed start changes nothing.
+      const onCreated = (workflowId: string) => {
+        const preferences = useWorkflowCreatePreferencesStore.getState();
+        preferences.recordSubmitted(workflowType, submittedSetup);
+        // Only a review that will actually post keeps auto-post on for this project.
+        if (workflowType === "codeReview") {
+          preferences.recordAutoPost(props.projectId, autoPostReviewEffective);
+        }
+        props.onWorkflowCreated?.(workflowId);
+      };
       if (workflowType === "planning") {
         const result = await api.workflowPlatform.createRun({
           templateId: "builtin.planning.dual",
@@ -717,10 +1121,11 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             selfReviewEnabled,
             branchA: branchASlot,
             branchB: branchBSlot,
+            ...extras("additionalBranches"),
             merge: mergeSlot,
           },
         });
-        props.onWorkflowCreated?.(result.workflowId);
+        onCreated(result.workflowId);
       } else if (workflowType === "document") {
         const result = await api.workflowPlatform.createRun({
           templateId: DOCUMENT_WORKFLOW_TEMPLATE_ID,
@@ -737,19 +1142,22 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
               : {}),
             ...(readerReviewEnabled
               ? {
-                  reader: buildSlot(
-                    effectiveReaderSlot.provider,
-                    readerSelection,
-                    effectiveReaderSlot.modelOptions,
-                  ),
+                  reader:
+                    pickedReaderSlot ??
+                    buildSlot(
+                      effectiveReaderSlot.provider,
+                      readerSelection,
+                      effectiveReaderSlot.modelOptions,
+                    ),
                 }
               : {}),
             branchA: branchASlot,
             branchB: branchBSlot,
+            ...extras("additionalBranches"),
             merge: mergeSlot,
           },
         });
-        props.onWorkflowCreated?.(result.workflowId);
+        onCreated(result.workflowId);
         await navigate({ to: "/workflow/$workflowId", params: { workflowId: result.workflowId } });
       } else if (workflowType === "codeReview") {
         const result = await api.workflowPlatform.createRun({
@@ -763,13 +1171,18 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             ...(autoPostReviewEffective ? { autoPost: true } : {}),
             reviewerA: branchASlot,
             reviewerB: branchBSlot,
+            ...extras("additionalReviewers"),
             consolidation: mergeSlot,
           },
         });
-        props.onWorkflowCreated?.(result.workflowId);
+        onCreated(result.workflowId);
       } else if (workflowType === "investigation") {
         if (sameInvestigationInvestigatorModel) {
-          setError("Choose two different investigator models for Investigation workflows.");
+          setError(
+            actors.length === 2
+              ? "Choose two different investigator models for Investigation workflows."
+              : workflowActorDuplicateMessage("investigation"),
+          );
           submittingRef.current = false;
           setSubmitting(false);
           return;
@@ -785,10 +1198,11 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             selfReviewEnabled: investigationSelfReviewEnabled,
             investigatorA: branchASlot,
             investigatorB: branchBSlot,
+            ...extras("additionalInvestigators"),
             synthesis: mergeSlot,
           },
         });
-        props.onWorkflowCreated?.(result.workflowId);
+        onCreated(result.workflowId);
         await navigate({
           to: "/investigation/$workflowId",
           params: { workflowId: result.workflowId },
@@ -872,7 +1286,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                 onValueChange={(value) => {
                   const next = value[0];
                   if (WORKFLOW_TYPE_ORDER.includes(next as WorkflowTypeValue)) {
-                    setWorkflowType(next as WorkflowTypeValue);
+                    switchWorkflowType(next as WorkflowTypeValue);
                   }
                 }}
               >
@@ -934,7 +1348,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                   onDragLeaveCapture={onPromptFileMentionDragLeaveCapture}
                   onDropCapture={onPromptFileMentionDropCapture}
                 >
-                  {attachedFilePaths.length > 0 ? (
+                  {attachedFilePaths.length > 0 || pendingAttachmentCount > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {attachedFilePaths.map((filePath) => {
                         const displayPath = relativePathForDisplay(filePath, project?.cwd);
@@ -952,6 +1366,17 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                           />
                         );
                       })}
+                      {pendingAttachmentCount > 0 ? (
+                        <span
+                          className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-muted/50 px-1.5 text-ui text-muted-foreground"
+                          role="status"
+                        >
+                          <Spinner className="size-3.5" />
+                          {pendingAttachmentCount === 1
+                            ? "Attaching…"
+                            : `Attaching ${pendingAttachmentCount} files…`}
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
                   <ComposerPromptEditor
@@ -1015,7 +1440,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     {documentProfile.sections.map((section) => section.heading).join(" · ") ||
                       "As specified in the brief"}
                   </p>
-                  {sameDocumentAuthors ? (
+                  {sameDocumentAuthors && actorCount === 2 ? (
                     <p role="alert" className="text-ui text-destructive-foreground">
                       Document workflows need two different author models.
                     </p>
@@ -1024,88 +1449,91 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
               ) : null}
             </div>
             <div className="flex min-w-0 flex-col gap-4">
-              <section aria-label="Models" className="flex flex-col gap-2">
+              {/* A container, so the indents below follow SlotRow's own label breakpoint. */}
+              <section aria-label="Models" className="@container/models flex flex-col gap-2">
                 <SectionLabel as="h3">Models</SectionLabel>
-                <SlotRow
-                  providers={serverConfigQuery.data?.providers}
-                  label={
-                    workflowType === "planning" || workflowType === "document"
-                      ? "Author A"
-                      : workflowType === "investigation"
-                        ? "Investigator A"
-                        : "Reviewer A"
-                  }
-                  provider={branchAProvider}
-                  model={branchASelection}
-                  modelOptions={branchAModelOptions}
-                  modelOptionsByProvider={modelOptionsByProvider}
-                  onProviderModelChange={(provider, model) => {
-                    setBranchAProvider(provider);
-                    setBranchAModel(model);
-                    setBranchAModelOptions(undefined);
-                    useModelPreferencesStore
-                      .getState()
-                      .setLastWorkflowProvider("branchA", provider);
-                    recordModelSelection(provider, model, undefined);
-                  }}
-                  onModelOptionsChange={(modelOptions) => {
-                    setBranchAModelOptions(modelOptions);
-                    recordModelSelection(
-                      branchAProvider,
-                      branchASelection,
-                      normalizeWorkflowSlotModelOptions(
-                        branchAProvider,
-                        branchASelection,
-                        modelOptions,
-                        getWorkflowModelCapabilities(
-                          serverConfigQuery.data?.providers ?? [],
-                          ProviderDriverKind.make(branchAProvider),
-                          branchASelection,
-                        ),
-                      ),
-                    );
-                  }}
-                />
-                <SlotRow
-                  providers={serverConfigQuery.data?.providers}
-                  label={
-                    workflowType === "planning" || workflowType === "document"
-                      ? "Author B"
-                      : workflowType === "investigation"
-                        ? "Investigator B"
-                        : "Reviewer B"
-                  }
-                  provider={branchBProvider}
-                  model={branchBSelection}
-                  modelOptions={branchBModelOptions}
-                  modelOptionsByProvider={modelOptionsByProvider}
-                  onProviderModelChange={(provider, model) => {
-                    setBranchBProvider(provider);
-                    setBranchBModel(model);
-                    setBranchBModelOptions(undefined);
-                    useModelPreferencesStore
-                      .getState()
-                      .setLastWorkflowProvider("branchB", provider);
-                    recordModelSelection(provider, model, undefined);
-                  }}
-                  onModelOptionsChange={(modelOptions) => {
-                    setBranchBModelOptions(modelOptions);
-                    recordModelSelection(
-                      branchBProvider,
-                      branchBSelection,
-                      normalizeWorkflowSlotModelOptions(
-                        branchBProvider,
-                        branchBSelection,
-                        modelOptions,
-                        getWorkflowModelCapabilities(
-                          serverConfigQuery.data?.providers ?? [],
-                          ProviderDriverKind.make(branchBProvider),
-                          branchBSelection,
-                        ),
-                      ),
-                    );
-                  }}
-                />
+                {actors.map((row, index) => {
+                  const selection = actorSelections[index]!;
+                  const preferenceSlot = index === 0 ? "branchA" : index === 1 ? "branchB" : null;
+                  const rowError =
+                    actorProviderErrors[index] ??
+                    (actorCount > 2 && duplicateActorIndexes.has(index)
+                      ? workflowActorDuplicateMessage(workflowType)
+                      : null);
+                  return (
+                    <SlotRow
+                      key={row.key}
+                      providers={serverConfigQuery.data?.providers}
+                      label={workflowActorRowLabel(workflowType, index)}
+                      provider={row.provider}
+                      model={selection}
+                      modelOptions={row.modelOptions}
+                      modelOptionsByInstance={modelOptionsByInstance}
+                      providerUnavailableReason={workflowProviderUnavailableReason}
+                      error={rowError}
+                      reserveTraitsColumn
+                      // Always reserved, so adding a removable author never shifts the fields.
+                      reserveTrailing
+                      onProviderModelChange={(provider, model) => {
+                        updateActor(row.key, { provider, model, modelOptions: undefined });
+                        if (preferenceSlot) {
+                          useModelPreferencesStore
+                            .getState()
+                            .setLastWorkflowProvider(preferenceSlot, provider);
+                        }
+                        recordModelSelection(provider, model, undefined);
+                      }}
+                      onModelOptionsChange={(modelOptions) => {
+                        updateActor(row.key, { modelOptions });
+                        recordModelSelection(
+                          row.provider,
+                          selection,
+                          normalizeWorkflowSlotModelOptions(
+                            row.provider,
+                            selection,
+                            modelOptions,
+                            getWorkflowModelCapabilities(
+                              serverConfigQuery.data?.providers ?? [],
+                              ProviderDriverKind.make(row.provider),
+                              selection,
+                            ),
+                          ),
+                        );
+                      }}
+                      trailing={
+                        index >= 2 ? (
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Remove ${workflowActorRowLabel(workflowType, index)}`}
+                            disabled={submitting}
+                            onClick={() => removeActor(row.key)}
+                          >
+                            <XIcon aria-hidden="true" className="size-3.5" />
+                          </Button>
+                        ) : null
+                      }
+                    />
+                  );
+                })}
+                <div className="flex min-w-0 items-center @sm/models:ps-26">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={submitting || actorCount >= actorMax}
+                    onClick={addActor}
+                  >
+                    <PlusIcon aria-hidden="true" className="size-3.5" />
+                    {workflowAddActorLabel(workflowType)}
+                  </Button>
+                </div>
+                {actorsOverMax ? (
+                  <p role="alert" className="text-ui text-destructive-foreground">
+                    {workflowActorLimitMessage(workflowType)}
+                  </p>
+                ) : null}
                 <SlotRow
                   providers={serverConfigQuery.data?.providers}
                   label={
@@ -1120,7 +1548,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                   provider={mergeProvider}
                   model={mergeSelection}
                   modelOptions={mergeModelOptions}
-                  modelOptionsByProvider={modelOptionsByProvider}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  // The merge is a read-only turn for every workflow type.
+                  providerUnavailableReason={workflowProviderUnavailableReason}
+                  error={mergeProviderError}
+                  reserveTraitsColumn
+                  reserveTrailing
                   onProviderModelChange={(provider, model) => {
                     setMergeProvider(provider);
                     setMergeModel(model);
@@ -1146,6 +1579,21 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     );
                   }}
                 />
+                {actorCount > 2 ? (
+                  // The estimate covers the whole run, merge included, so it closes the
+                  // section as a footer. It spans the full section width: indented to the
+                  // field column it wraps and leaves "merge" on a line of its own.
+                  <p data-slot="workflow-turn-estimate" className="text-2xs text-muted-foreground">
+                    {formatWorkflowTurnEstimate(
+                      workflowType,
+                      actorCount,
+                      workflowType === "investigation"
+                        ? investigationSelfReviewEnabled
+                        : selfReviewEnabled,
+                      readerReviewEnabled,
+                    )}
+                  </p>
+                ) : null}
               </section>
               {workflowType === "document" ? (
                 <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
@@ -1180,7 +1628,9 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                         provider={effectiveReaderSlot.provider}
                         model={readerSelection}
                         modelOptions={effectiveReaderSlot.modelOptions}
-                        modelOptionsByProvider={modelOptionsByProvider}
+                        modelOptionsByInstance={modelOptionsByInstance}
+                        providerUnavailableReason={workflowProviderUnavailableReason}
+                        error={readerProviderError}
                         onProviderModelChange={(provider, model) =>
                           setReaderSlot({ provider, model })
                         }
@@ -1205,8 +1655,10 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
               {workflowType === "codeReview" ? (
                 <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
                   <WorkflowOptionCheckbox
-                    disabled={!canAutoPostReview}
-                    checked={autoPostReviewEffective}
+                    // A remembered opt-in shows as checked before a PR is named, and stays
+                    // enabled so it can be turned off.
+                    disabled={!canAutoPostReview && !autoPostReview}
+                    checked={autoPostReview}
                     onCheckedChange={setAutoPostReview}
                     label="Post merged review to the PR when it finishes"
                     description={autoPostReviewDescription}
@@ -1272,7 +1724,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                   />
                 </WorkflowOptionField>
               </WorkflowOptions>
-              {sameInvestigationInvestigatorModel ? (
+              {sameInvestigationInvestigatorModel && actorCount === 2 ? (
                 <p className="text-ui text-destructive-foreground">
                   Investigation workflows require two different investigator models.
                 </p>

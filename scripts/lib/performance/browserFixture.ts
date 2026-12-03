@@ -18,7 +18,7 @@ export const IMAGE_BYTES = Buffer.from(
 );
 
 /** Wire fixtures shared unchanged by the pinned baseline and candidate builds. */
-export function createBrowserFixture(protocolVersion = 1) {
+export function createBrowserFixture(protocolVersion = 1, sidebarBatch?: "replay" | "churn") {
   const time = fixture.epoch;
   const messages = (count: number, prefix = "perf-message") =>
     Array.from({ length: count }, (_, i) => {
@@ -82,6 +82,12 @@ export function createBrowserFixture(protocolVersion = 1) {
     thread(SMALL_THREAD, "Performance small thread", 20, "perf-small-message"),
     ...STREAM_THREADS.map((id) => thread(id, id, 2, `${id}-message`)),
   ];
+  const sidebar = sidebarBatch
+    ? Array.from({ length: 1000 - threads.length }, (_, index) =>
+        thread("perf-sidebar-" + index, "Performance sidebar " + index, 0, ""),
+      )
+    : [];
+  threads.push(...sidebar);
   const paginatedThreads = new Set<string>();
   const commands = Array.from(
     { length: fixture.chat.messages / fixture.chat.toolEvery },
@@ -149,10 +155,12 @@ export function createBrowserFixture(protocolVersion = 1) {
       hasOlderMessages: selected.length < t.messages.length,
       hasOlderCheckpoints: false,
       hasOlderCommandExecutions: false,
-      oldestLoadedMessageCursor: {
-        createdAt: selected[0]!.createdAt,
-        messageId: selected[0]!.id,
-      },
+      oldestLoadedMessageCursor: selected[0]
+        ? {
+            createdAt: selected[0]!.createdAt,
+            messageId: selected[0]!.id,
+          }
+        : null,
       oldestLoadedCheckpointTurnCount: null,
       oldestLoadedCommandExecutionCursor: null,
       detailSequence: sequence,
@@ -229,18 +237,26 @@ export function createBrowserFixture(protocolVersion = 1) {
           return { snapshot: null, generation: 0, sequence: 0 };
         case "projects.cloneList":
           return [];
+        case "projects.listRepositories":
+          return [];
+        case "worktrees.list":
+          return { projects: [] };
+        case "upstreamPorts.listProjects":
+          return { projects: [] };
+        case "scheduledTasks.list":
+          return { revision: 0, tasks: [] };
+        case "scheduledTasks.claimNotifications":
+          return { notifications: [], leaseExpiresAt: time };
+        case "usage.getThreadTurns":
+          return { turns: [], firstTurnId: null, earlierTurnCount: 0 };
+        case "usage.getAccounts":
+          return [];
+        case "mcp.getHubStatus":
+          return { servers: [] };
         case "worktrees.getTransition":
           return null;
         case "worktrees.threadState":
-          return {
-            recovery: "none",
-            worktreePath: null,
-            branch: "main",
-            directoryExists: true,
-            registration: "none",
-            branchExists: true,
-            defaultBranch: "main",
-          };
+          return { kind: "ready", location: "projectFolder", path: "/fixture", branch: "main" };
         case "server.getProjectSettings":
           return resolveProjectSettings({
             projectId: ProjectId.makeUnsafe(String(body.projectId)),
@@ -274,6 +290,12 @@ export function createBrowserFixture(protocolVersion = 1) {
           };
         case "nativeOperation.list":
           return [];
+        case "nativeOperation.historyRecovery":
+          return null;
+        case "nativeOperation.markRead":
+          return null;
+        case "terminal.close":
+          return null;
         case "prHub.getThreadLinks":
           return [];
         case "pullRequestWatches.list":
@@ -360,7 +382,7 @@ export function createBrowserFixture(protocolVersion = 1) {
     nextEvents() {
       streamingFrame++;
       const replace = streamingFrame % 20 === 1;
-      return STREAM_THREADS.map((id) => {
+      const streamEvents = STREAM_THREADS.map((id) => {
         const t = threads.find((t) => t.id === id)!;
         const current = t.messages[1]!;
         sequence++;
@@ -381,7 +403,7 @@ export function createBrowserFixture(protocolVersion = 1) {
           causationEventId: null,
           correlationId: null,
           metadata: {},
-          type: "thread.message-sent",
+          type: "thread.message-sent" as const,
           payload: {
             threadId: id,
             messageId: current.id,
@@ -394,6 +416,67 @@ export function createBrowserFixture(protocolVersion = 1) {
           },
         };
       });
+      const event = <T extends string, P extends Record<string, unknown>>(
+        id: string,
+        type: T,
+        payload: P,
+      ) => ({
+        sequence: ++sequence,
+        eventId: "perf-event-" + sequence,
+        aggregateKind: "thread",
+        aggregateId: id,
+        occurredAt: time,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type,
+        payload,
+      });
+      if (sidebarBatch === "replay") {
+        const events = [...streamEvents];
+        for (let index = 0; index < 32; index++) {
+          const { id } = sidebar[(streamingFrame * 32 + index) % sidebar.length]!;
+          events.push(
+            event(id, "thread.message-sent", {
+              threadId: id,
+              messageId: id + "-summary",
+              role: "assistant",
+              text: "Fixture replay",
+              turnId: null,
+              streaming: false,
+              createdAt: time,
+              updatedAt: time,
+            }),
+          );
+        }
+        return events;
+      } else if (sidebarBatch === "churn") {
+        const events: Array<
+          | (typeof streamEvents)[number]
+          | ReturnType<typeof event<"thread.created" | "thread.deleted", Record<string, unknown>>>
+        > = [...streamEvents];
+        for (let index = 0; index < 4; index++) {
+          const id = "perf-ephemeral-" + streamingFrame + "-" + index;
+          events.push(
+            event(id, "thread.created", {
+              threadId: id,
+              projectId: "perf-project",
+              title: "Ephemeral fixture",
+              model: "gpt-5",
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "main",
+              worktreePath: null,
+              createdAt: time,
+              updatedAt: time,
+            }),
+          );
+          events.push(event(id, "thread.deleted", { threadId: id, deletedAt: time }));
+        }
+        return events;
+      }
+      return streamEvents;
     },
   };
 }

@@ -34,6 +34,7 @@ export interface CliRelease {
 }
 export const RELEASE_MANIFEST_URL =
   "https://github.com/lopes-felipe/f5/releases/latest/download/f5-cli-release.json";
+export const REMOTE_RUNTIME_PINS_FILE = "remote-runtime-pins.json";
 export function versionToken(value: unknown): string {
   if (
     typeof value !== "string" ||

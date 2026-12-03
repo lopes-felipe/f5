@@ -1,7 +1,9 @@
 import "./stdioErrors";
+import { createDesktopProcessMetrics } from "./desktopProcessMetrics";
 import { systemLocale } from "./systemLocale";
 import { installKeepAwake } from "./keepAwake/install";
 import { registerHtmlPreviewIpc } from "./htmlPreview";
+import { registerActiveHtmlFilePreview } from "./activeHtmlFilePreview";
 import {
   appZoomMenu,
   selectAppZoomWindow,
@@ -27,6 +29,7 @@ import {
 import {
   createEmbeddedFrameNavigationGuard,
   installAppFramePermissionPolicy,
+  isAppRendererUrl,
 } from "./appFramePolicy";
 import { createDesktopCliInstaller } from "./cliCommand";
 import { compileCachePreloadArgs } from "./compileCachePreload";
@@ -37,6 +40,18 @@ import { recoverUpdateSession, restoreUpdateWindows } from "./updateRecovery";
 import { createUpdaterInstallerAdapter } from "./updateInstallerAdapter";
 import { createUpdateInstaller } from "./updateInstall";
 import { assertUpdateCaller } from "./updateIpc";
+import {
+  APP_ICON_ARGUMENT,
+  APP_ICON_CHANGED_CHANNEL,
+  createAppIconController,
+  createDockChoicePublisher,
+  readAppIconState,
+  readDockStartedAt,
+  registerAppIconIpc,
+  writeAppIconState,
+  type AppIconController,
+} from "./appIcon";
+import { APP_BUNDLE_ID } from "@t3tools/shared/appIdentity";
 import { revealSenderWindow } from "./revealWindow";
 import { createUpdateController } from "./updateController";
 import { hasCachedUpdate } from "./updateCache";
@@ -58,7 +73,7 @@ import {
   VmSlotReservations,
 } from "./vm/vmBackendLauncher";
 import { VM_REFUSED_EXIT_CODE, VM_STOP_FAILED_EXIT_CODE } from "./vm/vmSupervisor";
-import { isLinuxVmProfile } from "@t3tools/shared/profileExecution";
+import { isLinuxVmProfile, profileExecutionEnvironment } from "@t3tools/shared/profileExecution";
 import { computerHostMetadata } from "@t3tools/shared/computerExecution";
 import {
   assertFileActionCaller,
@@ -67,9 +82,11 @@ import {
   macRevealLaunch,
   registerDesktopFileActions,
 } from "./fileActions";
+import { createAppIpcRegistrar } from "./ipcRegistry";
 import { profilePreviewPartition } from "./profileRuntime";
 import { CaptureShortcut } from "./snapShot/CaptureShortcut";
 import { captureBoundedPage } from "./preview/capture";
+import { withPreviewWake } from "./preview/previewWake";
 import { capturePreviewSnapshotPage } from "./preview/snapshotScript";
 import { PreviewPicker } from "./preview/PreviewPicker";
 import { previewLocationPromptOptions } from "./preview/locationPrompt";
@@ -85,11 +102,11 @@ import {
 } from "./preview/automationControl";
 import { pathToFileURL } from "node:url";
 import { installGuestControls } from "./preview/guestControls";
-import { BrowserProfiles } from "./preview/BrowserProfiles";
+import { BrowserProfiles, browserProfileAllowsAgents } from "./preview/BrowserProfiles";
 import { BrowserImport } from "./browserImport/BrowserImport";
 import {
   createDeferredNavigationStopper,
-  gateMainFrameRequests,
+  gatePreviewRequests,
 } from "./preview/previewNavigationGuard";
 import { registerPreviewWindowOpen } from "./preview/previewWindowOpen";
 import { installAgentDownloadHandler } from "./preview/agentDownloads";
@@ -100,6 +117,7 @@ import { captureMacWindow } from "./snapShot/MacSnapShot";
 import { profileStateDir } from "@t3tools/shared/profilePaths";
 import { closeWindowsForQuit } from "./quitPreflight";
 import { classifyQuitRequest, makeQuitStallTracker, type QuitRequestDecision } from "./quitStall";
+import { startShutdownSpan, waitForShutdownCleanup, withShutdownSpan } from "./shutdownTrace";
 import { resolveLinuxDisableFeaturesSwitch } from "./linuxColorManager";
 import { createDesktopTheme } from "./desktopTheme";
 import { installDesktopAttention } from "./desktopAttention";
@@ -172,6 +190,12 @@ import * as FS from "node:fs";
 import * as OS from "node:os";
 import * as Path from "node:path";
 import { releasePreviewCaptures } from "./preview/capture";
+import {
+  fitsConnectedDisplay,
+  persistMainWindowPlacement,
+  readMainWindowPlacement,
+  showMainWindowWhenReady,
+} from "./mainWindowBounds";
 
 import {
   app,
@@ -188,6 +212,7 @@ import {
   protocol,
   Notification,
   safeStorage,
+  screen,
   shell,
   session as electronSession,
   webContents as electronWebContents,
@@ -242,6 +267,7 @@ import {
   claimRecentInstall,
 } from "./updateMachine";
 import { normalizeDesktopUpdateReleaseNotes } from "./updateReleaseNotes";
+import { f5GitHubFeedOptions } from "./updateGitHubProvider";
 import { isArm64HostRunningIntelBuild, resolveDesktopRuntimeInfo } from "./runtimeArch";
 import { formatErrorMessage, loadPreviewURL } from "./previewNavigationErrors";
 import { PreviewRuntime, type PreviewTabEntry } from "./preview/PreviewRuntime";
@@ -265,6 +291,41 @@ import {
   type AppActivationEntry,
 } from "./appActivationQueue";
 import { startDesktopAppControl, type DesktopAppRequest } from "@t3tools/shared/desktopAppControl";
+import {
+  PICK_FOLDER_CHANNEL,
+  CONFIRM_CHANNEL,
+  SET_THEME_CHANNEL,
+  CONTEXT_MENU_CHANNEL,
+  READ_CLIPBOARD_TEXT_CHANNEL,
+  COPY_IMAGE_CHANNEL,
+  DOWNLOAD_IMAGE_CHANNEL,
+  OPEN_EXTERNAL_CHANNEL,
+  OPEN_THREAD_WINDOW_CHANNEL,
+  MAX_DESKTOP_WINDOWS,
+  OPEN_THREAD_WINDOW_MIN_INTERVAL_MS,
+  MENU_ACTION_CHANNEL,
+  TRACKPAD_SCROLL_CHANNEL,
+  UPDATE_STATE_CHANNEL,
+  UPDATE_GET_STATE_CHANNEL,
+  UPDATE_DOWNLOAD_CHANNEL,
+  UPDATE_INSTALL_CHANNEL,
+  UPDATE_CHECK_CHANNEL,
+  UPDATE_SET_CHANNEL_CHANNEL,
+  UPDATE_CLAIM_RECENT_INSTALL_CHANNEL,
+  PREVIEW_RECORDING_FRAME_CHANNEL,
+  PREVIEW_STATE_CHANNEL,
+  PREVIEW_TAB_SCOPE_SEPARATOR,
+  PREVIEW_WEBVIEW_PREFERENCES,
+  PREVIEW_DEFAULT_ZOOM_FACTOR,
+  PREVIEW_CAPTURE_MAX_EDGE_PX,
+  PREVIEW_CAPTURE_MAX_PIXELS,
+  PREVIEW_AUTOMATION_MAX_EVALUATION_BYTES,
+  PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS,
+  PREVIEW_AUTOMATION_WAIT_INTERVAL_MS,
+  PREVIEW_AUTOMATION_PRINTABLE_KEY_PATTERN,
+  PREVIEW_AUTOMATION_SUPPORTED_PUNCTUATION_KEYS,
+  PREVIEW_AUTOMATION_SUPPORTED_NAMED_KEYS,
+} from "./main/desktopConstants";
 
 const shellEnvironmentStartedAt = performance.now();
 let shellEnvironmentPrepared = false;
@@ -275,30 +336,7 @@ const shellEnvironmentReady = syncShellEnvironment().then((prepared) => {
 });
 /** Main windows awaiting their first composer-ready marker, by renderer id. */
 const windowCreatedAtByWebContentsId = new Map<number, number>();
-
-const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
-const CONFIRM_CHANNEL = "desktop:confirm";
-const SET_THEME_CHANNEL = "desktop:set-theme";
-const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
-const READ_CLIPBOARD_TEXT_CHANNEL = "desktop:read-clipboard-text";
-const COPY_IMAGE_CHANNEL = "desktop:copy-image";
-const DOWNLOAD_IMAGE_CHANNEL = "desktop:download-image";
-const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
-const OPEN_THREAD_WINDOW_CHANNEL = "desktop:open-thread-window";
-const MAX_DESKTOP_WINDOWS = 12;
-const OPEN_THREAD_WINDOW_MIN_INTERVAL_MS = 500;
 const lastOpenThreadWindowAtByRenderer = new Map<number, number>();
-const MENU_ACTION_CHANNEL = "desktop:menu-action";
-const TRACKPAD_SCROLL_CHANNEL = "desktop:trackpad-scroll";
-const UPDATE_STATE_CHANNEL = "desktop:update-state";
-const UPDATE_GET_STATE_CHANNEL = "desktop:update-get-state";
-const UPDATE_DOWNLOAD_CHANNEL = "desktop:update-download";
-const UPDATE_INSTALL_CHANNEL = "desktop:update-install";
-const UPDATE_CHECK_CHANNEL = "desktop:update-check";
-const UPDATE_SET_CHANNEL_CHANNEL = "desktop:update-set-channel";
-const UPDATE_CLAIM_RECENT_INSTALL_CHANNEL = "desktop:update-claim-recent-install";
-const PREVIEW_RECORDING_FRAME_CHANNEL = "desktop-preview:recording-frame";
-const PREVIEW_STATE_CHANNEL = "desktop-preview:state";
 const lastPreviewStateEmissionByTabId = new Map<
   string,
   {
@@ -307,14 +345,13 @@ const lastPreviewStateEmissionByTabId = new Map<
     readonly faviconDataUrl: string | null;
   }
 >();
-const PREVIEW_TAB_SCOPE_SEPARATOR = ":";
 const STATE_DIR_CONFIG = resolveDesktopStateDirConfig(process.env);
 const STATE_DIR = STATE_DIR_CONFIG.stateDir;
 const DESKTOP_SCHEME = "t3";
 const ROOT_DIR = Path.resolve(__dirname, "../../..");
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const APP_DISPLAY_NAME = isDevelopment ? "F5 (Dev)" : "F5";
-const APP_USER_MODEL_ID = "io.github.lopesfelipe.f5";
+const APP_USER_MODEL_ID = APP_BUNDLE_ID;
 const USER_DATA_DIR_NAME = isDevelopment ? "f5-dev" : "f5";
 const LEGACY_USER_DATA_DIR_NAMES = isDevelopment
   ? ["T3 Code (Dev)", "t3code-dev"]
@@ -327,46 +364,6 @@ const LOG_FILE_MAX_FILES = 10;
 const APP_RUN_ID = Crypto.randomBytes(6).toString("hex");
 const AUTO_UPDATE_STARTUP_DELAY_MS = 15_000;
 const AUTO_UPDATE_POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
-
-const PREVIEW_WEBVIEW_PREFERENCES = "contextIsolation=true,sandbox=true,nodeIntegration=false";
-const PREVIEW_DEFAULT_ZOOM_FACTOR = 1;
-const PREVIEW_CAPTURE_MAX_EDGE_PX = 1600;
-const PREVIEW_CAPTURE_MAX_PIXELS = 2_000_000;
-const PREVIEW_AUTOMATION_MAX_EVALUATION_BYTES = 64_000;
-const PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS = 15_000;
-const PREVIEW_AUTOMATION_WAIT_INTERVAL_MS = 100;
-const PREVIEW_AUTOMATION_PRINTABLE_KEY_PATTERN = /^[A-Za-z0-9]$/;
-const PREVIEW_AUTOMATION_SUPPORTED_PUNCTUATION_KEYS: ReadonlySet<string> = new Set([
-  "`",
-  "-",
-  "=",
-  "[",
-  "]",
-  "\\",
-  ";",
-  "'",
-  ",",
-  ".",
-  "/",
-]);
-const PREVIEW_AUTOMATION_SUPPORTED_NAMED_KEYS: ReadonlySet<string> = new Set([
-  "Backspace",
-  "Tab",
-  "Enter",
-  "Escape",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Delete",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "Space",
-  "Insert",
-  ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
-]);
 
 type DesktopUpdateErrorContext = DesktopUpdateState["errorContext"];
 
@@ -461,9 +458,10 @@ function profileWindows(profileId: string): BrowserWindow[] {
   );
 }
 const desktopNotifications = new DesktopNotificationRegistry({
-  create: ({ icon, ...input }) =>
+  create: ({ icon, requireInteraction, ...input }) =>
     new Notification({
       ...input,
+      ...(requireInteraction && process.platform === "win32" ? { timeoutType: "never" } : {}),
       // macOS always shows the app icon; Windows and Linux show the status glyph.
       ...(icon && process.platform !== "darwin"
         ? { icon: nativeImage.createFromDataURL(icon) }
@@ -547,9 +545,12 @@ function authorizeAppMainFrame(event: Electron.IpcMainInvokeEvent, purpose: stri
       const profileId = profileByWebContentsId.get(id);
       return profileId && backends.has(profileId) ? profileId : undefined;
     },
-    expectedOrigin: isDevelopment ? new URL(mainRendererUrl()).origin : `${DESKTOP_SCHEME}://app`,
+    expectedOrigin: appRendererOrigin(),
     purpose,
   });
+}
+function appRendererOrigin(): string {
+  return isDevelopment ? new URL(mainRendererUrl()).origin : `${DESKTOP_SCHEME}://app`;
 }
 let computerSystem:
   | {
@@ -1021,6 +1022,7 @@ const previewTabs = previewRuntime.tabs;
 const previewAutomationControl = new PreviewAutomationControl();
 const previewDiagnostics = new PreviewDiagnostics();
 interface PreviewRecordingOwnership {
+  readonly agent: boolean;
   readonly ownerWebContentsId: number;
   readonly scopedTabId: string;
 }
@@ -1117,7 +1119,10 @@ const locationPromptsByGuest = new WeakMap<Electron.WebContents, AbortController
 
 function markAgentNavigation(tabId: string): void {
   const entry = lookupPreviewTabEntry(tabId);
-  if (entry) entry.agentNavigationUntil = Date.now() + AGENT_NAVIGATION_GRACE_MS;
+  if (entry) {
+    entry.agentNavigationUntil = Date.now() + AGENT_NAVIGATION_GRACE_MS;
+    entry.agentNetworkRestricted = true;
+  }
   const guest = getPreviewWebContents(tabId);
   if (guest) locationPromptsByGuest.get(guest)?.abort();
 }
@@ -1126,7 +1131,11 @@ function markAgentNavigation(tabId: string): void {
 function isAgentPreviewNavigation(tabId: string): boolean {
   if (previewAutomationControl.isActive(tabId)) return true;
   const entry = lookupPreviewTabEntry(tabId);
-  return entry?.agentNavigationActive === true || (entry?.agentNavigationUntil ?? 0) > Date.now();
+  return (
+    entry?.agentNetworkRestricted === true ||
+    entry?.agentNavigationActive === true ||
+    (entry?.agentNavigationUntil ?? 0) > Date.now()
+  );
 }
 
 function recordBlockedAgentNavigation(tabId: string, url: string): void {
@@ -1136,6 +1145,7 @@ function recordBlockedAgentNavigation(tabId: string, url: string): void {
 
 /** Fails an automation action when the tab is showing a page outside the allowed sites. */
 function requireAllowedPreviewPage(tabId: string, guest: Electron.WebContents): void {
+  requireAgentBrowserProfile(tabId);
   const entry = lookupPreviewTabEntry(tabId);
   const blockedHost = entry?.blockedHost;
   if (entry && blockedHost) {
@@ -1153,6 +1163,11 @@ function requireAllowedPreviewPage(tabId: string, guest: Electron.WebContents): 
       `The preview is showing ${hostOfUrl(url) ?? "a page"}, which is not in the allowed sites list.`,
     );
   }
+}
+
+function requireAgentBrowserProfile(tabId: string): void {
+  if (lookupPreviewTabEntry(tabId)?.browserProfileAllowsAgents !== true)
+    throw new Error("Enable agent access for this browser profile in Settings before using it.");
 }
 
 function getSafeTheme(rawTheme: unknown): DesktopTheme | null {
@@ -1489,14 +1504,18 @@ function registerPreviewWebContents(tabId: string, webContentsId: number): boole
   const isRefusedPreviewUrl = (url: string): boolean =>
     url !== "about:blank" && !getSafePreviewUrl(url, previewTabExternalHosts(tabId));
   const navigationStopper = createDeferredNavigationStopper(guest);
-  const removeRequestGate = gateMainFrameRequests(guest, isRefusedPreviewUrl);
+  const removeRequestGate = gatePreviewRequests(guest, (url, type) => {
+    if (type !== "mainFrame" && !lookupPreviewTabEntry(tabId)?.agentNetworkRestricted) return false;
+    return isRefusedPreviewUrl(url.replace(/^ws(s?):/u, "http$1:"));
+  });
   const onDidStartNavigation = (
     details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => {
     if (!details.isMainFrame || details.isSameDocument) return;
-    navigationStopper.navigationStarted();
     // A load that starts agent-driven stays so through every redirect until it settles.
     const currentEntry = lookupPreviewTabEntry(tabId);
+    if (currentEntry?.webContentsId === webContentsId) currentEntry.documentGeneration += 1;
+    navigationStopper.navigationStarted();
     if (currentEntry && isAgentPreviewNavigation(tabId)) currentEntry.agentNavigationActive = true;
     // Backstop for navigations that bypass will-navigate (history, reload, renderer-initiated).
     if (!isRefusedPreviewUrl(details.url)) return;
@@ -1793,8 +1812,8 @@ function requirePreviewWebContents(tabId: unknown): Electron.WebContents {
  */
 function previewAutomationStatus(tabId: string): PreviewAutomationStatus {
   const guest = getPreviewWebContents(tabId);
-  if (!guest) {
-    const entry = lookupPreviewTabEntry(tabId);
+  const entry = lookupPreviewTabEntry(tabId);
+  if (!guest || !entry?.browserProfileAllowsAgents) {
     return {
       available: false,
       visible: false,
@@ -1804,7 +1823,6 @@ function previewAutomationStatus(tabId: string): PreviewAutomationStatus {
       loading: false,
     };
   }
-  const entry = lookupPreviewTabEntry(tabId);
   const popupOpen = (entry?.popupCount ?? 0) > 0;
   return {
     available: true,
@@ -1835,12 +1853,12 @@ async function runPreviewAutomationAction<T>(
       requireAllowedPreviewPage(tabId, guest);
       markAgentNavigation(tabId);
       try {
-        const value = await run(guest, checkpoint);
+        const value = await withPreviewWake(guest, () => run(guest, checkpoint));
         requireAllowedPreviewPage(tabId, guest);
         return value;
       } finally {
         // The page load a click triggers may start after the action returns.
-        markAgentNavigation(tabId);
+        if (!checkpoint.signal?.aborted) markAgentNavigation(tabId);
       }
     });
     complete("succeeded");
@@ -1860,7 +1878,9 @@ function cancelPreviewAutomation(tabId: string): void {
   // The user took over: their own navigations are theirs again.
   const entry = lookupPreviewTabEntry(tabId);
   if (!entry) return;
+  entry.documentGeneration += 1;
   entry.agentNavigationUntil = 0;
+  entry.agentNetworkRestricted = false;
   if (entry.agentNavigationActive) {
     entry.agentNavigationActive = false;
     // A slow agent load must not replace the page the user now controls.
@@ -1870,9 +1890,12 @@ function cancelPreviewAutomation(tabId: string): void {
 
 /** A small JPEG of the visible page for the live agent card; never sent to providers. */
 async function capturePreviewThumbnail(tabId: string): Promise<string | null> {
+  if (!lookupPreviewTabEntry(tabId)?.browserProfileAllowsAgents) return null;
   const guest = getPreviewWebContents(tabId);
   if (!guest) return null;
-  const image = await captureBoundedPage(guest, undefined, 3_000).catch(() => null);
+  const image = await withPreviewWake(guest, () =>
+    captureBoundedPage(guest, undefined, 3_000),
+  ).catch(() => null);
   if (!image) return null;
   const size = image.getSize();
   const thumbnail = size.width > 480 ? image.resize({ width: 480 }) : image;
@@ -1964,44 +1987,47 @@ async function previewAutomationSnapshot(
 ): Promise<PreviewAutomationSnapshot> {
   const guest = requirePreviewWebContents(tabId);
   requireAllowedPreviewPage(tabId, guest);
-  const scriptedPage = await capturePreviewSnapshotPage(guest, previewDiagnostics.read(tabId));
-  const popupOpen = (lookupPreviewTabEntry(tabId)?.popupCount ?? 0) > 0;
-  const page = boundSnapshotPageData({
-    ...scriptedPage,
-    ...(popupOpen ? { popupOpen } : {}),
-  });
-  const viewport = normalizePickViewport(
-    await executePreviewJavaScript<unknown>(
-      guest,
-      "(() => ({ width: window.innerWidth, height: window.innerHeight }))()",
-    ),
-  );
-  const rect = viewport
-    ? clampPreviewCaptureRect(
-        { x: 0, y: 0, width: viewport.width, height: viewport.height },
-        viewport,
-      )
-    : null;
-  const image = await captureBoundedPage(guest, rect ?? undefined);
-  const size = image.getSize();
-  const encoded = encodeBoundedPreviewImage(image);
-  return assertSnapshotResponseSize({
-    ...page,
-    ...(save
-      ? {
-          savedScreenshot: await previewRuntime.saveScreenshot(
-            image.toPNG(),
-            size.width,
-            size.height,
-          ),
-        }
-      : {}),
-    screenshot: {
-      mimeType: encoded.mimeType,
-      data: encoded.bytes.toString("base64"),
-      width: encoded.width,
-      height: encoded.height,
-    },
+  return withPreviewWake(guest, async () => {
+    const scriptedPage = await capturePreviewSnapshotPage(guest, previewDiagnostics.read(tabId));
+    const popupOpen = (lookupPreviewTabEntry(tabId)?.popupCount ?? 0) > 0;
+    const page = boundSnapshotPageData({
+      ...scriptedPage,
+      ...(popupOpen ? { popupOpen } : {}),
+    });
+    const viewport = normalizePickViewport(
+      await executePreviewJavaScript<unknown>(
+        guest,
+        "(() => ({ width: window.innerWidth, height: window.innerHeight }))()",
+      ),
+    );
+    const rect = viewport
+      ? clampPreviewCaptureRect(
+          { x: 0, y: 0, width: viewport.width, height: viewport.height },
+          viewport,
+        )
+      : null;
+    const image = await captureBoundedPage(guest, rect ?? undefined);
+    requireAllowedPreviewPage(tabId, guest);
+    const size = image.getSize();
+    const encoded = encodeBoundedPreviewImage(image);
+    return assertSnapshotResponseSize({
+      ...page,
+      ...(save
+        ? {
+            savedScreenshot: await previewRuntime.saveScreenshot(
+              image.toPNG(),
+              size.width,
+              size.height,
+            ),
+          }
+        : {}),
+      screenshot: {
+        mimeType: encoded.mimeType,
+        data: encoded.bytes.toString("base64"),
+        width: encoded.width,
+        height: encoded.height,
+      },
+    });
   });
 }
 
@@ -2180,7 +2206,7 @@ async function previewAutomationScroll(
         ${automationSelectorResolverScript(input)}
         const target = ${input.selector || input.locator ? "targetFromSelectorOrLocator()" : "window"};
         if (!target) return false;
-        target.scrollBy({ left: ${input.deltaX ?? 0}, top: ${input.deltaY ?? 0}, behavior: "instant" });
+        target.scrollBy(${JSON.stringify({ left: input.deltaX ?? 0, top: input.deltaY ?? 0, behavior: "instant" })});
         return true;
       })()`,
     );
@@ -2206,14 +2232,17 @@ async function evaluateInPreview(
 ): Promise<unknown> {
   // Arbitrary script runs only against the user's own loopback apps, never allowed external sites.
   const host = hostOfUrl(guest.getURL());
-  if (host && !isLoopbackPreviewHost(host)) {
+  if (!host || !isLoopbackPreviewHost(host)) {
     throw taggedAutomationError(
       "PreviewAutomationNavigationBlockedError",
-      `preview_evaluate is only available on local development servers, not ${host}.`,
+      "preview_evaluate is only available on local development servers.",
     );
   }
   checkpoint.check();
-  const timeoutMs = input.timeoutMs ?? PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.max(
+    100,
+    Math.min(60_000, input.timeoutMs ?? PREVIEW_AUTOMATION_EVALUATE_DEFAULT_TIMEOUT_MS),
+  );
   const result = await executePreviewJavaScript(
     guest,
     `(() => {
@@ -2262,14 +2291,30 @@ async function previewAutomationWaitFor(
   // must not queue behind it. Take over still stops the poll loop at its next checkpoint.
   const checkpoint = previewAutomationControl.checkpoint(tabId);
   const deadline = Date.now() + (input.timeoutMs ?? 15_000);
-  while (Date.now() < deadline) {
+  const guest = requirePreviewWebContents(tabId);
+  const check = () => {
     checkpoint.check();
-    if (await executePreviewJavaScript<boolean>(requirePreviewWebContents(tabId), checkScript)) {
-      return;
+    if (getPreviewWebContents(tabId) !== guest)
+      throw new Error("Preview tab changed while waiting.");
+    previewPicker.assertAutomationAllowed(guest);
+    requireAllowedPreviewPage(tabId, guest);
+    return lookupPreviewTabEntry(tabId)?.documentGeneration;
+  };
+  check();
+  await withPreviewWake(guest, async () => {
+    while (Date.now() < deadline) {
+      const generation = check();
+      let matched;
+      try {
+        matched = await executePreviewJavaScript<boolean>(guest, checkScript);
+      } catch (error) {
+        if (check() === generation) throw error;
+      }
+      if (check() === generation && matched) return;
+      await waitPreviewAutomationPoll();
     }
-    await waitPreviewAutomationPoll();
-  }
-  throw new Error(`Preview wait timed out after ${input.timeoutMs ?? 15_000}ms.`);
+    throw new Error(`Preview wait timed out after ${input.timeoutMs ?? 15_000}ms.`);
+  });
 }
 
 function writeDesktopStreamChunk(
@@ -2849,6 +2894,85 @@ function resolveIconPath(ext: "ico" | "icns" | "png"): string | null {
   return resolveResourcePath(`icon.${ext}`);
 }
 
+function runFile(file: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    ChildProcess.execFile(file, [...args], { timeout: 5_000 }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    );
+  });
+}
+
+let appIconController: AppIconController | null = null;
+/** The app icon people chose in Settings; one choice for every profile. */
+function appIcon(): AppIconController {
+  if (appIconController) return appIconController;
+  const statePath = Path.join(app.getPath("userData"), "app-icon.json");
+  appIconController = createAppIconController({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    readState: () => readAppIconState(statePath),
+    writeState: (state) => writeAppIconState(statePath, state),
+    iconPath: (id, file) => resolveResourcePath(`app-icons/${id}/${file}`),
+    setDockIcon: (path) => app.dock?.setIcon(path),
+    // An empty image clears the override, so the Dock draws the bundle's icon again.
+    restoreDockIcon: () => app.dock?.setIcon(nativeImage.createEmpty()),
+    publishDockChoice: createDockChoicePublisher(systemPreferences, APP_BUNDLE_ID),
+    setWindowIcons: (path) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (!window.isDestroyed()) window.setIcon(path);
+    },
+    broadcast: (id) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (!window.isDestroyed() && appRendererWebContentsIds.has(window.webContents.id))
+          window.webContents.send(APP_ICON_CHANGED_CHANNEL, id);
+    },
+    restartDock: async () => void (await runFile("/usr/bin/killall", ["Dock"])),
+    later: (run, delayMs) => void setTimeout(run, delayMs),
+    log: (message) => console.warn(`[desktop] ${message}`),
+  });
+  return appIconController;
+}
+
+/** When the in-app updater began installing this version; see configureAutoUpdater. */
+let updateInstallStartedAt: number | null = null;
+
+/**
+ * When this version was installed. The in-app updater's marker is written just before it
+ * installs. Otherwise the built-in icon file's status change time stands in: copying or
+ * extracting the app creates it anew, and LaunchServices only touches the bundle itself.
+ */
+function bundleInstalledAt(): number | null {
+  if (updateInstallStartedAt !== null) return updateInstallStartedAt;
+  try {
+    return FS.statSync(Path.join(process.resourcesPath, "icon.icns")).ctimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** After an update changed the built-in icon, a Dock that was already running keeps the old one. */
+function detectStaleDockIcon(existingInstallation: boolean): void {
+  if (process.platform !== "darwin" || !app.isPackaged) return;
+  let bundleIconHash: string | null = null;
+  try {
+    bundleIconHash = Crypto.createHash("sha256")
+      .update(FS.readFileSync(Path.join(process.resourcesPath, "icon.icns")))
+      .digest("hex");
+  } catch (error) {
+    console.warn("[desktop] Could not read the built-in app icon", error);
+  }
+  void appIcon()
+    .detectStaleDock({
+      bundleIconHash,
+      installedAt: bundleInstalledAt(),
+      updatedFrom: updateState.recentlyInstalled?.fromVersion ?? null,
+      existingInstallation,
+      now: Date.now(),
+      readDockStartedAt: () => readDockStartedAt(runFile, Date.now(), process.getuid?.() ?? 0),
+    })
+    .catch((error) => console.warn("[desktop] Could not check the Dock icon", error));
+}
+
 /** Copy legacy Chromium data once, keeping the t3 renderer origin and backend state intact. */
 function resolveUserDataPath(): string {
   const appDataBase =
@@ -2887,12 +3011,7 @@ function configureAppIdentity(): void {
     app.setAppUserModelId(APP_USER_MODEL_ID);
   }
 
-  if (process.platform === "darwin" && !app.isPackaged && app.dock) {
-    const iconPath = resolveIconPath("png");
-    if (iconPath) {
-      app.dock.setIcon(iconPath);
-    }
-  }
+  appIcon().applyAtLaunch();
 }
 
 const updatePoller = createUpdatePoller(
@@ -2989,7 +3108,11 @@ const updateInstaller = createUpdateInstaller({
     // The installer owns this quit: repeats must not cut its cleanup short.
     isQuitting = true;
     updateInstallOwnsQuit = true;
-    if (!(await closeWindowsForQuit(BrowserWindow.getAllWindows()))) {
+    if (
+      !(await withShutdownSpan(writeDesktopLogHeader, "desktop.app.closeWindows", () =>
+        closeWindowsForQuit(BrowserWindow.getAllWindows()),
+      ))
+    ) {
       cancelQuit();
       restoreInstallWindows();
       return false;
@@ -3061,10 +3184,36 @@ function updateInstallMarkerPath(): string {
   return Path.join(app.getPath("userData"), "update-pending.json");
 }
 
+/** Written on the first launch, so its presence means F5 has run here before. */
+function updatePreferencesPath(): string {
+  return Path.join(app.getPath("userData"), "update-preferences.json");
+}
+
+/**
+ * Swap the stock GitHub provider for one that skips feed entries whose update files are
+ * not published (a draft's bare tag), so one stray tag can't break every beta check.
+ */
+function installF5GitHubFeed(): void {
+  try {
+    const options = f5GitHubFeedOptions(
+      FS.readFileSync(Path.join(process.resourcesPath, "app-update.yml"), "utf8"),
+    );
+    if (options) autoUpdater.setFeedURL(options);
+  } catch (error) {
+    console.warn("[desktop-updater] Keeping the stock update feed provider:", error);
+  }
+}
+
 async function configureAutoUpdater(): Promise<void> {
-  const preferencesPath = Path.join(app.getPath("userData"), "update-preferences.json");
+  const preferencesPath = updatePreferencesPath();
   const channel = initializeUpdatePreferences(preferencesPath, app.getVersion());
+  try {
+    updateInstallStartedAt = FS.statSync(updateInstallMarkerPath()).mtimeMs;
+  } catch {
+    updateInstallStartedAt = null;
+  }
   const recentlyInstalled = consumeUpdateInstallMarker(updateInstallMarkerPath(), app.getVersion());
+  if (!recentlyInstalled) updateInstallStartedAt = null;
   const disabledReason = getAutoUpdateDisabledReason({
     isDevelopment,
     isPackaged: app.isPackaged,
@@ -3078,6 +3227,7 @@ async function configureAutoUpdater(): Promise<void> {
       (process.execPath.startsWith("/Volumes/") || process.execPath.includes("/AppTranslocation/")),
   });
   const enabled = disabledReason === null;
+  if (enabled) installF5GitHubFeed();
   setUpdateState({
     ...createInitialDesktopUpdateState(app.getVersion(), desktopRuntimeInfo),
     enabled,
@@ -3182,15 +3332,44 @@ async function configureAutoUpdater(): Promise<void> {
 
   updatePoller.start(true);
 }
+/**
+ * One master key per host profile for the secrets its backend encrypts at rest, stored
+ * wrapped by the OS keychain beside the profile's state. A VM guest keeps its own key file.
+ */
+const secretStoreKeys = new Map<string, () => Buffer | undefined>();
+function secretStoreKeyHex(runtime: BackendRuntime): string | undefined {
+  if (profileExecutionEnvironment(runtime.profile) !== "host") return undefined;
+  let read = secretStoreKeys.get(runtime.profile.id);
+  if (!read) {
+    read = keychainConsentKey(
+      Path.join(profileStateDir(STATE_DIR, runtime.profile), "secret-store.key"),
+      {
+        available: () => safeStorage.isEncryptionAvailable(),
+        encrypt: (plain) => safeStorage.encryptString(plain),
+        decrypt: (encrypted) => safeStorage.decryptString(encrypted),
+      },
+    );
+    secretStoreKeys.set(runtime.profile.id, read);
+  }
+  return read()?.toString("hex");
+}
+
 function backendEnv(runtime: BackendRuntime = defaultBackend): NodeJS.ProcessEnv {
-  return buildDesktopBackendEnv(process.env, {
+  const env = buildDesktopBackendEnv(process.env, {
     backendPort: runtime.backendPort,
     profileSlug: runtime.profile.slug,
     stateDir: STATE_DIR,
     stateDirSource: STATE_DIR_CONFIG.source,
     authToken: runtime.backendAuthToken,
     shellEnvironmentPrepared,
+    secretStoreKey: secretStoreKeyHex(runtime),
   });
+  if (app.isPackaged) {
+    delete env.F5_REMOTE_RUNTIME_PINS;
+    const pins = Path.join(app.getAppPath(), "remote-runtime-pins.json");
+    if (FS.existsSync(pins)) env.F5_REMOTE_RUNTIME_PINS = FS.readFileSync(pins, "utf8");
+  }
+  return env;
 }
 
 function configureBackendRequestAuthentication(runtime: BackendRuntime = defaultBackend): void {
@@ -3482,6 +3661,14 @@ function startBackend(runtime: BackendRuntime = defaultBackend): void {
   });
 
   child.on("exit", (code, signal) => {
+    if (isQuitting) {
+      const drained = startShutdownSpan(
+        writeDesktopLogHeader,
+        "desktop.backendProcess.drainOutput",
+        "pid=" + (child.pid ?? "unknown"),
+      );
+      child.once("close", () => drained());
+    }
     const current = runtime.backendProcess === child;
     if (runtime.backendProcess === child) {
       runtime.backendProcess = null;
@@ -3617,6 +3804,13 @@ async function stopBackendAndWaitForExit(
   const graceMs = backendStopGraceMs(runtime);
   // Never give up on a backend before its own grace period, plus time for the forced kill.
   const waitMs = Math.max(timeoutMs, graceMs + 3_000);
+  const endWait = isQuitting
+    ? startShutdownSpan(
+        writeDesktopLogHeader,
+        "desktop.backendProcess.awaitExit",
+        "pid=" + (backendChild.pid ?? "unknown"),
+      )
+    : undefined;
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -3663,7 +3857,9 @@ async function stopBackendAndWaitForExit(
     }, waitMs);
     exitTimeoutTimer.unref();
   });
-  if (backendChild.exitCode === null && backendChild.signalCode === null)
+  const exited = backendChild.exitCode !== null || backendChild.signalCode !== null;
+  endWait?.(exited ? "ok" : "timeout");
+  if (!exited)
     throw new Error(
       `The ${runtime.profile.name} backend has not exited yet. Try Stop again before reopening or removing it.`,
     );
@@ -3904,6 +4100,8 @@ function reopenApplication(): void {
   });
 }
 
+const readDesktopProcessMetrics = createDesktopProcessMetrics(() => app.getAppMetrics());
+
 function registerIpcHandlers(): void {
   ipcMain.handle("desktop:is-app-activation-pending", (event, id: string) => {
     authorizeAppMainFrame(event, "Desktop activation");
@@ -3943,6 +4141,26 @@ function registerIpcHandlers(): void {
   };
   const fileActions = registerDesktopFileActions(ipcMain, {
     assertCaller: assertFileCaller,
+    ...(process.platform === "darwin"
+      ? {
+          canStartDrag: (event: Electron.IpcMainInvokeEvent) =>
+            (runtimeForRenderer(event.sender.id).profile.executionEnvironment ?? "host") === "host",
+          startDrag: async (event: Electron.IpcMainInvokeEvent, path: string) => {
+            const window = BrowserWindow.fromWebContents(event.sender);
+            if (
+              !window ||
+              window.isDestroyed() ||
+              window.webContents !== event.sender ||
+              !window.isFocused()
+            )
+              return false;
+            const icon = await app.getFileIcon(path, { size: "normal" });
+            if (window.isDestroyed() || !window.isFocused()) return false;
+            window.webContents.startDrag({ file: path, icon });
+            return true;
+          },
+        }
+      : {}),
     openExternal: (url) => shell.openExternal(url, { activate: true }),
     revealFile: (filePath) =>
       process.platform !== "darwin"
@@ -3981,8 +4199,18 @@ function registerIpcHandlers(): void {
     },
     writeDesktopLogHeader,
   );
+  const closeActiveHtmlPreview = registerActiveHtmlFilePreview(ipcMain, (event) => {
+    const profileId = authorizeAppMainFrame(event, "Active HTML file previews");
+    const runtime = runtimeForRenderer(event.sender.id);
+    return { profileId, authToken: runtime.backendAuthToken };
+  });
   // Startup diagnostics: only the first marker per main window is logged.
   ipcMain.on("desktop:startup-marker", (event, marker: unknown) => {
+    try {
+      authorizeAppMainFrame(event, "Startup diagnostics");
+    } catch {
+      return;
+    }
     const createdAt = windowCreatedAtByWebContentsId.get(event.sender.id);
     if (marker !== "composer-ready" || createdAt === undefined) return;
     windowCreatedAtByWebContentsId.delete(event.sender.id);
@@ -3990,8 +4218,7 @@ function registerIpcHandlers(): void {
   });
   ipcMain.on("desktop:get-ws-url", (event) => {
     try {
-      if (event.senderFrame !== event.sender.mainFrame)
-        throw new Error("Only the owning main frame may bootstrap.");
+      authorizeAppMainFrame(event, "Backend connection requests");
       const runtime = runtimeForRenderer(event.sender.id);
       event.returnValue = getDesktopBackendWebSocketUrl(
         runtime.backendPort,
@@ -4022,7 +4249,20 @@ function registerIpcHandlers(): void {
       return action();
     });
   }
-  ipcMain.handle("desktop:take-prompt-links", (event) => {
+  const handleAppIpc = createAppIpcRegistrar({
+    ipcMain,
+    authorize: authorizeAppMainFrame,
+  });
+  handleAppIpc(
+    "desktop:close-active-html-file-preview",
+    "Active HTML file previews",
+    ({ profileId }, projectId: unknown) => {
+      if (typeof projectId !== "string" || !projectId) throw new Error("Invalid preview project.");
+      closeActiveHtmlPreview(profileId, projectId);
+    },
+  );
+  handleAppIpc("desktop:get-process-metrics", "Process metrics", readDesktopProcessMetrics);
+  handleAppIpc("desktop:take-prompt-links", "Prompt links", ({ event }) => {
     const runtime = runtimeForRenderer(event.sender.id);
     const links = promptLinks.take(runtime.profile.id);
     let profileCount = 1;
@@ -4034,44 +4274,46 @@ function registerIpcHandlers(): void {
     // With several profiles, the user is told which one the link opened in.
     return { links, profileName: profileCount > 1 ? runtime.profile.name : null };
   });
-  ipcMain.handle("desktop:take-app-activations", (event) => {
-    authorizeAppMainFrame(event, "Desktop activation");
+  handleAppIpc("desktop:take-app-activations", "Desktop activation", ({ event }) => {
     const runtime = runtimeForRenderer(event.sender.id);
     return takeAppActivations(appActivations, runtime.profile.id, event.sender.id);
   });
-  ipcMain.handle("desktop:complete-app-activation", (event, id: string, error?: string) => {
-    authorizeAppMainFrame(event, "Desktop activation");
-    const runtime = runtimeForRenderer(event.sender.id);
-    completeAppActivation(appActivations, runtime.profile.id, event.sender.id, id, error);
-  });
-  ipcMain.handle(DESKTOP_NOTIFICATION_SHOW_CHANNEL, (event, raw: unknown) => {
-    const profileId = authorizeAppMainFrame(event, "Notification");
+  handleAppIpc(
+    "desktop:complete-app-activation",
+    "Desktop activation",
+    ({ event }, id: string, error?: string) => {
+      const runtime = runtimeForRenderer(event.sender.id);
+      completeAppActivation(appActivations, runtime.profile.id, event.sender.id, id, error);
+    },
+  );
+  handleAppIpc(DESKTOP_NOTIFICATION_SHOW_CHANNEL, "Notification", ({ profileId }, raw: unknown) => {
     if (!Notification.isSupported()) return false;
     const input = parseDesktopNotificationInput(raw);
     if (!input) throw new Error("Invalid notification.");
     return desktopNotifications.show(profileId, input);
   });
-  ipcMain.handle(DESKTOP_NOTIFICATION_TAKE_ACTIVATIONS_CHANNEL, (event) => {
-    const profileId = authorizeAppMainFrame(event, "Notification activation");
-    return desktopNotifications.take(profileId, event.sender.id);
-  });
-  ipcMain.handle("desktop:switch-profile", async (event, id: unknown) => {
-    runtimeForRenderer(event.sender.id);
+  handleAppIpc(
+    DESKTOP_NOTIFICATION_TAKE_ACTIVATIONS_CHANNEL,
+    "Notification activation",
+    ({ event, profileId }) => desktopNotifications.take(profileId, event.sender.id),
+  );
+  handleAppIpc("desktop:switch-profile", "Profile switch", async ({ profileId }, id: unknown) => {
     if (typeof id !== "string") return false;
-    return openProfile(id);
+    const opened = await openProfile(id);
+    if (opened && profileId !== id) closeActiveHtmlPreview(profileId);
+    return opened;
   });
-  ipcMain.handle("desktop:stop-profile", async (event, id: unknown) => {
-    runtimeForRenderer(event.sender.id);
+  handleAppIpc("desktop:stop-profile", "Profile stop", async (_ctx, id: unknown) => {
     if (typeof id !== "string") return false;
     const runtime = backends.get(id);
     if (!runtime) return true;
+    closeActiveHtmlPreview(id);
     await stopBackendAndWaitForExit(5000, runtime);
     for (const window of BrowserWindow.getAllWindows())
       if (profileByWebContentsId.get(window.webContents.id) === id) window.close();
     return runtime.backendProcess === null;
   });
-  ipcMain.removeHandler(PICK_FOLDER_CHANNEL);
-  ipcMain.handle(PICK_FOLDER_CHANNEL, async () => {
+  handleAppIpc(PICK_FOLDER_CHANNEL, "Folder picker", async () => {
     const owner = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const result = owner
       ? await dialog.showOpenDialog(owner, {
@@ -4084,8 +4326,7 @@ function registerIpcHandlers(): void {
     return result.filePaths[0] ?? null;
   });
 
-  ipcMain.removeHandler(CONFIRM_CHANNEL);
-  ipcMain.handle(CONFIRM_CHANNEL, async (_event, message: unknown) => {
+  handleAppIpc(CONFIRM_CHANNEL, "Confirm dialog", async (_ctx, message: unknown) => {
     if (typeof message !== "string") {
       return false;
     }
@@ -4094,8 +4335,7 @@ function registerIpcHandlers(): void {
     return showDesktopConfirmDialog(message, owner);
   });
 
-  ipcMain.removeHandler(SET_THEME_CHANNEL);
-  ipcMain.handle(SET_THEME_CHANNEL, async (_event, rawTheme: unknown) => {
+  handleAppIpc(SET_THEME_CHANNEL, "Theme updates", async (_ctx, rawTheme: unknown) => {
     const theme = getSafeTheme(rawTheme);
     if (!theme) {
       return;
@@ -4105,11 +4345,11 @@ function registerIpcHandlers(): void {
     else nativeTheme.themeSource = theme;
   });
 
-  ipcMain.removeHandler(CONTEXT_MENU_CHANNEL);
-  ipcMain.handle(
+  handleAppIpc(
     CONTEXT_MENU_CHANNEL,
+    "Context menu",
     async (
-      event,
+      { event },
       items: ContextMenuItem[],
       position?: { x: number; y: number },
       fileAction?: { editorTarget: string },
@@ -4161,35 +4401,48 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.removeHandler(READ_CLIPBOARD_TEXT_CHANNEL);
-  ipcMain.handle(READ_CLIPBOARD_TEXT_CHANNEL, (event, source: unknown) => {
-    if (
-      !profileByWebContentsId.has(event.sender.id) ||
-      event.senderFrame !== event.sender.mainFrame
-    )
-      throw new Error("Clipboard reads require an F5 application window.");
+  handleAppIpc(READ_CLIPBOARD_TEXT_CHANNEL, "Clipboard reads", (_ctx, source: unknown) => {
     if (source !== "clipboard" && source !== "selection")
       throw new Error("Invalid clipboard source.");
     if (source === "selection" && process.platform !== "linux") return "";
     return (source === "selection" ? clipboard.selection : clipboard).readText();
   });
 
-  ipcMain.removeHandler(COPY_IMAGE_CHANNEL);
-  ipcMain.handle(COPY_IMAGE_CHANNEL, async (_event, rawBytes: unknown) => {
-    const bytes = readDesktopImageActionBytes(rawBytes);
-    const image = nativeImage.createFromBuffer(Buffer.from(bytes));
-    if (image.isEmpty()) {
-      throw new Error("F5 could not decode the image for copying.");
-    }
-    await clipboard.write([
-      new ClipboardItem({ "image/png": new Blob([new Uint8Array(image.toPNG())]) }),
-    ]);
-  });
+  handleAppIpc(
+    COPY_IMAGE_CHANNEL,
+    "Image copy",
+    async (_ctx, rawBytes: unknown, snapshot: unknown) => {
+      const bytes = readDesktopImageActionBytes(rawBytes);
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+      if (image.isEmpty()) {
+        throw new Error("F5 could not decode the image for copying.");
+      }
+      const formats: Record<string, Blob> = {
+        "image/png": new Blob([new Uint8Array(image.toPNG())]),
+      };
+      if (snapshot !== undefined) {
+        if (
+          typeof snapshot !== "object" ||
+          snapshot === null ||
+          !("html" in snapshot) ||
+          typeof snapshot.html !== "string" ||
+          snapshot.html.length > 256_000 ||
+          !("text" in snapshot) ||
+          typeof snapshot.text !== "string" ||
+          snapshot.text.length > 255
+        )
+          throw new Error("Invalid Snap Shot clipboard payload.");
+        formats["text/html"] = new Blob([snapshot.html], { type: "text/html" });
+        formats["text/plain"] = new Blob([snapshot.text], { type: "text/plain" });
+      }
+      await clipboard.write([new ClipboardItem(formats)]);
+    },
+  );
 
-  ipcMain.removeHandler(DOWNLOAD_IMAGE_CHANNEL);
-  ipcMain.handle(
+  handleAppIpc(
     DOWNLOAD_IMAGE_CHANNEL,
-    async (_event, rawBytes: unknown, rawFilename: unknown) => {
+    "Image download",
+    async (_ctx, rawBytes: unknown, rawFilename: unknown) => {
       const bytes = readDesktopImageActionBytes(rawBytes);
       const filename = typeof rawFilename === "string" ? rawFilename : "image";
       const savedPath = await saveDesktopImageDownload({
@@ -4201,8 +4454,7 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.removeHandler(OPEN_EXTERNAL_CHANNEL);
-  ipcMain.handle(OPEN_EXTERNAL_CHANNEL, async (_event, rawUrl: unknown) => {
+  handleAppIpc(OPEN_EXTERNAL_CHANNEL, "External links", async (_ctx, rawUrl: unknown) => {
     const externalUrl = getSafeShellExternalUrl(rawUrl);
     if (!externalUrl) {
       return false;
@@ -4216,27 +4468,30 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.removeHandler(OPEN_THREAD_WINDOW_CHANNEL);
-  ipcMain.handle(OPEN_THREAD_WINDOW_CHANNEL, async (event, rawThreadId: unknown) => {
-    const threadId = normalizeThreadIdForDesktopWindow(rawThreadId);
-    if (!threadId) return false;
-    const now = Date.now();
-    const previous = lastOpenThreadWindowAtByRenderer.get(event.sender.id) ?? 0;
-    if (
-      now - previous < OPEN_THREAD_WINDOW_MIN_INTERVAL_MS ||
-      BrowserWindow.getAllWindows().length >= MAX_DESKTOP_WINDOWS
-    ) {
-      return false;
-    }
-    lastOpenThreadWindowAtByRenderer.set(event.sender.id, now);
-    try {
-      createWindow(threadId, runtimeForRenderer(event.sender.id));
-      return true;
-    } catch (error) {
-      console.error(`[desktop] failed to open thread window: ${formatErrorMessage(error)}`);
-      return false;
-    }
-  });
+  handleAppIpc(
+    OPEN_THREAD_WINDOW_CHANNEL,
+    "Thread windows",
+    async ({ event }, rawThreadId: unknown) => {
+      const threadId = normalizeThreadIdForDesktopWindow(rawThreadId);
+      if (!threadId) return false;
+      const now = Date.now();
+      const previous = lastOpenThreadWindowAtByRenderer.get(event.sender.id) ?? 0;
+      if (
+        now - previous < OPEN_THREAD_WINDOW_MIN_INTERVAL_MS ||
+        BrowserWindow.getAllWindows().length >= MAX_DESKTOP_WINDOWS
+      ) {
+        return false;
+      }
+      lastOpenThreadWindowAtByRenderer.set(event.sender.id, now);
+      try {
+        createWindow(threadId, runtimeForRenderer(event.sender.id));
+        return true;
+      } catch (error) {
+        console.error(`[desktop] failed to open thread window: ${formatErrorMessage(error)}`);
+        return false;
+      }
+    },
+  );
 
   const assertUpdateSender = (event: Electron.IpcMainInvokeEvent) =>
     assertUpdateCaller(event, runtimeForRenderer);
@@ -4276,6 +4531,7 @@ function registerIpcHandlers(): void {
     if (claimed) setUpdateState(state);
     return claimed;
   });
+  registerAppIconIpc(ipcMain, appIcon(), (event) => assertUpdateCaller(event, runtimeForRenderer));
   ipcMain.removeHandler(UPDATE_DOWNLOAD_CHANNEL);
   ipcMain.handle(UPDATE_DOWNLOAD_CHANNEL, async (event) => {
     assertUpdateSender(event);
@@ -4306,11 +4562,9 @@ function registerIpcHandlers(): void {
   });
 
   const previewHandle = (channel: string, run: (owner: number, ...args: unknown[]) => unknown) => {
-    ipcMain.removeHandler(channel);
-    ipcMain.handle(channel, (event, ...args) => {
-      runtimeForRenderer(event.sender.id);
-      return run(event.sender.id, ...args);
-    });
+    handleAppIpc(channel, "Preview controls", ({ event }, ...args: unknown[]) =>
+      run(event.sender.id, ...args),
+    );
   };
   const stringArg = (value: unknown) => {
     if (typeof value !== "string" || value.length > 200 || !value.trim())
@@ -4333,6 +4587,25 @@ function registerIpcHandlers(): void {
     const value = stringArg(profile);
     await browserStore(id).profiles.select(value);
     browserSelection.set(id, value);
+  });
+  previewHandle("browser-profiles:set-agents-allowed", async (id, profile, allowed) => {
+    if (typeof allowed !== "boolean") throw new Error("Invalid browser profile permission.");
+    const partition = await browserStore(id).profiles.setAgentsAllowed(stringArg(profile), allowed);
+    const discards: Promise<unknown>[] = [];
+    for (const [tabId, tab] of previewTabs) {
+      if (tab.partition !== partition) continue;
+      tab.browserProfileAllowsAgents = allowed;
+      if (!allowed) {
+        cancelPreviewAutomation(tabId);
+        for (const [recordingId, recording] of previewRecordingOwnerById) {
+          if (recording.agent && recording.scopedTabId === tabId) {
+            previewRecordingOwnerById.delete(recordingId);
+            discards.push(previewRuntime.discardRecording(recordingId));
+          }
+        }
+      }
+    }
+    await Promise.all(discards);
   });
   previewHandle("browser-profiles:delete", async (id, profile) => {
     const profileId = stringArg(profile);
@@ -4446,7 +4719,7 @@ function registerIpcHandlers(): void {
       });
     }
   });
-  registerPreviewIpc(ipcMain, (ownerWebContentsId) => {
+  registerPreviewIpc(handleAppIpc, (ownerWebContentsId) => {
     const scopeTabId = (tabId: string) => scopedPreviewTabId(ownerWebContentsId, tabId);
     const requireOwnedRecording = (recordingId: string) => {
       if (previewRecordingOwnerById.get(recordingId)?.ownerWebContentsId !== ownerWebContentsId) {
@@ -4468,6 +4741,7 @@ function registerIpcHandlers(): void {
             entry.ownerWebContentsId = ownerWebContentsId;
             entry.partition = config.partition;
             entry.browserProfileId = config.id;
+            entry.browserProfileAllowsAgents = browserProfileAllowsAgents(config);
             browserSelection.set(ownerWebContentsId, config.id);
             return config;
           },
@@ -4501,15 +4775,18 @@ function registerIpcHandlers(): void {
         const guest = getPreviewWebContents(scopedTabId);
         const url = getSafePreviewUrl(rawUrl, previewTabExternalHosts(scopedTabId));
         if (!guest || !url) throw new Error("Preview navigation target is invalid.");
+        const entry = lookupPreviewTabEntry(scopedTabId);
+        if (entry) entry.documentGeneration += 1;
         if (!agent) return loadPreviewURL(guest, url);
         await previewAutomationControl.run(scopedTabId, async (takeover) => {
+          requireAgentBrowserProfile(scopedTabId);
           if (getPreviewWebContents(scopedTabId) !== guest)
             throw new Error("Preview navigation target changed.");
           previewPicker.assertAutomationAllowed(guest);
           // Redirects from an agent's navigation are blocked, never opened externally.
           markAgentNavigation(scopedTabId);
           try {
-            await loadPreviewURL(guest, url);
+            await withPreviewWake(guest, () => loadPreviewURL(guest, url));
           } catch (error) {
             takeover.check();
             throw error;
@@ -4549,18 +4826,42 @@ function registerIpcHandlers(): void {
       setViewport: (tabId, viewport) => previewRuntime.setViewport(scopeTabId(tabId), viewport),
       setColorScheme: (tabId, colorScheme) =>
         previewRuntime.setColorScheme(scopeTabId(tabId), colorScheme),
-      captureScreenshot: (tabId) => previewRuntime.captureScreenshot(scopeTabId(tabId)),
+      captureScreenshot: async (tabId, agent) => {
+        const scopedTabId = scopeTabId(tabId);
+        const generation = lookupPreviewTabEntry(scopedTabId)?.documentGeneration;
+        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+        const artifact = await previewRuntime.captureScreenshot(scopedTabId);
+        if (agent) {
+          requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+          if (lookupPreviewTabEntry(scopedTabId)?.documentGeneration !== generation)
+            throw new Error("Preview document changed during screenshot capture.");
+        }
+        return artifact;
+      },
       setArtifactRetention: (days) =>
         previewRuntime.setArtifactRetention(
           runtimeForRenderer(ownerWebContentsId).profile.id,
           days,
         ),
-      recordingStart: async (tabId) => {
+      recordingStart: async (tabId, agent) => {
         const scopedTabId = scopeTabId(tabId);
+        const generation = lookupPreviewTabEntry(scopedTabId)?.documentGeneration;
+        if (agent) requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
         const recording = await previewRuntime.startRecording(scopedTabId);
+        if (agent) {
+          try {
+            requireAllowedPreviewPage(scopedTabId, requirePreviewWebContents(scopedTabId));
+            if (lookupPreviewTabEntry(scopedTabId)?.documentGeneration !== generation)
+              throw new Error("Preview document changed during recording setup.");
+          } catch (error) {
+            await previewRuntime.discardRecording(recording.recordingId);
+            throw error;
+          }
+        }
         previewRecordingOwnerById.set(recording.recordingId, {
           ownerWebContentsId,
           scopedTabId,
+          agent,
         });
         return recording;
       },
@@ -4591,7 +4892,7 @@ function registerIpcHandlers(): void {
 function getIconOption(): { icon: string } | Record<string, never> {
   if (process.platform === "darwin") return {}; // macOS uses .icns from app bundle
   const ext = process.platform === "win32" ? "ico" : "png";
-  const iconPath = resolveIconPath(ext);
+  const iconPath = appIcon().windowIconPath() ?? resolveIconPath(ext);
   return iconPath ? { icon: iconPath } : {};
 }
 
@@ -4611,12 +4912,25 @@ function createWindow(
     ? electronSession.fromPartition(partition)
     : electronSession.defaultSession;
   registerDesktopProtocol(appSession);
-  installAppFramePermissionPolicy(appSession);
+  const rendererOrigin = appRendererOrigin();
+  installAppFramePermissionPolicy(appSession, rendererOrigin);
   const rendererUrl = rendererUrlForThread(mainRendererUrl(), initialThreadId);
   const createdAt = performance.now();
+  const placementPath =
+    initialThreadId === null
+      ? Path.join(STATE_DIR, "main-window-" + runtime.profile.id + ".json")
+      : null;
+  const placement = placementPath ? readMainWindowPlacement(placementPath) : null;
+  const canRestorePlacement =
+    placement !== null &&
+    fitsConnectedDisplay(
+      placement.bounds,
+      screen.getAllDisplays().map((display) => display.bounds),
+    );
   const window = new BrowserWindow({
     width: 1100,
     height: 780,
+    ...(canRestorePlacement ? placement.bounds : {}),
     minWidth: 400,
     minHeight: 360,
     show: false,
@@ -4629,7 +4943,9 @@ function createWindow(
       ...(partition ? { partition } : {}),
       additionalArguments: [
         ...profileWindowArguments(runtime.profile.id),
+        `--f5-profile-environment=${runtime.profile.executionEnvironment ?? "host"}`,
         `--f5-system-locale=${systemLocale(app.getSystemLocale(), process.platform, process.env, (key) => systemPreferences.getUserDefault(key, "boolean"))}`,
+        `--${APP_ICON_ARGUMENT}=${appIcon().id()}`,
       ],
       preload: Path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -4640,14 +4956,16 @@ function createWindow(
     },
   });
 
+  if (placementPath) persistMainWindowPlacement(window, placementPath, placement);
   appRendererWebContentsIds.add(window.webContents.id);
   profileByWebContentsId.set(window.webContents.id, runtime.profile.id);
   window.on("focus", () => {
     lastOpenedProfileId = runtime.profile.id;
   });
-  window.webContents.once("destroyed", () =>
-    appRendererWebContentsIds.delete(rendererWebContentsId),
-  );
+  window.webContents.once("destroyed", () => {
+    appRendererWebContentsIds.delete(rendererWebContentsId);
+    appIconController?.releaseCaller(rendererWebContentsId);
+  });
   window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     const partition = typeof params.partition === "string" ? params.partition : "";
     if (!browserStores.get(runtime.profile.id)?.profiles.ownsPartition(partition)) {
@@ -4694,8 +5012,6 @@ function createWindow(
     });
     // A page that goes fullscreen fills its own webview instead of the whole F5 window.
     webPreferences.disableHtmlFullscreenWindowResize = true;
-    // Agent-driven previews may be hidden or headless; keep timers and rendering running.
-    webPreferences.backgroundThrottling = false;
     webPreferences.zoomMode = "isolated";
     webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
@@ -4708,6 +5024,23 @@ function createWindow(
       ...(previewPasskeys.bridgeEnabled ? [PASSKEY_BRIDGE_ARGUMENT] : []),
     ];
     webPreferences.preload = Path.join(__dirname, "preview", "guestPreload.js");
+  });
+
+  // A page in the thread can take the window full screen (a video, say). Escape always leaves,
+  // read here before any page script can swallow the key.
+  let htmlFullScreen = false;
+  window.webContents.on("enter-html-full-screen", () => {
+    htmlFullScreen = true;
+  });
+  window.webContents.on("leave-html-full-screen", () => {
+    htmlFullScreen = false;
+  });
+  window.webContents.on("before-input-event", (event, input) => {
+    if (!htmlFullScreen || input.type !== "keyDown" || input.key !== "Escape") return;
+    event.preventDefault();
+    void window.webContents
+      .executeJavaScript("document.fullscreenElement && document.exitFullscreen()", true)
+      .catch(() => undefined);
   });
 
   window.webContents.on("context-menu", (event, params) => {
@@ -4796,8 +5129,19 @@ function createWindow(
     );
     void rendererCrashRecovery.handleCrash();
   });
-  window.webContents.on("will-navigate", (_event, url) => {
+  const allowRendererNavigation = (event: Electron.Event, url: string) => {
+    if (isAppRendererUrl(url, rendererOrigin)) return true;
+    event.preventDefault();
+    const externalUrl = getSafeExternalUrl(url);
+    if (externalUrl) void shell.openExternal(externalUrl);
+    return false;
+  };
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!allowRendererNavigation(event, url)) return;
     if (url === rendererUrl) rendererCrashRecovery.beginManualRetry();
+  });
+  window.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame && !isAppRendererUrl(event.url, rendererOrigin)) event.preventDefault();
   });
   const blocksEmbeddedFrameNavigation = createEmbeddedFrameNavigationGuard();
   window.webContents.on("will-frame-navigate", (event) => {
@@ -4827,10 +5171,8 @@ function createWindow(
     emitUpdateState();
   });
   windowCreatedAtByWebContentsId.set(rendererWebContentsId, createdAt);
-  window.once("ready-to-show", () => {
+  showMainWindowWhenReady(window, activate, canRestorePlacement && placement.maximized, () => {
     writeDesktopLogHeader(`window first paint ms=${Math.round(performance.now() - createdAt)}`);
-    if (activate) window.show();
-    else window.showInactive();
   });
 
   void window.loadURL(rendererUrl);
@@ -4966,7 +5308,7 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-installDesktopAttention((id) => profileByWebContentsId.get(id));
+installDesktopAttention((id) => profileByWebContentsId.get(id), authorizeAppMainFrame);
 
 let shutdownPending = false;
 let shutdownComplete = false;
@@ -5002,6 +5344,16 @@ function handleRepeatedQuitRequest(source: string, decision: QuitRequestDecision
 }
 
 async function cleanupBeforeExit(): Promise<void> {
+  const end = startShutdownSpan(writeDesktopLogHeader, "desktop.app.shutdown");
+  try {
+    end(await runShutdownCleanup());
+  } catch (error) {
+    end("error");
+    throw error;
+  }
+}
+
+function runShutdownCleanup() {
   writeDesktopLogHeader("cleanup: closing computer control");
   // Normal shutdown: 2 s grace, then SIGTERM and SIGKILL for registered integration groups.
   // Awaited below (exit, or persisted recovery by 5 s) so no group outlives F5 untracked.
@@ -5013,22 +5365,24 @@ async function cleanupBeforeExit(): Promise<void> {
   computerSystem?.helper.close();
   writeDesktopLogHeader("cleanup: stopping backends and preview");
   clearUpdatePollTimer();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.allSettled([
-        ...[...backends.values()].map((runtime) => stopBackendAndWaitForExit(5000, runtime)),
+  return waitForShutdownCleanup(
+    [
+      ...[...backends.values()].map((runtime) =>
+        withShutdownSpan(
+          writeDesktopLogHeader,
+          "desktop.backend.stop",
+          () => stopBackendAndWaitForExit(5000, runtime),
+          "pid=" + (runtime.backendProcess?.pid ?? "unknown"),
+        ),
+      ),
+      withShutdownSpan(writeDesktopLogHeader, "desktop.preview.shutdown", () =>
         previewRuntime.dispose(),
-        integrationsStopped,
-        keepAwake?.dispose(),
-      ]),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 6000);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+      ),
+      integrationsStopped,
+      keepAwake?.dispose(),
+    ],
+    6000,
+  );
 }
 
 app.on("web-contents-created", (_event, contents) => {
@@ -5056,6 +5410,7 @@ app.on("will-quit", (event) => {
   beginQuitting();
   // will-quit is emitted only after all renderer unload checks have succeeded.
   void cleanupBeforeExit().finally(() => {
+    appIconController?.publishDockChoiceAtQuit();
     shutdownComplete = true;
     writeDesktopLogHeader("shutdown complete");
     restoreStdIoCapture?.();
@@ -5151,7 +5506,9 @@ app
     configureApplicationMenu();
     registerDesktopProtocol();
     registerPromptLinkProtocol();
+    const existingInstallation = FS.existsSync(updatePreferencesPath());
     await configureAutoUpdater();
+    detectStaleDockIcon(existingInstallation);
     await initializeKeepAwake();
     const bootstrapReady = bootstrapGate.start(bootstrap);
     void bootstrapReady.catch((error) => {

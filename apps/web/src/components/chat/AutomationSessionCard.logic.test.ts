@@ -59,6 +59,17 @@ const thinking = (): WorkLogEntry => {
   return { id: `t${sequence}`, createdAt: at(sequence), tone: "thinking", label: "Thinking" };
 };
 
+it("shows the effective port and path for a preview open step", () => {
+  expect(
+    automationStepDetail(
+      preview("open", {
+        url: "https://example.com",
+        target: { kind: "environment-port", port: 5173, path: "docs" },
+      }),
+    ),
+  ).toBe("127.0.0.1:5173/docs");
+});
+
 const other = (): WorkLogEntry => {
   sequence += 1;
   return {

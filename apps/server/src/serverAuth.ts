@@ -2,8 +2,16 @@ import * as Crypto from "node:crypto";
 import type * as Http from "node:http";
 import * as Net from "node:net";
 import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import {
+  BROWSER_SESSION_PROTOCOL,
+  BROWSER_SESSION_TOKEN_PREFIX,
+} from "@t3tools/shared/backendPaths";
 
 const AUTH_SESSION_PATH = "/auth/session";
+const AUTH_LAUNCH_CODE_PATH = "/auth/launch-code";
+const LAUNCH_CODE_TTL_MS = 10 * 60 * 1_000;
+const MAX_LAUNCH_CODES = 16;
+const LAUNCH_PROOF_TTL_MS = 5_000;
 const AUTH_STATUS_PATH = "/auth/status";
 const AUTH_LOGOUT_PATH = "/auth/logout";
 const AUTH_COOKIE_NAME = "f5_session";
@@ -13,13 +21,22 @@ const AUTH_FAILURE_WINDOW_MS = 60 * 1_000;
 const AUTH_LOCKOUT_MS = 60 * 1_000;
 const MAX_AUTH_FAILURES_PER_SOURCE = 5;
 const MAX_AUTH_FAILURES_GLOBAL = 100;
+const MAX_ACTIVE_SESSIONS = 1_024;
+const MAX_AUTH_FAILURE_SOURCES = 4_096;
 
 export const MIN_REMOTE_AUTH_TOKEN_BYTES = 24;
-/** Environment variable that carries the backend's WebSocket/HTTP credential into the server. */
+/** Primary and legacy environment variables carrying the backend's WebSocket/HTTP credential. */
+export const PRIMARY_SERVER_AUTH_TOKEN_ENV = "F5_AUTH_TOKEN";
 export const SERVER_AUTH_TOKEN_ENV = "T3CODE_AUTH_TOKEN";
+export const SERVER_AUTH_TOKEN_ENV_NAMES = [
+  PRIMARY_SERVER_AUTH_TOKEN_ENV,
+  SERVER_AUTH_TOKEN_ENV,
+] as const;
 
 interface SessionRecord {
   readonly expiresAt: number;
+  readonly revoked: Set<() => void>;
+  readonly browser?: { readonly origin: string; readonly backend: string };
 }
 
 interface AuthFailureBucket {
@@ -29,6 +46,7 @@ interface AuthFailureBucket {
 }
 
 export interface ServerAuthOptions {
+  readonly originBoundBrowserSessions?: boolean;
   readonly rotateDesktopBootstrapToken?: boolean;
   readonly profileId?: string;
   readonly now?: () => number;
@@ -36,14 +54,20 @@ export interface ServerAuthOptions {
   readonly lockoutMs?: number;
   readonly maxFailuresPerSource?: number;
   readonly maxFailuresGlobal?: number;
+  readonly maxActiveSessions?: number;
+  readonly maxFailureSources?: number;
   readonly allowedWebSocketOrigins?: ReadonlyArray<string>;
   /**
    * Addresses and CIDR ranges of reverse proxies. Only a listed proxy's `X-Forwarded-For` is
    * believed, loopback included: a tunnel or a proxy that passes the header through looks the
-   * same from here, and its clients would choose their own address. `X-Forwarded-Proto` is
-   * honored from loopback as well as from listed proxies. See {@link makeTrustedProxyCheck}.
+   * same from here, and its clients would choose their own address. Listed proxies may also
+   * report the original request scheme. See {@link makeTrustedProxyCheck}.
    */
   readonly trustedProxies?: ReadonlyArray<string>;
+  readonly bindHost?: string;
+  readonly bindPort?: number;
+  readonly allowPortlessLoopback?: boolean;
+  readonly externalOrigin?: string;
 }
 
 /** Whether a socket peer address is a reverse proxy whose forwarded headers are honored. */
@@ -70,15 +94,17 @@ export interface ServerAuth {
   readonly isHttpRequestAuthenticated: (request: Http.IncomingMessage) => boolean;
   readonly isWebSocketRequestAuthenticated: (request: Http.IncomingMessage, url: URL) => boolean;
   readonly isWebSocketOriginAllowed: (request: Http.IncomingMessage) => boolean;
-  /**
-   * False when a token-less server is addressed under a name that is not loopback.
-   *
-   * Without a token the origin check is the only barrier, and it compares the Origin with the
-   * request's own Host. A page on `attacker.example:<port>` whose DNS answer is switched to
-   * 127.0.0.1 (DNS rebinding) sends matching values for both, so the Host itself must be one a
-   * loopback listener can legitimately be reached under. A token makes the name irrelevant.
-   */
+  /** Validate the request authority before serving static files or checking credentials. */
   readonly isRequestHostAllowed: (request: Http.IncomingMessage) => boolean;
+  readonly issueLaunchCode: () => string;
+  readonly trackAuthenticatedSession: (
+    request: Http.IncomingMessage,
+    revoke: () => void,
+  ) => {
+    readonly isActive: () => boolean;
+    readonly release: () => void;
+  };
+  readonly close: () => void;
   /** {@link externalRequestOrigin} under this server's trusted proxies. */
   readonly externalRequestOrigin: (request: Http.IncomingMessage) => string | null;
   /**
@@ -98,8 +124,7 @@ export interface ServerAuth {
 export const AUTH_RATE_LIMITED_MESSAGE = "Too many authentication attempts. Try again later.";
 
 export const REQUEST_HOST_NOT_ALLOWED_MESSAGE =
-  "This F5 server has no auth token, so it only answers requests addressed to localhost. " +
-  "Start it with --auth-token to reach it under another name.";
+  "This request's Host is not an allowed address for the F5 server. Configure --external-origin for remote access and --trusted-proxy when using a reverse proxy.";
 
 function parseCookies(header: string | undefined): ReadonlyMap<string, string> {
   const result = new Map<string, string>();
@@ -123,13 +148,31 @@ function secretsEqual(expected: string, provided: string): boolean {
   );
 }
 
+function launchProofMac(
+  token: string,
+  authority: string,
+  timestamp: string,
+  nonce: string,
+): string {
+  return Crypto.createHmac("sha256", token)
+    .update(["f5-web-launch-v1", authority, timestamp, nonce].join("\0"))
+    .digest("base64url");
+}
+
+/** Recovery sends a scoped proof so a stale local port cannot disclose the owner token. */
+export function webLaunchBearer(token: string, authority: string, now = Date.now()): string {
+  const timestamp = String(now);
+  const nonce = Crypto.randomBytes(16).toString("base64url");
+  return ["launch", timestamp, nonce, launchProofMac(token, authority, timestamp, nonce)].join(".");
+}
+
 /**
  * The origin the browser used for this request (Host plus TLS/forwarded scheme).
  * Unlike `new URL(req.url, base)`, this matches what CSP sees in real deployments.
  */
 export function externalRequestOrigin(
   request: Http.IncomingMessage,
-  isTrustedProxy: TrustedProxyCheck = isLoopbackAddress,
+  isTrustedProxy: TrustedProxyCheck = () => false,
 ): string | null {
   const host = request.headers.host?.trim();
   if (!host || !/^[A-Za-z0-9.-]+(?::\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](?::\d{1,5})?$/u.test(host))
@@ -144,7 +187,7 @@ export function externalRequestOrigin(
  */
 export function requestUsesTls(
   request: Http.IncomingMessage,
-  isTrustedProxy: TrustedProxyCheck = isLoopbackAddress,
+  isTrustedProxy: TrustedProxyCheck = () => false,
 ): boolean {
   if ((request.socket as { encrypted?: boolean }).encrypted === true) return true;
   if (!isTrustedProxy(sourceAddress(request))) return false;
@@ -205,10 +248,6 @@ function respond(
   response.end(body);
 }
 
-function normalizedHost(value: string): string {
-  return value.trim().toLowerCase().replace(/\.$/u, "");
-}
-
 function normalizedOrigin(value: string): string | null {
   try {
     const parsed = new URL(value);
@@ -223,7 +262,7 @@ function normalizedOrigin(value: string): string | null {
     ) {
       return null;
     }
-    return `${parsed.protocol.toLowerCase()}//${normalizedHost(parsed.host)}`;
+    return parsed.origin === "null" ? `${parsed.protocol}//${parsed.host}` : parsed.origin;
   } catch {
     return null;
   }
@@ -357,9 +396,47 @@ export function makeServerAuth(
   const expectedToken = authToken?.trim() ?? "";
   const enabled = expectedToken.length > 0;
   const sessions = new Map<string, SessionRecord>();
+  const sessionByRequest = new WeakMap<Http.IncomingMessage, string>();
+  let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  const launchCodes = new Map<string, number>();
+  const consumedLaunchProofs = new Map<string, number>();
   const authFailuresBySource = new Map<string, AuthFailureBucket>();
   let globalAuthFailures: AuthFailureBucket | null = null;
   const now = options.now ?? Date.now;
+  const issueLaunchCode = () => {
+    const timestamp = now();
+    for (const [code, expiry] of launchCodes) {
+      if (expiry <= timestamp) launchCodes.delete(code);
+    }
+    if (launchCodes.size >= MAX_LAUNCH_CODES) {
+      const oldest = launchCodes.keys().next().value;
+      if (oldest !== undefined) launchCodes.delete(oldest);
+    }
+    const code = Crypto.randomBytes(32).toString("base64url");
+    launchCodes.set(code, timestamp + LAUNCH_CODE_TTL_MS);
+    return code;
+  };
+  const acceptLaunchProof = (request: Http.IncomingMessage) => {
+    const bearer = bearerToken(request);
+    const proof = /^launch\.(\d{1,15})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/u.exec(bearer);
+    if (!proof || !request.headers.host) return false;
+    const [, timestamp, nonce, mac] = proof;
+    const clock = now();
+    const age = clock - Number(timestamp);
+    if (
+      age < 0 ||
+      age > LAUNCH_PROOF_TTL_MS ||
+      !secretsEqual(launchProofMac(expectedToken, request.headers.host, timestamp!, nonce!), mac!)
+    )
+      return false;
+    for (const [used, expiry] of consumedLaunchProofs) {
+      if (expiry < clock) consumedLaunchProofs.delete(used);
+    }
+    if (consumedLaunchProofs.has(bearer) || consumedLaunchProofs.size >= MAX_LAUNCH_CODES)
+      return false;
+    consumedLaunchProofs.set(bearer, Number(timestamp) + LAUNCH_PROOF_TTL_MS);
+    return true;
+  };
   const tokenValid = (presented: string) =>
     secretsEqual(expectedToken, presented) ||
     (options.rotateDesktopBootstrapToken === true &&
@@ -369,6 +446,8 @@ export function makeServerAuth(
   const lockoutMs = options.lockoutMs ?? AUTH_LOCKOUT_MS;
   const maxFailuresPerSource = options.maxFailuresPerSource ?? MAX_AUTH_FAILURES_PER_SOURCE;
   const maxFailuresGlobal = options.maxFailuresGlobal ?? MAX_AUTH_FAILURES_GLOBAL;
+  const maxActiveSessions = Math.max(1, options.maxActiveSessions ?? MAX_ACTIVE_SESSIONS);
+  const maxFailureSources = Math.max(1, options.maxFailureSources ?? MAX_AUTH_FAILURE_SOURCES);
   const allowedWebSocketOrigins = new Set(
     (options.allowedWebSocketOrigins ?? []).flatMap((origin) => {
       const normalized = normalizedOrigin(origin);
@@ -377,10 +456,7 @@ export function makeServerAuth(
   );
   // Whose X-Forwarded-For names the client: listed proxies only.
   const isListedProxy = makeTrustedProxyCheck(options.trustedProxies);
-  // Whose X-Forwarded-Proto is honored. It decides the cookie's Secure flag and the scheme an
-  // Origin must use, nothing a limit depends on, so a proxy on this machine needs no listing.
-  const isTrustedProxy: TrustedProxyCheck = (address) =>
-    isLoopbackAddress(address) || isListedProxy(address);
+  const isTrustedProxy = isListedProxy;
   const usesTls = (request: Http.IncomingMessage) => requestUsesTls(request, isTrustedProxy);
   // Requests whose wrong token already counted, so one request is one failure.
   const countedTokenFailures = new WeakSet<Http.IncomingMessage>();
@@ -422,31 +498,87 @@ export function makeServerAuth(
     }
   };
 
+  let overflowAuthFailures: AuthFailureBucket | null = null;
+
+  const pruneOverflowAuthFailures = (timestamp: number) => {
+    if (
+      overflowAuthFailures &&
+      overflowAuthFailures.blockedUntil <= timestamp &&
+      timestamp - overflowAuthFailures.windowStartedAt >= failureWindowMs
+    ) {
+      overflowAuthFailures = null;
+    }
+  };
+
   const blockedUntilFor = (source: string, timestamp: number): number => {
     pruneExpiredAuthFailures(timestamp);
-    return Math.max(
-      authFailuresBySource.get(source)?.blockedUntil ?? timestamp,
-      globalAuthFailures?.blockedUntil ?? timestamp,
-    );
+    pruneOverflowAuthFailures(timestamp);
+    // Tracked sources keep their own deadline; untracked login sources inherit
+    // an active overflow lockout until it expires, even if earlier tracked
+    // buckets expire first.
+    const sourceBlocked =
+      authFailuresBySource.get(source)?.blockedUntil ??
+      overflowAuthFailures?.blockedUntil ??
+      timestamp;
+    return Math.max(sourceBlocked, globalAuthFailures?.blockedUntil ?? timestamp);
   };
 
   const sourceBlockedUntil = (source: string, timestamp: number): number => {
     pruneExpiredAuthFailures(timestamp);
+    pruneOverflowAuthFailures(timestamp);
+    // Bearer authentication deliberately uses only per-source limits so
+    // failures from other clients cannot lock out an untracked client with a
+    // valid bearer token.
     return authFailuresBySource.get(source)?.blockedUntil ?? timestamp;
   };
 
-  const recordSourceFailure = (source: string, timestamp: number): number => {
-    const sourceFailures = nextFailureBucket(
-      authFailuresBySource.get(source),
-      timestamp,
-      maxFailuresPerSource,
-    );
+  const recordSourceFailure = (
+    source: string,
+    timestamp: number,
+    options: { readonly allowOverflowLockout: boolean },
+  ): number => {
+    pruneExpiredAuthFailures(timestamp);
+    pruneOverflowAuthFailures(timestamp);
+    const existing = authFailuresBySource.get(source);
+    if (existing !== undefined) {
+      const updated = nextFailureBucket(existing, timestamp, maxFailuresPerSource);
+      authFailuresBySource.delete(source);
+      authFailuresBySource.set(source, updated);
+      return updated.blockedUntil;
+    }
+    if (authFailuresBySource.size >= maxFailureSources) {
+      let evictKey: string | undefined;
+      for (const [candidate, bucket] of authFailuresBySource) {
+        if (bucket.blockedUntil <= timestamp) {
+          evictKey = candidate;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        if (!options.allowOverflowLockout) {
+          // Every tracked source has an active lockout; preserve all live
+          // lockouts without spilling bearer failures into the shared login
+          // overflow bucket.
+          return timestamp;
+        }
+        // Every tracked source has an active lockout; preserve all live lockouts
+        // and fold overflow login traffic into a single bounded overflow bucket.
+        overflowAuthFailures = nextFailureBucket(
+          overflowAuthFailures,
+          timestamp,
+          maxFailuresPerSource,
+        );
+        return overflowAuthFailures.blockedUntil;
+      }
+      authFailuresBySource.delete(evictKey);
+    }
+    const sourceFailures = nextFailureBucket(undefined, timestamp, maxFailuresPerSource);
     authFailuresBySource.set(source, sourceFailures);
     return sourceFailures.blockedUntil;
   };
 
   const recordAuthFailure = (source: string, timestamp: number): number => {
-    const sourceBlocked = recordSourceFailure(source, timestamp);
+    const sourceBlocked = recordSourceFailure(source, timestamp, { allowOverflowLockout: true });
     globalAuthFailures = nextFailureBucket(globalAuthFailures, timestamp, maxFailuresGlobal);
     return Math.max(sourceBlocked, globalAuthFailures.blockedUntil);
   };
@@ -461,23 +593,97 @@ export function makeServerAuth(
     });
   };
 
-  const pruneExpiredSessions = (now = Date.now()) => {
-    for (const [token, session] of sessions) {
-      if (session.expiresAt <= now) sessions.delete(token);
+  const revokeSession = (token: string) => {
+    const session = sessions.get(token);
+    if (!session) return;
+    sessions.delete(token);
+    const callbacks = [...session.revoked];
+    session.revoked.clear();
+    for (const revoke of callbacks) {
+      try {
+        revoke();
+      } catch {
+        // A failed teardown must not leave the other connections open.
+      }
     }
   };
 
-  const hasValidSession = (request: Http.IncomingMessage): boolean => {
+  const pruneExpiredSessions = (timestamp: number) => {
+    for (const [token, session] of sessions) {
+      if (session.expiresAt <= timestamp) revokeSession(token);
+    }
+  };
+
+  const scheduleSessionExpiry = () => {
+    clearTimeout(sessionTimer);
+    let earliest = Infinity;
+    for (const session of sessions.values()) earliest = Math.min(earliest, session.expiresAt);
+    if (!Number.isFinite(earliest)) return;
+    sessionTimer = setTimeout(
+      () => {
+        pruneExpiredSessions(now());
+        scheduleSessionExpiry();
+      },
+      Math.max(0, earliest - now()),
+    );
+    sessionTimer.unref();
+  };
+
+  const browserOrigin = (request: Http.IncomingMessage) =>
+    typeof request.headers.origin === "string" ? normalizedOrigin(request.headers.origin) : null;
+  const backendOrigin = (request: Http.IncomingMessage) =>
+    normalizedOrigin(externalRequestOrigin(request, isTrustedProxy) ?? "");
+  const browserSessionToken = (request: Http.IncomingMessage, upgrade = false) => {
+    const header = upgrade ? request.headers["sec-websocket-protocol"] : bearerToken(request);
+    if (typeof header !== "string") return undefined;
+    const protocols = upgrade ? header.split(",").map((candidate) => candidate.trim()) : [header];
+    if (upgrade && !protocols.includes(BROWSER_SESSION_PROTOCOL)) return undefined;
+    const proof = protocols.find((candidate) => candidate.startsWith(BROWSER_SESSION_TOKEN_PREFIX));
+    const token = proof?.slice(BROWSER_SESSION_TOKEN_PREFIX.length);
+    return token && /^[\w-]{43}$/u.test(token) ? token : undefined;
+  };
+  const hasValidSession = (request: Http.IncomingMessage, upgrade = false): boolean => {
     if (!enabled) return true;
-    const token = parseCookies(request.headers.cookie).get(cookieName);
+    const token = options.originBoundBrowserSessions
+      ? browserSessionToken(request, upgrade)
+      : parseCookies(request.headers.cookie).get(cookieName);
     if (!token) return false;
     const timestamp = now();
     const session = sessions.get(token);
-    if (!session || session.expiresAt <= timestamp) {
-      sessions.delete(token);
+    if (!session) return false;
+    if (session.browser) {
+      const { backend, origin } = session.browser;
+      if (backend !== backendOrigin(request)) return false;
+      if (upgrade || request.headers.origin !== undefined) {
+        if (browserOrigin(request) !== origin) return false;
+      } else if (backend !== origin) return false;
+    }
+    if (session.expiresAt <= timestamp) {
+      revokeSession(token);
+      scheduleSessionExpiry();
       return false;
     }
+    sessionByRequest.set(request, token);
     return true;
+  };
+
+  const trackAuthenticatedSession: ServerAuth["trackAuthenticatedSession"] = (request, revoke) => {
+    const token = sessionByRequest.get(request);
+    if (!token) return { isActive: () => true, release: () => {} };
+    const session = sessions.get(token);
+    const isActive = () => {
+      if (session && session.expiresAt > now() && sessions.get(token) === session) return true;
+      revokeSession(token);
+      return false;
+    };
+    if (isActive()) session?.revoked.add(revoke);
+    else revoke();
+    return {
+      isActive,
+      release: () => {
+        session?.revoked.delete(revoke);
+      },
+    };
   };
 
   /**
@@ -495,6 +701,7 @@ export function makeServerAuth(
     if (!enabled) return true;
     const presented = bearerToken(request);
     if (presented.length === 0) return false;
+    if (options.originBoundBrowserSessions && browserSessionToken(request)) return false;
     const limited = !isDirectLocalRequest(request);
     const source = clientAddress(request, isListedProxy);
     const timestamp = now();
@@ -502,7 +709,7 @@ export function makeServerAuth(
     if (tokenValid(presented)) return true;
     if (limited && !countedTokenFailures.has(request)) {
       countedTokenFailures.add(request);
-      recordSourceFailure(source, timestamp);
+      recordSourceFailure(source, timestamp, { allowOverflowLockout: false });
     }
     return false;
   };
@@ -518,11 +725,41 @@ export function makeServerAuth(
     !enabled || hasValidSession(request) || hasValidBearer(request);
 
   const handleHttpRequest: ServerAuth["handleHttpRequest"] = async (request, response, url) => {
+    if (url.pathname === AUTH_LAUNCH_CODE_PATH) {
+      if (request.method !== "POST") {
+        respond(response, 405, JSON.stringify({ error: "Method not allowed." }), { Allow: "POST" });
+      } else if (
+        !enabled ||
+        !isDirectLocalRequest(request) ||
+        (!hasValidBearer(request) && !acceptLaunchProof(request))
+      ) {
+        respond(response, 403, JSON.stringify({ error: "Local bearer authentication required." }));
+      } else {
+        respond(response, 200, JSON.stringify({ launchCode: issueLaunchCode() }));
+      }
+      return true;
+    }
     if (url.pathname === AUTH_STATUS_PATH) {
       if (isAuthenticated(request)) {
-        respond(response, 200, JSON.stringify({ authenticated: true, required: enabled }));
+        respond(
+          response,
+          200,
+          JSON.stringify({
+            authenticated: true,
+            required: enabled,
+            ...(options.originBoundBrowserSessions ? { originBound: true } : {}),
+          }),
+        );
       } else {
-        respond(response, 401, JSON.stringify({ authenticated: false, required: true }));
+        respond(
+          response,
+          401,
+          JSON.stringify({
+            authenticated: false,
+            required: true,
+            ...(options.originBoundBrowserSessions ? { originBound: true } : {}),
+          }),
+        );
       }
       return true;
     }
@@ -534,8 +771,20 @@ export function makeServerAuth(
         });
         return true;
       }
+      if (options.originBoundBrowserSessions) {
+        if (hasValidSession(request)) {
+          const token = sessionByRequest.get(request);
+          if (token) revokeSession(token);
+          scheduleSessionExpiry();
+        }
+        respond(response, 204);
+        return true;
+      }
       const token = parseCookies(request.headers.cookie).get(cookieName);
-      if (token) sessions.delete(token);
+      if (token) {
+        revokeSession(token);
+        scheduleSessionExpiry();
+      }
       respond(response, 204, "", {
         "Set-Cookie": sessionCookie(cookieName, "deleted", usesTls(request), 0),
       });
@@ -547,27 +796,61 @@ export function makeServerAuth(
       respond(response, 405, JSON.stringify({ error: "Method not allowed." }), { Allow: "POST" });
       return true;
     }
+    if (
+      request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json"
+    ) {
+      request.resume();
+      respond(response, 415, JSON.stringify({ error: "Expected application/json." }));
+      return true;
+    }
     if (!enabled) {
       respond(response, 204);
       return true;
+    }
+    let browser: SessionRecord["browser"];
+    if (options.originBoundBrowserSessions) {
+      const origin = browserOrigin(request);
+      const backend = backendOrigin(request);
+      if (!origin || !backend || !isWebSocketOriginAllowed(request)) {
+        respond(response, 403, JSON.stringify({ error: "Browser origin is not allowed." }));
+        return true;
+      }
+      browser = { origin, backend };
     }
 
     // Behind a listed reverse proxy every client shares the proxy's address, so the limit
     // follows the client the proxy reports. Otherwise one client's failures would lock out
     // everyone. Clients of an unlisted proxy share its address and its limit.
     const source = clientAddress(request, isListedProxy);
-    const requestStartedAt = now();
-    const existingBlock = blockedUntilFor(source, requestStartedAt);
-    if (existingBlock > requestStartedAt) {
+    const loginBlock = (timestamp: number) => {
+      pruneExpiredAuthFailures(timestamp);
+      return isDirectLocalRequest(request) && !authFailuresBySource.has(source)
+        ? timestamp
+        : blockedUntilFor(source, timestamp);
+    };
+    const beforeBody = now();
+    const blockedBeforeBody = loginBlock(beforeBody);
+    if (launchCodes.size === 0 && blockedBeforeBody > beforeBody) {
       request.resume();
-      respondRateLimited(response, existingBlock, requestStartedAt);
+      respondRateLimited(response, blockedBeforeBody, beforeBody);
       return true;
     }
-
     try {
-      const body = JSON.parse(await readRequestBody(request)) as { token?: unknown };
-      const providedToken = typeof body.token === "string" ? body.token : "";
-      if (!tokenValid(providedToken)) {
+      const body = JSON.parse(await readRequestBody(request)) as {
+        token?: unknown;
+        launchCode?: unknown;
+      } | null;
+      const code = typeof body?.launchCode === "string" ? body.launchCode : "";
+      const timestamp = now();
+      const codeExpiry = launchCodes.get(code) ?? 0;
+      const validCode = launchCodes.delete(code) && codeExpiry > timestamp;
+      const existingBlock = loginBlock(timestamp);
+      if (!validCode && existingBlock > timestamp) {
+        respondRateLimited(response, existingBlock, timestamp);
+        return true;
+      }
+      const providedToken = typeof body?.token === "string" ? body.token : "";
+      if (!validCode && !tokenValid(providedToken)) {
         const failedAt = now();
         const blockedUntil = recordAuthFailure(source, failedAt);
         if (blockedUntil > failedAt) {
@@ -580,9 +863,28 @@ export function makeServerAuth(
 
       authFailuresBySource.delete(source);
       globalAuthFailures = null;
-      pruneExpiredSessions(now());
+      const issuedAt = now();
+      pruneExpiredSessions(issuedAt);
+      while (sessions.size >= maxActiveSessions) {
+        const oldestSession = sessions.keys().next().value;
+        if (oldestSession === undefined) break;
+        revokeSession(oldestSession);
+      }
       const sessionToken = Crypto.randomBytes(32).toString("base64url");
-      sessions.set(sessionToken, { expiresAt: now() + AUTH_SESSION_TTL_MS });
+      sessions.set(sessionToken, {
+        expiresAt: issuedAt + AUTH_SESSION_TTL_MS,
+        revoked: new Set(),
+        ...(browser ? { browser } : {}),
+      });
+      scheduleSessionExpiry();
+      if (browser) {
+        respond(
+          response,
+          200,
+          JSON.stringify({ session: BROWSER_SESSION_TOKEN_PREFIX + sessionToken }),
+        );
+        return true;
+      }
       respond(response, 204, "", {
         "Set-Cookie": sessionCookie(
           cookieName,
@@ -594,7 +896,9 @@ export function makeServerAuth(
     } catch {
       if (!response.writableEnded) {
         const failedAt = now();
-        const blockedUntil = recordAuthFailure(source, failedAt);
+        const currentBlock = blockedUntilFor(source, failedAt);
+        const blockedUntil =
+          currentBlock > failedAt ? currentBlock : recordAuthFailure(source, failedAt);
         if (blockedUntil > failedAt) {
           respondRateLimited(response, blockedUntil, failedAt);
         } else {
@@ -609,7 +913,7 @@ export function makeServerAuth(
     request,
     url,
   ) => {
-    if (isAuthenticated(request)) return true;
+    if (hasValidSession(request, true) || hasValidBearer(request)) return true;
     // Preserve the loopback desktop bridge compatibility path. Browser-based
     // remote access exchanges the token for an HttpOnly cookie, while CLI
     // clients can use Authorization: Bearer. Query tokens are accepted only on
@@ -626,31 +930,65 @@ export function makeServerAuth(
 
   const isWebSocketOriginAllowed: ServerAuth["isWebSocketOriginAllowed"] = (request) => {
     const origin = request.headers.origin;
-    if (!origin) return true;
-    const requestHost = request.headers.host;
-    if (!requestHost) return false;
+    if (origin === undefined) return true;
+    if (!request.headers.host) return false;
     const parsedOrigin = normalizedOrigin(origin);
     if (parsedOrigin === null) return false;
     if (allowedWebSocketOrigins.has(parsedOrigin)) return true;
-    const parsed = new URL(parsedOrigin);
-    const expectedProtocol = usesTls(request) ? "https:" : "http:";
-    return (
-      parsed.protocol === expectedProtocol &&
-      normalizedHost(parsed.host) === normalizedHost(requestHost)
-    );
+    return parsedOrigin === backendOrigin(request);
   };
 
   const isRequestHostAllowed: ServerAuth["isRequestHostAllowed"] = (request) => {
-    if (enabled) return true;
-    // Only browsers can be rebound, and they always send Host.
     const header = request.headers.host;
-    if (header === undefined) return true;
+    if (header === undefined) return false;
     const name = hostHeaderName(header);
-    return name !== null && isLoopbackName(name);
+    if (name === null) return false;
+    const peer = sourceAddress(request);
+    if (
+      isTrustedProxy(peer) &&
+      FORWARDING_HEADERS.some((key) => request.headers[key] !== undefined)
+    ) {
+      const scheme = request.headers["x-forwarded-proto"];
+      if (scheme !== undefined && (typeof scheme !== "string" || !/^https?$/iu.test(scheme.trim())))
+        return false;
+      return (
+        options.externalOrigin !== undefined &&
+        normalizedOrigin(externalRequestOrigin(request, isTrustedProxy) ?? "") ===
+          options.externalOrigin
+      );
+    }
+    const boundHost = options.bindHost?.replace(/^\[|\]$/gu, "").toLowerCase();
+    if (
+      options.externalOrigin !== undefined &&
+      normalizedOrigin(externalRequestOrigin(request, isTrustedProxy) ?? "") ===
+        options.externalOrigin
+    )
+      return true;
+    const requestPort = /:(\d+)$/u.exec(header.trim().replace(/\[[^\]]+\]/u, ""))?.[1];
+    if (
+      options.allowPortlessLoopback &&
+      requestPort === undefined &&
+      name === "localhost" &&
+      isDirectLocalRequest(request)
+    )
+      return true;
+    const expectedPort = request.socket.localPort || options.bindPort;
+    if (expectedPort && Number(requestPort ?? (usesTls(request) ? 443 : 80)) !== expectedPort)
+      return false;
+    if (isLoopbackName(name)) return true;
+    return name === boundHost;
   };
 
   return {
     enabled,
+    issueLaunchCode,
+    trackAuthenticatedSession,
+    close: () => {
+      clearTimeout(sessionTimer);
+      for (const token of sessions.keys()) revokeSession(token);
+      launchCodes.clear();
+      consumedLaunchProofs.clear();
+    },
     handleHttpRequest,
     isHttpRequestAuthenticated: isAuthenticated,
     isWebSocketRequestAuthenticated,

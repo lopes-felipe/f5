@@ -148,9 +148,12 @@ export interface TurnDiffSummary {
   checkpointRef?: CheckpointRef | undefined;
   assistantMessageId?: MessageId | undefined;
   checkpointTurnCount?: number | undefined;
+  checkpointOverlappedAt?: string | undefined;
 }
 
 export interface Project {
+  offlineAt?: string;
+  environmentId?: string;
   pinned?: boolean;
   archived?: boolean;
   defaultModel?: string | null;
@@ -171,6 +174,9 @@ export interface Project {
 }
 
 export interface Thread {
+  environmentId?: string;
+  offlineAt?: string;
+  offlineTurnActive?: boolean;
   sideChatOf?: ThreadId | null;
   id: ThreadId;
   codexThreadId: string | null;
@@ -245,6 +251,8 @@ export interface Thread {
 export type ThreadListItem = Pick<
   Thread,
   | "sideChatOf"
+  | "environmentId"
+  | "offlineAt"
   | "id"
   | "projectId"
   | "title"

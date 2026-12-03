@@ -9,6 +9,7 @@ import {
   EventId,
   InvestigationWorkflowId,
   MessageId,
+  OrchestrationProposedPlanId,
   ProjectId,
   ThreadId,
   TurnId,
@@ -172,6 +173,82 @@ function makeEvent<TType extends OrchestrationEvent["type"]>(
 }
 
 describe("applyDomainEvent", () => {
+  it("updates the import summary before thread details load and ignores covered removals", () => {
+    const thread = makeThread({ detailsLoaded: false, estimatedContextTokens: 50 });
+    const state = makeState({ threads: [thread] });
+    const event = makeEvent("thread.imported-messages-removed", {
+      threadId: thread.id,
+      messageIds: [MessageId.makeUnsafe("import:thread-1:1")],
+      estimatedContextTokens: 20,
+    });
+
+    expect(applyDomainEvent(state, event).threads[0]).toMatchObject({
+      estimatedContextTokens: 20,
+      lastInteractionAt: event.occurredAt,
+      messages: thread.messages,
+    });
+    const covered = {
+      ...state,
+      detailCoverageByThreadId: new Map([
+        [thread.id, { tailSequence: event.sequence, latestMutation: 0, entities: new Map() }],
+      ]),
+    };
+    expect(applyDomainEvent(covered, event).threads[0]).toBe(thread);
+  });
+
+  it("replaces an imported message slot's role and timestamp in live state", () => {
+    const { id: threadId } = makeThread();
+    const messageId = MessageId.makeUnsafe("import:thread-1:0");
+    const first = "2026-04-01T09:00:00.000Z";
+    const updated = "2026-04-02T09:00:00.000Z";
+    const before = applyDomainEvent(
+      makeState(),
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId,
+          messageId,
+          role: "user",
+          text: "Old slot",
+          turnId: null,
+          streaming: false,
+          createdAt: first,
+          updatedAt: first,
+        },
+        { metadata: { source: "agent-history-import" } },
+      ),
+    );
+    const after = applyDomainEvent(
+      before,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: "New slot",
+          turnId: null,
+          streaming: false,
+          replace: true,
+          createdAt: updated,
+          updatedAt: updated,
+        },
+        {
+          sequence: 2,
+          metadata: { source: "agent-history-import", importedHistoryEstimatedTokens: 11 },
+        },
+      ),
+    );
+    expect(after.threads[0]?.messages).toEqual([
+      expect.objectContaining({
+        id: messageId,
+        role: "assistant",
+        text: "New slot",
+        createdAt: updated,
+      }),
+    ]);
+    expect(after.threads[0]?.estimatedContextTokens).toBe(11);
+  });
   it("clears moderated text and reasoning in both live state and batch estimates", () => {
     const at = "2026-04-01T09:05:00.000Z";
     const state = makeState({
@@ -1828,6 +1905,40 @@ it("keeps the actual same-turn reply when a synthetic checkpoint arrives", () =>
   expect(next.threads[0]?.turnDiffSummaries[0]?.assistantMessageId).toBe(replyId);
 });
 
+it.each([false, true])(
+  "preserves the newer turn when a late checkpoint arrives (overlap marker %s)",
+  (overlapped) => {
+    const at = "2026-04-01T09:00:00.000Z";
+    const old = TurnId.makeUnsafe("old-turn");
+    const thread = makeThread({
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("new-turn"),
+        state: "running",
+        requestedAt: at,
+        startedAt: at,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const next = applyDomainEvent(
+      makeState({ threads: [thread] }),
+      makeEvent("thread.turn-diff-completed", {
+        threadId: thread.id,
+        turnId: old,
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.makeUnsafe("refs/f5/checkpoint/1"),
+        status: overlapped ? "ready" : "missing",
+        files: [],
+        assistantMessageId: null,
+        completedAt: at,
+        ...(overlapped ? { checkpointOverlappedAt: at } : {}),
+      }),
+    );
+    expect(next.threads[0]?.latestTurn).toEqual(thread.latestTurn);
+    expect(next.threads[0]?.turnDiffSummaries[0]?.turnId).toBe(old);
+  },
+);
+
 it.each(["running", "interrupted"] as const)(
   "keeps %s turn state when its checkpoint arrives",
   (state) => {
@@ -1926,6 +2037,58 @@ it("removes only identified native rewind turns while preserving the active turn
 });
 
 describe("streaming batch and timeline work", () => {
+  it("replaces the streaming plan and thought label while reusing other rows", () => {
+    const createdAt = "2026-04-01T09:00:00.000Z";
+    const messages = [
+      {
+        id: MessageId.makeUnsafe("user"),
+        role: "user" as const,
+        text: "Make a plan",
+        streaming: false,
+        createdAt,
+      },
+    ];
+    const plan = {
+      id: OrchestrationProposedPlanId.makeUnsafe("plan"),
+      turnId: TurnId.makeUnsafe("turn"),
+      planMarkdown: "First",
+      createdAt,
+      updatedAt: createdAt,
+      implementedAt: null,
+      implementationThreadId: null,
+    };
+    const entryCache = createTimelineEntryCache();
+    const rowCache = createTimelineRowCache();
+    const build = (markdown: string, thought: string) =>
+      buildTimelineRows({
+        timelineEntries: deriveTimelineEntries(
+          messages,
+          [{ ...plan, planMarkdown: markdown }],
+          [],
+          undefined,
+          entryCache,
+        ),
+        completionDividerBeforeEntryId: null,
+        completionSummary: null,
+        isWorking: true,
+        activeTurnStartedAt: createdAt,
+        liveActivity: { kind: "thinking", detail: thought },
+        expandMcpToolCalls: false,
+        cache: rowCache,
+      });
+    const before = build("First", "Reading");
+    const after = build("First, then second", "Writing");
+    expect(after.find((row) => row.kind === "message")).toBe(
+      before.find((row) => row.kind === "message"),
+    );
+    expect(after.find((row) => row.kind === "proposed-plan")?.proposedPlan.planMarkdown).toBe(
+      "First, then second",
+    );
+    expect(after.at(-1)).toMatchObject({ kind: "working", activity: "Thinking: Writing" });
+    expect(entryCache.structuralDerivations).toBe(1);
+    expect(rowCache.structuralDerivations).toBe(1);
+  });
+
   it("copies the thread collection once and reuses timeline structure for text-only updates", () => {
     const fixed = {
       id: MessageId.makeUnsafe("fixed"),

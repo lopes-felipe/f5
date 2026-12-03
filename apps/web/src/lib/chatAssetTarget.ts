@@ -4,6 +4,12 @@ import { savedAttachmentFilename } from "@t3tools/shared/savedAttachmentPath";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { safeDecodeLocalPath } from "../local-paths";
+
+/** Tool output normally contains literal filesystem paths. Preserve file URI inputs. */
+export function viewedImageAssetSource(path: string): string {
+  return /^file:/iu.test(path) ? path : path.replace(/[%#?]/g, encodeURIComponent);
+}
+
 export function resolveChatAssetTarget(
   src: string,
   cwd: string | undefined,

@@ -54,7 +54,12 @@ it("uploads each attempt's manifest before its receipt, so the pin and the relea
 
 it("makes macOS packaging wait only for the linux-arm64 archive it pins", () => {
   const release = workflow("release.yml");
-  expect(release.jobs["mac-desktop"].needs).toEqual(["preflight", "cli-linux-arm64"]);
+  expect(release.jobs["mac-desktop"].needs).toEqual([
+    "preflight",
+    "cli-linux-arm64",
+    "cli-linux-x64",
+  ]);
+  expect(release.jobs["cli-linux-x64"].with.target).toBe("linux-x64");
   expect(release.jobs["cli-linux-arm64"].with.target).toBe("linux-arm64");
   expect(
     release.jobs.cli.strategy.matrix.include.map((leg: { target: string }) => leg.target),

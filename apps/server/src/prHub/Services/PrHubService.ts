@@ -75,6 +75,10 @@ export interface PrHubServiceShape {
   readonly startMonitoring: Effect.Effect<void>;
   readonly getSnapshot: Effect.Effect<PrHubSnapshot>;
   readonly refreshNow: (input: PrHubRefreshInput) => Effect.Effect<PrHubSnapshot>;
+  /** Refresh a tracked PR's summary after a GitHub checks refresh. */
+  readonly refreshTrackedSummary: (
+    input: PrHubDetailInput,
+  ) => Effect.Effect<void, SourceControlProviderError>;
   readonly streamChanges: Stream.Stream<PrHubChanged>;
   readonly getOverview: (input: PrHubOverviewInput) => Effect.Effect<PrHubOverview>;
   readonly claimNotifications: (
@@ -133,7 +137,7 @@ export interface PrHubServiceShape {
     input: PrHubLocalCandidatesInput,
   ) => Effect.Effect<ReadonlyArray<PrHubLocalCheckoutCandidate>>;
   readonly getDetail: (
-    input: PrHubDetailInput,
+    input: PrHubDetailInput & { readonly omitBranchPermission?: boolean },
   ) => Effect.Effect<PrHubDetailResult, SourceControlProviderError>;
   readonly getTimeline: (
     input: PrHubTimelineInput,

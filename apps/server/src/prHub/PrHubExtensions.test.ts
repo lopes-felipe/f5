@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Scope } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   PullRequestKey,
@@ -62,6 +62,8 @@ interface State {
   itemWrites: string[];
   actionCalls: string[];
   branchCalls: boolean[];
+  branchUrls: string[];
+  canDeleteBranch: boolean;
   lifecycle: "opened" | "closed" | "merged";
   branchDeleted: boolean;
   branchMode: Mode;
@@ -75,6 +77,7 @@ const transportFailure = (mode: Exclude<Mode, "success">) =>
     requestDispatched: mode === "ambiguous",
   });
 const fixture = Effect.gen(function* () {
+  const scope = yield* Effect.scope;
   yield* Migration102;
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig;
@@ -93,6 +96,8 @@ const fixture = Effect.gen(function* () {
     itemWrites: [],
     actionCalls: [],
     branchCalls: [],
+    branchUrls: [],
+    canDeleteBranch: false,
     lifecycle: "opened",
     branchDeleted: false,
     branchMode: "success",
@@ -108,19 +113,29 @@ const fixture = Effect.gen(function* () {
         viewerId: account.viewerId,
         token: "token",
       }),
-    fetch: (async () =>
-      Response.json({
-        iid: 7,
-        title: "A native MR",
-        source_branch: "topic",
-        target_branch: "main",
-        state: state.lifecycle,
-        sha: state.head,
-        diff_refs: { head_sha: state.head, base_sha: "merge-base", start_sha: state.base },
-        web_url: "https://gitlab.example/team/repo/-/merge_requests/7",
-        author: { username: "alice" },
-        created_at: "2026-10-19T12:00:00.000Z",
-      })) as unknown as typeof fetch,
+    fetch: (async (url: string) =>
+      url.endsWith("/api/graphql")
+        ? Response.json({
+            data: {
+              project: {
+                mergeRequest: {
+                  userPermissions: { removeSourceBranch: state.canDeleteBranch },
+                },
+              },
+            },
+          })
+        : Response.json({
+            iid: 7,
+            title: "A native MR",
+            source_branch: "topic",
+            target_branch: "main",
+            state: state.lifecycle,
+            sha: state.head,
+            diff_refs: { head_sha: state.head, base_sha: "merge-base", start_sha: state.base },
+            web_url: "https://gitlab.example/team/repo/-/merge_requests/7",
+            author: { username: "alice" },
+            created_at: "2026-10-19T12:00:00.000Z",
+          })) as unknown as typeof fetch,
   });
   const provider = {
     ...native,
@@ -135,9 +150,10 @@ const fixture = Effect.gen(function* () {
         if (input.action === "close") state.lifecycle = "closed";
         return {};
       }),
-    deletePullRequestBranch: (input: { inspectOnly?: boolean }) =>
+    deletePullRequestBranch: (input: { url: string; inspectOnly?: boolean }) =>
       Effect.gen(function* () {
         state.branchCalls.push(input.inspectOnly === true);
+        state.branchUrls.push(input.url);
         if (!input.inspectOnly) {
           if (state.branchMode !== "unsent") state.branchDeleted = true;
           if (state.branchMode !== "success") return yield* transportFailure(state.branchMode);
@@ -220,6 +236,7 @@ const fixture = Effect.gen(function* () {
       }),
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.provideService(ServerConfig, config),
+      Effect.provideService(Scope.Scope, scope),
     );
   const engine = yield* create();
   return { state, engine, create, sql, hub };
@@ -688,7 +705,7 @@ it.effect("per-thread resolution restrictions are rechecked before dispatch", ()
 );
 
 it.effect(
-  "records merge-then-delete intent, dispatches each once and reports skipped local cleanup",
+  "refuses GitLab combined actions and verifies standalone permission before deletion",
   () =>
     run(({ engine, state }) =>
       Effect.gen(function* () {
@@ -698,13 +715,25 @@ it.effect(
           method: "squash",
           deleteBranch: true,
         });
-        yield* engine.prepareOperation(input);
-        const first = yield* engine.submitOperation(identify(input));
+        assert.equal((yield* engine.prepareOperation(input).pipe(Effect.result))._tag, "Failure");
+        const standalone = prepared("gitlab-delete-once", {
+          kind: "action",
+          action: "delete-branch",
+        });
+        state.lifecycle = "merged";
+        assert.equal(
+          (yield* engine.prepareOperation(standalone).pipe(Effect.result))._tag,
+          "Failure",
+        );
+        state.canDeleteBranch = true;
+        yield* engine.prepareOperation(standalone);
+        const first = yield* engine.submitOperation(identify(standalone));
         assert.equal(first.status, "succeeded");
-        assert.ok(first.warning?.includes("local branch cleanup is unavailable"));
-        yield* engine.submitOperation(identify(input));
-        assert.deepEqual(state.actionCalls, ["merge"]);
+        assert.equal(first.warning, undefined);
+        yield* engine.submitOperation(identify(standalone));
+        assert.deepEqual(state.actionCalls, []);
         assert.deepEqual(state.branchCalls, [false]);
+        assert.deepEqual(state.branchUrls, ["https://gitlab.example/team/repo/-/merge_requests/7"]);
       }),
     ),
 );
@@ -714,10 +743,11 @@ it.effect(
     run(({ engine, state, create }) =>
       Effect.gen(function* () {
         state.branchMode = "ambiguous";
+        state.lifecycle = "merged";
+        state.canDeleteBranch = true;
         const input = prepared("merge-delete-unknown", {
           kind: "action",
-          action: "merge",
-          deleteBranch: true,
+          action: "delete-branch",
         });
         yield* engine.prepareOperation(input);
         assert.equal((yield* engine.submitOperation(identify(input))).status, "outcome_unknown");
@@ -725,45 +755,41 @@ it.effect(
         assert.equal((yield* restarted.submitOperation(identify(input))).status, "outcome_unknown");
         const recovered = yield* restarted.recoverOperation(identify(input));
         assert.equal(recovered.status, "succeeded");
-        assert.ok(recovered.warning?.includes("not replayed"));
-        assert.deepEqual(state.actionCalls, ["merge"]);
+        assert.equal(recovered.warning, "Remote branch absence was verified.");
+        assert.deepEqual(state.actionCalls, []);
         assert.deepEqual(state.branchCalls, [false, true]);
       }),
     ),
 );
-it.effect("reports a completed close separately when branch deletion was definitely not sent", () =>
+it.effect("reports standalone branch deletion that was definitely not sent", () =>
   run(({ engine, state }) =>
     Effect.gen(function* () {
       state.branchMode = "unsent";
+      state.lifecycle = "closed";
+      state.canDeleteBranch = true;
       const input = prepared("close-delete-unsent", {
         kind: "action",
-        action: "close",
-        deleteBranch: true,
+        action: "delete-branch",
       });
       yield* engine.prepareOperation(input);
       const result = yield* engine.submitOperation(identify(input));
       assert.equal(result.status, "failed");
-      assert.ok(result.error?.includes("PR action completed"));
+      assert.ok(result.error?.includes("Fixture provider refused"));
       yield* engine.submitOperation(identify(input));
-      assert.deepEqual(state.actionCalls, ["close"]);
+      assert.deepEqual(state.actionCalls, []);
       assert.deepEqual(state.branchCalls, [false]);
     }),
   ),
 );
-it.effect("does not start branch deletion while recovering an unrecorded primary response", () =>
-  run(({ engine, state, sql }) =>
+it.effect("refuses combined GitLab close and branch deletion", () =>
+  run(({ engine, state }) =>
     Effect.gen(function* () {
       const input = prepared("merge-delete-not-started", {
         kind: "action",
-        action: "merge",
+        action: "close",
         deleteBranch: true,
       });
-      yield* engine.prepareOperation(input);
-      state.lifecycle = "merged";
-      yield* sql`UPDATE forge_operations SET status='outcome_unknown' WHERE operation_id=${input.operationId}`;
-      const result = yield* engine.recoverOperation(identify(input));
-      assert.equal(result.status, "failed");
-      assert.ok(result.error?.includes("not sent"));
+      assert.equal((yield* engine.prepareOperation(input).pipe(Effect.result))._tag, "Failure");
       assert.deepEqual(state.actionCalls, []);
       assert.deepEqual(state.branchCalls, []);
     }),
@@ -776,14 +802,15 @@ it.effect("reads the linked threads of a page of pull requests in one pass", () 
       yield* sql`CREATE TABLE projection_thread_pull_requests (link_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider TEXT NOT NULL, host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL)`;
       const thread = (id: string, createdAt: string, deletedAt: string | null = null) =>
         sql`INSERT INTO projection_threads VALUES (${id}, ${`Thread ${id}`}, ${createdAt}, ${deletedAt})`;
-      const link = (id: string, number: number) =>
-        sql`INSERT INTO projection_thread_pull_requests VALUES (${`${id}-${number}`}, ${id}, 'gitlab', 'gitlab.example', 'team/repo', ${number})`;
+      const link = (id: string, number: number, repository = "team/repo") =>
+        sql`INSERT INTO projection_thread_pull_requests VALUES (${`${id}-${number}-${repository}`}, ${id}, 'gitlab', 'gitlab.example', ${repository}, ${number})`;
       yield* thread("old", "2026-01-01");
       yield* thread("new", "2026-02-01");
       yield* thread("deleted", "2026-03-01", "2026-03-02");
       yield* thread("other", "2026-01-15");
       yield* link("old", 7);
-      yield* link("new", 7);
+      yield* link("new", 7, "TEAM/Repo");
+      yield* link("old", 7, "Team/Repo");
       yield* link("deleted", 7);
       yield* link("other", 8);
       const links = yield* engine.getThreadsForPrs([
@@ -799,6 +826,7 @@ it.effect("reads the linked threads of a page of pull requests in one pass", () 
         ],
         "gitlab:gitlab.example/team/repo#8": [{ threadId: "other", title: "Thread other" }],
       });
+      assert.deepEqual(yield* engine.getThreadsForPr(key), links[key]);
       assert.deepEqual(yield* engine.getThreadsForPrs([]), {});
     }),
   ),

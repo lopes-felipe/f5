@@ -109,6 +109,9 @@ export interface ProviderInstance {
   /**
    * Boot only: the models from this instance's cached status snapshot, offered before the first
    * live probe is published, so a restart can restore a catalog the live probe cannot rebuild.
+   * At boot the snapshot may come from a cache rejected only for its configuration fingerprint
+   * (same instance and driver), so the driver must check the models still belong to its current
+   * account and runtime itself.
    */
   readonly hydrateModelCatalog?: (
     models: ReadonlyArray<ServerProviderModel>,
@@ -122,6 +125,18 @@ export interface ProviderInstance {
   readonly inventory?: (input: {
     readonly projectRoot?: string | undefined;
   }) => Effect.Effect<ProviderInstanceInventoryEntries, ProviderDriverError>;
+  /**
+   * Approve the named hooks through the provider's own API, each only while
+   * the inventory token it carries still matches its current contents. Keys
+   * that are unknown, managed or already trusted are skipped.
+   */
+  readonly trustHooks?: (input: {
+    readonly projectRoot?: string | undefined;
+    readonly hooks: ReadonlyArray<{ readonly key: string; readonly token: string }>;
+  }) => Effect.Effect<
+    import("@t3tools/contracts").ServerTrustProviderHooksResult,
+    ProviderDriverError
+  >;
   readonly saveFeedback?: () => Effect.Effect<{ path: string }, ProviderDriverError>;
   readonly codexConfiguration?: (
     action: import("@t3tools/contracts").CodexConfigurationAction,

@@ -1,6 +1,6 @@
 import { DiagnosticsSettings } from "../DiagnosticsSettings";
+import { DoctorDiagnosticsSettings } from "../DoctorDiagnosticsSettings";
 import { KeepAwakeSettings } from "../KeepAwakeSettings";
-import { ServerHealthSettings } from "../ServerHealthSettings";
 import {
   SIDEBAR_OLDER_THREAD_DAYS_OPTIONS,
   type SidebarOlderThreadDays,
@@ -314,7 +314,7 @@ export function GeneralSettings() {
         />
       </SettingsCard>
       <DiagnosticsSettings />
-      <ServerHealthSettings />
+      <DoctorDiagnosticsSettings />
     </>
   );
 }

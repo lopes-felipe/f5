@@ -1,5 +1,6 @@
 import { tmpdir } from "node:os";
-import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { ApprovalRequestId, type ProviderRuntimeEvent } from "@t3tools/contracts";
 import { Deferred, Effect, Exit, Fiber, Option, PubSub, Queue, Scope, Stream } from "effect";
 import { expect, it } from "vitest";
@@ -8,6 +9,40 @@ import { run } from "../pi/PiMetadata.testkit.ts";
 import { fixture, threadId } from "../pi/PiAdapter.testkit.ts";
 import { PiRpcError } from "../pi/PiRpc.ts";
 import { makePiAdapter, parsePiResumeCursor } from "./PiAdapter.ts";
+
+it("marks Pi retries recovered as soon as streamed output resumes", async () =>
+  fixture(async ({ settings, options }) => {
+    options.environment.F5_PI_CASE = "retry";
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const adapter = yield* makePiAdapter(settings, options);
+          const observed = yield* adapter.streamEvents.pipe(
+            Stream.takeUntil((event) => event.type === "turn.completed"),
+            Stream.runCollect,
+            Effect.forkScoped,
+          );
+          yield* adapter.startSession({
+            threadId,
+            cwd: tmpdir(),
+            runtimeMode: "approval-required",
+          });
+          const turn = yield* adapter.sendTurn({ threadId, input: "Continue" });
+          const events = Array.from(yield* Fiber.join(observed));
+          const retries = events.flatMap((event) =>
+            event.providerRetry && event.turnId === turn.turnId ? [event.providerRetry] : [],
+          );
+          expect(retries).toEqual([
+            { status: "running", message: "Connection reset", delayMs: 1500 },
+            { status: "settled" },
+          ]);
+          expect(
+            events.findIndex((event) => event.providerRetry?.status === "settled"),
+          ).toBeLessThan(events.findIndex((event) => event.type === "content.delta"));
+        }),
+      ),
+    );
+  }));
 
 it("applies service tiers before prompts and resets Standard without a model turn", async () =>
   fixture(async ({ settings, options, trace }) => {
@@ -98,15 +133,18 @@ it("keeps keyed extension status in the session and publishes replacements and c
                 event.payload.config.extensionStatuses.length > 0,
             ).length,
           ).toBeLessThanOrEqual(2);
+          const beforeSend = events.length;
           yield* adapter.sendTurn({ threadId, input: "Continue" });
           yield* Effect.promise(() =>
             expect
               .poll(() =>
-                events.some(
-                  (event) =>
-                    event.type === "session.configured" &&
-                    JSON.stringify(event.payload.config.extensionStatuses) === "[]",
-                ),
+                events
+                  .slice(beforeSend)
+                  .some(
+                    (event) =>
+                      event.type === "session.configured" &&
+                      JSON.stringify(event.payload.config.extensionStatuses) === "[]",
+                  ),
               )
               .toBe(true),
           );
@@ -157,6 +195,73 @@ it("keeps idle compaction alive on Stop and holds a new prompt until compaction 
       ),
     );
   }));
+
+it.each([
+  { mode: "stop-queue", abort: true, state: "cancelled" },
+  { mode: "stop-legacy", abort: true, state: "cancelled" },
+  { mode: "stop-timeout", abort: true, state: "cancelled" },
+  { mode: "stop-settled", abort: false, state: "completed" },
+  { mode: "stop-next-turn", abort: false, state: "completed" },
+  { mode: "stop-compacting", abort: false, state: "cancelled" },
+])(
+  "stops safely after requesting that Pi clear its native queue: $mode",
+  async ({ mode, abort, state }) =>
+    fixture(async ({ settings, options, trace }) => {
+      options.environment.F5_PI_CASE = mode;
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const adapter = yield* makePiAdapter(settings, options);
+            const terminal = yield* Deferred.make<ProviderRuntimeEvent>();
+            const notices: ProviderRuntimeEvent[] = [];
+            yield* adapter.streamEvents.pipe(
+              Stream.runForEach((event) =>
+                Effect.gen(function* () {
+                  if (event.type === "runtime.warning") notices.push(event);
+                  if (event.type === "turn.completed") yield* Deferred.succeed(terminal, event);
+                }),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            yield* adapter.startSession({
+              threadId,
+              cwd: tmpdir(),
+              runtimeMode: "approval-required",
+            });
+            const turn = yield* adapter.sendTurn({ threadId, input: "Continue" });
+            const stop = yield* adapter
+              .interruptTurn(threadId)
+              .pipe(Effect.forkScoped({ startImmediately: true }));
+            expect(yield* Deferred.await(terminal).pipe(Effect.timeout("5 seconds"))).toMatchObject(
+              {
+                turnId: turn.turnId,
+                payload: { state },
+              },
+            );
+            if (mode === "stop-next-turn") {
+              const next = yield* adapter.sendTurn({ threadId, input: "Next prompt" });
+              expect(next.turnId).not.toBe(turn.turnId);
+            }
+            yield* Fiber.join(stop);
+            const commands = (yield* Effect.promise(trace)).map((record) => record.type);
+            expect(
+              commands.filter((command) => command === "clear_queue" || command === "abort"),
+            ).toEqual(abort ? ["clear_queue", "abort"] : ["clear_queue"]);
+            if (mode !== "stop-queue") expect(notices).toEqual([]);
+            else
+              expect(notices).toMatchObject([
+                {
+                  turnId: turn.turnId,
+                  payload: {
+                    message: "Stop cleared 3 queued messages Pi had not read.",
+                  },
+                },
+              ]);
+          }),
+        ),
+      );
+    }),
+);
 
 // "streaming": native work started before its wake reached F5, so Pi must queue the prompt.
 it.each([
@@ -474,6 +579,82 @@ it("keeps read-only workflow sessions restricted and refuses a mode change befor
     expect(records.filter((record) => record.type === "prompt")).toHaveLength(0);
   }));
 
+it("refuses read-only workflow sessions in a workspace with its own Pi extensions", async () =>
+  fixture(async ({ settings, options, trace }) => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "f5-pi-ro-")));
+    const extensions = join(workspace, ".pi", "extensions");
+    try {
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const adapter = yield* makePiAdapter(settings, options);
+            yield* adapter.startSession({
+              threadId,
+              cwd: workspace,
+              runtimeMode: "full-access",
+              workflowExecutionProfile: "unattended-readonly",
+            });
+            yield* Effect.promise(async () => {
+              await mkdir(extensions, { recursive: true });
+              await writeFile(join(extensions, "tool.ts"), "export default () => {}");
+            });
+            const turn = yield* adapter
+              .sendTurn({ threadId, input: "Must not send" })
+              .pipe(Effect.result);
+            expect(turn._tag).toBe("Failure");
+            if (turn._tag === "Failure")
+              expect(turn.failure.message).toContain(
+                `Pi can't run read-only workflow stages here: ${join(extensions, "tool.ts")} is a Pi extension`,
+              );
+            yield* adapter.stopSession(threadId);
+            const start = yield* adapter
+              .startSession({
+                threadId,
+                cwd: workspace,
+                runtimeMode: "full-access",
+                workflowExecutionProfile: "unattended-readonly",
+              })
+              .pipe(Effect.result);
+            expect(start._tag).toBe("Failure");
+          }),
+        ),
+      );
+      expect((await trace()).filter((record) => record.type === "prompt")).toHaveLength(0);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }));
+
+it("keeps plan-mode chats working in a workspace with its own Pi extensions", async () =>
+  fixture(async ({ settings, options }) => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "f5-pi-plan-")));
+    try {
+      await mkdir(join(workspace, ".pi", "extensions"), { recursive: true });
+      await writeFile(join(workspace, ".pi", "extensions", "tool.ts"), "export default () => {}");
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const adapter = yield* makePiAdapter(settings, options);
+            yield* adapter.startSession({
+              threadId,
+              cwd: workspace,
+              runtimeMode: "full-access",
+              interactionMode: "plan",
+            });
+            // Read-only, but not a workflow stage: the extension check doesn't apply.
+            const turn = yield* adapter
+              .sendTurn({ threadId, input: "Plan this", interactionMode: "plan" })
+              .pipe(Effect.result);
+            expect(turn._tag).toBe("Success");
+            yield* adapter.stopSession(threadId);
+          }),
+        ),
+      );
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }));
+
 it("requires model read-back and reports a known unsent prompt when selection diverges", async () =>
   fixture(async ({ settings, options, trace }) => {
     options.environment.F5_PI_CASE = "wrong-model-readback";
@@ -780,42 +961,46 @@ it("adopts an exact native extension wake without another prompt and fences comp
     expect((await trace()).filter((record) => record.type === "fork")).toHaveLength(1);
   }));
 
-it("retires a declined native continuation without replaying it into a replacement session", async () =>
-  fixture(async ({ settings, options, trace }) => {
-    options.environment.F5_PI_CASE = "wake";
-    await run(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const offered = yield* Deferred.make<ProviderContinuationRequest>();
-          const adapter = yield* makePiAdapter(settings, {
-            ...options,
-            offerContinuation: (request) =>
-              Deferred.succeed(offered, request).pipe(Effect.as(true)),
-          });
-          yield* adapter.streamEvents.pipe(Stream.runDrain, Effect.forkScoped);
-          yield* adapter.startSession({
-            threadId,
-            cwd: tmpdir(),
-            runtimeMode: "approval-required",
-          });
-          yield* adapter.sendTurn({ threadId, input: "Original user prompt" });
-          const request = yield* Deferred.await(offered).pipe(Effect.timeout("5 seconds"));
-          yield* request.clearIfCurrent;
-          expect(yield* request.status).toBe("closed");
-          expect(yield* adapter.hasSession(threadId)).toBe(false);
-          yield* adapter.startSession({
-            threadId,
-            cwd: tmpdir(),
-            runtimeMode: "approval-required",
-          });
-          yield* request.clearIfCurrent;
-          expect(yield* adapter.hasSession(threadId)).toBe(true);
-          expect(Option.isNone(yield* request.dispatchIfCurrent(Effect.succeed("stale")))).toBe(
-            true,
-          );
-          yield* adapter.stopSession(threadId);
-        }),
-      ),
-    );
-    expect((await trace()).filter((record) => record.type === "prompt")).toHaveLength(1);
-  }));
+it.each(["decline", "stop"] as const)(
+  "retires a native continuation on %s without replaying it into a replacement session",
+  async (action) =>
+    fixture(async ({ settings, options, trace }) => {
+      options.environment.F5_PI_CASE = "wake";
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const offered = yield* Deferred.make<ProviderContinuationRequest>();
+            const adapter = yield* makePiAdapter(settings, {
+              ...options,
+              offerContinuation: (request) =>
+                Deferred.succeed(offered, request).pipe(Effect.as(true)),
+            });
+            yield* adapter.streamEvents.pipe(Stream.runDrain, Effect.forkScoped);
+            yield* adapter.startSession({
+              threadId,
+              cwd: tmpdir(),
+              runtimeMode: "approval-required",
+            });
+            const first = yield* adapter.sendTurn({ threadId, input: "Original user prompt" });
+            const request = yield* Deferred.await(offered).pipe(Effect.timeout("5 seconds"));
+            if (action === "stop") yield* adapter.interruptTurn(threadId, first.turnId);
+            else yield* request.clearIfCurrent;
+            expect(yield* request.status).toBe("closed");
+            expect(yield* adapter.hasSession(threadId)).toBe(false);
+            yield* adapter.startSession({
+              threadId,
+              cwd: tmpdir(),
+              runtimeMode: "approval-required",
+            });
+            yield* request.clearIfCurrent;
+            expect(yield* adapter.hasSession(threadId)).toBe(true);
+            expect(Option.isNone(yield* request.dispatchIfCurrent(Effect.succeed("stale")))).toBe(
+              true,
+            );
+            yield* adapter.stopSession(threadId);
+          }),
+        ),
+      );
+      expect((await trace()).filter((record) => record.type === "prompt")).toHaveLength(1);
+    }),
+);

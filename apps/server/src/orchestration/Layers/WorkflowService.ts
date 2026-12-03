@@ -8,6 +8,10 @@ import {
   makeWorkflowDeliveryOriginResolver,
 } from "../workflowStageDispatch.ts";
 import { dispatchWorkflowTurn, structuredReviewPrompt } from "../workflowBenchmarkDispatch.ts";
+import {
+  benchmarkImplementationReviewTaskId,
+  benchmarkPlanReviewTaskId,
+} from "../workflowBenchmarkTasks.ts";
 import { setupProjectScript } from "@t3tools/shared/projectScripts";
 import { makeWorkflowArchiveLifecycle } from "../workflowArchiveLifecycle.ts";
 import {
@@ -23,14 +27,40 @@ import {
   OrchestrationProposedPlanId,
   PlanningWorkflowId,
   type PlanningWorkflow,
-  type ProviderInteractionMode,
   ThreadId,
   type ThreadTurnStartCommand,
   TurnId,
+  type WorkflowBranch,
+  type WorkflowBranchId,
+  type WorkflowModelSlot,
   type WorkflowReviewSlot,
 } from "@t3tools/contracts";
-import { createHash } from "node:crypto";
-import { Cause, Clock, Duration, Effect, Layer, Option, Scope, Stream } from "effect";
+import {
+  expectedPlanReviewEdges,
+  planningBranches,
+  planningBranchIds,
+  planReviewReviewerBranchId,
+  requirePlanningBranch,
+  updatePlanningBranch,
+  workflowMaxParticipants,
+  workflowModelSlotsHaveDuplicate,
+  workflowParticipantIndex,
+  workflowParticipantLabel,
+  workflowUsesMesh,
+} from "@t3tools/shared/workflowParticipants";
+
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Scope,
+  Semaphore,
+  Stream,
+} from "effect";
 import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import {
   defaultDocumentReaderSlot,
@@ -41,7 +71,6 @@ import {
   type DocumentValidationResult,
 } from "@t3tools/shared/documentWorkflow";
 import { makeBackgroundWorker } from "../../backgroundWorker.ts";
-import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
 import { planningWorkflowBranchFailureStage } from "@t3tools/shared/planningWorkflow";
 import {
   extractProposedPlanMarkdown,
@@ -49,14 +78,22 @@ import {
   validateProposedPlanOutput,
 } from "@t3tools/shared/proposedPlan";
 import { isArchivedWorkflow, isDeletedWorkflow } from "@t3tools/shared/workflowArchive";
+import { buildPlaceholderBranchName, isPlaceholderBranch } from "@t3tools/shared/branchNaming";
+import { resolvePlaceholderBranch } from "../../git/placeholderBranch.ts";
 import {
-  buildTemporaryWorktreeBranchName,
-  isTemporaryWorktreeBranch,
-} from "@t3tools/shared/worktree";
+  makeBranchNamePrefixReader,
+  readBranchNamePrefix,
+} from "../../project/branchNamePrefix.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
+import {
+  inspectLocalWorkflowCheckout,
+  implementationWorkspaceRoot,
+  verifyLocalWorkflowCheckout,
+} from "../localWorkflowCheckout.ts";
+import { syncObservedBranch } from "../../project/observedBranch.ts";
 import { CheckpointDiffQuery } from "../../checkpointing/Services/CheckpointDiffQuery.ts";
-import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
 import { buildFallbackTitle, resolveBestEffortGeneratedTitle } from "../../threadTitle.ts";
 import {
@@ -72,7 +109,7 @@ import {
   buildDocumentAuthorPrompt,
   buildDocumentReviewPrompt,
   buildDocumentRevisionPrompt,
-  buildDocumentMergePrompt,
+  buildDocumentCondensePrompt,
   buildDocumentReaderReviewPrompt,
   buildDocumentPolishPrompt,
 } from "../documentWorkflowPrompts.ts";
@@ -88,9 +125,9 @@ import {
 import {
   buildAuthorPrompt,
   buildCodeReviewPrompt,
+  buildCondensePrompt,
   buildImplementationPrompt,
   buildImplementationRevisionPrompt,
-  buildMergePrompt,
   buildReviewPrompt,
   buildRevisionPrompt,
 } from "../workflowPrompts.ts";
@@ -103,9 +140,11 @@ import {
   reviewFeedbackForPinnedTurn,
   slotLabel,
   type WorkflowFitThread,
+  WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS,
+  WORKFLOW_MAX_ACTIVE_REVIEW_TURNS,
+  WORKFLOW_MIN_PLAN_CHAR_BUDGET,
   WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
   workflowContextTarget,
-  workflowPromptFitError,
   workflowPromptFit,
 } from "../workflowSharedUtils.ts";
 import {
@@ -119,7 +158,7 @@ import {
   withWorkflowModelSelectionGuard,
 } from "../workflowModelSelection.ts";
 import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
-import { OrchestrationCommandInvariantError, type OrchestrationDispatchError } from "../Errors.ts";
+import { type OrchestrationDispatchError } from "../Errors.ts";
 import { ProviderTurnDeliveryWorker } from "../Services/ProviderTurnDeliveryWorker.ts";
 import {
   CompactionService,
@@ -140,1234 +179,137 @@ import {
   UnsupportedWorkflowTemplateError,
   workflowTurnBehaviorFields,
 } from "../workflowBehavior.ts";
-import { buildPlanningWorkflowRecord } from "../workflowRecordBuilders.ts";
+import {
+  buildPlanningWorkflowRecord,
+  planningCommandAuthorFields,
+  planningInputAuthorFields,
+  planningInputAuthorSlots,
+} from "../workflowRecordBuilders.ts";
 import type { WorkflowRetryContext } from "../workflowPromptFragments.ts";
 import {
   prepareCodeReviewPrompt,
   type PreparedImplementationReviewPrompt,
 } from "../workflowReviewPrompt.ts";
 
-const WORKFLOW_PLANNING_INTERACTION_MODE: ProviderInteractionMode = "plan";
-const MAX_AUTO_RETRY_ATTEMPTS = 2;
-const AUTO_RETRY_BACKOFF_MS = 5_000;
-// An automatic retry dispatches only after the thread's session looks settled
-// on two observations this far apart, the last one at the end of the backoff.
-// A session that is still restarting after the failure would otherwise turn
-// the retry into an ambiguous delivery.
-const AUTO_RETRY_SETTLE_INTERVAL_MS = 1_000;
-const AUTO_RETRY_SETTLE_TIMEOUT_MS = 120_000;
+import {
+  createWorkflowStageThread,
+  dispatchWorkflowDeleteCompensationCommand,
+  readActivePlanningWorkflow as readWorkflow,
+  upsertPlanningWorkflowRecord,
+} from "../workflowEngine/WorkflowThreadCoordinator.ts";
+import {
+  buildWorkflowMergePrompt,
+  excerptRevisionReviews,
+  planReviewThreadId,
+  workflowCondenseTargetChars,
+  workflowPlanEvenShare,
+  workflowPlanMergeChars,
+  workflowPlanMergeFit,
+  workflowPlanMergeRoom,
+  workflowPlanSoftTarget,
+  WORKFLOW_PLANNING_INTERACTION_MODE,
+  MAX_AUTO_RETRY_ATTEMPTS,
+  AUTO_RETRY_BACKOFF_MS,
+  AUTO_RETRY_SETTLE_INTERVAL_MS,
+  AUTO_RETRY_SETTLE_TIMEOUT_MS,
+  stableWorkflowUuid,
+  stableWorkflowCommandId,
+  errorMessage,
+  workflowPromptInvariant,
+  isRetryableSessionError,
+  formatSessionError,
+  isSessionSettledForAutoRetry,
+  hasRunningSessionTurn,
+  isSessionUnavailableForReconciliation,
+  getFinishedLatestTurnId,
+  updateAuthoringBranch,
+  planReviewLabel,
+  labelForThread,
+  workflowForAuthorThread,
+  markBranchPlanSaved,
+  markBranchError,
+  workflowForReviewThread,
+  workflowForCodeReviewThread,
+  workflowForImplementationThread,
+  workflowForMergeThread,
+  planReviewerSlot,
+  markReviewsRequested,
+  markReviewCompleted,
+  markPlanningReviewError,
+  markBranchRevising,
+  markBranchRevised,
+  markBranchCondensing,
+  markMergeStarted,
+  markMergeError,
+  markMergeReadyForManualReview,
+  repinManualReviewApprovedPlan,
+  markImplementationDone,
+  markCodeReviewsRequested,
+  markCodeReviewsRunning,
+  markCodeReviewCompleted,
+  markImplementationApplyingReviews,
+  hasMisattributedRevision,
+  isApplyReviewsLifecycle,
+  markImplementationCompleted,
+  markImplementationError,
+  markCodeReviewError,
+  incrementBranchRetryCount,
+  incrementPlanningReviewRetryCount,
+  incrementImplementationRetryCount,
+  incrementCodeReviewRetryCount,
+  latestMarkdownFileChangePath,
+  hasProposedPlanForTurn,
+  reviewedPlanTurnIdForBranch,
+  planCondenseExhaustedMessage,
+  validateCapturedPlanForTurn,
+  compareWorkflowReviewSlots,
+  resolveApprovedMergedPlan,
+  resolveMergedPlanForImplementation,
+  type WorkflowTitleGenerationWorkItem,
+  type PlanReviewIntent,
+} from "../workflowEngine/PlanningWorkflowTransitions.ts";
 
-function stableWorkflowUuid(namespace: string, ...parts: ReadonlyArray<string | number | null>) {
-  const digest = createHash("sha256")
-    .update([namespace, ...parts.map(String)].join("\0"))
-    .digest("hex");
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+export { workflowPlanMergeChars, workflowPlanMergeFit };
+
+/** Condense turns a branch gets per merge preflight before it fails with Retry. */
+const WORKFLOW_MAX_CONDENSE_ATTEMPTS = 2;
+
+/**
+ * Whether a branch's revision-stage failure happened while condensing: condense attempts are
+ * counted only after the revision was captured, so its revised plan is already saved.
+ */
+function failedWhileCondensing(branch: WorkflowBranch): boolean {
+  return branch.status === "error" && (branch.condenseAttempts ?? 0) > 0;
 }
 
-function stableWorkflowCommandId(
-  namespace: string,
-  ...parts: ReadonlyArray<string | number | null>
-): CommandId {
-  return CommandId.makeUnsafe(`workflow:${namespace}:${stableWorkflowUuid(namespace, ...parts)}`);
-}
-
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-function workflowPromptInvariant(input: {
-  readonly workflow: PlanningWorkflow;
-  readonly prompt: string;
-  readonly artifacts: ReadonlyArray<string>;
-  readonly targetSlot: PlanningWorkflow["branchA"]["authorSlot"];
-  readonly artifactLabel: string;
-  readonly thread?: WorkflowFitThread | null;
-  readonly artifactBudgetRecovery?: string;
-}): OrchestrationCommandInvariantError | null {
-  const behavior = resolveWorkflowBehavior({
-    runKind: "planning",
-    templateId: input.workflow.templateId,
-    templateVersion: input.workflow.templateVersion,
-  });
-  return workflowPromptFitError({
-    ...input,
-    enforceArtifactBudget: behavior.loudAuthoritativeArtifactLimit,
-  });
-}
-
-type WorkflowTitleGenerationWorkItem = {
-  readonly workflowId: PlanningWorkflowId;
-  readonly titleSourceText: string;
-  readonly expectedCurrentTitle: string;
-  readonly titleGenerationModel?: string | undefined;
-  readonly defaultTitle: string;
-};
-
-function isRetryableSessionError(session: {
-  readonly lastError: string | null;
-  readonly lastErrorRetryability?: "retryable" | "non-retryable" | null | undefined;
-}): boolean {
-  // A resume or transcript failure repeats on every retry until the saved
-  // conversation is repaired.
-  if (isProviderResumeFailureText(session.lastError)) {
-    return false;
-  }
-  if (session.lastErrorRetryability) {
-    return session.lastErrorRetryability === "retryable";
-  }
-  const lastError = session.lastError;
-  if (!lastError) {
-    return false;
-  }
-
-  const normalized = lastError.toLowerCase();
-  const nonRetryablePatterns = [
-    "authentication",
-    "unauthorized",
-    "forbidden",
-    "invalid api key",
-    "auth failed",
-    "content policy",
-    "policy violation",
-    "safety policy",
-  ];
-  if (nonRetryablePatterns.some((pattern) => normalized.includes(pattern))) {
-    return false;
-  }
-
-  return [
-    "timeout",
-    "timed out",
-    "rate limit",
-    "429",
-    "502",
-    "503",
-    "overloaded",
-    "capacity",
-    "econnrefused",
-    "econnreset",
-    "connection reset",
-  ].some((pattern) => normalized.includes(pattern));
-}
-
-function formatSessionError(
-  session: {
-    readonly lastError: string | null;
-    readonly providerName: string | null;
-  },
-  fallback: string,
-): string {
-  return [
-    session.lastError ?? fallback,
-    session.providerName ? `provider: ${session.providerName}` : null,
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" | ");
-}
-
-function isSessionSettledForAutoRetry(
-  thread: Pick<OrchestrationReadModel["threads"][number], "session"> | null | undefined,
-): boolean {
-  if (!thread) return false;
-  const status = thread.session?.status ?? null;
-  return status !== "starting" && !hasActiveRunningTurn(thread);
-}
-
-function hasActiveRunningTurn(
-  thread: Pick<OrchestrationReadModel["threads"][number], "session"> | null | undefined,
-): boolean {
-  return thread?.session?.status === "running" && thread.session.activeTurnId !== null;
-}
-
-function isSessionUnavailableForReconciliation(
-  thread:
-    | Pick<OrchestrationReadModel["threads"][number], "latestTurn" | "messages" | "session">
-    | null
-    | undefined,
-  options?: {
-    readonly allowCompletedTurn?: boolean;
-  },
-): boolean {
-  const status = thread?.session?.status ?? null;
-  const unavailable = !thread || status === null || status === "error" || status === "stopped";
-  if (!unavailable) {
-    return false;
-  }
-  if (options?.allowCompletedTurn && getFinishedConsumableLatestTurn(thread)) {
-    return false;
-  }
-  return true;
-}
-
-function getFinishedLatestTurnId(
-  thread:
-    | Pick<OrchestrationReadModel["threads"][number], "latestTurn" | "session">
-    | null
-    | undefined,
-): TurnId | null {
-  if (!thread?.latestTurn || thread.latestTurn.state !== "completed") {
-    return null;
-  }
-  if (
-    thread.session?.status === "running" &&
-    thread.session.activeTurnId === thread.latestTurn.turnId
-  ) {
-    return null;
-  }
-  return thread.latestTurn.turnId;
-}
-
-function updateAuthoringBranch(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  now: string,
-  outcome: { ok: true } | { ok: false; error: string },
-): PlanningWorkflow {
-  const nextBranch =
-    branchId === "a"
-      ? {
-          ...workflow.branchA,
-          status: outcome.ok ? ("authoring" as const) : ("error" as const),
-          error: outcome.ok ? null : outcome.error,
-          errorStage: outcome.ok ? null : ("authoring" as const),
-          updatedAt: now,
-        }
-      : {
-          ...workflow.branchB,
-          status: outcome.ok ? ("authoring" as const) : ("error" as const),
-          error: outcome.ok ? null : outcome.error,
-          errorStage: outcome.ok ? null : ("authoring" as const),
-          updatedAt: now,
-        };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? nextBranch : workflow.branchA,
-    branchB: branchId === "b" ? nextBranch : workflow.branchB,
-    updatedAt: now,
-  };
-}
-
-function labelForThread(
-  workflow: PlanningWorkflow,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow; label: string } | null {
-  if (
-    workflow.readerPass?.readerThreadId === threadId ||
-    workflow.readerPass?.previousReaderThreadIds?.includes(threadId)
-  )
-    return { workflow, label: "Reader review" };
-  if (workflow.branchA.authorThreadId === threadId) {
-    return { workflow, label: "Branch A authoring" };
-  }
-  if (workflow.branchB.authorThreadId === threadId) {
-    return { workflow, label: "Branch B authoring" };
-  }
-  for (const review of workflow.branchA.reviews) {
-    if (review.threadId === threadId) {
-      return { workflow, label: `Branch A ${review.slot} review` };
-    }
-  }
-  for (const review of workflow.branchB.reviews) {
-    if (review.threadId === threadId) {
-      return { workflow, label: `Branch B ${review.slot} review` };
-    }
-  }
-  if (workflow.merge.threadId === threadId) {
-    return { workflow, label: "Merge" };
-  }
-  if (workflow.implementation?.threadId === threadId) {
-    return { workflow, label: "Implementation" };
-  }
-  for (const review of workflow.implementation?.codeReviews ?? []) {
-    if (review.threadId === threadId) {
-      return { workflow, label: `Code review (${review.reviewerLabel})` };
-    }
-  }
-  return null;
-}
-
-function workflowForAuthorThread(
-  workflows: ReadonlyArray<PlanningWorkflow>,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow; branchId: "a" | "b" } | null {
-  for (const workflow of workflows) {
-    if (isDeletedWorkflow(workflow)) {
-      continue;
-    }
-    if (workflow.branchA.authorThreadId === threadId) {
-      return { workflow, branchId: "a" };
-    }
-    if (workflow.branchB.authorThreadId === threadId) {
-      return { workflow, branchId: "b" };
-    }
-  }
-  return null;
-}
-
-function markBranchPlanSaved(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  input: {
-    readonly turnId: string | null;
-    readonly updatedAt: string;
-  },
-): PlanningWorkflow {
-  const nextBranch =
-    branchId === "a"
-      ? {
-          ...workflow.branchA,
-          status: "plan_saved" as const,
-          planTurnId: input.turnId ?? workflow.branchA.planTurnId,
-          error: null,
-          errorStage: null,
-          updatedAt: input.updatedAt,
-        }
-      : {
-          ...workflow.branchB,
-          status: "plan_saved" as const,
-          planTurnId: input.turnId ?? workflow.branchB.planTurnId,
-          error: null,
-          errorStage: null,
-          updatedAt: input.updatedAt,
-        };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? nextBranch : workflow.branchA,
-    branchB: branchId === "b" ? nextBranch : workflow.branchB,
-    updatedAt: input.updatedAt,
-  };
-}
-
-function markBranchError(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  input: {
-    readonly error: string;
-    readonly stage: "authoring" | "revision";
-    readonly updatedAt: string;
-  },
-): PlanningWorkflow {
-  const nextBranch =
-    branchId === "a"
-      ? {
-          ...workflow.branchA,
-          status: "error" as const,
-          error: input.error,
-          errorStage: input.stage,
-          updatedAt: input.updatedAt,
-        }
-      : {
-          ...workflow.branchB,
-          status: "error" as const,
-          error: input.error,
-          errorStage: input.stage,
-          updatedAt: input.updatedAt,
-        };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? nextBranch : workflow.branchA,
-    branchB: branchId === "b" ? nextBranch : workflow.branchB,
-    updatedAt: input.updatedAt,
-  };
-}
-
-function workflowForReviewThread(
-  workflows: ReadonlyArray<PlanningWorkflow>,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow; branchId: "a" | "b" } | null {
-  for (const workflow of workflows) {
-    if (isDeletedWorkflow(workflow)) {
-      continue;
-    }
-    if (workflow.branchA.reviews.some((review) => review.threadId === threadId)) {
-      return { workflow, branchId: "a" };
-    }
-    if (workflow.branchB.reviews.some((review) => review.threadId === threadId)) {
-      return { workflow, branchId: "b" };
-    }
-  }
-  return null;
-}
-
-function workflowForCodeReviewThread(
-  workflows: ReadonlyArray<PlanningWorkflow>,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow } | null {
-  for (const workflow of workflows) {
-    if (isDeletedWorkflow(workflow) || !workflow.implementation) {
-      continue;
-    }
-    if (workflow.implementation.codeReviews.some((review) => review.threadId === threadId)) {
-      return { workflow };
-    }
-  }
-  return null;
-}
-
-function workflowForImplementationThread(
-  workflows: ReadonlyArray<PlanningWorkflow>,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow } | null {
-  for (const workflow of workflows) {
-    if (isDeletedWorkflow(workflow)) {
-      continue;
-    }
-    if (workflow.implementation?.threadId === threadId) {
-      return { workflow };
-    }
-  }
-  return null;
-}
-
-function workflowForMergeThread(
-  workflows: ReadonlyArray<PlanningWorkflow>,
-  threadId: ThreadId,
-): { workflow: PlanningWorkflow } | null {
-  for (const workflow of workflows) {
-    if (isDeletedWorkflow(workflow)) {
-      continue;
-    }
-    if (workflow.merge.threadId === threadId) {
-      return { workflow };
-    }
-  }
-  return null;
-}
-
-function markReviewsRequested(
-  workflow: PlanningWorkflow,
-  input: {
-    readonly branchAReviews: ReadonlyArray<{
-      readonly slot: WorkflowReviewSlot;
-      readonly threadId: ThreadId;
-    }>;
-    readonly branchBReviews: ReadonlyArray<{
-      readonly slot: WorkflowReviewSlot;
-      readonly threadId: ThreadId;
-    }>;
-    readonly updatedAt: string;
-  },
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    branchA: {
-      ...workflow.branchA,
-      reviews: input.branchAReviews.map((review) => ({
-        slot: review.slot,
-        threadId: review.threadId,
-        outputFilePath: null,
-        status: "running" as const,
-        error: null,
-        retryCount: 0,
-        lastRetryAt: null,
-        updatedAt: input.updatedAt,
-      })),
-      status: "reviews_requested",
-      error: null,
-      errorStage: null,
-      updatedAt: input.updatedAt,
-    },
-    branchB: {
-      ...workflow.branchB,
-      reviews: input.branchBReviews.map((review) => ({
-        slot: review.slot,
-        threadId: review.threadId,
-        outputFilePath: null,
-        status: "running" as const,
-        error: null,
-        retryCount: 0,
-        lastRetryAt: null,
-        updatedAt: input.updatedAt,
-      })),
-      status: "reviews_requested",
-      error: null,
-      errorStage: null,
-      updatedAt: input.updatedAt,
-    },
-    updatedAt: input.updatedAt,
-  };
-}
-
-function markReviewCompleted(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  threadId: ThreadId,
-  updatedAt: string,
-  turnId: TurnId,
-  assistantMessageId: string | null,
-): PlanningWorkflow {
-  const reviewedBranch = branchId === "a" ? workflow.branchA : workflow.branchB;
-  const review = reviewedBranch.reviews.find((entry) => entry.threadId === threadId);
-  if (
-    (reviewedBranch.status !== "reviews_requested" &&
-      planningWorkflowBranchFailureStage(reviewedBranch) !== "reviews") ||
-    (review?.status !== "running" && review?.status !== "error")
-  ) {
-    return workflow;
-  }
-
-  const completeReview = (review: PlanningWorkflow["branchA"]["reviews"][number]) =>
-    review.threadId === threadId
-      ? {
-          ...review,
-          status: "completed" as const,
-          error: null,
-          pinnedTurnId: turnId,
-          pinnedAssistantMessageId: assistantMessageId,
-          updatedAt,
-        }
-      : review;
-
-  const completeBranch = (branch: PlanningWorkflow["branchA"]): PlanningWorkflow["branchA"] => {
-    const reviews = branch.reviews.map(completeReview);
-    const complete = reviews.length > 0 && reviews.every((entry) => entry.status === "completed");
-    return {
-      ...branch,
-      reviews,
-      status: complete ? "reviews_saved" : "reviews_requested",
-      error: null,
-      errorStage: null,
-      updatedAt,
-    };
-  };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? completeBranch(workflow.branchA) : workflow.branchA,
-    branchB: branchId === "b" ? completeBranch(workflow.branchB) : workflow.branchB,
-    updatedAt,
-  };
-}
-
-function markPlanningReviewError(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  threadId: ThreadId,
-  error: string,
-  updatedAt: string,
-): PlanningWorkflow {
-  const branch = branchId === "a" ? workflow.branchA : workflow.branchB;
-  const review = branch.reviews.find((entry) => entry.threadId === threadId);
-  if (branch.status !== "reviews_requested" || review?.status !== "running") {
-    return workflow;
-  }
-
-  const updatedBranch: PlanningWorkflow["branchA"] = {
-    ...branch,
-    reviews: branch.reviews.map((review) =>
-      review.threadId === threadId
-        ? {
-            ...review,
-            status: "error" as const,
-            error,
-            updatedAt,
-          }
-        : review,
-    ),
-    status: "reviews_requested",
-    error: null,
-    errorStage: null,
-    updatedAt,
-  };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? updatedBranch : workflow.branchA,
-    branchB: branchId === "b" ? updatedBranch : workflow.branchB,
-    updatedAt,
-  };
-}
-
-function markBranchRevising(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    branchA:
-      branchId === "a"
-        ? {
-            ...workflow.branchA,
-            status: "revising",
-            error: null,
-            errorStage: null,
-            updatedAt,
-          }
-        : workflow.branchA,
-    branchB:
-      branchId === "b"
-        ? {
-            ...workflow.branchB,
-            status: "revising",
-            error: null,
-            errorStage: null,
-            updatedAt,
-          }
-        : workflow.branchB,
-    updatedAt,
-  };
-}
-
-function markBranchRevised(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  input: {
-    readonly turnId: string | null;
-    readonly updatedAt: string;
-  },
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    branchA:
-      branchId === "a"
-        ? {
-            ...workflow.branchA,
-            status: "revised",
-            revisionTurnId: input.turnId ?? workflow.branchA.revisionTurnId,
-            error: null,
-            errorStage: null,
-            updatedAt: input.updatedAt,
-          }
-        : workflow.branchA,
-    branchB:
-      branchId === "b"
-        ? {
-            ...workflow.branchB,
-            status: "revised",
-            revisionTurnId: input.turnId ?? workflow.branchB.revisionTurnId,
-            error: null,
-            errorStage: null,
-            updatedAt: input.updatedAt,
-          }
-        : workflow.branchB,
-    updatedAt: input.updatedAt,
-  };
-}
-
-function markMergeStarted(
-  workflow: PlanningWorkflow,
-  threadId: ThreadId,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    merge: {
-      ...workflow.merge,
-      threadId,
-      status: "in_progress",
-      error: null,
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function markMergeError(
-  workflow: PlanningWorkflow,
-  error: string,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    merge: {
-      ...workflow.merge,
-      status: "error",
-      error,
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function markMergeReadyForManualReview(
-  workflow: PlanningWorkflow,
-  input: {
-    readonly turnId: string | null;
-    readonly updatedAt: string;
-    readonly outputFilePath?: string | null;
-    readonly approvedPlanId?: string | null;
-  },
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    merge: {
-      ...workflow.merge,
-      turnId: input.turnId ?? workflow.merge.turnId,
-      outputFilePath: input.outputFilePath ?? workflow.merge.outputFilePath,
-      approvedPlanId: workflow.merge.approvedPlanId ?? input.approvedPlanId ?? null,
-      status: "manual_review",
-      error: null,
-      updatedAt: input.updatedAt,
-    },
-    updatedAt: input.updatedAt,
-  };
-}
-
-function repinManualReviewApprovedPlan(
-  workflow: PlanningWorkflow,
-  input: {
-    readonly proposedPlanId: typeof OrchestrationProposedPlanId.Type;
-    readonly turnId: string | null;
-    readonly updatedAt: string;
-  },
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    merge: {
-      ...workflow.merge,
-      // In manual review, refinements replace the approved merged plan, so this
-      // turn id follows the turn that produced the currently approved plan.
-      turnId: input.turnId ?? workflow.merge.turnId,
-      approvedPlanId: input.proposedPlanId,
-      updatedAt: input.updatedAt,
-    },
-    updatedAt: input.updatedAt,
-  };
-}
-
-function markImplementationDone(
-  workflow: PlanningWorkflow,
-  turnId: string | null,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    implementation: workflow.implementation
-      ? {
-          ...workflow.implementation,
-          implementationTurnId: turnId ?? workflow.implementation.implementationTurnId,
-          status: "implemented",
-          error: null,
-          errorStage: null,
-          updatedAt,
-        }
-      : workflow.implementation,
-    updatedAt,
-  };
-}
-
-function markCodeReviewsRequested(
-  workflow: PlanningWorkflow,
-  reviews: ReadonlyArray<{
-    readonly reviewerLabel: string;
-    readonly reviewerSlot: PlanningWorkflow["branchA"]["authorSlot"];
-    readonly threadId: ThreadId;
-  }>,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    implementation: workflow.implementation
-      ? {
-          ...workflow.implementation,
-          codeReviews: reviews.map((review) => ({
-            reviewerLabel: review.reviewerLabel,
-            reviewerSlot: review.reviewerSlot,
-            threadId: review.threadId,
-            status: "pending" as const,
-            error: null,
-            retryCount: 0,
-            lastRetryAt: null,
-            updatedAt,
-          })),
-          status: "code_reviews_requested",
-          error: null,
-          errorStage: null,
-          updatedAt,
-        }
-      : workflow.implementation,
-    updatedAt,
-  };
-}
-
-function markCodeReviewsRunning(workflow: PlanningWorkflow, updatedAt: string): PlanningWorkflow {
-  if (!workflow.implementation) return workflow;
-  return {
-    ...workflow,
-    implementation: {
-      ...workflow.implementation,
-      codeReviews: workflow.implementation.codeReviews.map((review) => ({
-        ...review,
-        status: review.status === "pending" ? ("running" as const) : review.status,
-        updatedAt,
-      })),
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function markCodeReviewCompleted(
-  workflow: PlanningWorkflow,
-  threadId: ThreadId,
-  turn: NonNullable<ReturnType<typeof getFinishedWorkflowReport>>,
-  updatedAt: string,
-): PlanningWorkflow {
-  if (!workflow.implementation) {
-    return workflow;
-  }
-
-  const nextReviews = workflow.implementation.codeReviews.map((review) =>
-    review.threadId === threadId
-      ? {
-          ...review,
-          status: "completed" as const,
-          pinnedTurnId: turn.turnId,
-          pinnedAssistantMessageId: turn.assistantMessageId,
-          error: null,
-          updatedAt,
-        }
-      : review,
-  );
-  const allDone =
-    nextReviews.length > 0 && nextReviews.every((review) => review.status === "completed");
-
-  return {
-    ...workflow,
-    implementation: {
-      ...workflow.implementation,
-      codeReviews: nextReviews,
-      status: allDone ? "code_reviews_saved" : workflow.implementation.status,
-      error: allDone ? null : workflow.implementation.error,
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function markImplementationApplyingReviews(
-  workflow: PlanningWorkflow,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    implementation: workflow.implementation
-      ? {
-          ...workflow.implementation,
-          status: "applying_reviews",
-          error: null,
-          errorStage: null,
-          updatedAt,
-        }
-      : workflow.implementation,
-    updatedAt,
-  };
-}
-
-function hasMisattributedRevision(workflow: PlanningWorkflow): boolean {
-  const implementation = workflow.implementation;
+/** Whether `turnId` is the revised plan a condensing branch is condensing, not its reply. */
+function isCondensingSource(branch: WorkflowBranch, turnId: string | null | undefined): boolean {
   return (
-    implementation?.status === "completed" &&
-    implementation.revisionTurnId !== null &&
-    implementation.revisionTurnId === implementation.implementationTurnId
+    branch.status === "revising" &&
+    branch.condenseTargetChars != null &&
+    turnId != null &&
+    turnId === branch.revisionTurnId
   );
 }
 
-function isApplyReviewsLifecycle(workflow: PlanningWorkflow): boolean {
-  const implementation = workflow.implementation;
-  return Boolean(
-    implementation &&
-    (hasMisattributedRevision(workflow) ||
-      implementation.status === "code_reviews_saved" ||
-      implementation.status === "applying_reviews" ||
-      implementation.revisionDispatchCommandId ||
-      implementation.revisionAttempt !== undefined ||
-      (implementation.status === "error" &&
-        (implementation.errorStage === "apply-feedback" ||
-          (implementation.codeReviews.length > 0 &&
-            implementation.codeReviews.every((review) => review.status === "completed"))))),
-  );
-}
-
-function markImplementationCompleted(
+function implementationCheckoutFields(
   workflow: PlanningWorkflow,
-  revisionTurnId: string | null,
-  updatedAt: string,
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    implementation: workflow.implementation
-      ? {
-          ...workflow.implementation,
-          revisionTurnId: revisionTurnId ?? workflow.implementation.revisionTurnId,
-          status: "completed",
-          error: null,
-          errorStage: null,
-          updatedAt,
-        }
-      : workflow.implementation,
-    updatedAt,
-  };
-}
-
-function markImplementationError(
-  workflow: PlanningWorkflow,
-  error: string,
-  updatedAt: string,
-  errorStage: NonNullable<PlanningWorkflow["implementation"]>["errorStage"] = "implementation",
-): PlanningWorkflow {
-  return {
-    ...workflow,
-    implementation: workflow.implementation
-      ? {
-          ...workflow.implementation,
-          status: "error",
-          error,
-          errorStage,
-          updatedAt,
-        }
-      : workflow.implementation,
-    updatedAt,
-  };
-}
-
-function markCodeReviewError(
-  workflow: PlanningWorkflow,
-  threadId: ThreadId,
-  error: string,
-  updatedAt: string,
-): PlanningWorkflow {
-  if (!workflow.implementation) {
-    return workflow;
-  }
-
-  return {
-    ...workflow,
-    implementation: {
-      ...workflow.implementation,
-      codeReviews: workflow.implementation.codeReviews.map((review) =>
-        review.threadId === threadId
-          ? {
-              ...review,
-              status: "error" as const,
-              error,
-              updatedAt,
-            }
-          : review,
-      ),
-      status: "error",
-      error,
-      errorStage: "reviewer",
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function incrementBranchRetryCount(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  updatedAt: string,
-): PlanningWorkflow {
-  const nextBranch =
-    branchId === "a"
-      ? {
-          ...workflow.branchA,
-          retryCount: workflow.branchA.retryCount + 1,
-          lastRetryAt: updatedAt,
-          updatedAt,
-        }
-      : {
-          ...workflow.branchB,
-          retryCount: workflow.branchB.retryCount + 1,
-          lastRetryAt: updatedAt,
-          updatedAt,
-        };
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? nextBranch : workflow.branchA,
-    branchB: branchId === "b" ? nextBranch : workflow.branchB,
-    updatedAt,
-  };
-}
-
-function incrementPlanningReviewRetryCount(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  threadId: ThreadId,
-  updatedAt: string,
-): PlanningWorkflow {
-  const updateBranch = (branch: PlanningWorkflow["branchA"]): PlanningWorkflow["branchA"] => ({
-    ...branch,
-    reviews: branch.reviews.map((review) =>
-      review.threadId === threadId
-        ? {
-            ...review,
-            status: "running" as const,
-            error: null,
-            retryCount: review.retryCount + 1,
-            lastRetryAt: updatedAt,
-            updatedAt,
-          }
-        : review,
-    ),
-    status: "reviews_requested",
-    error: null,
-    errorStage: null,
-    updatedAt,
-  });
-
-  return {
-    ...workflow,
-    branchA: branchId === "a" ? updateBranch(workflow.branchA) : workflow.branchA,
-    branchB: branchId === "b" ? updateBranch(workflow.branchB) : workflow.branchB,
-    updatedAt,
-  };
-}
-
-function incrementImplementationRetryCount(
-  workflow: PlanningWorkflow,
-  updatedAt: string,
-): PlanningWorkflow {
-  if (!workflow.implementation) {
-    return workflow;
-  }
-
-  return {
-    ...workflow,
-    implementation: {
-      ...workflow.implementation,
-      retryCount: workflow.implementation.retryCount + 1,
-      lastRetryAt: updatedAt,
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function incrementCodeReviewRetryCount(
-  workflow: PlanningWorkflow,
-  threadId: ThreadId,
-  updatedAt: string,
-): PlanningWorkflow {
-  if (!workflow.implementation) {
-    return workflow;
-  }
-
-  return {
-    ...workflow,
-    implementation: {
-      ...workflow.implementation,
-      codeReviews: workflow.implementation.codeReviews.map((review) =>
-        review.threadId === threadId
-          ? {
-              ...review,
-              retryCount: review.retryCount + 1,
-              lastRetryAt: updatedAt,
-              updatedAt,
-            }
-          : review,
-      ),
-      updatedAt,
-    },
-    updatedAt,
-  };
-}
-
-function latestMarkdownFileChangePath(
-  thread: {
-    readonly activities: ReadonlyArray<{
-      readonly kind: string;
-      readonly turnId: TurnId | null;
-      readonly payload: unknown;
-    }>;
-  },
-  turnId: TurnId,
-): string | null {
-  for (const activity of thread.activities.toReversed()) {
-    if (activity.kind !== "tool.completed" || activity.turnId !== turnId) {
-      continue;
-    }
-    const payload = readToolActivityPayload(activity.payload);
-    if (!payload || payload.itemType !== "file_change" || !payload.changedFiles) {
-      continue;
-    }
-    for (let index = payload.changedFiles.length - 1; index >= 0; index -= 1) {
-      const path = payload.changedFiles[index];
-      if (path && path.trim().toLowerCase().endsWith(".md")) {
-        return path.trim();
-      }
-    }
-  }
-  return null;
-}
-
-function hasProposedPlanForTurn(
-  thread: {
-    readonly proposedPlans: ReadonlyArray<{
-      readonly turnId: TurnId | null;
-    }>;
-  },
-  turnId: TurnId,
-): boolean {
-  return thread.proposedPlans.some((plan) => plan.turnId === turnId);
-}
-
-// Review thread ids are derived from the draft turn they reviewed, so the
-// reviewed draft stays recoverable even if `planTurnId` was later overwritten.
-function reviewedPlanTurnIdForBranch(
-  workflow: PlanningWorkflow,
-  branchId: "a" | "b",
-  branch: PlanningWorkflow["branchA"],
   snapshot: OrchestrationReadModel,
-): TurnId | null {
-  if (branch.reviews.length === 0) return null;
-  const thread = snapshot.threads.find((entry) => entry.id === branch.authorThreadId);
-  if (!thread) return null;
-  for (const plan of thread.proposedPlans) {
-    const turnId = plan.turnId;
-    if (
-      turnId &&
-      branch.reviews.every(
-        (review) =>
-          review.threadId ===
-          stableWorkflowUuid("plan-review-thread", workflow.id, branchId, review.slot, turnId),
-      )
-    )
-      return turnId;
-  }
-  return null;
-}
-
-function validateCapturedPlanForTurn(input: {
-  readonly workflow: PlanningWorkflow;
-  readonly provider: PlanningWorkflow["branchA"]["authorSlot"]["provider"];
-  readonly thread: Pick<
-    OrchestrationReadModel["threads"][number],
-    "latestTurn" | "messages" | "session" | "proposedPlans"
-  >;
-  readonly turnId: TurnId;
-}): { readonly valid: true } | { readonly valid: false; readonly error: string } {
-  const plan = input.thread.proposedPlans.find((candidate) => candidate.turnId === input.turnId);
-  const behavior = resolveWorkflowBehavior({
-    runKind: "planning",
-    templateId: input.workflow.templateId,
-    templateVersion: input.workflow.templateVersion,
-  });
-  const documentType = planningWorkflowDocumentType(input.workflow);
-  if (documentType) {
-    const finished = getFinishedConsumableLatestTurn(input.thread);
-    const candidate =
-      plan?.planMarkdown ?? (finished?.turnId === input.turnId ? finished.assistantText : "") ?? "";
-    const result = validateDocumentArtifact(candidate, documentType, "capture");
-    return result.valid && plan
-      ? { valid: true }
-      : { valid: false, error: result.valid ? "No document was captured." : result.reason };
-  }
-  if (!behavior.strictPlanCapture) {
-    return plan ? { valid: true } : { valid: false, error: "No proposed plan was captured." };
-  }
-
-  const capture = behavior.planCaptureForProvider(input.provider);
-  if (capture === "unsupported") {
-    return {
-      valid: false,
-      error: `Provider '${input.provider}' does not support strict plan capture.`,
-    };
-  }
-  if (!plan?.planMarkdown.trim()) {
-    return { valid: false, error: "No non-empty proposed plan record was captured." };
-  }
-  // Provider plan events (including ExitPlanMode) are already explicit captures.
-  // Text synthesis below validates the wrapper before creating such a record.
-  return { valid: true };
-}
-
-function compareWorkflowReviewSlots(left: WorkflowReviewSlot, right: WorkflowReviewSlot): number {
-  const leftRank = left === "cross" ? 0 : 1;
-  const rightRank = right === "cross" ? 0 : 1;
-  return leftRank - rightRank;
-}
-
-// `mergeThread.proposedPlans` comes from the retention-capped read model
-// (MAX_THREAD_PROPOSED_PLANS). This is safe because a "Merge" thread is an
-// ephemeral, single-purpose workflow thread that produces on the order of one
-// proposed plan, far below the cap, so the pinned `approvedPlanId` is always
-// retained. The `.at(-1)` fallback additionally returns the most recent plan
-// (the merge plan) if the pinned id is ever absent.
-function resolveApprovedMergedPlan(
-  workflow: PlanningWorkflow,
-  mergeThread: {
-    readonly proposedPlans: ReadonlyArray<{
-      readonly id: typeof OrchestrationProposedPlanId.Type;
-      readonly planMarkdown: string;
-    }>;
-  },
+  engine: OrchestrationEngineShape,
 ) {
-  if (workflow.merge.approvedPlanId) {
-    const pinned = mergeThread.proposedPlans.find(
-      (plan) => plan.id === workflow.merge.approvedPlanId,
-    );
-    if (pinned) {
-      return pinned;
-    }
+  const implementation = workflow.implementation;
+  if (implementation?.worktreePath !== null || implementation.branch === undefined) {
+    return Effect.succeed({});
   }
-  return mergeThread.proposedPlans.at(-1) ?? null;
-}
-
-function latestUnimplementedMergedPlan(mergeThread: {
-  readonly proposedPlans: ReadonlyArray<{
-    readonly id: typeof OrchestrationProposedPlanId.Type;
-    readonly turnId: TurnId | null;
-    readonly planMarkdown: string;
-    readonly implementedAt: string | null;
-    readonly updatedAt: string;
-  }>;
-}) {
-  for (let index = mergeThread.proposedPlans.length - 1; index >= 0; index -= 1) {
-    const plan = mergeThread.proposedPlans[index];
-    if (plan && plan.implementedAt === null) {
-      return plan;
-    }
-  }
-  return null;
-}
-
-function resolveMergedPlanForImplementation(
-  workflow: PlanningWorkflow,
-  mergeThread: {
-    readonly proposedPlans: ReadonlyArray<{
-      readonly id: typeof OrchestrationProposedPlanId.Type;
-      readonly turnId: TurnId | null;
-      readonly planMarkdown: string;
-      readonly implementedAt: string | null;
-      readonly updatedAt: string;
-    }>;
-  },
-  updatedAt: string,
-): {
-  readonly workflow: PlanningWorkflow;
-  readonly mergedPlan: {
-    readonly id: typeof OrchestrationProposedPlanId.Type;
-    readonly planMarkdown: string;
-  } | null;
-  readonly repinned: boolean;
-} {
-  const latestPlan = latestUnimplementedMergedPlan(mergeThread);
-  if (
-    latestPlan &&
-    latestPlan.id !== workflow.merge.approvedPlanId &&
-    Date.parse(latestPlan.updatedAt) > Date.parse(workflow.merge.updatedAt)
-  ) {
-    return {
-      workflow: repinManualReviewApprovedPlan(workflow, {
-        proposedPlanId: latestPlan.id,
-        turnId: latestPlan.turnId,
-        updatedAt,
-      }),
-      mergedPlan: latestPlan,
-      repinned: true,
-    };
-  }
-
-  return {
-    workflow,
-    mergedPlan: resolveApprovedMergedPlan(workflow, mergeThread),
-    repinned: false,
-  };
+  const branch = implementation.branch;
+  return implementationWorkspaceRoot(workflow, snapshot, engine).pipe(
+    Effect.map((cwd) => ({
+      expectedLocalCheckout: {
+        cwd,
+        ...(branch === null && !implementation.codeReviewEnabled ? {} : { branch }),
+      },
+    })),
+  );
 }
 
 export const makeWorkflowService = Effect.gen(function* () {
@@ -1387,6 +329,7 @@ export const makeWorkflowService = Effect.gen(function* () {
   const withWorkflowGate = makeOperationGate<PlanningWorkflowId>();
   const withWorkflowRetryGate = makeOperationGate<PlanningWorkflowId>();
   const compactionService = yield* Effect.serviceOption(CompactionService);
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
   const activeRevisionCompactions = new Set<CommandId>();
   const resolveStageThread = yield* makeWorkflowStageThreadResolver;
   const hydratePinnedOutputs = yield* makeWorkflowPinnedOutputHydrator;
@@ -1413,13 +356,7 @@ export const makeWorkflowService = Effect.gen(function* () {
   );
 
   const writeWorkflow = (workflow: PlanningWorkflow) =>
-    orchestrationEngine.dispatch({
-      type: "project.workflow.upsert",
-      commandId: CommandId.makeUnsafe(timeOrderedUuid()),
-      projectId: workflow.projectId,
-      workflow,
-      createdAt: workflow.updatedAt,
-    });
+    upsertPlanningWorkflowRecord(orchestrationEngine, workflow, workflow.updatedAt);
 
   const upsertWorkflow = (workflow: PlanningWorkflow) =>
     withWorkflowGate(
@@ -1456,14 +393,13 @@ export const makeWorkflowService = Effect.gen(function* () {
     input: Pick<Parameters<typeof prepareRevisionTurn>[0], "workflow" | "branch" | "createdAt">,
     error: string,
   ) => {
-    const branchKey = input.branch.branchId === "a" ? "branchA" : "branchB";
-    const expected = input.workflow[branchKey];
+    const expected = requirePlanningBranch(input.workflow, input.branch.branchId);
     return withWorkflowGate(
       input.workflow.id,
       Effect.gen(function* () {
         const current = yield* readWorkflow(orchestrationEngine, input.workflow.id);
         if (!current) return input.workflow;
-        const branch = current[branchKey];
+        const branch = requirePlanningBranch(current, input.branch.branchId);
         if (
           isArchivedWorkflow(current) ||
           branch.status !== expected.status ||
@@ -1517,6 +453,144 @@ export const makeWorkflowService = Effect.gen(function* () {
         prepared.command,
       );
       return { workflow: input.workflow, started: true };
+    });
+
+  /**
+   * Sends a condensing branch its condense turn, or fails the branch visibly (with Retry) when
+   * the turn can't be prepared. The plan to condense is the one captured in `revisionTurnId`.
+   */
+  const dispatchCondenseTurn = (input: {
+    readonly workflow: PlanningWorkflow;
+    readonly branch: WorkflowBranch;
+    readonly thread: OrchestrationReadModel["threads"][number] | undefined;
+    readonly createdAt: string;
+    readonly retry?: WorkflowRetryContext;
+    readonly priorFailure?: string;
+  }) =>
+    Effect.gen(function* () {
+      const planRecord = input.branch.revisionTurnId
+        ? input.thread?.proposedPlans.find((plan) => plan.turnId === input.branch.revisionTurnId)
+        : undefined;
+      const planMarkdown = planRecord?.planMarkdown;
+      const fail = (message: string) =>
+        rejectRevision(
+          input,
+          input.priorFailure ? `${input.priorFailure} ${message}` : message,
+        ).pipe(Effect.map((workflow) => ({ workflow, started: false })));
+      if (!planMarkdown) {
+        return yield* fail(
+          `The revised ${isDocumentWorkflow(input.workflow) ? "draft" : "plan"} for Branch ${input.branch.branchId.toUpperCase()} could not be found, so it was not condensed.`,
+        );
+      }
+      const authorSlot = resolveAvailableWorkflowModelSlot(
+        input.branch.authorSlot,
+        yield* getWorkflowProviders,
+      );
+      // A saved repair resumed after a restart is still a format repair.
+      const retry: WorkflowRetryContext | undefined =
+        input.retry ??
+        (input.branch.condenseCommandKey?.includes(":repair:")
+          ? { kind: "retry", formatRepair: true, reusedThread: true }
+          : undefined);
+      const prepared = prepareCondenseTurn({
+        workflow: input.workflow,
+        branch: { ...input.branch, authorSlot },
+        planMarkdown,
+        planCreatedAt: planRecord?.createdAt,
+        thread: input.thread,
+        createdAt: input.createdAt,
+        ...(retry ? { retry } : {}),
+      });
+      if ("rejection" in prepared) return yield* fail(prepared.rejection);
+      // Sized for the resolved slot, as revisions are: dispatch without the selection guard.
+      yield* baseOrchestrationEngine.dispatch(prepared.command);
+      return { workflow: input.workflow, started: true };
+    });
+
+  /**
+   * Before a fresh merge: when the revised plans don't fit the merge together, sends each branch
+   * over its allowance a condense turn, or fails it once its condense attempts are used up. The
+   * merge starts on a later pass, once every branch is revised and the plans fit.
+   */
+  const condenseOverflowingPlans = (input: {
+    readonly workflow: PlanningWorkflow;
+    readonly snapshot: OrchestrationReadModel;
+    readonly perBranch: ReturnType<typeof workflowPlanMergeFit>["perBranch"];
+    readonly updatedAt: string;
+  }) =>
+    Effect.gen(function* () {
+      const budgetError = workflowBudgetError(input.workflow);
+      if (budgetError) {
+        yield* upsertWorkflow(markMergeError(input.workflow, budgetError.message, input.updatedAt));
+        return;
+      }
+      // A run whose merge prompt leaves no real room (one created before the creation check
+      // covered it) can't be condensed into it: fail the merge visibly instead.
+      const room = workflowPlanMergeRoom(input.workflow);
+      if (
+        room < WORKFLOW_MIN_PLAN_CHAR_BUDGET ||
+        input.perBranch.some(
+          (entry) => entry.renderedChars > entry.allowanceChars && entry.allowanceChars <= 0,
+        )
+      ) {
+        yield* upsertWorkflow(
+          markMergeError(
+            input.workflow,
+            `The merge prompt leaves ${Math.max(0, room).toLocaleString("en-US")} characters for ${planningBranches(input.workflow).length} plans, too little to condense them into. Shorten the requirement or restart the workflow with fewer authors.`,
+            input.updatedAt,
+          ),
+        );
+        return;
+      }
+      let next = input.workflow;
+      const condensing: WorkflowBranchId[] = [];
+      for (const entry of input.perBranch) {
+        if (entry.renderedChars <= entry.allowanceChars) continue;
+        const attempts = requirePlanningBranch(next, entry.branchId).condenseAttempts ?? 0;
+        if (attempts >= WORKFLOW_MAX_CONDENSE_ATTEMPTS) {
+          next = markBranchError(next, entry.branchId, {
+            error: planCondenseExhaustedMessage(
+              next,
+              entry.renderedChars,
+              entry.allowanceChars,
+              attempts,
+            ),
+            stage: "revision",
+            updatedAt: input.updatedAt,
+          });
+          continue;
+        }
+        next = markBranchCondensing(next, entry.branchId, {
+          allowanceChars: entry.allowanceChars,
+          updatedAt: input.updatedAt,
+        });
+        condensing.push(entry.branchId);
+      }
+      // Saved before dispatching, so a restart finds the attempt and resumes it.
+      yield* upsertWorkflow(next);
+      const condensed = next;
+      yield* Effect.forEach(
+        condensing,
+        (branchId) => {
+          const branch = requirePlanningBranch(condensed, branchId);
+          return dispatchCondenseTurn({
+            workflow: condensed,
+            branch,
+            thread: input.snapshot.threads.find((entry) => entry.id === branch.authorThreadId),
+            createdAt: input.updatedAt,
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : rejectRevision(
+                    { workflow: condensed, branch, createdAt: input.updatedAt },
+                    `Plan condense could not be started: ${errorMessage(Cause.squash(cause))}`,
+                  ),
+            ),
+          );
+        },
+        { discard: true },
+      );
     });
 
   const recordWorkflowTurnCost = (
@@ -1688,7 +762,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
   const forkPlanningReviewAutoRetry = (input: {
     readonly workflowId: PlanningWorkflowId;
-    readonly branchId: "a" | "b";
+    readonly branchId: WorkflowBranchId;
     readonly threadId: ThreadId;
     readonly expectedRetryCount: number;
     readonly originalError: string;
@@ -1707,7 +781,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         return;
       }
 
-      const branch = input.branchId === "a" ? workflow.branchA : workflow.branchB;
+      const branch = requirePlanningBranch(workflow, input.branchId);
       const review = branch.reviews.find((entry) => entry.threadId === input.threadId);
       if (
         branch.status !== "reviews_requested" ||
@@ -1718,27 +792,22 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       const retryThread = snapshot.threads.find((thread) => thread.id === input.threadId);
-      if (hasActiveRunningTurn(retryThread)) {
+      if (hasRunningSessionTurn(retryThread)) {
         return;
       }
       if (!retryThread) {
         return yield* Effect.fail(new Error("Review thread not found for automatic retry."));
       }
-      const planMarkdown = completedProposedPlanForTurn(
+      // Reviews are running, so the reviewed pin can no longer be replaced.
+      const planMarkdown = exactPinnedPlan(
         snapshot,
         branch.authorThreadId,
         branch.planTurnId,
-        branch.updatedAt,
       )?.planMarkdown;
       if (!planMarkdown) {
         return yield* Effect.fail(new Error("Saved plan not found for automatic review retry."));
       }
-      const reviewerSlot =
-        review.slot === "self"
-          ? branch.authorSlot
-          : input.branchId === "a"
-            ? workflow.branchB.authorSlot
-            : workflow.branchA.authorSlot;
+      const reviewerSlot = planReviewerSlot(workflow, input.branchId, review);
       yield* startReviewTurn({
         orchestrationEngine,
         workflow,
@@ -1771,7 +840,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (!workflow) {
             return;
           }
-          const branch = input.branchId === "a" ? workflow.branchA : workflow.branchB;
+          const branch = requirePlanningBranch(workflow, input.branchId);
           const review = branch.reviews.find((entry) => entry.threadId === input.threadId);
           if (
             branch.status !== "reviews_requested" ||
@@ -1790,6 +859,13 @@ export const makeWorkflowService = Effect.gen(function* () {
               failedAt,
             ),
           );
+          // The failed retry frees its slot; nothing else would admit the next queued review.
+          const launchSnapshot = yield* orchestrationEngine.getReadModel();
+          const launchWorkflow =
+            launchSnapshot.planningWorkflows.find((entry) => entry.id === input.workflowId) ?? null;
+          if (launchWorkflow && !isArchivedWorkflow(launchWorkflow)) {
+            yield* maybeStartReviews(launchWorkflow, launchSnapshot, failedAt);
+          }
         }),
       ),
       Scope.provide(sources.scope),
@@ -1855,19 +931,27 @@ export const makeWorkflowService = Effect.gen(function* () {
   );
 
   const reviewFeedbackForBranch = (
-    workflowId: PlanningWorkflow["id"],
-    branch: PlanningWorkflow["branchA"],
+    workflow: PlanningWorkflow,
+    branch: WorkflowBranch,
     snapshot: OrchestrationReadModel,
   ) =>
     Effect.gen(function* () {
-      const workflow = snapshot.planningWorkflows.find((entry) => entry.id === workflowId);
-      const hydrated = workflow ? yield* hydratePinnedOutputs(workflow, snapshot) : snapshot;
+      const hydrated = yield* hydratePinnedOutputs(workflow, snapshot);
       return yield* Effect.forEach(
-        branch.reviews.toSorted((left, right) => compareWorkflowReviewSlots(left.slot, right.slot)),
+        // Cross reviews by reviewer id, then the self review.
+        branch.reviews.toSorted(
+          (left, right) =>
+            compareWorkflowReviewSlots(left.slot, right.slot) ||
+            workflowParticipantIndex(planReviewReviewerBranchId(workflow, branch.branchId, left)) -
+              workflowParticipantIndex(
+                planReviewReviewerBranchId(workflow, branch.branchId, right),
+              ),
+        ),
         (review) =>
           Effect.gen(function* () {
+            const workflowId = workflow.id;
             const thread = hydrated.threads.find((entry) => entry.id === review.threadId);
-            const reviewerLabel = `${review.slot === "cross" ? "Cross" : "Self"} review`;
+            const reviewerLabel = planReviewLabel(workflow, branch.branchId, review);
             const pinnedMessageMissing =
               review.pinnedAssistantMessageId != null &&
               !thread?.messages.some((message) => message.id === review.pinnedAssistantMessageId);
@@ -1918,7 +1002,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
   const maybeSynthesizeProposedPlan = (input: {
     readonly workflow: PlanningWorkflow;
-    readonly provider: PlanningWorkflow["branchA"]["authorSlot"]["provider"];
+    readonly provider: WorkflowModelSlot["provider"];
     readonly thread: Pick<
       OrchestrationReadModel["threads"][number],
       | "id"
@@ -2045,8 +1129,10 @@ export const makeWorkflowService = Effect.gen(function* () {
     readonly snapshot: OrchestrationReadModel;
     readonly thread: OrchestrationReadModel["threads"][number];
     readonly turnId: TurnId;
-    readonly branchId?: "a" | "b";
+    readonly branchId?: WorkflowBranchId;
     readonly createdAt: string;
+    /** Why the turn was rejected, when the caller already knows (the record itself is valid). */
+    readonly validationError?: string;
   }) =>
     Effect.gen(function* () {
       let workflow = input.workflow;
@@ -2057,11 +1143,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       });
       if (!behavior.strictPlanCapture && !isDocumentWorkflow(workflow)) return;
 
-      let branch = input.branchId
-        ? input.branchId === "a"
-          ? workflow.branchA
-          : workflow.branchB
-        : null;
+      let branch = input.branchId ? requirePlanningBranch(workflow, input.branchId) : null;
       // Format repair may create a new turn only for a currently running stage.
       if (
         branch
@@ -2078,12 +1160,15 @@ export const makeWorkflowService = Effect.gen(function* () {
       )
         return;
       const provider = branch?.authorSlot.provider ?? workflow.merge.mergeSlot.provider;
-      const validation = validateCapturedPlanForTurn({
-        workflow: workflow,
-        provider,
-        thread: input.thread,
-        turnId: input.turnId,
-      });
+      const validation =
+        input.validationError !== undefined
+          ? { valid: false as const, error: input.validationError }
+          : validateCapturedPlanForTurn({
+              workflow: workflow,
+              provider,
+              thread: input.thread,
+              turnId: input.turnId,
+            });
       if (validation.valid) return;
       // Every workflow kind records the rejected turn, so the stage evaluates it once. Planning
       // workflows record it only once the repair turn was dispatched: until then a repeated
@@ -2116,7 +1201,8 @@ export const makeWorkflowService = Effect.gen(function* () {
         );
       if (branch && input.branchId) {
         branch = { ...branch, rejectedDocumentTurnId: input.turnId };
-        workflow = { ...workflow, [input.branchId === "a" ? "branchA" : "branchB"]: branch };
+        const rejectedBranch = branch;
+        workflow = updatePlanningBranch(workflow, input.branchId, () => rejectedBranch);
       } else {
         workflow = {
           ...workflow,
@@ -2164,20 +1250,25 @@ export const makeWorkflowService = Effect.gen(function* () {
         }
 
         const retryBase = deferRejection ? beforeRejection : { workflow, branch };
-        const repairedBranch: PlanningWorkflow["branchA"] = {
+        const repairedBranch: WorkflowBranch = {
           ...retryBase.branch!,
           ...(stage === "revision"
             ? { revisionFormatRepairAttempts: formatRepairAttempts + 1 }
             : { authorFormatRepairAttempts: formatRepairAttempts + 1 }),
+          // A condense repair is a new command, saved with the branch so a restart before its
+          // dispatch resends the repair rather than the original condense turn.
+          ...(retryBase.branch!.condenseTargetChars != null
+            ? {
+                condenseCommandKey: `${(retryBase.branch!.condenseCommandKey ?? "condense").split(":repair:")[0]}:repair:${formatRepairAttempts + 1}`,
+              }
+            : {}),
           updatedAt: input.createdAt,
         };
         const retryWorkflow: PlanningWorkflow = {
-          ...retryBase.workflow,
-          branchA: input.branchId === "a" ? repairedBranch : retryBase.workflow.branchA,
-          branchB: input.branchId === "b" ? repairedBranch : retryBase.workflow.branchB,
+          ...updatePlanningBranch(retryBase.workflow, input.branchId, () => repairedBranch),
           updatedAt: input.createdAt,
         };
-        const retryBranch = input.branchId === "a" ? retryWorkflow.branchA : retryWorkflow.branchB;
+        const retryBranch = requirePlanningBranch(retryWorkflow, input.branchId);
         yield* upsertWorkflow(retryWorkflow);
         const retry: WorkflowRetryContext = {
           kind: "retry",
@@ -2208,13 +1299,31 @@ export const makeWorkflowService = Effect.gen(function* () {
           return;
         }
 
-        const originalPlan = completedProposedPlanForTurn(
+        // A condense turn is repaired by resending the condense prompt: it carries the
+        // revised plan, so neither the original plan nor the reviews are rebuilt.
+        if (retryBranch.condenseTargetChars != null) {
+          const started = yield* dispatchRepair(
+            dispatchCondenseTurn({
+              workflow: retryWorkflow,
+              branch: retryBranch,
+              thread: input.thread,
+              createdAt: input.createdAt,
+              retry,
+              priorFailure: error,
+            }),
+            failBranch,
+          );
+          if (Option.isSome(started) && started.value.started && deferRejection)
+            yield* recordRejectedPlanTurn(workflow.id, branchId, input.turnId);
+          return;
+        }
+
+        const originalPlan = exactPinnedPlan(
           input.snapshot,
           branch.authorThreadId,
           branch.planTurnId,
-          branch.updatedAt,
         )?.planMarkdown;
-        const reviews = yield* reviewFeedbackForBranch(workflow.id, branch, input.snapshot);
+        const reviews = yield* reviewFeedbackForBranch(workflow, branch, input.snapshot);
         if (!originalPlan || reviews.length === 0) {
           yield* upsertWorkflow(
             markBranchError(retryWorkflow, input.branchId, {
@@ -2249,19 +1358,8 @@ export const makeWorkflowService = Effect.gen(function* () {
         yield* upsertWorkflow(markMergeError(workflow, error, input.createdAt));
         return;
       }
-      const planA = completedProposedPlanForTurn(
-        input.snapshot,
-        workflow.branchA.authorThreadId,
-        workflow.branchA.revisionTurnId,
-        workflow.branchA.updatedAt,
-      )?.planMarkdown;
-      const planB = completedProposedPlanForTurn(
-        input.snapshot,
-        workflow.branchB.authorThreadId,
-        workflow.branchB.revisionTurnId,
-        workflow.branchB.updatedAt,
-      )?.planMarkdown;
-      if (!planA || !planB) {
+      const mergePlans = collectMergeInputs(workflow, input.snapshot);
+      if (!mergePlans) {
         yield* upsertWorkflow(
           markMergeError(
             workflow,
@@ -2284,18 +1382,12 @@ export const makeWorkflowService = Effect.gen(function* () {
         updatedAt: input.createdAt,
       };
       yield* upsertWorkflow(retryWorkflow);
-      const reviews = [
-        ...(yield* reviewFeedbackForBranch(workflow.id, workflow.branchA, input.snapshot)),
-        ...(yield* reviewFeedbackForBranch(workflow.id, workflow.branchB, input.snapshot)),
-      ];
       const started = yield* dispatchRepair(
         startMergeTurn({
           orchestrationEngine,
           workflow: retryWorkflow,
           threadId: workflow.merge.threadId,
-          planA,
-          planB,
-          reviews,
+          plans: mergePlans,
           createdAt: input.createdAt,
           retry: { kind: "retry", formatRepair: true, reusedThread: true, priorFailure: error },
         }),
@@ -2311,7 +1403,7 @@ export const makeWorkflowService = Effect.gen(function* () {
    */
   const recordRejectedPlanTurn = (
     workflowId: PlanningWorkflow["id"],
-    branchId: "a" | "b" | undefined,
+    branchId: WorkflowBranchId | undefined,
     turnId: TurnId,
   ) =>
     Effect.gen(function* () {
@@ -2320,14 +1412,18 @@ export const makeWorkflowService = Effect.gen(function* () {
       );
       if (!current) return;
       if (branchId) {
-        const key = branchId === "a" ? "branchA" : "branchB";
-        const branch = current[key];
+        const branch = requirePlanningBranch(current, branchId);
         if (
           (branch.status !== "authoring" && branch.status !== "revising") ||
           branch.rejectedDocumentTurnId === turnId
         )
           return;
-        yield* upsertWorkflow({ ...current, [key]: { ...branch, rejectedDocumentTurnId: turnId } });
+        yield* upsertWorkflow(
+          updatePlanningBranch(current, branchId, (entry) => ({
+            ...entry,
+            rejectedDocumentTurnId: turnId,
+          })),
+        );
         return;
       }
       if (current.merge.status !== "in_progress" || current.merge.rejectedDocumentTurnId === turnId)
@@ -2338,6 +1434,10 @@ export const makeWorkflowService = Effect.gen(function* () {
       });
     });
 
+  /**
+   * The author's accepted plan: the pinned one, or a newer finished turn's plan that replaces it.
+   * Length is not judged here: plans are measured together before the merge.
+   */
   const resolvePinnedAuthorPlan = (
     snapshot: OrchestrationReadModel,
     threadId: ThreadId,
@@ -2352,7 +1452,6 @@ export const makeWorkflowService = Effect.gen(function* () {
     if (!pinnedTurnId) {
       return { status: "missing" };
     }
-
     const thread = snapshot.threads.find((entry) => entry.id === threadId);
     if (!thread) {
       return { status: "missing" };
@@ -2438,40 +1537,184 @@ export const makeWorkflowService = Effect.gen(function* () {
       : null;
   };
 
+  /**
+   * The plan pinned by turn id, for a stage whose pin can no longer move (reviews requested,
+   * revising, merge started). A newer turn's plan can't replace that pin, so it must not hide it.
+   */
+  const exactPinnedPlan = (
+    snapshot: OrchestrationReadModel,
+    threadId: ThreadId,
+    pinnedTurnId: string | null,
+  ): { readonly planMarkdown: string } | null =>
+    (pinnedTurnId
+      ? snapshot.threads
+          .find((thread) => thread.id === threadId)
+          ?.proposedPlans.find((plan) => plan.turnId === pinnedTurnId)
+      : undefined) ?? null;
+
+  /** Every branch's pinned revised plan in author order, or `null` while any is missing. */
+  const collectMergeInputs = (
+    workflow: PlanningWorkflow,
+    snapshot: OrchestrationReadModel,
+  ): string[] | null => {
+    const plans: string[] = [];
+    // Before the merge starts a newer plan can still be repinned; once it runs, the pins hold.
+    const pinsHeld = workflow.merge.status !== "not_started";
+    for (const branch of planningBranches(workflow)) {
+      const plan = (
+        pinsHeld
+          ? exactPinnedPlan(snapshot, branch.authorThreadId, branch.revisionTurnId)
+          : completedProposedPlanForTurn(
+              snapshot,
+              branch.authorThreadId,
+              branch.revisionTurnId,
+              branch.updatedAt,
+            )
+      )?.planMarkdown;
+      if (!plan) return null;
+      plans.push(plan);
+    }
+    return plans;
+  };
+
+  /** Plan review threads whose turn this process dispatched; empty again after a restart. */
+  const dispatchedPlanReviewThreads = new Set<ThreadId>();
+  /**
+   * Requeued plan reviews whose failed delivery is resent (same delivery, same duplicate-risk
+   * choice) when the launcher admits them, rather than as a new turn.
+   */
+  const requeuedPlanReviewDeliveries = new Map<
+    ThreadId,
+    { readonly allowPossibleDuplicate: boolean }
+  >();
+
+  /**
+   * The resend a requeued review still owes after a restart dropped its in-memory intent. When
+   * the thread's latest delivery is rejected or ambiguous and older than the review's current
+   * attempt, a retry requeued the review to resend it (or the resend was interrupted), so that
+   * delivery is resent rather than a new turn started. A failed delivery from the current
+   * attempt still fails the review for a manual retry. The duplicate-risk confirmation is not
+   * carried over: an ambiguous delivery then fails visibly and asks for it again.
+   */
+  const persistedPlanReviewRedelivery = (threadId: ThreadId, attemptStartedAt: string) =>
+    providerTurnDeliveryWorker._tag === "Some"
+      ? providerTurnDeliveryWorker.value.recheck(threadId).pipe(
+          Effect.map((delivery) =>
+            (delivery?.state === "rejected" || delivery?.state === "ambiguous") &&
+            delivery.createdAt < attemptStartedAt
+              ? { allowPossibleDuplicate: false }
+              : undefined,
+          ),
+          Effect.catchCause(() => Effect.succeed(undefined)),
+        )
+      : Effect.succeed(undefined);
+
+  /**
+   * Whether a plan review holds one of the `WORKFLOW_MAX_ACTIVE_REVIEW_TURNS` slots. A running
+   * review holds one once its turn or delivery exists, or this process dispatched it. A failed
+   * review whose delivery is being resent stays visibly failed, but holds a slot while that
+   * delivery or a turn on its thread is live.
+   */
+  const planReviewHoldsSlot = (
+    review: WorkflowBranch["reviews"][number],
+    snapshot: OrchestrationReadModel,
+    idempotentStageSetup: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const thread = snapshot.threads.find((entry) => entry.id === review.threadId);
+      if (review.status === "error") {
+        return hasRunningSessionTurn(thread) || (yield* hasDeliveryInFlight(review.threadId));
+      }
+      if (review.status !== "running") return false;
+      // A turn requested before the review was (re)queued is an earlier attempt's. A resent
+      // delivery keeps its original row, so an unsettled one also marks the review in flight.
+      const currentTurn =
+        thread?.latestTurn != null && thread.latestTurn.requestedAt >= review.updatedAt;
+      if (currentTurn || dispatchedPlanReviewThreads.has(review.threadId)) return true;
+      const delivery = idempotentStageSetup
+        ? yield* deliveryForStage(review.threadId, review.updatedAt)
+        : null;
+      return delivery !== null || (yield* hasDeliveryInFlight(review.threadId));
+    });
+
+  /**
+   * Plan review launcher, one pass. When every plan is saved it first records every expected
+   * review as `pending` in one write; each pass then admits pending reviews (and re-dispatches
+   * running ones that never got a turn) in order, branch id, cross by reviewer id, then self,
+   * until `WORKFLOW_MAX_ACTIVE_REVIEW_TURNS` are running. Each review launches on its own, so one
+   * failure marks only that review. Results are applied by thread id onto a fresh read.
+   */
+
+  /**
+   * One launcher pass at a time. The event fiber, manual retries and reconciliation all admit
+   * reviews; each pass counts occupancy and reserves slots from a fresh read inside this gate, so
+   * two overlapping passes can't both fill the same free slot.
+   */
+  const reviewLaunchGate = yield* Semaphore.make(1);
+
+  /** Runs one launcher pass and returns the review threads it dispatched. */
   const maybeStartReviews = (
     workflow: PlanningWorkflow,
     snapshot: OrchestrationReadModel,
     updatedAt: string,
+    retries?: ReadonlyMap<ThreadId, WorkflowRetryContext>,
+  ) =>
+    reviewLaunchGate.withPermits(1)(
+      Effect.gen(function* () {
+        const fresh = yield* orchestrationEngine.getReadModel();
+        const current = fresh.planningWorkflows.find((entry) => entry.id === workflow.id);
+        if (current && (isDeletedWorkflow(current) || isArchivedWorkflow(current))) {
+          return new Set<ThreadId>();
+        }
+        return yield* maybeStartReviewsPass(current ?? workflow, fresh, updatedAt, retries);
+      }),
+    );
+
+  const maybeStartReviewsPass = (
+    workflow: PlanningWorkflow,
+    snapshot: OrchestrationReadModel,
+    updatedAt: string,
+    retries?: ReadonlyMap<ThreadId, WorkflowRetryContext>,
   ) =>
     Effect.gen(function* () {
-      const startsFresh =
-        workflow.branchA.status === "plan_saved" &&
-        workflow.branchB.status === "plan_saved" &&
-        workflow.branchA.reviews.length === 0 &&
-        workflow.branchB.reviews.length === 0;
+      const dispatched = new Set<ThreadId>();
+      const branches = planningBranches(workflow);
+      // Only running reviews need the mark; the rest of this run's entries are dropped here.
+      for (const branch of branches) {
+        for (const review of branch.reviews) {
+          if (review.status !== "running") dispatchedPlanReviewThreads.delete(review.threadId);
+          if (review.status !== "pending") requeuedPlanReviewDeliveries.delete(review.threadId);
+        }
+      }
+      const startsFresh = branches.every(
+        (branch) => branch.status === "plan_saved" && branch.reviews.length === 0,
+      );
       const resumesPersistedIntent =
-        workflow.branchA.status === "reviews_requested" &&
-        workflow.branchB.status === "reviews_requested" &&
-        workflow.branchA.reviews.length > 0 &&
-        workflow.branchB.reviews.length > 0;
+        branches.every(
+          (branch) =>
+            (branch.status === "reviews_requested" || branch.status === "reviews_saved") &&
+            branch.reviews.length > 0,
+        ) && branches.some((branch) => branch.status === "reviews_requested");
       if (!startsFresh && !resumesPersistedIntent) {
-        return;
+        return dispatched;
       }
 
-      const planA = completedProposedPlanForTurn(
-        snapshot,
-        workflow.branchA.authorThreadId,
-        workflow.branchA.planTurnId,
-        workflow.branchA.updatedAt,
-      )?.planMarkdown;
-      const planB = completedProposedPlanForTurn(
-        snapshot,
-        workflow.branchB.authorThreadId,
-        workflow.branchB.planTurnId,
-        workflow.branchB.updatedAt,
-      )?.planMarkdown;
-      if (!planA || !planB) {
-        return;
+      const plans = new Map<WorkflowBranchId, string>();
+      for (const branch of branches) {
+        // A fresh start still waits for a newer plan that can be repinned; once reviews are
+        // requested the pins hold, and a newer plan must not hide them.
+        const plan = (
+          startsFresh
+            ? completedProposedPlanForTurn(
+                snapshot,
+                branch.authorThreadId,
+                branch.planTurnId,
+                branch.updatedAt,
+              )
+            : exactPinnedPlan(snapshot, branch.authorThreadId, branch.planTurnId)
+        )?.planMarkdown;
+        if (!plan) return dispatched;
+        plans.set(branch.branchId, plan);
       }
 
       const behavior = resolveWorkflowBehavior({
@@ -2479,147 +1722,200 @@ export const makeWorkflowService = Effect.gen(function* () {
         templateId: workflow.templateId,
         templateVersion: workflow.templateVersion,
       });
+      const mesh = workflowUsesMesh(branches.length);
       let intentWorkflow = workflow;
       if (startsFresh) {
         const budgetError = workflowBudgetError(workflow);
         if (budgetError) {
           yield* upsertWorkflow(markMergeError(workflow, budgetError.message, updatedAt));
-          return;
+          return dispatched;
         }
-        const branchAReviews = [
-          {
-            slot: "cross" as const,
-            threadId: ThreadId.makeUnsafe(
-              stableWorkflowUuid(
-                "plan-review-thread",
-                workflow.id,
-                "a",
-                "cross",
-                workflow.branchA.planTurnId,
+        const reviews = new Map<WorkflowBranchId, PlanReviewIntent[]>();
+        for (const branch of branches) {
+          reviews.set(
+            branch.branchId,
+            expectedPlanReviewEdges(workflow, branch.branchId).map((edge) => ({
+              slot: edge.slot,
+              ...(mesh ? { reviewerBranchId: edge.reviewerBranchId } : {}),
+              threadId: planReviewThreadId(
+                workflow,
+                branch.branchId,
+                edge,
+                branch.planTurnId ?? "",
               ),
-            ),
-          },
-          ...(workflow.selfReviewEnabled
-            ? [
-                {
-                  slot: "self" as const,
-                  threadId: ThreadId.makeUnsafe(
-                    stableWorkflowUuid(
-                      "plan-review-thread",
-                      workflow.id,
-                      "a",
-                      "self",
-                      workflow.branchA.planTurnId,
-                    ),
-                  ),
-                },
-              ]
-            : []),
-        ];
-        const branchBReviews = [
-          {
-            slot: "cross" as const,
-            threadId: ThreadId.makeUnsafe(
-              stableWorkflowUuid(
-                "plan-review-thread",
-                workflow.id,
-                "b",
-                "cross",
-                workflow.branchB.planTurnId,
-              ),
-            ),
-          },
-          ...(workflow.selfReviewEnabled
-            ? [
-                {
-                  slot: "self" as const,
-                  threadId: ThreadId.makeUnsafe(
-                    stableWorkflowUuid(
-                      "plan-review-thread",
-                      workflow.id,
-                      "b",
-                      "self",
-                      workflow.branchB.planTurnId,
-                    ),
-                  ),
-                },
-              ]
-            : []),
-        ];
-        intentWorkflow = markReviewsRequested(workflow, {
-          branchAReviews,
-          branchBReviews,
-          updatedAt,
-        });
+            })),
+          );
+        }
+        intentWorkflow = markReviewsRequested(workflow, { reviews, updatedAt });
         yield* upsertWorkflow(intentWorkflow);
       }
 
-      const reviews = [
-        ...intentWorkflow.branchA.reviews.map((review) => ({
-          review,
-          reviewedBranchId: "a" as const,
-          reviewerSlot:
-            review.slot === "cross"
-              ? intentWorkflow.branchB.authorSlot
-              : intentWorkflow.branchA.authorSlot,
-          planMarkdown: planA,
-          planTurnId: intentWorkflow.branchA.planTurnId,
-        })),
-        ...intentWorkflow.branchB.reviews.map((review) => ({
-          review,
-          reviewedBranchId: "b" as const,
-          reviewerSlot:
-            review.slot === "cross"
-              ? intentWorkflow.branchA.authorSlot
-              : intentWorkflow.branchB.authorSlot,
-          planMarkdown: planB,
-          planTurnId: intentWorkflow.branchB.planTurnId,
-        })),
-      ];
-
-      yield* Effect.forEach(
-        reviews,
-        ({ review, reviewedBranchId, reviewerSlot, planMarkdown, planTurnId }) =>
-          Effect.gen(function* () {
-            const reviewThread = snapshot.threads.find((thread) => thread.id === review.threadId);
-            if (!reviewThread) {
-              yield* createReviewThread({
-                orchestrationEngine,
-                workflow: intentWorkflow,
-                reviewerSlot,
-                reviewedBranchId,
-                reviewSlot: review.slot,
-                threadId: review.threadId,
-                createdAt: updatedAt,
-              });
-            }
-            const existingDelivery = behavior.idempotentStageSetup
-              ? yield* deliveryForStage(review.threadId, review.updatedAt)
-              : null;
-            const deliveryError = ensureDeliveryCanResume(
-              existingDelivery,
-              `${review.slot} plan review`,
-            );
-            if (deliveryError) return yield* Effect.fail(deliveryError);
-            const alreadyStarted =
-              reviewThread?.latestTurn !== null && reviewThread?.latestTurn !== undefined;
-            if (!existingDelivery && !alreadyStarted) {
-              yield* startReviewTurn({
-                orchestrationEngine,
-                workflow: intentWorkflow,
-                reviewerSlot,
-                reviewThreadId: review.threadId,
-                planMarkdown,
-                planTurnId,
-                reviewKind: review.slot,
-                reviewedBranchId,
-                createdAt: updatedAt,
-                attempt: review.retryCount,
-              });
-            }
-          }),
-        { discard: true },
+      // Every review record of the run, in admission order.
+      const records = planningBranches(intentWorkflow).flatMap((branch) =>
+        branch.reviews
+          .map((review) => ({
+            branch,
+            review,
+            reviewerBranchId: planReviewReviewerBranchId(intentWorkflow, branch.branchId, review),
+          }))
+          .toSorted(
+            (left, right) =>
+              compareWorkflowReviewSlots(left.review.slot, right.review.slot) ||
+              workflowParticipantIndex(left.reviewerBranchId) -
+                workflowParticipantIndex(right.reviewerBranchId),
+          ),
       );
+
+      // Running reviews that never got a turn (a restart mid-launch) are re-dispatched; the
+      // rest of the running ones are in flight and count against the cap. A review this
+      // process dispatched is in flight even before its provider reports the turn.
+      type ReviewRecord = (typeof records)[number];
+      const resumes: ReviewRecord[] = [];
+      let inFlight = 0;
+      for (const record of records) {
+        if (record.review.status !== "running" && record.review.status !== "error") continue;
+        if (yield* planReviewHoldsSlot(record.review, snapshot, behavior.idempotentStageSetup))
+          inFlight += 1;
+        else if (record.review.status === "running") resumes.push(record);
+      }
+      const pending = records.filter((record) => record.review.status === "pending");
+
+      const launch = (record: ReviewRecord) =>
+        Effect.gen(function* () {
+          const { branch, review, reviewerBranchId } = record;
+          const budgetError = workflowBudgetError(intentWorkflow);
+          if (budgetError) return yield* Effect.fail(budgetError);
+          const redelivery =
+            requeuedPlanReviewDeliveries.get(review.threadId) ??
+            (yield* persistedPlanReviewRedelivery(review.threadId, review.updatedAt));
+          if (redelivery && providerTurnDeliveryWorker._tag === "Some") {
+            requeuedPlanReviewDeliveries.delete(review.threadId);
+            yield* providerTurnDeliveryWorker.value.retry({
+              threadId: review.threadId,
+              allowPossibleDuplicate: redelivery.allowPossibleDuplicate,
+            });
+            return;
+          }
+          const reviewerSlot = requirePlanningBranch(intentWorkflow, reviewerBranchId).authorSlot;
+          const reviewThread = snapshot.threads.find((thread) => thread.id === review.threadId);
+          if (!reviewThread) {
+            yield* createReviewThread({
+              orchestrationEngine,
+              workflow: intentWorkflow,
+              reviewerSlot,
+              reviewedBranchId: branch.branchId,
+              reviewerBranchId,
+              reviewSlot: review.slot,
+              threadId: review.threadId,
+              createdAt: updatedAt,
+            });
+          }
+          const existingDelivery = behavior.idempotentStageSetup
+            ? yield* deliveryForStage(review.threadId, review.updatedAt)
+            : null;
+          const deliveryError = ensureDeliveryCanResume(
+            existingDelivery,
+            `${review.slot} plan review`,
+          );
+          if (deliveryError) return yield* Effect.fail(deliveryError);
+          // A turn requested before this review was (re)queued belongs to an earlier, failed
+          // attempt; one requested since is this attempt's turn (a restart mid-launch).
+          const latestTurn = reviewThread?.latestTurn ?? null;
+          const staleTurn = latestTurn !== null && latestTurn.requestedAt < review.updatedAt;
+          const alreadyStarted = latestTurn !== null && !staleTurn;
+          const retry =
+            retries?.get(review.threadId) ??
+            (staleTurn ? ({ kind: "retry", reusedThread: true } as const) : undefined);
+          if (!existingDelivery && !alreadyStarted) {
+            yield* startReviewTurn({
+              orchestrationEngine,
+              workflow: intentWorkflow,
+              reviewerSlot,
+              reviewThreadId: review.threadId,
+              planMarkdown: plans.get(branch.branchId)!,
+              planTurnId: branch.planTurnId,
+              reviewKind: review.slot,
+              reviewedBranchId: branch.branchId,
+              createdAt: updatedAt,
+              attempt: review.retryCount,
+              ...(retry ? { retry } : {}),
+            });
+          }
+        });
+
+      /** Applies one review's transition onto a fresh read, unless it already moved on. */
+      const writeReview = (
+        threadId: ThreadId,
+        from: ReadonlyArray<string>,
+        patch:
+          | { readonly status: "running" }
+          | { readonly status: "error"; readonly error: string },
+      ) =>
+        Effect.gen(function* () {
+          const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+          if (!current || isArchivedWorkflow(current)) return false;
+          let changed = false;
+          let next = current;
+          for (const branch of planningBranches(current)) {
+            next = updatePlanningBranch(next, branch.branchId, (entry) => ({
+              ...entry,
+              reviews: entry.reviews.map((review) => {
+                if (review.threadId !== threadId || !from.includes(review.status)) return review;
+                changed = true;
+                return { ...review, ...patch, updatedAt };
+              }),
+            }));
+          }
+          if (changed) yield* upsertWorkflow({ ...next, updatedAt });
+          return changed;
+        });
+
+      const launched = new Set<ThreadId>();
+      let costLimitError: string | null = null;
+      // Backfilling: a review that fails to launch frees its slot for the next one in order, so
+      // a pass that admits reviews which all fail still starts the rest of the queue.
+      let active = inFlight;
+      for (const record of [...resumes, ...pending]) {
+        if (active >= WORKFLOW_MAX_ACTIVE_REVIEW_TURNS) break;
+        // Turns already running may finish above the limit; nothing new starts past it.
+        const budgetError = workflowBudgetError(intentWorkflow);
+        if (budgetError) {
+          costLimitError = budgetError.message;
+          break;
+        }
+        // Each admission is saved before its dispatch, so a turn that finishes (even across a
+        // restart) always finds its review running and completes it.
+        if (
+          record.review.status === "pending" &&
+          !(yield* writeReview(record.review.threadId, ["pending"], { status: "running" }))
+        ) {
+          continue;
+        }
+        launched.add(record.review.threadId);
+        // Marked before dispatching, so a concurrent pass never resends this review.
+        dispatchedPlanReviewThreads.add(record.review.threadId);
+        const exit = yield* Effect.exit(launch(record));
+        if (Exit.isSuccess(exit)) {
+          active += 1;
+          dispatched.add(record.review.threadId);
+          continue;
+        }
+        dispatchedPlanReviewThreads.delete(record.review.threadId);
+        yield* writeReview(record.review.threadId, ["pending", "running"], {
+          status: "error",
+          error: errorMessage(Cause.squash(exit.cause)),
+        });
+      }
+      if (costLimitError) {
+        for (const record of pending) {
+          if (launched.has(record.review.threadId)) continue;
+          yield* writeReview(record.review.threadId, ["pending"], {
+            status: "error",
+            error: costLimitError,
+          });
+        }
+      }
+      return dispatched;
     });
 
   const maybeStartRevisions = (
@@ -2629,9 +1925,8 @@ export const makeWorkflowService = Effect.gen(function* () {
     handledThreads?: ReadonlySet<ThreadId>,
   ) =>
     Effect.gen(function* () {
-      const startsFresh =
-        workflow.branchA.status === "reviews_saved" && workflow.branchB.status === "reviews_saved";
-      const branches = [workflow.branchA, workflow.branchB];
+      const branches = planningBranches(workflow);
+      const startsFresh = branches.every((branch) => branch.status === "reviews_saved");
       const candidates = startsFresh
         ? branches
         : branches.filter(
@@ -2649,17 +1944,23 @@ export const makeWorkflowService = Effect.gen(function* () {
       // rereads and rewrites the workflow, and must not become the baseline another
       // branch's stale failure is compared with.
       const current = startsFresh
-        ? markBranchRevising(markBranchRevising(workflow, "a", updatedAt), "b", updatedAt)
+        ? branches.reduce(
+            (next, branch) => markBranchRevising(next, branch.branchId, updatedAt),
+            workflow,
+          )
         : workflow;
 
       const inputs = yield* Effect.forEach(candidates, (candidate) =>
         Effect.gen(function* () {
-          const branch = candidate.branchId === "a" ? current.branchA : current.branchB;
+          const branch = requirePlanningBranch(current, candidate.branchId);
           const thread = snapshot.threads.find((entry) => entry.id === branch.authorThreadId);
+          // A condensing branch resumes its condense turn, which needs no reviews.
+          if (branch.condenseTargetChars != null)
+            return { branch, thread, condense: true as const };
           const originalPlanMarkdown = thread?.proposedPlans.find(
             (plan) => plan.turnId === branch.planTurnId,
           )?.planMarkdown;
-          const reviews = yield* reviewFeedbackForBranch(workflow.id, branch, snapshot);
+          const reviews = yield* reviewFeedbackForBranch(workflow, branch, snapshot);
           if (!reviews.length || (behavior.templateVersion === 2 && !originalPlanMarkdown)) {
             return null;
           }
@@ -2702,15 +2003,25 @@ export const makeWorkflowService = Effect.gen(function* () {
               existingDelivery ||
               (thread?.latestTurn &&
                 thread.latestTurn.turnId !== branch.planTurnId &&
+                // A condensing branch's source turn is not its condense turn.
+                !isCondensingSource(branch, thread.latestTurn.turnId) &&
                 thread.latestTurn.requestedAt >= branch.updatedAt)
             ) {
               return;
             }
-            const outcome = yield* dispatchRevisionTurn({
-              ...input,
-              workflow: current,
-              createdAt: updatedAt,
-            });
+            const outcome =
+              "condense" in input
+                ? yield* dispatchCondenseTurn({
+                    workflow: current,
+                    branch,
+                    thread,
+                    createdAt: updatedAt,
+                  })
+                : yield* dispatchRevisionTurn({
+                    ...input,
+                    workflow: current,
+                    createdAt: updatedAt,
+                  });
             if (outcome.started) dispatched.add(branch.authorThreadId);
           }).pipe(
             Effect.catchCause((cause) =>
@@ -2744,33 +2055,38 @@ export const makeWorkflowService = Effect.gen(function* () {
     retry?: WorkflowRetryContext,
   ) =>
     Effect.gen(function* () {
-      const startsFresh =
-        workflow.branchA.status === "revised" &&
-        workflow.branchB.status === "revised" &&
-        workflow.merge.status === "not_started";
+      const branches = planningBranches(workflow);
+      const allRevised = branches.every((branch) => branch.status === "revised");
+      const startsFresh = allRevised && workflow.merge.status === "not_started";
       const resumesPersistedIntent =
-        workflow.branchA.status === "revised" &&
-        workflow.branchB.status === "revised" &&
-        workflow.merge.status === "in_progress" &&
-        workflow.merge.threadId !== null;
+        allRevised && workflow.merge.status === "in_progress" && workflow.merge.threadId !== null;
       if (!startsFresh && !resumesPersistedIntent) {
         return;
       }
 
-      const planA = completedProposedPlanForTurn(
-        snapshot,
-        workflow.branchA.authorThreadId,
-        workflow.branchA.revisionTurnId,
-        workflow.branchA.updatedAt,
-      )?.planMarkdown;
-      const planB = completedProposedPlanForTurn(
-        snapshot,
-        workflow.branchB.authorThreadId,
-        workflow.branchB.revisionTurnId,
-        workflow.branchB.updatedAt,
-      )?.planMarkdown;
-      if (!planA || !planB) {
+      const plans = collectMergeInputs(workflow, snapshot);
+      if (!plans) {
         return;
+      }
+      if (startsFresh) {
+        // Plans are measured together: only the ones over their share of the merge are
+        // condensed, and the merge starts once they all fit.
+        const fit = workflowPlanMergeFit(
+          workflow,
+          branches.map((branch, index) => ({
+            planMarkdown: plans[index]!,
+            turnId: branch.revisionTurnId,
+          })),
+        );
+        if (!fit.fits) {
+          yield* condenseOverflowingPlans({
+            workflow,
+            snapshot,
+            perBranch: fit.perBranch,
+            updatedAt,
+          });
+          return;
+        }
       }
 
       const behavior = resolveWorkflowBehavior({
@@ -2784,11 +2100,28 @@ export const makeWorkflowService = Effect.gen(function* () {
           stableWorkflowUuid(
             "plan-merge-thread",
             workflow.id,
-            workflow.branchA.revisionTurnId,
-            workflow.branchB.revisionTurnId,
+            ...branches.map((branch) => branch.revisionTurnId),
             workflow.merge.updatedAt,
           ),
         );
+      if (startsFresh) {
+        // Checked before the start is saved: a merge whose inputs can never fit (every revised
+        // plan in one prompt) or that is over budget fails visibly, instead of sitting
+        // `in_progress` with no turn.
+        const preflightError =
+          workflowBudgetError(workflow) ??
+          workflowPromptInvariant({
+            workflow,
+            prompt: buildWorkflowMergePrompt(workflow, plans, retry),
+            artifacts: plans,
+            targetSlot: workflow.merge.mergeSlot,
+            artifactLabel: "Merge inputs",
+          });
+        if (preflightError) {
+          yield* upsertWorkflow(markMergeError(workflow, preflightError.message, updatedAt));
+          return;
+        }
+      }
       const intentWorkflow = startsFresh
         ? markMergeStarted(workflow, mergeThreadId, updatedAt)
         : workflow;
@@ -2824,17 +2157,11 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (existingDelivery || alreadyStarted) {
         return;
       }
-      const mergeReviews = [
-        ...(yield* reviewFeedbackForBranch(intentWorkflow.id, intentWorkflow.branchA, snapshot)),
-        ...(yield* reviewFeedbackForBranch(intentWorkflow.id, intentWorkflow.branchB, snapshot)),
-      ];
       yield* startMergeTurn({
         orchestrationEngine,
         workflow: intentWorkflow,
         threadId: mergeThreadId,
-        planA,
-        planB,
-        reviews: mergeReviews,
+        plans,
         createdAt: updatedAt,
         ...(retry ? { retry } : {}),
       });
@@ -2995,7 +2322,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         const alreadyStarted = !!thread?.latestTurn && thread.latestTurn.requestedAt >= intentAt;
         if (
           alreadyStarted &&
-          (hasActiveRunningTurn(thread) || thread?.latestTurn?.state === "running")
+          (hasRunningSessionTurn(thread) || thread?.latestTurn?.state === "running")
         ) {
           if (stage === "reader") yield* upsertWorkflow(markReaderRunning(current, intentAt));
           return;
@@ -3191,7 +2518,7 @@ export const makeWorkflowService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (isArchivedWorkflow(workflow)) return;
-      yield* maybeStartReviews(workflow, snapshot, updatedAt);
+      const dispatchedReviews = yield* maybeStartReviews(workflow, snapshot, updatedAt);
       const dispatchedRevisions = yield* maybeStartRevisions(
         workflow,
         snapshot,
@@ -3200,7 +2527,8 @@ export const makeWorkflowService = Effect.gen(function* () {
       );
       yield* maybeStartMerge(workflow, snapshot, updatedAt);
       yield* maybeContinueDocumentReaderPass(workflow);
-      return dispatchedRevisions;
+      // Every author and review thread this pass dispatched a turn to.
+      return new Set<ThreadId>([...dispatchedReviews, ...(dispatchedRevisions ?? [])]);
     });
 
   const maybeAdvancePlanningWorkflowFromCompletedThread = (
@@ -3229,13 +2557,10 @@ export const makeWorkflowService = Effect.gen(function* () {
         );
 
       const authorBranchId =
-        workflow.branchA.authorThreadId === threadId
-          ? ("a" as const)
-          : workflow.branchB.authorThreadId === threadId
-            ? ("b" as const)
-            : null;
+        planningBranches(workflow).find((entry) => entry.authorThreadId === threadId)?.branchId ??
+        null;
       if (authorBranchId) {
-        const branch = authorBranchId === "a" ? workflow.branchA : workflow.branchB;
+        const branch = requirePlanningBranch(workflow, authorBranchId);
         if (branch.status === "plan_saved" || branch.status === "revised") {
           const pinnedTurnId =
             branch.status === "revised" ? branch.revisionTurnId : branch.planTurnId;
@@ -3260,7 +2585,15 @@ export const makeWorkflowService = Effect.gen(function* () {
               provider: branch.authorSlot.provider,
               thread,
               turnId: replacementTurnId,
-            }).valid
+            }).valid ||
+            // A draft that replaces the reviewed one must still fit its reviews.
+            (branch.status === "plan_saved" &&
+              planReviewFitError(
+                workflow,
+                authorBranchId,
+                selection.plan.planMarkdown,
+                replacementTurnId,
+              ) !== null)
           ) {
             return workflow;
           }
@@ -3310,6 +2643,11 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (isRevisionCompletion && turnId === branch.planTurnId) {
           return workflow;
         }
+        // The plan being condensed is not the condense turn's reply: a later event for that
+        // turn (at the same timestamp the condense intent was saved with) must not capture it.
+        if (isCondensingSource(branch, turnId)) {
+          return workflow;
+        }
         // A rejected turn is not evaluated again while its stage still runs.
         // Planning branches in error may still accept a late valid capture.
         if (
@@ -3326,13 +2664,13 @@ export const makeWorkflowService = Effect.gen(function* () {
           return workflow;
         }
 
-        const hasPlan = validateCapturedPlanForTurn({
+        const capture = validateCapturedPlanForTurn({
           workflow,
           provider: branch.authorSlot.provider,
           thread,
           turnId,
-        }).valid;
-        if (!hasPlan) {
+        });
+        if (!capture.valid) {
           const synthesized = yield* maybeSynthesizeProposedPlan({
             workflow,
             provider: branch.authorSlot.provider,
@@ -3356,6 +2694,36 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
         }
 
+        // A fresh draft must fit its reviews: one too long for any review would block the run
+        // before the merge could condense it, so the author is asked for a shorter version.
+        if (isAuthoringCompletion) {
+          const captured = capture.valid
+            ? thread
+            : (yield* orchestrationEngine.getReadModel()).threads.find(
+                (entry) => entry.id === threadId,
+              );
+          const planMarkdown = captured?.proposedPlans.find(
+            (plan) => plan.turnId === turnId,
+          )?.planMarkdown;
+          const reviewFitError =
+            planMarkdown === undefined
+              ? null
+              : planReviewFitError(workflow, authorBranchId, planMarkdown, turnId);
+          if (reviewFitError) {
+            if (branch.status === "error") return workflow;
+            yield* retryOrFailInvalidPlanCapture({
+              workflow,
+              snapshot,
+              thread,
+              turnId,
+              branchId: authorBranchId,
+              createdAt: updatedAt,
+              validationError: reviewFitError,
+            });
+            return workflow;
+          }
+        }
+
         const nextWorkflow = isRevisionCompletion
           ? markBranchRevised(workflow, authorBranchId, {
               turnId,
@@ -3373,12 +2741,17 @@ export const makeWorkflowService = Effect.gen(function* () {
 
       const reviewMatch = workflowForReviewThread([workflow], threadId);
       if (reviewMatch) {
-        const branch = reviewMatch.branchId === "a" ? workflow.branchA : workflow.branchB;
+        const branch = requirePlanningBranch(workflow, reviewMatch.branchId);
         const review = branch.reviews.find((entry) => entry.threadId === threadId);
         if (!review) return workflow;
         thread = yield* stageThread(
           workflow,
-          `${review.slot}-review-${reviewMatch.branchId}`,
+          benchmarkPlanReviewTaskId(
+            workflow,
+            branch.branchId,
+            review.slot,
+            review.reviewerBranchId,
+          ),
           rawThread,
         );
         if (!thread) return workflow;
@@ -3388,7 +2761,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           !finishedTurn ||
           (review.status === "error" &&
             (thread.latestTurn?.completedAt ?? thread.latestTurn?.requestedAt ?? "") <
-              review.updatedAt)
+              review.updatedAt) ||
+          // A requeued review is saved `running` before its new turn exists: a turn requested
+          // before that belongs to an earlier attempt, not this one.
+          (review.status === "running" && (thread.latestTurn?.requestedAt ?? "") < review.updatedAt)
         ) {
           return workflow;
         }
@@ -3579,7 +2955,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return;
           }
           const diffResult = yield* checkpointDiffQuery.value
-            .getFullThreadDiff({
+            .getImplementationReviewPatch({
               threadId: implementationThreadId,
               toTurnCount: checkpoint.checkpointTurnCount,
             })
@@ -3598,14 +2974,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             );
             return;
           }
-          const bounded = truncatePatchAtFileBoundary(diffResult.value.diff, false);
+
           reviewArtifact = {
             sourceThreadId: implementationThreadId,
             sourceTurnCount: checkpoint.checkpointTurnCount,
-            patchText: bounded.patch,
-            fullPatchHash: createHash("sha256").update(diffResult.value.diff).digest("hex"),
-            truncated: bounded.truncated,
-            truncationReason: bounded.reason,
+            ...diffResult.value,
             createdAt: updatedAt,
           };
           reviewWorkflow = {
@@ -3629,18 +3002,12 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (!reviewImplementation) return;
       const requestedReviews =
         reviewImplementation.codeReviews.length === 0
-          ? [
-              {
-                reviewerSlot: workflow.branchA.authorSlot,
-                reviewerLabel: `Author A (${slotLabel(workflow.branchA.authorSlot)})`,
-                threadId: ThreadId.makeUnsafe(crypto.randomUUID()),
-              },
-              {
-                reviewerSlot: workflow.branchB.authorSlot,
-                reviewerLabel: `Author B (${slotLabel(workflow.branchB.authorSlot)})`,
-                threadId: ThreadId.makeUnsafe(crypto.randomUUID()),
-              },
-            ]
+          ? // One reviewer per author against the same saved patch.
+            planningBranches(workflow).map((branch) => ({
+              reviewerSlot: branch.authorSlot,
+              reviewerLabel: `Author ${workflowParticipantLabel(branch.branchId)} (${slotLabel(branch.authorSlot)})`,
+              threadId: ThreadId.makeUnsafe(crypto.randomUUID()),
+            }))
           : reviewImplementation.codeReviews.map((review) => ({
               reviewerSlot: review.reviewerSlot,
               reviewerLabel: review.reviewerLabel,
@@ -3686,7 +3053,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             requirementPrompt: pendingWorkflow.requirementPrompt,
             reviewArtifact: promptArtifact,
             reviewerLabel: review.reviewerLabel,
-            lensBranch: index === 0 ? "a" : "b",
+            lensBranch: index % 2 === 0 ? "a" : "b",
             reviewerSlot: review.reviewerSlot,
             enforceArtifactBudget: behavior.loudAuthoritativeArtifactLimit,
             structuredFindings: true,
@@ -3735,10 +3102,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   reviewThreadId: review.threadId,
                   mergedPlanMarkdown: mergedPlan.planMarkdown,
                   reviewerLabel: review.reviewerLabel,
-                  lensBranch:
-                    pendingWorkflow.implementation?.codeReviews.at(0)?.threadId === review.threadId
-                      ? "a"
-                      : "b",
+                  lensBranch: codeReviewLensBranch(pendingWorkflow, review.threadId),
                   reviewArtifact: promptArtifact,
                   preparedPrompt: preparedPrompts.get(review.threadId),
                   createdAt: updatedAt,
@@ -3868,10 +3232,51 @@ export const makeWorkflowService = Effect.gen(function* () {
       };
     });
 
-  const getRevisionDelivery = (commandId: CommandId) =>
+  const getStageDelivery = (commandId: CommandId) =>
     providerTurnDeliveryRepository._tag === "Some"
       ? providerTurnDeliveryRepository.value.getByCommandId(commandId)
       : Effect.succeed(null);
+
+  const reconcileImplementationDelivery = (workflowId: PlanningWorkflowId, commandId: CommandId) =>
+    withWorkflowGate(
+      workflowId,
+      Effect.gen(function* () {
+        const workflow = yield* readWorkflow(orchestrationEngine, workflowId);
+        const implementation = workflow?.implementation;
+        if (
+          !workflow ||
+          isArchivedWorkflow(workflow) ||
+          isDeletedWorkflow(workflow) ||
+          implementation?.implementationDispatchCommandId !== commandId ||
+          (implementation.status !== "implementing" &&
+            !(
+              implementation.status === "error" &&
+              (implementation.errorStage === "implementation" ||
+                implementation.errorStage === "implementation-start")
+            ))
+        )
+          return;
+        const delivery = yield* getStageDelivery(commandId);
+        if (
+          !delivery ||
+          delivery.threadId !== implementation.threadId ||
+          (delivery.state !== "rejected" && delivery.state !== "ambiguous")
+        )
+          return;
+        const detail =
+          delivery.errorDetail ?? "Implementation delivery failed. Retry the implementation step.";
+        if (implementation.errorStage === "implementation-start" && implementation.error === detail)
+          return;
+        yield* writeWorkflow(
+          markImplementationError(
+            workflow,
+            detail,
+            new Date().toISOString(),
+            "implementation-start",
+          ),
+        );
+      }),
+    );
 
   const revisionContext = (
     thread: OrchestrationThread,
@@ -3928,7 +3333,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         const current = yield* readWorkflow(orchestrationEngine, workflowId);
         const implementation = current?.implementation;
         if (implementation?.threadId && implementation.revisionDispatchCommandId) {
-          const delivery = yield* getRevisionDelivery(implementation.revisionDispatchCommandId);
+          const delivery = yield* getStageDelivery(implementation.revisionDispatchCommandId);
           if (
             delivery?.state === "sending" ||
             (options.retry === "manual" && delivery?.state === "ambiguous")
@@ -3990,7 +3395,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return yield* fail("The Apply Reviews implementation thread is unavailable.");
 
           let commandId = implementation.revisionDispatchCommandId;
-          let delivery = commandId ? yield* getRevisionDelivery(commandId) : null;
+          let delivery = commandId ? yield* getStageDelivery(commandId) : null;
           if (options.preflightOnly && (delivery?.state === "accepted" || repairOnly))
             return result;
           if (!commandId && implementation.revisionAttempt === undefined) {
@@ -4040,7 +3445,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 );
               const [intent] = evidence;
               if (evidence.length === 1 && intent?.commandId)
-                latest = yield* getRevisionDelivery(intent.commandId);
+                latest = yield* getStageDelivery(intent.commandId);
             }
             // The legacy dispatcher used the same timestamp for the durable
             // turn-start event and the applying state. Require the exact outbox
@@ -4326,12 +3731,48 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
           const branchChanged =
             implementation.branch !== undefined && implementation.branch !== thread.branch;
+          const local = implementation.worktreePath === null && thread.worktreePath === null;
+          const project = snapshot.projects.find(
+            (entry) => entry.id === thread.projectId && entry.deletedAt === null,
+          );
+          if (local && implementation.branch !== undefined) {
+            const branch = implementation.branch;
+            const error = yield* implementationWorkspaceRoot(
+              workflow,
+              snapshot,
+              orchestrationEngine,
+            ).pipe(
+              Effect.flatMap((cwd) => verifyLocalWorkflowCheckout(gitCore, cwd, branch)),
+              Effect.match({ onFailure: (failure) => failure.message, onSuccess: () => null }),
+            );
+            if (error) return yield* fail(error);
+            if (branchChanged && implementation.branch !== null)
+              yield* syncObservedBranch(
+                {
+                  git: gitCore,
+                  engine: orchestrationEngine,
+                  ...(Option.isSome(serverSettings)
+                    ? {
+                        readBranchNamePrefix: makeBranchNamePrefixReader(
+                          serverSettings.value.getSettings,
+                        ),
+                      }
+                    : {}),
+                },
+                threadId,
+              );
+          }
           const sameWorktreeRename =
             branchChanged &&
             implementation.worktreePath != null &&
             implementation.worktreePath === thread.worktreePath &&
             implementation.branch != null &&
-            isTemporaryWorktreeBranch(implementation.branch) &&
+            isPlaceholderBranch(
+              implementation.branch,
+              Option.isSome(serverSettings)
+                ? yield* readBranchNamePrefix(serverSettings.value.getSettings, project ?? null)
+                : "",
+            ) &&
             thread.branch != null &&
             (yield* orchestrationEngine
               .readEvents(0, { threadId, eventTypes: ["thread.meta-updated"] })
@@ -4355,7 +3796,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||
-            (branchChanged && !verifiedRename)
+            (branchChanged && !local && !verifiedRename)
           ) {
             return yield* fail(
               "The implementation checkout changed. Restore it before applying the saved reviews.",
@@ -4536,6 +3977,11 @@ export const makeWorkflowService = Effect.gen(function* () {
                     type: "thread.turn.start",
                     commandId: dispatchId,
                     threadId,
+                    ...(yield* implementationCheckoutFields(
+                      workflow,
+                      snapshot,
+                      orchestrationEngine,
+                    )),
                     message: {
                       messageId: MessageId.makeUnsafe(
                         stableWorkflowUuid("apply-reviews-message", workflow.id, attempt),
@@ -4593,8 +4039,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       const index = workflow.implementation.codeReviews.findIndex(
         (review) => review.threadId === threadId,
       );
-      const taskId =
-        index >= 0 ? `implementation-review-${index === 0 ? "a" : "b"}` : "implementation";
+      const taskId = index >= 0 ? benchmarkImplementationReviewTaskId(index) : "implementation";
       const thread = yield* stageThread(
         workflow,
         taskId,
@@ -4667,7 +4112,8 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (
         workflow.implementation.status === "not_started" ||
         (workflow.implementation.status === "error" &&
-          workflow.implementation.errorStage === "implementation-start")
+          workflow.implementation.errorStage === "implementation-start" &&
+          !workflow.implementation.implementationDispatchCommandId)
       ) {
         yield* resumeImplementationStart(workflow, snapshot, updatedAt);
         return;
@@ -4788,13 +4234,36 @@ export const makeWorkflowService = Effect.gen(function* () {
         templateId: workflow.templateId,
         templateVersion: workflow.templateVersion,
       });
-      const existingDelivery = behavior.idempotentStageSetup
-        ? yield* deliveryForStage(implementation.threadId, implementation.updatedAt)
-        : null;
+      let commandId = implementation.implementationDispatchCommandId;
+      const recordedDelivery = commandId ? yield* getStageDelivery(commandId) : null;
+      const existingDelivery =
+        recordedDelivery ??
+        (behavior.idempotentStageSetup
+          ? yield* deliveryForStage(implementation.threadId, implementation.updatedAt)
+          : null);
       const deliveryError = ensureDeliveryCanResume(existingDelivery, "Implementation");
       if (deliveryError) return yield* Effect.fail(deliveryError);
 
-      if (!implementationThread?.latestTurn && !existingDelivery) {
+      if (
+        (!implementationThread?.latestTurn && !existingDelivery) ||
+        existingDelivery?.state === "abandoned"
+      ) {
+        const receipt =
+          commandId && commandReceipts._tag === "Some"
+            ? yield* commandReceipts.value.getByCommandId({ commandId })
+            : Option.none();
+        if (
+          existingDelivery?.state === "abandoned" ||
+          (Option.isSome(receipt) && receipt.value.status === "rejected") ||
+          !commandId
+        ) {
+          commandId = CommandId.makeUnsafe(timeOrderedUuid());
+          workflow = {
+            ...workflow,
+            implementation: { ...implementation, implementationDispatchCommandId: commandId },
+          };
+          yield* upsertWorkflow(workflow);
+        }
         yield* dispatchWorkflowTurn(
           orchestrationEngine,
           "planning",
@@ -4802,7 +4271,8 @@ export const makeWorkflowService = Effect.gen(function* () {
           "implementation",
           {
             type: "thread.turn.start",
-            commandId: CommandId.makeUnsafe(timeOrderedUuid()),
+            ...(yield* implementationCheckoutFields(workflow, snapshot, orchestrationEngine)),
+            commandId,
             threadId: implementation.threadId,
             message: {
               messageId: MessageId.makeUnsafe(crypto.randomUUID()),
@@ -4814,10 +4284,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             titleSourceText: workflow.title,
             runtimeMode: implementation.runtimeMode ?? DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            sourceProposedPlan: {
-              threadId: mergeThread.id,
-              planId: mergedPlan.id,
-            },
+            sourceProposedPlan: { threadId: mergeThread.id, planId: mergedPlan.id },
             createdAt: updatedAt,
           },
         );
@@ -4827,6 +4294,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         ...workflow,
         implementation: {
           ...implementation,
+          implementationDispatchCommandId: commandId ?? existingDelivery?.commandId ?? null,
           status: "implementing",
           error: null,
           errorStage: null,
@@ -4835,6 +4303,11 @@ export const makeWorkflowService = Effect.gen(function* () {
         updatedAt,
       };
       yield* upsertWorkflow(startedWorkflow);
+      if (startedWorkflow.implementation?.implementationDispatchCommandId)
+        yield* reconcileImplementationDelivery(
+          workflow.id,
+          startedWorkflow.implementation.implementationDispatchCommandId,
+        );
       return startedWorkflow;
     }).pipe(
       Effect.catchCause((cause) =>
@@ -4879,11 +4352,14 @@ export const makeWorkflowService = Effect.gen(function* () {
 
   const retryImplementationTurn = (input: {
     readonly workflow: PlanningWorkflow;
+    readonly snapshot: OrchestrationReadModel;
     readonly thread: OrchestrationReadModel["threads"][number];
     readonly createdAt: string;
+    readonly manual?: boolean;
   }) =>
     Effect.gen(function* () {
-      if (!input.workflow.implementation) {
+      const implementation = input.workflow.implementation;
+      if (!implementation) {
         return yield* Effect.die(new Error("Workflow implementation not found for retry."));
       }
       const budgetError = workflowBudgetError(input.workflow);
@@ -4907,7 +4383,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         ? input.thread.messages.find(
             (message) => message.id === original.messageId && message.role === "user",
           )
-        : input.thread.messages.find((message) => message.role === "user" && !message.streaming);
+        : input.thread.messages.findLast(
+            (message) => message.role === "user" && !message.streaming,
+          );
       const prompt =
         message?.text ??
         (original ? yield* readWorkflowPrompt(input.thread.id, original.messageId) : null);
@@ -4916,32 +4394,64 @@ export const makeWorkflowService = Effect.gen(function* () {
           new Error(`Implementation retry message not found on thread '${input.thread.id}'.`),
         );
 
-      return yield* dispatchWorkflowTurn(
-        orchestrationEngine,
-        "planning",
-        input.workflow.id,
-        "implementation",
-        {
-          type: "thread.turn.start",
-          commandId: CommandId.makeUnsafe(timeOrderedUuid()),
-          threadId: input.thread.id,
-          message: {
-            messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-            role: "user",
-            text: prompt,
-            attachments: message?.attachments ?? [],
-          },
-          ...workflowTurnProviderFields(input.workflow.implementation.implementationSlot),
-          titleSourceText: input.workflow.title,
-          runtimeMode: input.thread.runtimeMode,
-          interactionMode: input.thread.interactionMode,
-          ...(originalEvent?.payload.sourceProposedPlan
-            ? { sourceProposedPlan: originalEvent.payload.sourceProposedPlan }
-            : {}),
-          createdAt: input.createdAt,
+      const commandId = CommandId.makeUnsafe(timeOrderedUuid());
+      const next: PlanningWorkflow = {
+        ...input.workflow,
+        updatedAt: input.createdAt,
+        implementation: {
+          ...implementation,
+          implementationDispatchCommandId: commandId,
+          status:
+            implementation.codeReviews.length > 0 &&
+            implementation.codeReviews.every((review) => review.status === "completed")
+              ? "applying_reviews"
+              : "implementing",
+          error: null,
+          errorStage: null,
+          updatedAt: input.createdAt,
+          ...(input.manual ? { retryCount: 0, lastRetryAt: null } : {}),
         },
-        originalEvent?.payload.workflowAttribution?.reviewTarget,
-        originalEvent?.payload.workflowAttribution?.findingRefs ?? [],
+      };
+      yield* upsertWorkflow(next);
+      return yield* Effect.gen(function* () {
+        yield* dispatchWorkflowTurn(
+          orchestrationEngine,
+          "planning",
+          input.workflow.id,
+          "implementation",
+          {
+            type: "thread.turn.start",
+            commandId,
+            threadId: input.thread.id,
+            ...(yield* implementationCheckoutFields(
+              input.workflow,
+              input.snapshot,
+              orchestrationEngine,
+            )),
+            message: {
+              messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+              role: "user",
+              text: prompt,
+              attachments: message?.attachments ?? [],
+            },
+            ...workflowTurnProviderFields(implementation.implementationSlot),
+            titleSourceText: input.workflow.title,
+            runtimeMode: input.thread.runtimeMode,
+            interactionMode: input.thread.interactionMode,
+            ...(originalEvent?.payload.sourceProposedPlan
+              ? { sourceProposedPlan: originalEvent.payload.sourceProposedPlan }
+              : {}),
+            createdAt: input.createdAt,
+          },
+          originalEvent?.payload.workflowAttribution?.reviewTarget,
+          originalEvent?.payload.workflowAttribution?.findingRefs,
+        );
+        yield* reconcileImplementationDelivery(next.id, commandId);
+        return next;
+      }).pipe(
+        Effect.tapError((error) =>
+          upsertWorkflow(markImplementationError(next, error.message, new Date().toISOString())),
+        ),
       );
     });
 
@@ -5005,10 +4515,10 @@ export const makeWorkflowService = Effect.gen(function* () {
       const updatedAt = new Date().toISOString();
       let reconciledWorkflow = workflow;
       let latestSnapshot = snapshot;
-      const legacyReviewErrors = new Map<"a" | "b", string>();
+      const legacyReviewErrors = new Map<WorkflowBranchId, string>();
 
-      for (const branchId of ["a", "b"] as const) {
-        const branch = branchId === "a" ? reconciledWorkflow.branchA : reconciledWorkflow.branchB;
+      for (const branchId of planningBranchIds(workflow)) {
+        const branch = requirePlanningBranch(reconciledWorkflow, branchId);
         if (branch.status !== "error" || branch.errorStage !== null) {
           continue;
         }
@@ -5017,22 +4527,20 @@ export const makeWorkflowService = Effect.gen(function* () {
           legacyReviewErrors.set(branchId, branch.error);
           continue;
         }
-        const repairedBranch: PlanningWorkflow["branchA"] = {
+        const repairedBranch: WorkflowBranch = {
           ...branch,
           errorStage: legacyStage === "revision" ? "revision" : "authoring",
           updatedAt,
         };
         reconciledWorkflow = {
-          ...reconciledWorkflow,
-          branchA: branchId === "a" ? repairedBranch : reconciledWorkflow.branchA,
-          branchB: branchId === "b" ? repairedBranch : reconciledWorkflow.branchB,
+          ...updatePlanningBranch(reconciledWorkflow, branchId, () => repairedBranch),
           updatedAt,
         };
       }
       // A revision recorded as a fresh draft leaves `plan_saved` with completed
       // reviews of an earlier draft, which no lifecycle step can advance.
-      for (const branchId of ["a", "b"] as const) {
-        const branch = branchId === "a" ? reconciledWorkflow.branchA : reconciledWorkflow.branchB;
+      for (const branchId of planningBranchIds(workflow)) {
+        const branch = requirePlanningBranch(reconciledWorkflow, branchId);
         if (
           branch.status !== "plan_saved" ||
           branch.reviews.length === 0 ||
@@ -5062,7 +4570,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           });
           continue;
         }
-        const repairedBranch: PlanningWorkflow["branchA"] = {
+        const repairedBranch: WorkflowBranch = {
           ...branch,
           status: "revised",
           planTurnId: reviewedTurnId,
@@ -5072,9 +4580,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           updatedAt,
         };
         reconciledWorkflow = {
-          ...reconciledWorkflow,
-          branchA: branchId === "a" ? repairedBranch : reconciledWorkflow.branchA,
-          branchB: branchId === "b" ? repairedBranch : reconciledWorkflow.branchB,
+          ...updatePlanningBranch(reconciledWorkflow, branchId, () => repairedBranch),
           updatedAt,
         };
       }
@@ -5089,9 +4595,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           reconciledWorkflow;
       });
 
-      const reconcilePendingBranch = (branchId: "a" | "b") =>
+      const reconcilePendingBranch = (branchId: WorkflowBranchId) =>
         Effect.gen(function* () {
-          const branch = branchId === "a" ? reconciledWorkflow.branchA : reconciledWorkflow.branchB;
+          const branch = requirePlanningBranch(reconciledWorkflow, branchId);
           if (branch.status !== "pending") {
             return;
           }
@@ -5117,15 +4623,16 @@ export const makeWorkflowService = Effect.gen(function* () {
           yield* upsertWorkflow(reconciledWorkflow);
         });
 
-      yield* reconcilePendingBranch("a");
-      yield* reconcilePendingBranch("b");
+      for (const branchId of planningBranchIds(reconciledWorkflow)) {
+        yield* reconcilePendingBranch(branchId);
+      }
       yield* refreshWorkflowFromSnapshot;
 
       const lifecycleThreadIds = [
-        reconciledWorkflow.branchA.authorThreadId,
-        reconciledWorkflow.branchB.authorThreadId,
-        ...reconciledWorkflow.branchA.reviews.map((review) => review.threadId),
-        ...reconciledWorkflow.branchB.reviews.map((review) => review.threadId),
+        ...planningBranches(reconciledWorkflow).map((branch) => branch.authorThreadId),
+        ...planningBranches(reconciledWorkflow).flatMap((branch) =>
+          branch.reviews.map((review) => review.threadId),
+        ),
         ...(reconciledWorkflow.merge.threadId ? [reconciledWorkflow.merge.threadId] : []),
         ...(reconciledWorkflow.readerPass ? [reconciledWorkflow.readerPass.readerThreadId] : []),
       ];
@@ -5143,9 +4650,9 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       for (const [branchId, legacyError] of legacyReviewErrors) {
-        const branch = branchId === "a" ? reconciledWorkflow.branchA : reconciledWorkflow.branchB;
+        const branch = requirePlanningBranch(reconciledWorkflow, branchId);
         if (branch.reviews.length === 0) {
-          const repairedBranch: PlanningWorkflow["branchA"] = {
+          const repairedBranch: WorkflowBranch = {
             ...branch,
             status: "plan_saved",
             error: null,
@@ -5153,17 +4660,17 @@ export const makeWorkflowService = Effect.gen(function* () {
             updatedAt,
           };
           reconciledWorkflow = {
-            ...reconciledWorkflow,
-            branchA: branchId === "a" ? repairedBranch : reconciledWorkflow.branchA,
-            branchB: branchId === "b" ? repairedBranch : reconciledWorkflow.branchB,
+            ...updatePlanningBranch(reconciledWorkflow, branchId, () => repairedBranch),
             updatedAt,
           };
+          // Saved now: the review launcher reads the stored record.
+          yield* upsertWorkflow(reconciledWorkflow);
           continue;
         }
         if (branch.reviews.every((review) => review.status === "completed")) {
           continue;
         }
-        const repairedBranch: PlanningWorkflow["branchA"] = {
+        const repairedBranch: WorkflowBranch = {
           ...branch,
           reviews: branch.reviews.map((review) => {
             if (review.status === "completed") {
@@ -5188,9 +4695,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           updatedAt,
         };
         reconciledWorkflow = {
-          ...reconciledWorkflow,
-          branchA: branchId === "a" ? repairedBranch : reconciledWorkflow.branchA,
-          branchB: branchId === "b" ? repairedBranch : reconciledWorkflow.branchB,
+          ...updatePlanningBranch(reconciledWorkflow, branchId, () => repairedBranch),
           updatedAt,
         };
         yield* upsertWorkflow(reconciledWorkflow);
@@ -5229,9 +4734,10 @@ export const makeWorkflowService = Effect.gen(function* () {
         }
       }
 
-      for (const branchId of ["a", "b"] as const) {
-        const branch = branchId === "a" ? reconciledWorkflow.branchA : reconciledWorkflow.branchB;
-        const baselineBranch = branchId === "a" ? workflow.branchA : workflow.branchB;
+      let freedReviewSlots = false;
+      for (const branchId of planningBranchIds(workflow)) {
+        const branch = requirePlanningBranch(reconciledWorkflow, branchId);
+        const baselineBranch = requirePlanningBranch(workflow, branchId);
         const authorThread = latestSnapshot.threads.find(
           (thread) => thread.id === branch.authorThreadId,
         );
@@ -5271,8 +4777,11 @@ export const makeWorkflowService = Effect.gen(function* () {
           const baselineReview = baselineBranch.reviews.find(
             (entry) => entry.threadId === review.threadId,
           );
+          // Includes a running review startup re-dispatched (a restart mid-launch): its session
+          // may not be projected yet.
           const startedReviewThisPass =
-            (baselineReview?.status ?? null) !== "running" && review.status === "running";
+            ((baselineReview?.status ?? null) !== "running" && review.status === "running") ||
+            dispatchedRevisions?.has(review.threadId) === true;
           const reviewThread = latestSnapshot.threads.find(
             (thread) => thread.id === review.threadId,
           );
@@ -5294,8 +4803,15 @@ export const makeWorkflowService = Effect.gen(function* () {
               updatedAt,
             );
             yield* upsertWorkflow(reconciledWorkflow);
+            freedReviewSlots = true;
           }
         }
+      }
+      // The launcher above counted these lost reviews as in flight; their slots are free now.
+      if (freedReviewSlots) {
+        yield* refreshWorkflowFromSnapshot;
+        yield* maybeStartReviews(reconciledWorkflow, latestSnapshot, updatedAt);
+        yield* refreshWorkflowFromSnapshot;
       }
 
       const startedMergeThisPass =
@@ -5316,12 +4832,20 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       if (reconciledWorkflow.implementation?.status === "implementing") {
+        const commandId = reconciledWorkflow.implementation.implementationDispatchCommandId;
+        const delivery = commandId ? yield* getStageDelivery(commandId) : null;
+        if (commandId && (delivery?.state === "rejected" || delivery?.state === "ambiguous")) {
+          yield* reconcileImplementationDelivery(workflow.id, commandId);
+          return;
+        }
         const implementationThread = reconciledWorkflow.implementation.threadId
           ? latestSnapshot.threads.find(
               (thread) => thread.id === reconciledWorkflow.implementation?.threadId,
             )
           : null;
         if (
+          delivery?.state !== "pending" &&
+          delivery?.state !== "sending" &&
           isSessionUnavailableForReconciliation(implementationThread, {
             allowCompletedTurn: true,
           })
@@ -5487,7 +5011,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                       workflow.readerPass?.status !== "error" ||
                       workflow.readerPass.errorStage !== "reader" ||
                       workflow.readerPass.retryCount !== count ||
-                      hasActiveRunningTurn(
+                      hasRunningSessionTurn(
                         retrySnapshot.threads.find((entry) => entry.id === threadId),
                       )
                     )
@@ -5662,10 +5186,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             const authorThread = readModel.threads.find(
               (thread) => thread.id === event.payload.threadId,
             );
-            const branch =
-              authorMatch.branchId === "a"
-                ? authorMatch.workflow.branchA
-                : authorMatch.workflow.branchB;
+            const branch = requirePlanningBranch(authorMatch.workflow, authorMatch.branchId);
             const canAdvanceAuthor =
               branch.status === "authoring" ||
               branch.status === "revising" ||
@@ -5981,8 +5502,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
           if (reviewMatch) {
             const baseWorkflow = yield* applyTurnCost(reviewMatch.workflow);
-            const reviewedBranch =
-              reviewMatch.branchId === "a" ? baseWorkflow.branchA : baseWorkflow.branchB;
+            const reviewedBranch = requirePlanningBranch(baseWorkflow, reviewMatch.branchId);
             const review = reviewedBranch.reviews.find(
               (entry) => entry.threadId === event.payload.threadId,
             );
@@ -6006,11 +5526,9 @@ export const makeWorkflowService = Effect.gen(function* () {
                 event.occurredAt,
               );
               const expectedRetryCount =
-                (reviewMatch.branchId === "a"
-                  ? retryWorkflow.branchA
-                  : retryWorkflow.branchB
-                ).reviews.find((entry) => entry.threadId === event.payload.threadId)?.retryCount ??
-                0;
+                requirePlanningBranch(retryWorkflow, reviewMatch.branchId).reviews.find(
+                  (entry) => entry.threadId === event.payload.threadId,
+                )?.retryCount ?? 0;
               yield* upsertWorkflow(retryWorkflow);
               yield* forkPlanningReviewAutoRetry({
                 workflowId: retryWorkflow.id,
@@ -6022,22 +5540,31 @@ export const makeWorkflowService = Effect.gen(function* () {
               return;
             }
 
-            yield* upsertWorkflow(
-              markPlanningReviewError(
-                baseWorkflow,
-                reviewMatch.branchId,
-                event.payload.threadId,
-                formatSessionError(event.payload.session, "Review failed."),
-                event.occurredAt,
-              ),
+            const failedReviewWorkflow = markPlanningReviewError(
+              baseWorkflow,
+              reviewMatch.branchId,
+              event.payload.threadId,
+              formatSessionError(event.payload.session, "Review failed."),
+              event.occurredAt,
             );
+            yield* upsertWorkflow(failedReviewWorkflow);
+            if (failedReviewWorkflow !== baseWorkflow) {
+              // A failed review frees a slot: admit the next pending review of the mesh.
+              const launchSnapshot = yield* orchestrationEngine.getReadModel();
+              const launchWorkflow =
+                launchSnapshot.planningWorkflows.find(
+                  (entry) => entry.id === failedReviewWorkflow.id,
+                ) ?? null;
+              if (launchWorkflow && !isArchivedWorkflow(launchWorkflow)) {
+                yield* maybeStartReviews(launchWorkflow, launchSnapshot, event.occurredAt);
+              }
+            }
             return;
           }
 
           if (authorMatch) {
             const baseWorkflow = yield* applyTurnCost(authorMatch.workflow);
-            const branch =
-              authorMatch.branchId === "a" ? baseWorkflow.branchA : baseWorkflow.branchB;
+            const branch = requirePlanningBranch(baseWorkflow, authorMatch.branchId);
             if (branch.status !== "authoring" && branch.status !== "revising") {
               return;
             }
@@ -6051,10 +5578,10 @@ export const makeWorkflowService = Effect.gen(function* () {
                 authorMatch.branchId,
                 event.occurredAt,
               );
-              const expectedRetryCount =
-                authorMatch.branchId === "a"
-                  ? retryWorkflow.branchA.retryCount
-                  : retryWorkflow.branchB.retryCount;
+              const expectedRetryCount = requirePlanningBranch(
+                retryWorkflow,
+                authorMatch.branchId,
+              ).retryCount;
               yield* upsertWorkflow(retryWorkflow);
               yield* forkAutoRetry({
                 kind: "authoring",
@@ -6062,11 +5589,9 @@ export const makeWorkflowService = Effect.gen(function* () {
                 threadId: event.payload.threadId,
                 buildDispatch: ({ workflow, snapshot }) => {
                   const branch =
-                    workflow.branchA.authorThreadId === event.payload.threadId
-                      ? workflow.branchA
-                      : workflow.branchB.authorThreadId === event.payload.threadId
-                        ? workflow.branchB
-                        : null;
+                    planningBranches(workflow).find(
+                      (entry) => entry.authorThreadId === event.payload.threadId,
+                    ) ?? null;
                   const retryThread = snapshot.threads.find(
                     (thread) => thread.id === event.payload.threadId,
                   );
@@ -6075,7 +5600,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                     !retryThread ||
                     branch.status !== "authoring" ||
                     branch.retryCount !== expectedRetryCount ||
-                    hasActiveRunningTurn(retryThread)
+                    hasRunningSessionTurn(retryThread)
                   ) {
                     return null;
                   }
@@ -6094,7 +5619,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   });
                 },
                 markFailed: ({ workflow, detail, failedAt }) => {
-                  const branch = authorMatch.branchId === "a" ? workflow.branchA : workflow.branchB;
+                  const branch = requirePlanningBranch(workflow, authorMatch.branchId);
                   if (branch.status !== "authoring" || branch.retryCount !== expectedRetryCount) {
                     return null;
                   }
@@ -6158,13 +5683,14 @@ export const makeWorkflowService = Effect.gen(function* () {
                       !retryThread ||
                       workflow.implementation.status !== "implementing" ||
                       workflow.implementation.retryCount !== expectedRetryCount ||
-                      hasActiveRunningTurn(retryThread)
+                      hasRunningSessionTurn(retryThread)
                     ) {
                       return null;
                     }
 
                     return retryImplementationTurn({
                       workflow,
+                      snapshot,
                       thread: retryThread,
                       createdAt: new Date().toISOString(),
                     });
@@ -6242,7 +5768,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                       !retryThread ||
                       retryReview.status !== "running" ||
                       retryReview.retryCount !== expectedRetryCount ||
-                      hasActiveRunningTurn(retryThread) ||
+                      hasRunningSessionTurn(retryThread) ||
                       !retryMergedPlan?.planMarkdown
                     ) {
                       return null;
@@ -6255,11 +5781,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                       reviewThreadId: retryReview.threadId,
                       mergedPlanMarkdown: retryMergedPlan.planMarkdown,
                       reviewerLabel: retryReview.reviewerLabel,
-                      lensBranch:
-                        workflow.implementation?.codeReviews.at(0)?.threadId ===
-                        retryReview.threadId
-                          ? "a"
-                          : "b",
+                      lensBranch: codeReviewLensBranch(workflow, retryReview.threadId),
                       reviewArtifact: implementationReviewPromptArtifact(workflow),
                       thread: retryThread,
                       createdAt: new Date().toISOString(),
@@ -6354,6 +5876,12 @@ export const makeWorkflowService = Effect.gen(function* () {
         )?.workflow;
         const revisionCommandId = onImplementationThread?.implementation?.revisionDispatchCommandId;
         if (
+          onImplementationThread?.implementation?.implementationDispatchCommandId ===
+          item.outcome.commandId
+        ) {
+          yield* reconcileImplementationDelivery(onImplementationThread.id, item.outcome.commandId);
+        }
+        if (
           onImplementationThread &&
           revisionCommandId &&
           isApplyReviewsLifecycle(onImplementationThread)
@@ -6426,6 +5954,18 @@ export const makeWorkflowService = Effect.gen(function* () {
       Effect.asVoid,
     );
     const latest = yield* orchestrationEngine.getReadModel();
+    for (const workflow of latest.planningWorkflows) {
+      const id = workflow.implementation?.implementationDispatchCommandId;
+      if (id)
+        yield* reconcileImplementationDelivery(workflow.id, id).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not reconcile implementation delivery at startup", {
+              workflowId: workflow.id,
+              error,
+            }),
+          ),
+        );
+    }
     yield* Effect.forEach(
       latest.planningWorkflows.filter(
         (workflow) =>
@@ -6460,10 +6000,14 @@ export const makeWorkflowService = Effect.gen(function* () {
         ...(rawInput.templateId === DOCUMENT_WORKFLOW_TEMPLATE_ID
           ? { readerReviewEnabled: rawInput.readerReviewEnabled ?? true }
           : {}),
-        branchA: resolveAvailableWorkflowModelSlot(rawInput.branchA, providers),
-        branchB: resolveAvailableWorkflowModelSlot(rawInput.branchB, providers),
+        ...planningInputAuthorFields(
+          planningInputAuthorSlots(rawInput).map((slot) =>
+            resolveAvailableWorkflowModelSlot(slot, providers),
+          ),
+        ),
         merge: resolveAvailableWorkflowModelSlot(rawInput.merge, providers),
       };
+      const authorSlots = planningInputAuthorSlots(input);
       const behavior = yield* Effect.try({
         try: () =>
           resolveWorkflowBehavior({
@@ -6480,44 +6024,50 @@ export const makeWorkflowService = Effect.gen(function* () {
             input.templateVersion ?? 2,
           ),
       });
+      const document = input.templateId === DOCUMENT_WORKFLOW_TEMPLATE_ID;
+      const maxAuthors = workflowMaxParticipants(document ? "document" : "planning");
+      if (authorSlots.length > maxAuthors)
+        return yield* Effect.fail(
+          new Error(
+            `${document ? "Document" : "Feature"} workflows support up to ${maxAuthors} authors.`,
+          ),
+        );
       yield* Effect.try({
         try: () => {
-          assertWorkflowStageProviderSupported({
-            behavior,
-            stage: "author",
-            provider: input.branchA.provider,
-          });
-          assertWorkflowStageProviderSupported({
-            behavior,
-            stage: "author",
-            provider: input.branchB.provider,
-          });
+          for (const slot of authorSlots) {
+            assertWorkflowStageProviderSupported({
+              behavior,
+              stage: "author",
+              provider: slot.provider,
+              providers,
+            });
+          }
           assertWorkflowStageProviderSupported({
             behavior,
             stage: "merge",
             provider: input.merge.provider,
+            providers,
           });
         },
         catch: (error) => error as UnsupportedWorkflowProviderError,
       });
-      const document = input.templateId === DOCUMENT_WORKFLOW_TEMPLATE_ID;
       const documentInvariant = documentWorkflowCreateInvariant({
         ...input,
         readerSlot: input.reader,
       });
       if (documentInvariant) return yield* Effect.fail(new Error(documentInvariant));
-      if (
-        document &&
-        input.branchA.provider === input.branchB.provider &&
-        input.branchA.model === input.branchB.model
-      )
+      if (document && workflowModelSlotsHaveDuplicate(authorSlots))
         return yield* Effect.fail(
-          new Error("Document workflows need two different author models."),
+          new Error(
+            authorSlots.length === 2
+              ? "Document workflows need two different author models."
+              : "Document workflows need a different model for every author.",
+          ),
         );
       const readerSlot =
         document && input.readerReviewEnabled
           ? resolveAvailableWorkflowModelSlot(
-              input.reader ?? defaultDocumentReaderSlot(input),
+              input.reader ?? defaultDocumentReaderSlot(authorSlots, input.merge),
               providers,
             )
           : undefined;
@@ -6528,6 +6078,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               behavior,
               stage: "plan-review",
               provider: readerSlot.provider,
+              providers,
             }),
           catch: (error) => error as UnsupportedWorkflowProviderError,
         });
@@ -6541,8 +6092,10 @@ export const makeWorkflowService = Effect.gen(function* () {
       );
       const now = new Date().toISOString();
       const workflowId = PlanningWorkflowId.makeUnsafe(crypto.randomUUID());
-      const authorThreadIdA = ThreadId.makeUnsafe(crypto.randomUUID());
-      const authorThreadIdB = ThreadId.makeUnsafe(crypto.randomUUID());
+      const authors = authorSlots.map((slot) => ({
+        slot,
+        threadId: ThreadId.makeUnsafe(crypto.randomUUID()),
+      }));
       const titleSourceText = input.requirementPrompt;
       const initialTitle =
         input.title ??
@@ -6567,14 +6120,18 @@ export const makeWorkflowService = Effect.gen(function* () {
         readerReviewEnabled: input.readerReviewEnabled,
         readerPersona: input.readerPersona,
         readerSlot,
-        authorThreadIdA,
-        authorThreadIdB,
-        branchA: input.branchA,
-        branchB: input.branchB,
+        authors,
         merge: input.merge,
         maxCostUsd: input.maxCostUsd,
         createdAt: now,
       });
+      const planCharBudget = workflowPlanEvenShare(workflow);
+      if (planCharBudget < WORKFLOW_MIN_PLAN_CHAR_BUDGET)
+        return yield* Effect.fail(
+          new Error(
+            `This requirement leaves ${Math.max(0, planCharBudget).toLocaleString("en-US")} characters per plan for ${authors.length} authors; shorten it or use fewer authors.`,
+          ),
+        );
 
       yield* orchestrationEngine.dispatch({
         type: "project.workflow.create",
@@ -6587,38 +6144,29 @@ export const makeWorkflowService = Effect.gen(function* () {
         templateVersion: behavior.templateVersion,
         requirementPrompt: input.requirementPrompt,
         plansDirectory,
-        authorThreadIdA,
-        authorThreadIdB,
+        ...planningCommandAuthorFields(authors),
         selfReviewEnabled: input.selfReviewEnabled,
         documentType: input.documentType,
         readerReviewEnabled: input.readerReviewEnabled,
         readerPersona: input.readerPersona,
         readerSlot,
-        branchA: input.branchA,
-        branchB: input.branchB,
         merge: input.merge,
         maxCostUsd: input.maxCostUsd ?? null,
         createdAt: now,
       });
 
-      yield* Effect.all([
-        createWorkflowThread({
-          orchestrationEngine,
-          input,
-          threadId: authorThreadIdA,
-          suffix: document ? "Draft A" : "Branch A",
-          lane: "a",
-          now,
-        }),
-        createWorkflowThread({
-          orchestrationEngine,
-          input,
-          threadId: authorThreadIdB,
-          suffix: document ? "Draft B" : "Branch B",
-          lane: "b",
-          now,
-        }),
-      ]).pipe(
+      yield* Effect.all(
+        planningBranches(workflow).map((branch) =>
+          createWorkflowThread({
+            orchestrationEngine,
+            input,
+            threadId: branch.authorThreadId,
+            suffix: `${document ? "Draft" : "Branch"} ${workflowParticipantLabel(branch.branchId)}`,
+            slot: branch.authorSlot,
+            now,
+          }),
+        ),
+      ).pipe(
         Effect.tapError(() =>
           dispatchWorkflowDeleteCompensation({
             orchestrationEngine,
@@ -6629,34 +6177,28 @@ export const makeWorkflowService = Effect.gen(function* () {
         ),
       );
 
-      const branchAOutcome = yield* startAuthoringTurn({
-        orchestrationEngine,
-        workflow,
-        branch: workflow.branchA,
-        createdAt: new Date().toISOString(),
-      }).pipe(
-        Effect.match({
-          onFailure: (error) => ({ ok: false as const, error: String(error) }),
-          onSuccess: () => ({ ok: true as const }),
-        }),
-      );
-      const branchBOutcome = yield* startAuthoringTurn({
-        orchestrationEngine,
-        workflow,
-        branch: workflow.branchB,
-        createdAt: new Date().toISOString(),
-      }).pipe(
-        Effect.match({
-          onFailure: (error) => ({ ok: false as const, error: String(error) }),
-          onSuccess: () => ({ ok: true as const }),
-        }),
-      );
+      // Authoring turns start in author order.
+      const outcomes: Array<{ ok: true } | { ok: false; error: string }> = [];
+      for (const branch of planningBranches(workflow)) {
+        outcomes.push(
+          yield* startAuthoringTurn({
+            orchestrationEngine,
+            workflow,
+            branch,
+            createdAt: new Date().toISOString(),
+          }).pipe(
+            Effect.match({
+              onFailure: (error) => ({ ok: false as const, error: String(error) }),
+              onSuccess: () => ({ ok: true as const }),
+            }),
+          ),
+        );
+      }
 
-      const workflowWithAuthoring = updateAuthoringBranch(
-        updateAuthoringBranch(workflow, "a", new Date().toISOString(), branchAOutcome),
-        "b",
-        new Date().toISOString(),
-        branchBOutcome,
+      const workflowWithAuthoring = planningBranches(workflow).reduce(
+        (next, branch, index) =>
+          updateAuthoringBranch(next, branch.branchId, new Date().toISOString(), outcomes[index]!),
+        workflow,
       );
       yield* upsertWorkflow(workflowWithAuthoring);
       if (input.title === undefined) {
@@ -6756,11 +6298,12 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (implementationPromptError) return yield* implementationPromptError;
 
       const envMode = input.envMode ?? "local";
-      const workspaceRoot =
+      const workflowProject =
         snapshot.projects.find(
           (project) =>
             project.id === implementationWorkflow.projectId && project.deletedAt === null,
-        )?.workspaceRoot ?? null;
+        ) ?? null;
+      const workspaceRoot = workflowProject?.workspaceRoot ?? null;
 
       let branch: string | null = null;
       let worktreePath: string | null = null;
@@ -6775,7 +6318,16 @@ export const makeWorkflowService = Effect.gen(function* () {
             new Error("Project workspace root is unavailable; cannot create worktree."),
           );
         }
-        const newBranch = buildTemporaryWorktreeBranchName();
+        const newBranch = yield* resolvePlaceholderBranch(
+          gitCore,
+          workspaceRoot,
+          buildPlaceholderBranchName({
+            prefix: Option.isSome(serverSettings)
+              ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
+              : "",
+            sourceText: implementationWorkflow.title,
+          }),
+        );
         const preparationScript = setupProjectScript(
           snapshot.projects.find((project) => project.id === implementationWorkflow.projectId)
             ?.scripts ?? [],
@@ -6790,6 +6342,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             cwd: workspaceRoot,
             branch: input.baseBranch,
             newBranch,
+            resolveAvailableNewBranch: true,
             path: yield* gitCore.allocateWorktreePath({ cwd: workspaceRoot, branch: newBranch }),
           })
           .pipe(
@@ -6800,6 +6353,22 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
         branch = createdWorktree.worktree.branch;
         worktreePath = createdWorktree.worktree.path;
+      } else {
+        if (!workspaceRoot)
+          return yield* Effect.fail(new Error("The implementation project is unavailable."));
+        const identity = yield* inspectLocalWorkflowCheckout(gitCore, workspaceRoot);
+        branch = identity?.branch ?? null;
+        if (identity && (input.codeReviewEnabled ?? true)) {
+          const prefix = Option.isSome(serverSettings)
+            ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
+            : "";
+          if (!branch || isPlaceholderBranch(branch, prefix))
+            return yield* Effect.fail(
+              new Error(
+                "Select a named, non-placeholder branch before starting a Local implementation with automatic reviews.",
+              ),
+            );
+        }
       }
 
       const implementationThreadId = ThreadId.makeUnsafe(crypto.randomUUID());
@@ -6816,6 +6385,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
           },
           threadId: implementationThreadId,
+          ...(envMode === "local" && workspaceRoot ? { localWorkspaceRoot: workspaceRoot } : {}),
+          implementationDispatchCommandId: stableWorkflowCommandId(
+            "implementation-start",
+            implementationWorkflow.id,
+            implementationThreadId,
+          ),
           branch,
           worktreePath,
           runtimeMode,
@@ -6888,7 +6463,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       }),
     );
 
-  const retryWorkflow: WorkflowServiceShape["retryWorkflow"] = (input) =>
+  const retryWorkflow: WorkflowServiceShape["retryWorkflow"] = (input, guard) =>
     Effect.gen(function* () {
       const workflow = yield* readWorkflow(orchestrationEngine, input.workflowId).pipe(
         Effect.mapError(
@@ -6898,8 +6473,74 @@ export const makeWorkflowService = Effect.gen(function* () {
       if (!workflow) {
         return yield* Effect.fail(new Error(`Workflow '${input.workflowId}' does not exist.`));
       }
+      const refused = guard?.(workflow);
+      if (refused) return yield* Effect.fail(refused);
       if (isArchivedWorkflow(workflow))
         return yield* Effect.fail(new Error("Restore the workflow before retrying it."));
+
+      const implementation = workflow.implementation;
+      if (
+        implementation?.status === "error" &&
+        implementation.errorStage === "implementation-start" &&
+        implementation.threadId &&
+        implementation.implementationDispatchCommandId &&
+        providerTurnDeliveryWorker._tag === "Some"
+      ) {
+        const commandId = implementation.implementationDispatchCommandId;
+        const threadId = implementation.threadId;
+        const delivery = yield* providerTurnDeliveryWorker.value.recheck(threadId, commandId);
+        if (
+          delivery &&
+          delivery.commandId === commandId &&
+          delivery.threadId === threadId &&
+          delivery.state !== "abandoned"
+        ) {
+          if (
+            (delivery.state === "ambiguous" ||
+              (delivery.state === "rejected" && delivery.certainty !== "not_sent")) &&
+            !input.allowPossibleDuplicate
+          )
+            return { status: "confirmation_required" as const, threadIds: [threadId] };
+          const worker = providerTurnDeliveryWorker.value;
+          yield* withWorkflowGate(
+            workflow.id,
+            Effect.gen(function* () {
+              const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+              if (
+                !current ||
+                isArchivedWorkflow(current) ||
+                isDeletedWorkflow(current) ||
+                current.implementation?.implementationDispatchCommandId !== commandId ||
+                current.implementation.status !== "error"
+              )
+                return;
+              if (delivery.state === "rejected" || delivery.state === "ambiguous") {
+                const budgetError = workflowBudgetError(current);
+                if (budgetError) return yield* Effect.fail(new Error(budgetError.message));
+                yield* worker.retry({
+                  threadId,
+                  deliveryId: delivery.deliveryId,
+                  allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
+                });
+              }
+              const updatedAt = new Date().toISOString();
+              yield* writeWorkflow({
+                ...current,
+                implementation: {
+                  ...current.implementation,
+                  status: "implementing",
+                  error: null,
+                  errorStage: null,
+                  updatedAt,
+                },
+                updatedAt,
+              });
+            }),
+          );
+          yield* reconcileImplementationDelivery(workflow.id, commandId);
+          return { status: "started" as const };
+        }
+      }
 
       if (
         isApplyReviewsLifecycle(workflow) &&
@@ -6921,13 +6562,17 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (threadId) failedThreadIds.add(threadId);
       }
 
-      for (const branch of [workflow.branchA, workflow.branchB]) {
+      for (const branch of planningBranches(workflow)) {
         const stage = planningWorkflowBranchFailureStage(branch);
         if (stage === "authoring" || stage === "revision") {
           failedThreadIds.add(branch.authorThreadId);
         }
         for (const review of branch.reviews) {
-          if (review.status === "error" || (stage === "reviews" && review.status !== "completed")) {
+          // Pending reviews are not failures: the launcher admits them on its own.
+          if (
+            review.status === "error" ||
+            (stage === "reviews" && review.status !== "completed" && review.status !== "pending")
+          ) {
             failedThreadIds.add(review.threadId);
           }
         }
@@ -6978,7 +6623,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         ThreadId,
         { turnId: TurnId | null; createdAt: string }
       >();
-      for (const branch of [workflow.branchA, workflow.branchB]) {
+      for (const branch of planningBranches(workflow)) {
         if (planningWorkflowBranchFailureStage(branch) !== "revision" || !branch.planTurnId)
           continue;
         const plan = snapshot.threads
@@ -6988,6 +6633,18 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       for (const { threadId, delivery } of deliveries) {
         if (!delivery || delivery.state === "abandoned") continue;
+        // A branch that failed while condensing already has its revision saved. An accepted
+        // delivery with no turn still running is a settled attempt whose result was unusable,
+        // so Retry resets the condense attempts instead of waiting on it.
+        if (
+          delivery.state === "accepted" &&
+          planningBranches(workflow).some(
+            (branch) => branch.authorThreadId === threadId && failedWhileCondensing(branch),
+          ) &&
+          !hasRunningSessionTurn(snapshot.threads.find((thread) => thread.id === threadId))
+        ) {
+          continue;
+        }
         const plan = revisionPlanByThread.get(threadId);
         // A delivery that produced or predates the reviewed plan belongs to authoring.
         if (
@@ -7010,9 +6667,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         // capture needs a new turn, rather than waiting on the old accepted delivery.
         if (
           isDocumentWorkflow(workflow) &&
-          !hasActiveRunningTurn(snapshot.threads.find((thread) => thread.id === threadId))
+          !hasRunningSessionTurn(snapshot.threads.find((thread) => thread.id === threadId))
         ) {
-          const branch = [workflow.branchA, workflow.branchB].find(
+          const branch = planningBranches(workflow).find(
             (entry) => entry.authorThreadId === threadId,
           );
           const error =
@@ -7051,15 +6708,47 @@ export const makeWorkflowService = Effect.gen(function* () {
         updatedAt,
       });
       let retriedWorkflow = workflow;
+      /** Whether a branch that failed while condensing went back to `revised`. */
+      let condenseRetried = false;
       const handledAcceptedThreadIds = new Set<ThreadId>();
       const handledRevisionThreads = new Set<ThreadId>();
-      const setReviewRunning = (
+      /** Failed reviews requeued for the launcher, with their retry context. */
+      const reviewRetries = new Map<ThreadId, WorkflowRetryContext>();
+      const setReviewPending = (
         current: PlanningWorkflow,
-        branchId: "a" | "b",
+        branchId: WorkflowBranchId,
         threadId: ThreadId,
       ): PlanningWorkflow => {
-        const branch = branchId === "a" ? current.branchA : current.branchB;
-        const nextBranch: PlanningWorkflow["branchA"] = {
+        const branch = requirePlanningBranch(current, branchId);
+        const nextBranch: WorkflowBranch = {
+          ...branch,
+          reviews: branch.reviews.map((review) =>
+            review.threadId === threadId
+              ? {
+                  ...review,
+                  status: "pending" as const,
+                  error: null,
+                  retryCount: 0,
+                  lastRetryAt: null,
+                  // Requeued now: a turn on this thread requested earlier is the failed attempt.
+                  updatedAt,
+                }
+              : review,
+          ),
+          status: "reviews_requested",
+          error: null,
+          errorStage: null,
+          updatedAt,
+        };
+        return { ...updatePlanningBranch(current, branchId, () => nextBranch), updatedAt };
+      };
+      const setReviewRunning = (
+        current: PlanningWorkflow,
+        branchId: WorkflowBranchId,
+        threadId: ThreadId,
+      ): PlanningWorkflow => {
+        const branch = requirePlanningBranch(current, branchId);
+        const nextBranch: WorkflowBranch = {
           ...branch,
           reviews: branch.reviews.map((review) =>
             review.threadId === threadId
@@ -7079,9 +6768,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           updatedAt,
         };
         return {
-          ...current,
-          branchA: branchId === "a" ? nextBranch : current.branchA,
-          branchB: branchId === "b" ? nextBranch : current.branchB,
+          ...updatePlanningBranch(current, branchId, () => nextBranch),
           updatedAt,
         };
       };
@@ -7116,13 +6803,18 @@ export const makeWorkflowService = Effect.gen(function* () {
         };
       };
 
-      for (const branchId of ["a", "b"] as const) {
-        const branch = branchId === "a" ? workflow.branchA : workflow.branchB;
+      for (const branchId of planningBranchIds(workflow)) {
+        const branch = requirePlanningBranch(workflow, branchId);
         const stage = planningWorkflowBranchFailureStage(branch);
         for (const review of branch.reviews) {
           if (
             deliveryMode(review.threadId) !== "accepted" ||
-            (review.status !== "error" && !(stage === "reviews" && review.status !== "completed"))
+            (review.status !== "error" &&
+              !(
+                stage === "reviews" &&
+                review.status !== "completed" &&
+                review.status !== "pending"
+              ))
           ) {
             continue;
           }
@@ -7152,9 +6844,8 @@ export const makeWorkflowService = Effect.gen(function* () {
             updatedAt,
           );
           if (completedWorkflow === retriedWorkflow) {
-            const currentBranch =
-              branchId === "a" ? retriedWorkflow.branchA : retriedWorkflow.branchB;
-            const nextBranch: PlanningWorkflow["branchA"] = {
+            const currentBranch = requirePlanningBranch(retriedWorkflow, branchId);
+            const nextBranch: WorkflowBranch = {
               ...currentBranch,
               status: stage === "revision" ? "revising" : "authoring",
               error: null,
@@ -7168,9 +6859,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   : acceptedStageRequestedAt(branch.authorThreadId, currentBranch.updatedAt),
             };
             retriedWorkflow = {
-              ...retriedWorkflow,
-              branchA: branchId === "a" ? nextBranch : retriedWorkflow.branchA,
-              branchB: branchId === "b" ? nextBranch : retriedWorkflow.branchB,
+              ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
               updatedAt,
             };
             yield* upsertWorkflow(retriedWorkflow);
@@ -7269,7 +6958,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           threadIds: ambiguousThreadIds,
         };
       }
-      const retriesLegacyReviewSetup = [workflow.branchA, workflow.branchB].some(
+      const retriesLegacyReviewSetup = planningBranches(workflow).some(
         (branch) =>
           planningWorkflowBranchFailureStage(branch) === "reviews" && branch.reviews.length === 0,
       );
@@ -7307,7 +6996,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             yield* maybeContinueDocumentReaderPass(advanced);
             return { status: "started" as const };
           }
-          if (hasActiveRunningTurn(snapshot.threads.find((entry) => entry.id === threadId)))
+          if (hasRunningSessionTurn(snapshot.threads.find((entry) => entry.id === threadId)))
             return { status: "started" as const };
         }
         if ((mode === "retry" || mode === "queued") && providerTurnDeliveryWorker._tag === "Some") {
@@ -7375,33 +7064,35 @@ export const makeWorkflowService = Effect.gen(function* () {
         }
         return { status: "started" as const };
       }
-      const planForBranch = (branch: PlanningWorkflow["branchA"]) =>
-        completedProposedPlanForTurn(
-          snapshot,
-          branch.authorThreadId,
-          branch.planTurnId,
-          branch.updatedAt,
+      const planForBranch = (branch: WorkflowBranch) =>
+        (branch.reviews.length > 0
+          ? exactPinnedPlan(snapshot, branch.authorThreadId, branch.planTurnId)
+          : completedProposedPlanForTurn(
+              snapshot,
+              branch.authorThreadId,
+              branch.planTurnId,
+              branch.updatedAt,
+            )
         )?.planMarkdown ?? null;
 
       if (retriesLegacyReviewSetup) {
-        const prospectiveStatuses = [workflow.branchA, workflow.branchB].map((branch) =>
+        const prospectiveStatuses = planningBranches(workflow).map((branch) =>
           planningWorkflowBranchFailureStage(branch) === "reviews" && branch.reviews.length === 0
             ? "plan_saved"
             : branch.status,
         );
         if (prospectiveStatuses.some((status) => status !== "plan_saved")) {
           return yield* Effect.fail(
-            new Error("Review setup cannot be retried until both branch plans are saved."),
+            new Error("Review setup cannot be retried until every branch plan is saved."),
           );
         }
-        if (!planForBranch(workflow.branchA) || !planForBranch(workflow.branchB)) {
+        if (planningBranches(workflow).some((branch) => !planForBranch(branch))) {
           return yield* Effect.fail(new Error("Saved branch plans not found for review retry."));
         }
       }
 
-      const reviewPlans = new Map<ThreadId, string>();
       const revisionFeedback = new Map<
-        "a" | "b",
+        WorkflowBranchId,
         ReadonlyArray<{
           readonly reviewerLabel: string;
           readonly reviewMarkdown: string;
@@ -7409,30 +7100,32 @@ export const makeWorkflowService = Effect.gen(function* () {
         }>
       >();
 
-      for (const branchId of ["a", "b"] as const) {
-        const branch = branchId === "a" ? workflow.branchA : workflow.branchB;
+      for (const branchId of planningBranchIds(workflow)) {
+        const branch = requirePlanningBranch(workflow, branchId);
         const stage = planningWorkflowBranchFailureStage(branch);
         for (const review of branch.reviews) {
           if (
             review.status !== "error" &&
-            !(stage === "reviews" && review.status !== "completed")
+            !(stage === "reviews" && review.status !== "completed" && review.status !== "pending")
           ) {
             continue;
           }
           if (deliveryMode(review.threadId) !== "fresh") {
             continue;
           }
-          const planMarkdown = planForBranch(branch);
-          if (!planMarkdown) {
+          if (!planForBranch(branch)) {
             return yield* Effect.fail(
               new Error(`Saved plan not found for Branch ${branchId.toUpperCase()} review retry.`),
             );
           }
-          reviewPlans.set(review.threadId, planMarkdown);
         }
 
-        if (stage === "revision" && deliveryMode(branch.authorThreadId) === "fresh") {
-          const feedback = yield* reviewFeedbackForBranch(workflow.id, branch, snapshot);
+        if (
+          stage === "revision" &&
+          !failedWhileCondensing(branch) &&
+          deliveryMode(branch.authorThreadId) === "fresh"
+        ) {
+          const feedback = yield* reviewFeedbackForBranch(workflow, branch, snapshot);
           if (feedback.length === 0) {
             return yield* Effect.fail(
               new Error(`Review feedback not found for Branch ${branchId.toUpperCase()} revision.`),
@@ -7443,19 +7136,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       if (workflow.merge.status === "error" && deliveryMode(workflow.merge.threadId) === "fresh") {
-        const planA = completedProposedPlanForTurn(
-          snapshot,
-          workflow.branchA.authorThreadId,
-          workflow.branchA.revisionTurnId,
-          workflow.branchA.updatedAt,
-        )?.planMarkdown;
-        const planB = completedProposedPlanForTurn(
-          snapshot,
-          workflow.branchB.authorThreadId,
-          workflow.branchB.revisionTurnId,
-          workflow.branchB.updatedAt,
-        )?.planMarkdown;
-        if (!planA || !planB) {
+        if (!collectMergeInputs(workflow, snapshot)) {
           return yield* Effect.fail(new Error("Revised plans not found for merge retry."));
         }
       }
@@ -7508,26 +7189,72 @@ export const makeWorkflowService = Effect.gen(function* () {
         }
       }
 
-      if (providerTurnDeliveryWorker._tag === "Some") {
-        yield* Effect.forEach(
-          [...failedThreadIds].filter((threadId) => deliveryMode(threadId) === "retry"),
-          (threadId) =>
-            providerTurnDeliveryWorker.value.retry({
-              threadId,
-              allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
-            }),
-          { discard: true },
-        );
-      }
+      // A failed plan-review delivery takes a review slot like any launch. Resends start now
+      // while slots are free; the rest are requeued, and the launcher resends each delivery when
+      // it admits that review. Legacy branch-level review errors keep the direct resend.
+      // Slots are counted from a fresh read inside the launcher gate, and the resends go out
+      // before it is released: a resent delivery holds its slot from then on, so a launcher pass
+      // that runs meanwhile can't fill the same slot.
+      const requeuedReviewDeliveries = new Set<ThreadId>();
+      yield* reviewLaunchGate.withPermits(1)(
+        Effect.gen(function* () {
+          const fresh = yield* orchestrationEngine.getReadModel();
+          const current =
+            fresh.planningWorkflows.find((entry) => entry.id === workflow.id) ?? workflow;
+          const allReviews = planningBranches(current).flatMap((branch) => branch.reviews);
+          const resendCandidates = planningBranches(workflow)
+            .filter(
+              (branch) =>
+                !(planningWorkflowBranchFailureStage(branch) === "reviews" && branch.error),
+            )
+            .flatMap((branch) => branch.reviews)
+            .filter(
+              (review) =>
+                failedThreadIds.has(review.threadId) && deliveryMode(review.threadId) === "retry",
+            )
+            .map((review) => review.threadId);
+          const idempotentStageSetup = resolveWorkflowBehavior({
+            runKind: "planning",
+            templateId: workflow.templateId,
+            templateVersion: workflow.templateVersion,
+          }).idempotentStageSetup;
+          let activeReviews = 0;
+          for (const review of allReviews) {
+            if (resendCandidates.includes(review.threadId)) continue;
+            if (yield* planReviewHoldsSlot(review, fresh, idempotentStageSetup)) {
+              activeReviews += 1;
+            }
+          }
+          for (const threadId of resendCandidates) {
+            if (activeReviews < WORKFLOW_MAX_ACTIVE_REVIEW_TURNS) activeReviews += 1;
+            else requeuedReviewDeliveries.add(threadId);
+          }
+
+          if (providerTurnDeliveryWorker._tag === "Some") {
+            yield* Effect.forEach(
+              [...failedThreadIds].filter(
+                (threadId) =>
+                  deliveryMode(threadId) === "retry" && !requeuedReviewDeliveries.has(threadId),
+              ),
+              (threadId) =>
+                providerTurnDeliveryWorker.value.retry({
+                  threadId,
+                  allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
+                }),
+              { discard: true },
+            );
+          }
+        }),
+      );
 
       const preserveLegacyReviewError = (
         current: PlanningWorkflow,
-        branchId: "a" | "b",
+        branchId: WorkflowBranchId,
         threadId: ThreadId,
         legacyError: string,
       ): PlanningWorkflow => {
-        const branch = branchId === "a" ? current.branchA : current.branchB;
-        const nextBranch: PlanningWorkflow["branchA"] = {
+        const branch = requirePlanningBranch(current, branchId);
+        const nextBranch: WorkflowBranch = {
           ...branch,
           reviews: branch.reviews.map((review) =>
             review.threadId === threadId && review.status !== "completed"
@@ -7540,35 +7267,35 @@ export const makeWorkflowService = Effect.gen(function* () {
           updatedAt,
         };
         return {
-          ...current,
-          branchA: branchId === "a" ? nextBranch : current.branchA,
-          branchB: branchId === "b" ? nextBranch : current.branchB,
+          ...updatePlanningBranch(current, branchId, () => nextBranch),
           updatedAt,
         };
       };
 
-      for (const branchId of ["a", "b"] as const) {
-        const originalBranch = branchId === "a" ? workflow.branchA : workflow.branchB;
+      for (const branchId of planningBranchIds(workflow)) {
+        const originalBranch = requirePlanningBranch(workflow, branchId);
         const originalStage = planningWorkflowBranchFailureStage(originalBranch);
         if (originalStage === "reviews" && originalBranch.reviews.length === 0) {
-          const repairedBranch: PlanningWorkflow["branchA"] = {
-            ...(branchId === "a" ? retriedWorkflow.branchA : retriedWorkflow.branchB),
+          const repairedBranch: WorkflowBranch = {
+            ...requirePlanningBranch(retriedWorkflow, branchId),
             status: "plan_saved",
             error: null,
             errorStage: null,
             updatedAt,
           };
           retriedWorkflow = {
-            ...retriedWorkflow,
-            branchA: branchId === "a" ? repairedBranch : retriedWorkflow.branchA,
-            branchB: branchId === "b" ? repairedBranch : retriedWorkflow.branchB,
+            ...updatePlanningBranch(retriedWorkflow, branchId, () => repairedBranch),
             updatedAt,
           };
         }
         for (const review of originalBranch.reviews) {
           if (
             review.status !== "error" &&
-            !(originalStage === "reviews" && review.status !== "completed")
+            !(
+              originalStage === "reviews" &&
+              review.status !== "completed" &&
+              review.status !== "pending"
+            )
           ) {
             continue;
           }
@@ -7576,6 +7303,14 @@ export const makeWorkflowService = Effect.gen(function* () {
             continue;
           }
           const mode = deliveryMode(review.threadId);
+          if (requeuedReviewDeliveries.has(review.threadId)) {
+            requeuedPlanReviewDeliveries.set(review.threadId, {
+              allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
+            });
+            retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
+            yield* upsertWorkflow(retriedWorkflow);
+            continue;
+          }
           if (mode === "queued" || mode === "retry") {
             if (originalStage === "reviews" && originalBranch.error) {
               retriedWorkflow = preserveLegacyReviewError(
@@ -7603,30 +7338,14 @@ export const makeWorkflowService = Effect.gen(function* () {
             yield* upsertWorkflow(retriedWorkflow);
             continue;
           }
-          const branch = branchId === "a" ? retriedWorkflow.branchA : retriedWorkflow.branchB;
-          const reviewerSlot =
-            review.slot === "self"
-              ? branch.authorSlot
-              : branchId === "a"
-                ? retriedWorkflow.branchB.authorSlot
-                : retriedWorkflow.branchA.authorSlot;
-          yield* startReviewTurn({
-            orchestrationEngine,
-            workflow: retriedWorkflow,
-            reviewerSlot,
-            reviewThreadId: review.threadId,
-            planMarkdown: reviewPlans.get(review.threadId)!,
-            planTurnId: originalBranch.planTurnId,
-            reviewKind: review.slot,
-            reviewedBranchId: branchId,
-            createdAt: updatedAt,
-            retry: {
-              kind: "retry",
-              reusedThread: true,
-              priorFailure: review.error ?? undefined,
-            },
+          // Requeue rather than dispatch: the launcher keeps the running-review cap and
+          // recreates a review thread that failed before it was created.
+          reviewRetries.set(review.threadId, {
+            kind: "retry",
+            reusedThread: snapshot.threads.some((thread) => thread.id === review.threadId),
+            priorFailure: review.error ?? undefined,
           });
-          retriedWorkflow = setReviewRunning(retriedWorkflow, branchId, review.threadId);
+          retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
           yield* upsertWorkflow(retriedWorkflow);
         }
 
@@ -7652,8 +7371,31 @@ export const makeWorkflowService = Effect.gen(function* () {
             continue;
           }
         }
-        const nextBranch: PlanningWorkflow["branchA"] = {
-          ...(branchId === "a" ? retriedWorkflow.branchA : retriedWorkflow.branchB),
+        if (originalStage === "revision" && failedWhileCondensing(originalBranch)) {
+          // The revision itself was captured: the branch goes back to `revised` with fresh
+          // condense attempts, and the merge preflight measures the plans again.
+          retriedWorkflow = {
+            ...updatePlanningBranch(retriedWorkflow, branchId, (entry) => ({
+              ...entry,
+              status: "revised",
+              condenseAttempts: 0,
+              condenseTargetChars: null,
+              condenseCommandKey: null,
+              revisionFormatRepairAttempts: 0,
+              error: null,
+              errorStage: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt,
+            })),
+            updatedAt,
+          };
+          yield* upsertWorkflow(retriedWorkflow);
+          condenseRetried = true;
+          continue;
+        }
+        const nextBranch: WorkflowBranch = {
+          ...requirePlanningBranch(retriedWorkflow, branchId),
           status: originalStage === "revision" ? "revising" : "authoring",
           ...(isDocumentWorkflow(workflow)
             ? {
@@ -7680,9 +7422,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         };
         if (mode === "accepted") {
           retriedWorkflow = {
-            ...retriedWorkflow,
-            branchA: branchId === "a" ? nextBranch : retriedWorkflow.branchA,
-            branchB: branchId === "b" ? nextBranch : retriedWorkflow.branchB,
+            ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
             updatedAt,
           };
           yield* upsertWorkflow(retriedWorkflow);
@@ -7752,20 +7492,44 @@ export const makeWorkflowService = Effect.gen(function* () {
           handledRevisionThreads.add(originalBranch.authorThreadId);
         }
         retriedWorkflow = {
-          ...retriedWorkflow,
-          branchA: branchId === "a" ? nextBranch : retriedWorkflow.branchA,
-          branchB: branchId === "b" ? nextBranch : retriedWorkflow.branchB,
+          ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
           updatedAt,
         };
         yield* upsertWorkflow(retriedWorkflow);
       }
 
-      if (retriesLegacyReviewSetup) {
-        yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt);
+      if (
+        (reviewRetries.size > 0 || requeuedReviewDeliveries.size > 0) &&
+        !retriesLegacyReviewSetup
+      ) {
+        yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
         const refreshed = yield* orchestrationEngine.getReadModel();
         retriedWorkflow =
           refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
           retriedWorkflow;
+      }
+
+      if (retriesLegacyReviewSetup) {
+        // The launcher reads the stored record, so the repaired branches are saved first.
+        yield* upsertWorkflow(retriedWorkflow);
+        yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
+        const refreshed = yield* orchestrationEngine.getReadModel();
+        retriedWorkflow =
+          refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
+          retriedWorkflow;
+      }
+
+      if (condenseRetried && retriedWorkflow.merge.status === "not_started") {
+        yield* maybeStartMerge(retriedWorkflow, snapshot, updatedAt);
+        const refreshed = yield* orchestrationEngine.getReadModel();
+        retriedWorkflow =
+          refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
+          retriedWorkflow;
+        // That pass already sent their condense turns; the lifecycle pass below must not
+        // dispatch them again.
+        for (const branch of planningBranches(retriedWorkflow)) {
+          if (branch.condenseTargetChars != null) handledRevisionThreads.add(branch.authorThreadId);
+        }
       }
 
       if (retriedWorkflow.merge.status === "error") {
@@ -7817,22 +7581,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             orchestrationEngine,
             workflow: next,
             threadId: next.merge.threadId!,
-            planA: completedProposedPlanForTurn(
-              snapshot,
-              next.branchA.authorThreadId,
-              next.branchA.revisionTurnId,
-              next.branchA.updatedAt,
-            )!.planMarkdown,
-            planB: completedProposedPlanForTurn(
-              snapshot,
-              next.branchB.authorThreadId,
-              next.branchB.revisionTurnId,
-              next.branchB.updatedAt,
-            )!.planMarkdown,
-            reviews: [
-              ...(yield* reviewFeedbackForBranch(next.id, next.branchA, snapshot)),
-              ...(yield* reviewFeedbackForBranch(next.id, next.branchB, snapshot)),
-            ],
+            plans: collectMergeInputs(next, snapshot)!,
             createdAt: updatedAt,
             retry: {
               kind: "retry",
@@ -7921,10 +7670,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   reviewThreadId: review.threadId,
                   mergedPlanMarkdown: mergedPlanMarkdown!,
                   reviewerLabel: review.reviewerLabel,
-                  lensBranch:
-                    retriedWorkflow.implementation?.codeReviews.at(0)?.threadId === review.threadId
-                      ? "a"
-                      : "b",
+                  lensBranch: codeReviewLensBranch(retriedWorkflow, review.threadId),
                   reviewArtifact: implementationReviewPromptArtifact(retriedWorkflow),
                   thread: snapshot.threads.find((thread) => thread.id === review.threadId),
                   createdAt: updatedAt,
@@ -7975,29 +7721,13 @@ export const makeWorkflowService = Effect.gen(function* () {
                   yield* upsertWorkflow(retriedWorkflow);
                 }
               } else {
-                yield* retryImplementationTurn({
+                retriedWorkflow = yield* retryImplementationTurn({
                   workflow: retriedWorkflow,
+                  snapshot,
                   thread: implementationThread!,
                   createdAt: updatedAt,
+                  manual: true,
                 });
-                const retryStatus =
-                  implementation.codeReviews.length > 0 &&
-                  implementation.codeReviews.every((review) => review.status === "completed")
-                    ? "applying_reviews"
-                    : "implementing";
-                retriedWorkflow = {
-                  ...retriedWorkflow,
-                  implementation: {
-                    ...implementation,
-                    status: retryStatus,
-                    error: null,
-                    retryCount: 0,
-                    lastRetryAt: null,
-                    updatedAt,
-                  },
-                  updatedAt,
-                };
-                yield* upsertWorkflow(retriedWorkflow);
               }
             }
           }
@@ -8037,7 +7767,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       for (const threadId of [workflow.readerPass.readerThreadId, workflow.merge.threadId]) {
         if (!threadId) continue;
         const thread = snapshot.threads.find((entry) => entry.id === threadId);
-        if (hasActiveRunningTurn(thread))
+        if (hasRunningSessionTurn(thread))
           return yield* Effect.fail(
             new Error("Wait for the active turn to finish before skipping reader review."),
           );
@@ -8110,25 +7840,100 @@ export const makeWorkflowService = Effect.gen(function* () {
   } satisfies WorkflowServiceShape;
 });
 
+/** Which of the two review lenses an author's reviews use, by roster position parity. */
+function lensBranchFor(branchId: WorkflowBranchId): "a" | "b" {
+  return workflowParticipantIndex(branchId) % 2 === 0 ? "a" : "b";
+}
+
+/** One plan review's prompt, and why it can't be sent (rendered ceiling or context budget). */
+function planReviewPrompt(input: {
+  workflow: PlanningWorkflow;
+  reviewerSlot: WorkflowModelSlot;
+  planMarkdown: string;
+  planTurnId: string | null;
+  reviewKind: WorkflowReviewSlot;
+  reviewedBranchId: WorkflowBranchId;
+  retry?: WorkflowRetryContext | undefined;
+}) {
+  const documentType = planningWorkflowDocumentType(input.workflow);
+  const prompt = structuredReviewPrompt(
+    (documentType ? buildDocumentReviewPrompt : buildReviewPrompt)({
+      documentType: documentType ?? "custom",
+      requirementPrompt: input.workflow.requirementPrompt,
+      planMarkdown: input.planMarkdown,
+      planSource: {
+        workflowId: input.workflow.id,
+        stage: "author",
+        ...(input.planTurnId ? { turnId: input.planTurnId } : {}),
+      },
+      reviewKind: input.reviewKind,
+      lensBranch: lensBranchFor(input.reviewedBranchId),
+      reviewerSlot: input.reviewerSlot,
+      retry: input.retry,
+    }),
+  );
+  const error = workflowPromptInvariant({
+    workflow: input.workflow,
+    prompt,
+    artifacts: [input.planMarkdown],
+    targetSlot: input.reviewerSlot,
+    artifactLabel: "Plan under review",
+  });
+  return { prompt, error };
+}
+
+/**
+ * Why a freshly authored plan can't be reviewed: a review prompt carrying it would exceed the
+ * rendered ceiling or a reviewer's context budget. Plans are otherwise not judged for length
+ * until the merge, but one no review can hold would block the run before condensing is reached.
+ */
+export function planReviewFitError(
+  workflow: PlanningWorkflow,
+  branchId: WorkflowBranchId,
+  planMarkdown: string,
+  planTurnId: string | null,
+): string | null {
+  for (const edge of expectedPlanReviewEdges(workflow, branchId)) {
+    const { error } = planReviewPrompt({
+      workflow,
+      reviewerSlot: planReviewerSlot(workflow, branchId, edge),
+      planMarkdown,
+      planTurnId,
+      reviewKind: edge.slot,
+      reviewedBranchId: branchId,
+    });
+    if (error) {
+      return `The ${isDocumentWorkflow(workflow) ? "document" : "plan"} is too long to review (${error.detail}) Submit a shorter complete version.`;
+    }
+  }
+  return null;
+}
+
+/** An implementation reviewer's lens, by its position among the code reviews. */
+function codeReviewLensBranch(workflow: PlanningWorkflow, threadId: ThreadId): "a" | "b" {
+  const index = workflow.implementation?.codeReviews.findIndex(
+    (review) => review.threadId === threadId,
+  );
+  return index !== undefined && index > 0 && index % 2 === 1 ? "b" : "a";
+}
+
 function createWorkflowThread({
   orchestrationEngine,
   input,
   threadId,
   suffix,
-  lane,
+  slot,
   now,
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   input: CreateWorkflowInput;
   threadId: ThreadId;
   suffix: string;
-  lane: "a" | "b";
+  slot: WorkflowModelSlot;
   now: string;
 }) {
-  const slot = lane === "a" ? input.branchA : input.branchB;
-  return orchestrationEngine.dispatch({
-    type: "thread.create",
-    commandId: CommandId.makeUnsafe(timeOrderedUuid()),
+  return createWorkflowStageThread({
+    orchestrationEngine,
     threadId,
     projectId: input.projectId,
     title: suffix,
@@ -8151,7 +7956,7 @@ function startAuthoringTurn({
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
-  branch: PlanningWorkflow["branchA"];
+  branch: WorkflowBranch;
   createdAt: string;
   retry?: WorkflowRetryContext;
 }) {
@@ -8162,6 +7967,7 @@ function startAuthoringTurn({
     branch,
     authorSlot: branch.authorSlot,
     retry,
+    targetPlanChars: workflowPlanSoftTarget(workflow),
   });
   const promptError = workflowPromptInvariant({
     workflow,
@@ -8205,14 +8011,16 @@ function createReviewThread({
   workflow,
   reviewerSlot,
   reviewedBranchId,
+  reviewerBranchId,
   reviewSlot,
   threadId,
   createdAt,
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
-  reviewerSlot: PlanningWorkflow["branchA"]["authorSlot"];
-  reviewedBranchId: "a" | "b";
+  reviewerSlot: WorkflowModelSlot;
+  reviewedBranchId: WorkflowBranchId;
+  reviewerBranchId: WorkflowBranchId;
   reviewSlot: WorkflowReviewSlot;
   threadId: ThreadId;
   createdAt: string;
@@ -8222,7 +8030,10 @@ function createReviewThread({
     commandId: stableWorkflowCommandId("create-plan-review-thread", workflow.id, threadId),
     threadId,
     projectId: workflow.projectId,
-    title: `Review ${reviewedBranchId.toUpperCase()} ${reviewSlot === "cross" ? "Cross" : "Self"}`,
+    title:
+      reviewSlot === "cross" && workflowUsesMesh(planningBranches(workflow).length)
+        ? `Review ${workflowParticipantLabel(reviewedBranchId)} by ${workflowParticipantLabel(reviewerBranchId)}`
+        : `Review ${reviewedBranchId.toUpperCase()} ${reviewSlot === "cross" ? "Cross" : "Self"}`,
     model: reviewerSlot.model,
     runtimeMode: DEFAULT_RUNTIME_MODE,
     interactionMode: WORKFLOW_PLANNING_INTERACTION_MODE,
@@ -8247,49 +8058,42 @@ function startReviewTurn({
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
-  reviewerSlot: PlanningWorkflow["branchA"]["authorSlot"];
+  reviewerSlot: WorkflowModelSlot;
   reviewThreadId: ThreadId;
   planMarkdown: string;
   planTurnId: string | null;
   reviewKind: WorkflowReviewSlot;
-  reviewedBranchId: "a" | "b";
+  reviewedBranchId: WorkflowBranchId;
   createdAt: string;
   retry?: WorkflowRetryContext;
   attempt?: number;
 }) {
   const budgetError = workflowBudgetError(workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const documentType = planningWorkflowDocumentType(workflow);
-  const prompt = structuredReviewPrompt(
-    (documentType ? buildDocumentReviewPrompt : buildReviewPrompt)({
-      documentType: documentType ?? "custom",
-      requirementPrompt: workflow.requirementPrompt,
-      planMarkdown,
-      planSource: {
-        workflowId: workflow.id,
-        stage: "author",
-        ...(planTurnId ? { turnId: planTurnId } : {}),
-      },
-      reviewKind,
-      lensBranch: reviewedBranchId,
-      reviewerSlot,
-      retry,
-    }),
-  );
-  const promptError = workflowPromptInvariant({
+  const review = planReviewPrompt({
     workflow,
-    prompt,
-    artifacts: [planMarkdown],
-    targetSlot: reviewerSlot,
-    artifactLabel: "Plan under review",
+    reviewerSlot,
+    planMarkdown,
+    planTurnId,
+    reviewKind,
+    reviewedBranchId,
+    retry,
   });
-  if (promptError) return Effect.fail(promptError);
+  if (review.error) return Effect.fail(review.error);
+  const prompt = review.prompt;
+  const reviewedBranch = requirePlanningBranch(workflow, reviewedBranchId);
+  const reviewStage = reviewedBranch.reviews.find((entry) => entry.threadId === reviewThreadId);
   const attemptKey = retry?.kind === "retry" ? `retry:${attempt}:${createdAt}` : "initial";
   return dispatchWorkflowTurn(
     orchestrationEngine,
     "planning",
     workflow.id,
-    `${reviewKind}-review-${reviewedBranchId}`,
+    benchmarkPlanReviewTaskId(
+      workflow,
+      reviewedBranchId,
+      reviewKind,
+      reviewStage?.reviewerBranchId,
+    ),
     {
       type: "thread.turn.start",
       commandId: stableWorkflowCommandId(
@@ -8319,14 +8123,14 @@ function startReviewTurn({
       createdAt,
     },
     {
-      label: `${documentType ? "Draft" : "Plan"} ${reviewedBranchId.toUpperCase()}`,
-      threadId: (reviewedBranchId === "a" ? workflow.branchA : workflow.branchB).authorThreadId,
+      label: `${isDocumentWorkflow(workflow) ? "Draft" : "Plan"} ${reviewedBranchId.toUpperCase()}`,
+      threadId: reviewedBranch.authorThreadId,
       ...(planTurnId ? { turnId: planTurnId } : {}),
     },
   );
 }
 
-function prepareRevisionTurn({
+export function prepareRevisionTurn({
   workflow,
   branch,
   originalPlanMarkdown,
@@ -8337,7 +8141,7 @@ function prepareRevisionTurn({
   originalPlanCreatedAt,
 }: {
   workflow: PlanningWorkflow;
-  branch: PlanningWorkflow["branchA"];
+  branch: WorkflowBranch;
   originalPlanMarkdown: string;
   reviews: ReadonlyArray<{
     readonly reviewerLabel: string;
@@ -8365,22 +8169,48 @@ function prepareRevisionTurn({
     !!thread?.compaction &&
     thread.compaction.createdAt > originalPlanCreatedAt;
   const documentType = planningWorkflowDocumentType(workflow);
-  const prompt = (documentType ? buildDocumentRevisionPrompt : buildRevisionPrompt)({
-    documentType: documentType ?? "custom",
-    requirementPrompt: workflow.requirementPrompt,
-    originalPlan: {
-      markdown: originalPlanMarkdown,
-      source: {
-        workflowId: workflow.id,
-        stage: `author-${branch.branchId}`,
-        ...(branch.planTurnId ? { turnId: branch.planTurnId } : {}),
+  const renderRevisionPrompt = (promptReviews: typeof reviews) =>
+    (documentType ? buildDocumentRevisionPrompt : buildRevisionPrompt)({
+      documentType: documentType ?? "custom",
+      requirementPrompt: workflow.requirementPrompt,
+      originalPlan: {
+        markdown: originalPlanMarkdown,
+        source: {
+          workflowId: workflow.id,
+          stage: `author-${branch.branchId}`,
+          ...(branch.planTurnId ? { turnId: branch.planTurnId } : {}),
+        },
       },
-    },
-    reviews,
-    targetSlot: branch.authorSlot,
-    retry,
-    includeOriginalPlan,
-  });
+      reviews: promptReviews,
+      targetSlot: branch.authorSlot,
+      retry,
+      includeOriginalPlan,
+      targetPlanChars: workflowPlanSoftTarget(workflow),
+    });
+  let prompt = renderRevisionPrompt(reviews);
+  let renderedReviews = reviews;
+  if (
+    workflowUsesMesh(planningBranches(workflow).length) &&
+    prompt.length > WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT
+  ) {
+    // With three or more authors each revision carries up to four reviews; a retry can't shrink
+    // paid reviews, so they share the message and the longest ones are excerpted.
+    const budgeted = excerptRevisionReviews(
+      reviews,
+      WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT -
+        renderRevisionPrompt(reviews.map((review) => ({ ...review, reviewMarkdown: "" }))).length,
+    );
+    if (
+      budgeted.smallestExcerpt !== null &&
+      budgeted.smallestExcerpt < WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS
+    ) {
+      return {
+        rejection: `The reviews for Branch ${branch.branchId.toUpperCase()} leave ${budgeted.smallestExcerpt.toLocaleString("en-US")} characters per review in the revision message. Revise it manually in that thread, or restart the workflow with fewer authors.`,
+      };
+    }
+    renderedReviews = budgeted.reviews;
+    prompt = renderRevisionPrompt(renderedReviews);
+  }
   if (includeOriginalPlan && prompt.length > WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT) {
     // Compacting again can't shrink this: the plan itself has to travel in the message.
     return {
@@ -8390,7 +8220,7 @@ function prepareRevisionTurn({
   const promptError = workflowPromptInvariant({
     workflow,
     prompt,
-    artifacts: [originalPlanMarkdown, ...reviews.map((review) => review.reviewMarkdown)],
+    artifacts: [originalPlanMarkdown, ...renderedReviews.map((review) => review.reviewMarkdown)],
     targetSlot: branch.authorSlot,
     artifactLabel: "Revision inputs",
     artifactBudgetRecovery: `Compact the Branch ${branch.branchId.toUpperCase()} author conversation, then retry.`,
@@ -8439,55 +8269,150 @@ function prepareRevisionTurn({
   return { command };
 }
 
+/**
+ * The condense turn for a revised plan that overflows its share of the merge
+ * (`branch.condenseTargetChars`). It carries the plan itself, so it needs neither the reviews
+ * nor the original plan; a plan too long to travel in the message is referred to in the thread.
+ */
+export function prepareCondenseTurn({
+  workflow,
+  branch,
+  planMarkdown,
+  planCreatedAt,
+  thread,
+  createdAt,
+  retry,
+}: {
+  workflow: PlanningWorkflow;
+  branch: WorkflowBranch;
+  /** The over-long revised plan, captured in `branch.revisionTurnId`. */
+  planMarkdown: string;
+  /** When that plan was captured; the thread no longer holds it once compacted past it. */
+  planCreatedAt?: string | undefined;
+  thread?:
+    | (WorkflowFitThread & { readonly compaction?: { readonly createdAt: string } | null })
+    | undefined;
+  createdAt: string;
+  retry?: WorkflowRetryContext;
+}): { readonly command: ThreadTurnStartCommand } | { readonly rejection: string } {
+  const budgetError = workflowBudgetError(workflow);
+  if (budgetError) return { rejection: budgetError.detail };
+  const allowanceChars = branch.condenseTargetChars;
+  if (allowanceChars == null) {
+    return { rejection: `Branch ${branch.branchId.toUpperCase()} has no condense target.` };
+  }
+  const documentType = planningWorkflowDocumentType(workflow);
+  const render = (inline: boolean) => {
+    const input = {
+      planMarkdown: inline ? planMarkdown : null,
+      planSource: {
+        workflowId: workflow.id,
+        stage: `author-${branch.branchId}`,
+        ...(branch.revisionTurnId ? { turnId: branch.revisionTurnId } : {}),
+      },
+      renderedChars: workflowPlanMergeChars(
+        workflow,
+        branch.branchId,
+        planMarkdown,
+        branch.revisionTurnId,
+      ),
+      allowanceChars,
+      targetChars: workflowCondenseTargetChars(allowanceChars),
+      authorSlot: branch.authorSlot,
+      retry,
+    };
+    return documentType
+      ? buildDocumentCondensePrompt({ ...input, documentType })
+      : buildCondensePrompt(input);
+  };
+  const fitError = (inline: boolean, prompt: string) =>
+    workflowPromptInvariant({
+      workflow,
+      prompt,
+      artifacts: inline ? [planMarkdown] : [],
+      targetSlot: branch.authorSlot,
+      artifactLabel: "Condense input",
+      artifactBudgetRecovery: `Compact the Branch ${branch.branchId.toUpperCase()} author conversation, then retry.`,
+      ...(thread ? { thread } : {}),
+    });
+  // The plan travels in the message when it fits, characters and tokens both. Otherwise the
+  // prompt refers to it in the thread, which only works while the thread still holds it.
+  const inlinePrompt = render(true);
+  const inlineError = fitError(true, inlinePrompt);
+  let prompt = inlinePrompt;
+  if (inlineError) {
+    const compactedPastPlan =
+      !!thread?.compaction &&
+      (planCreatedAt === undefined || thread.compaction.createdAt > planCreatedAt);
+    if (compactedPastPlan) return { rejection: inlineError.detail };
+    prompt = render(false);
+    const referenceError = fitError(false, prompt);
+    if (referenceError) return { rejection: referenceError.detail };
+  }
+  // The saved key: a restart resends the same command, and a fresh attempt or a format repair
+  // saved its own key before dispatching.
+  const attemptKey = branch.condenseCommandKey ?? `condense:${branch.condenseAttempts ?? 0}`;
+  const command: ThreadTurnStartCommand = {
+    type: "thread.turn.start",
+    commandId: stableWorkflowCommandId(
+      "start-plan-condense",
+      workflow.id,
+      branch.branchId,
+      branch.revisionTurnId,
+      attemptKey,
+    ),
+    threadId: branch.authorThreadId,
+    message: {
+      messageId: MessageId.makeUnsafe(
+        stableWorkflowUuid(
+          "plan-condense-message",
+          workflow.id,
+          branch.branchId,
+          branch.revisionTurnId,
+          attemptKey,
+        ),
+      ),
+      role: "user",
+      text: prompt,
+      attachments: [],
+    },
+    ...workflowTurnProviderFields(branch.authorSlot),
+    titleSourceText: workflow.title,
+    runtimeMode: DEFAULT_RUNTIME_MODE,
+    ...workflowTurnBehaviorFields({
+      runKind: "planning",
+      templateId: workflow.templateId,
+      templateVersion: workflow.templateVersion,
+      stage: "revision",
+    }),
+    createdAt,
+  };
+  return { command };
+}
+
 function startMergeTurn({
   orchestrationEngine,
   workflow,
   threadId,
-  planA,
-  planB,
-  reviews,
+  plans,
   createdAt,
   retry,
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
   threadId: ThreadId;
-  planA: string;
-  planB: string;
-  reviews: Parameters<typeof buildMergePrompt>[0]["reviews"];
+  /** Every branch's revised plan, in author order (see `collectMergeInputs`). */
+  plans: ReadonlyArray<string>;
   createdAt: string;
   retry?: WorkflowRetryContext;
 }) {
   const budgetError = workflowBudgetError(workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const prompt = (isDocumentWorkflow(workflow) ? buildDocumentMergePrompt : buildMergePrompt)({
-    workflow,
-    planA: {
-      markdown: planA,
-      source: {
-        workflowId: workflow.id,
-        stage: "revision-a",
-        ...(workflow.branchA.revisionTurnId ? { turnId: workflow.branchA.revisionTurnId } : {}),
-      },
-    },
-    planB: {
-      markdown: planB,
-      source: {
-        workflowId: workflow.id,
-        stage: "revision-b",
-        ...(workflow.branchB.revisionTurnId ? { turnId: workflow.branchB.revisionTurnId } : {}),
-      },
-    },
-    modelA: workflow.branchA.authorSlot,
-    modelB: workflow.branchB.authorSlot,
-    reviews,
-    mergeSlot: workflow.merge.mergeSlot,
-    retry,
-  });
+  const prompt = buildWorkflowMergePrompt(workflow, plans, retry);
   const promptError = workflowPromptInvariant({
     workflow,
     prompt,
-    artifacts: [planA, planB, ...(reviews ?? []).map((review) => review.reviewMarkdown)],
+    artifacts: plans,
     targetSlot: workflow.merge.mergeSlot,
     artifactLabel: "Merge inputs",
   });
@@ -8531,7 +8456,7 @@ function createCodeReviewThread({
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
-  reviewerSlot: PlanningWorkflow["branchA"]["authorSlot"];
+  reviewerSlot: WorkflowModelSlot;
   threadId: ThreadId;
   reviewerLabel: string;
   createdAt: string;
@@ -8598,7 +8523,7 @@ function startCodeReviewTurn({
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
-  reviewerSlot: PlanningWorkflow["branchA"]["authorSlot"];
+  reviewerSlot: WorkflowModelSlot;
   reviewThreadId: ThreadId;
   mergedPlanMarkdown: string;
   reviewerLabel: string;
@@ -8635,7 +8560,11 @@ function startCodeReviewTurn({
     orchestrationEngine,
     "planning",
     workflow.id,
-    `implementation-review-${lensBranch}`,
+    benchmarkImplementationReviewTaskId(
+      workflow.implementation?.codeReviews.findIndex(
+        (review) => review.threadId === reviewThreadId,
+      ) ?? -1,
+    ),
     {
       type: "thread.turn.start",
       commandId: CommandId.makeUnsafe(timeOrderedUuid()),
@@ -8675,40 +8604,13 @@ function startCodeReviewTurn({
   );
 }
 
-function dispatchWorkflowDeleteCompensation({
-  orchestrationEngine,
-  workflowId,
-  projectId,
-  createdAt,
-}: {
+function dispatchWorkflowDeleteCompensation(input: {
   orchestrationEngine: OrchestrationEngineShape;
   workflowId: PlanningWorkflowId;
   projectId: CreateWorkflowInput["projectId"];
   createdAt: string;
 }) {
-  return orchestrationEngine.dispatch({
-    type: "project.workflow.delete",
-    commandId: CommandId.makeUnsafe(timeOrderedUuid()),
-    workflowId,
-    projectId,
-    createdAt,
-  });
-}
-
-function readWorkflow(
-  orchestrationEngine: OrchestrationEngineShape,
-  workflowId: PlanningWorkflowId,
-) {
-  return orchestrationEngine
-    .getReadModel()
-    .pipe(
-      Effect.map(
-        (snapshot) =>
-          snapshot.planningWorkflows.find(
-            (workflow) => workflow.id === workflowId && workflow.deletedAt === null,
-          ) ?? null,
-      ),
-    );
+  return dispatchWorkflowDeleteCompensationCommand({ kind: "planning", ...input });
 }
 
 export const WorkflowServiceLive = Layer.effect(WorkflowService, makeWorkflowService);

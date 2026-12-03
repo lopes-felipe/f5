@@ -5,8 +5,13 @@ import { ProviderSessionDirectoryPersistenceError } from "../Errors.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { ServerShutdown, ShutdownRegistry } from "../../shutdown.ts";
 import { ProviderControlTarget } from "../controlTarget.ts";
+import { DeliveryAttemptContext, TurnAcceptanceSignal } from "../deliveryAttemptContext.ts";
 import { PreviewAutomationBroker } from "../../mcp/PreviewAutomationBroker.ts";
 import { ComputerAutomationBroker } from "../../computer/ComputerAutomationBroker.ts";
+import {
+  McpHubGovernanceService,
+  type McpHubGovernanceShape,
+} from "../../mcp/hub/McpHubGovernanceLive.ts";
 import { readPersistedSessionGeneration } from "../sessionCapabilities.ts";
 import { reloadCodexMcpConfigAfterLogin } from "../../mcp/reloadCodexMcpConfigAfterLogin.ts";
 import { withWorktreeLifecycleLock } from "../../project/Layers/WorktreeLifecycleCoordinator.ts";
@@ -78,7 +83,7 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
-import { AnalyticsService } from "../../telemetry/Services/AnalyticsService.ts";
+import { toProviderTurnDeliveryError } from "../../orchestration/Layers/ProviderCommandReactor.ts";
 import { ServerConfig } from "../../config.ts";
 
 const providerServiceConfigLayer = ServerConfig.layerTest(
@@ -393,7 +398,6 @@ function makeProviderServiceLayer(options?: ProviderServiceLiveOptions) {
         Layer.provide(providerAdapterLayer),
         Layer.provide(directoryLayer),
         Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-        Layer.provideMerge(AnalyticsService.layerTest),
       ),
       directoryLayer,
 
@@ -433,13 +437,79 @@ function makeProviderServiceLayerForAdapters(
       Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
       Layer.provide(directoryLayer),
       Layer.provide(mcpConfigLayer),
-      Layer.provideMerge(AnalyticsService.layerTest),
     ),
     directoryLayer,
     runtimeRepositoryLayer,
     NodeServices.layer,
   );
 }
+
+it.effect("keeps an Antigravity startup refusal out of the session directory", () => {
+  const fake = makeFakeCodexAdapter("antigravity");
+  const refusal = new ProviderAdapterRequestError({
+    provider: "antigravity",
+    method: "session/start",
+    detail: "Reconnect Fixture A in Settings → Providers.",
+    deliveryCertainty: "not_sent",
+    deliveryRetryable: false,
+  });
+  const startSession = vi.fn(() => Effect.fail(refusal));
+  const layer = makeProviderServiceLayerForAdapters(
+    new Map([["antigravity", { ...fake.adapter, startSession }]]),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ProviderService;
+    const directory = yield* ProviderSessionDirectory;
+    const writes = vi.spyOn(directory, "upsert");
+    const threadId = asThreadId("fixture-auth-refusal");
+    const result = yield* service
+      .startSession(threadId, { threadId, provider: "antigravity", runtimeMode: "full-access" })
+      .pipe(Effect.flip);
+    assert.include(result.message, "Reconnect Fixture A");
+    assert.equal(startSession.mock.calls.length, 1);
+    assert.equal(fake.sendTurn.mock.calls.length, 0);
+    assert.equal((yield* directory.getBinding(threadId))._tag, "None");
+    assert.equal(writes.mock.calls.length, 0);
+    writes.mockRestore();
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("preserves a pre-prompt Antigravity refusal during recovery of a stopped session", () => {
+  const fake = makeFakeCodexAdapter("antigravity");
+  let refuse = false;
+  const rejection = new ProviderAdapterRequestError({
+    provider: "antigravity",
+    method: "session/start",
+    detail: "Reconnect Fixture A in Settings → Providers.",
+    deliveryCertainty: "not_sent",
+    deliveryRetryable: false,
+  });
+  const startSession: typeof fake.adapter.startSession = (input) =>
+    refuse ? Effect.fail(rejection) : fake.startSession(input);
+  const layer = makeProviderServiceLayerForAdapters(
+    new Map([["antigravity", { ...fake.adapter, startSession }]]),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ProviderService;
+    const threadId = asThreadId("fixture-recovery-refusal");
+    yield* service.startSession(threadId, {
+      threadId,
+      provider: "antigravity",
+      runtimeMode: "full-access",
+    });
+    yield* service.stopSession({ threadId });
+    refuse = true;
+    const error = yield* service
+      .sendTurn({ threadId, input: "fixture", attachments: [] })
+      .pipe(Effect.flip);
+    assert.deepInclude(toProviderTurnDeliveryError(error), {
+      certainty: "not_sent",
+      retryable: false,
+      detail: rejection.detail + " This message was not sent.",
+    });
+    assert.equal(fake.sendTurn.mock.calls.length, 0);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
 
 it.effect("discards a same-instance cursor when a fresh adapter start does not return one", () => {
   const codex = makeFakeCodexAdapter();
@@ -461,6 +531,268 @@ it.effect("discards a same-instance cursor when a fresh adapter start does not r
     if (binding._tag === "Some") assert.equal(binding.value.resumeCursor, null);
   }).pipe(Effect.provide(layer), Effect.scoped);
 });
+
+it.effect("conditional stops recheck after the dispatch gate becomes available", () => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("queued-stop");
+    yield* provider.startSession(threadId, {
+      provider: "codex",
+      threadId,
+      runtimeMode: "full-access",
+    });
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const dispatch = yield* withProviderThreadAccess(
+      threadId,
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(entered);
+    let pressure = true;
+    let checks = 0;
+    const stopped = yield* provider
+      .stopSessionIf(threadId, () =>
+        Effect.sync(() => {
+          checks++;
+          return pressure;
+        }),
+      )
+      .pipe(Effect.forkChild);
+    yield* Effect.yieldNow;
+    assert.equal(checks, 0);
+    pressure = false;
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(dispatch);
+    assert.equal(yield* Fiber.join(stopped), false);
+    assert.equal(checks, 1);
+    assert.equal(codex.stopSession.mock.calls.length, 0);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("accepts a delivery when the adapter signals it, before the send returns", () => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("early-acceptance");
+    yield* provider.startSession(threadId, {
+      provider: "codex",
+      threadId,
+      runtimeMode: "full-access",
+    });
+    const release = yield* Deferred.make<void>();
+    const turnId = TurnId.make("turn-early");
+    codex.sendTurn.mockImplementationOnce((input) =>
+      Effect.gen(function* () {
+        const signal = yield* TurnAcceptanceSignal;
+        const receipt = { threadId: input.threadId, turnId };
+        // A second signal is ignored.
+        yield* signal!.accept(receipt);
+        yield* signal!.accept(receipt);
+        yield* Deferred.await(release);
+        return receipt;
+      }),
+    );
+    const accepted: Array<string> = [];
+    const sending = yield* provider
+      .sendTurn({ threadId, input: "Long turn", attachments: [] })
+      .pipe(
+        Effect.provideService(DeliveryAttemptContext, {
+          attemptId: "attempt-1",
+          accepted: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+          prepared: () => Effect.void,
+        }),
+        Effect.forkChild,
+      );
+    yield* Effect.promise(() =>
+      vi.waitFor(() => {
+        if (accepted.length === 0) throw new Error("not accepted yet");
+      }),
+    );
+    assert.isUndefined(sending.pollUnsafe());
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(sending);
+    // The fallback after the send returns does not write a second receipt.
+    assert.deepEqual(accepted, ["turn-early"]);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("still accepts after the send when the adapter never signals", () => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("fallback-acceptance");
+    yield* provider.startSession(threadId, {
+      provider: "codex",
+      threadId,
+      runtimeMode: "full-access",
+    });
+    const accepted: Array<string> = [];
+    const turn = yield* provider.sendTurn({ threadId, input: "Short", attachments: [] }).pipe(
+      Effect.provideService(DeliveryAttemptContext, {
+        attemptId: "attempt-1",
+        accepted: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+        prepared: () => Effect.void,
+      }),
+    );
+    assert.deepEqual(accepted, [String(turn.turnId)]);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+/** A send that signals acceptance and then settles as `settle` says. */
+const earlyAcceptanceHarness = (
+  threadName: string,
+  settle: (
+    turnId: TurnId,
+  ) => Effect.Effect<{ threadId: ThreadId; turnId: TurnId }, ProviderAdapterRequestError>,
+  accepted: (turnId: string) => Effect.Effect<void>,
+) => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId(threadName);
+    yield* provider.startSession(threadId, {
+      provider: "codex",
+      threadId,
+      runtimeMode: "full-access",
+    });
+    const turnId = TurnId.make(`${threadName}-turn`);
+    codex.sendTurn.mockImplementationOnce(
+      (input) =>
+        Effect.gen(function* () {
+          const signal = yield* TurnAcceptanceSignal;
+          yield* signal!.accept({ threadId: input.threadId, turnId });
+          return yield* settle(turnId);
+        }) as never,
+    );
+    const events: Array<ProviderRuntimeEvent> = [];
+    yield* Stream.runForEach(provider.streamEvents, (event) =>
+      Effect.sync(() => {
+        if (event.threadId === threadId) events.push(event);
+      }),
+    ).pipe(Effect.forkChild);
+    yield* sleep(20);
+    const exit = yield* provider.sendTurn({ threadId, input: "Turn", attachments: [] }).pipe(
+      Effect.provideService(DeliveryAttemptContext, {
+        attemptId: "attempt-1",
+        accepted: (receipt) => accepted(String(receipt.turnId)),
+        prepared: () => Effect.void,
+      }),
+      Effect.exit,
+    );
+    yield* sleep(20);
+    return { exit, events, turnId };
+  }).pipe(Effect.provide(layer), Effect.scoped);
+};
+
+it.effect("waits for an early acceptance still being written before the send returns", () =>
+  Effect.gen(function* () {
+    const writes: Array<string> = [];
+    const release = yield* Deferred.make<void>();
+    const result = yield* earlyAcceptanceHarness(
+      "early-acceptance-slow-write",
+      (turnId) =>
+        Effect.succeed({ threadId: asThreadId("early-acceptance-slow-write"), turnId }).pipe(
+          // The send returns while the early write is still pending.
+          Effect.tap(() => sleep(10).pipe(Effect.andThen(Deferred.succeed(release, undefined)))),
+        ),
+      (turnId) =>
+        Deferred.await(release).pipe(
+          Effect.andThen(sleep(20)),
+          Effect.andThen(Effect.sync(() => writes.push(turnId))),
+        ),
+    );
+    assert.equal(result.exit._tag, "Success");
+    // One receipt: the early one, committed before the send was reported.
+    assert.deepEqual(writes, [String(result.turnId)]);
+  }),
+);
+
+it.effect("records the acceptance after the send when the early write fails", () =>
+  Effect.gen(function* () {
+    const writes: Array<string> = [];
+    let calls = 0;
+    const result = yield* earlyAcceptanceHarness(
+      "early-acceptance-failed-write",
+      (turnId) => Effect.succeed({ threadId: asThreadId("early-acceptance-failed-write"), turnId }),
+      (turnId) =>
+        Effect.suspend(() =>
+          calls++ === 0
+            ? Effect.die(new Error("database busy"))
+            : Effect.sync(() => {
+                writes.push(turnId);
+              }),
+        ),
+    );
+    assert.equal(result.exit._tag, "Success");
+    assert.deepEqual(writes, [String(result.turnId)]);
+  }),
+);
+
+it.effect("settles the turn as failed when the send fails after its delivery was accepted", () =>
+  Effect.gen(function* () {
+    const writes: Array<string> = [];
+    const usageLimit = {
+      windows: [],
+      resetsAt: "2026-11-24T12:00:00.000Z",
+      resetSource: "provider" as const,
+      evidence: "typed" as const,
+    };
+    const result = yield* earlyAcceptanceHarness(
+      "early-acceptance-then-failure",
+      () =>
+        sleep(10).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: "codex",
+                method: "session/prompt",
+                detail: "Usage limit reached.",
+                usageLimit,
+              }),
+            ),
+          ),
+        ),
+      (turnId) => Effect.sync(() => writes.push(turnId)),
+    );
+    assert.equal(result.exit._tag, "Failure");
+    assert.deepEqual(writes, [String(result.turnId)]);
+    const error = result.events.find((event) => event.type === "runtime.error");
+    assert.equal(error?.turnId, result.turnId);
+    assert.deepInclude(error?.type === "runtime.error" ? error.payload : {}, { usageLimit });
+    const completed = result.events.find((event) => event.type === "turn.completed");
+    assert.equal(completed?.turnId, result.turnId);
+    assert.deepInclude(completed?.type === "turn.completed" ? completed.payload : {}, {
+      state: "failed",
+    });
+  }),
+);
+
+it.effect("leaves a failure before acceptance to the delivery worker", () =>
+  Effect.gen(function* () {
+    const result = yield* earlyAcceptanceHarness(
+      "early-acceptance-failed-write-then-failure",
+      () =>
+        Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: "codex",
+            method: "session/prompt",
+            detail: "not sent",
+          }),
+        ),
+      () => Effect.die(new Error("database busy")),
+    );
+    assert.equal(result.exit._tag, "Failure");
+    assert.equal(
+      result.events.some((event) => event.type === "turn.completed"),
+      false,
+    );
+  }),
+);
 
 it.effect("reads child transcripts without recovering stopped or replacement sessions", () => {
   const codex = makeFakeCodexAdapter();
@@ -772,6 +1104,177 @@ for (const driver of ["grok", "antigravity"] as const)
     },
   );
 
+it.effect.each([false, true])(
+  "refuses unattended read-only dispatch when isolation is unavailable or unconfirmed (sandbox available: %s)",
+  (nestedSandboxAvailable) => {
+    const codex = makeFakeCodexAdapter();
+    const layer = makeProviderServiceLayerForAdapters(
+      new Map([
+        [
+          "codex",
+          {
+            ...codex.adapter,
+            capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+          },
+        ],
+      ]),
+      {},
+      {},
+      makeProjectMcpConfigServiceTestLayer({}),
+      { nestedSandboxAvailable: () => nestedSandboxAvailable },
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("unattended-isolation");
+      const rejected = yield* provider
+        .startSession(threadId, {
+          threadId,
+          provider: "codex",
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.flip);
+      assert.match(rejected.message, /sandbox isolation/);
+      assert.lengthOf(codex.startSession.mock.calls, nestedSandboxAvailable ? 1 : 0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect.each([
+  {
+    nestedSandbox: true,
+    enforcement: "sandbox",
+    summary: "Read-only stage: sandboxed (Codex native sandbox)",
+  },
+  // F5's macOS desktop backend runs in a Seatbelt sandbox, so Codex's can't start inside it.
+  { nestedSandbox: false, enforcement: "policy", summary: "Read-only stage: policy-enforced" },
+  // Codex's managed requirements left the requested policy stage only the sandbox: the line
+  // shows what the session reports, not what F5 asked for.
+  {
+    nestedSandbox: false,
+    enforcement: "policy",
+    effective: "sandbox",
+    summary: "Read-only stage: sandboxed (Codex native sandbox)",
+  },
+] as const)(
+  "records how a read-only workflow stage is enforced when its session starts (nested sandbox: $nestedSandbox, effective: $effective)",
+  ({ nestedSandbox, enforcement, summary, ...rest }) => {
+    const effective = "effective" in rest ? rest.effective : undefined;
+    const codex = makeFakeCodexAdapter();
+    if (effective) {
+      const start = codex.startSession.getMockImplementation()!;
+      codex.startSession.mockImplementationOnce((input) =>
+        start(input).pipe(
+          Effect.map((session) => ({ ...session, readOnlyEnforcement: effective })),
+        ),
+      );
+    }
+    const adapter = {
+      ...codex.adapter,
+      capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+    };
+    const layer = makeProviderServiceLayerForAdapters(
+      new Map([["codex", adapter]]),
+      {},
+      {},
+      makeProjectMcpConfigServiceTestLayer({}),
+      { nestedSandboxAvailable: () => nestedSandbox },
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("read-only-stage");
+      const configured = yield* Stream.runHead(
+        Stream.filter(
+          provider.streamEvents,
+          (event) => event.type === "session.configured" && event.threadId === threadId,
+        ),
+      ).pipe(Effect.forkChild);
+      yield* sleep(20);
+      yield* provider.startSession(threadId, {
+        threadId,
+        provider: "codex",
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "attended-readonly",
+      });
+      assert.equal(codex.startSession.mock.calls[0]?.[0].readOnlyEnforcement, enforcement);
+      const event = Option.getOrThrow(yield* Fiber.join(configured));
+      assert.deepEqual(event.type === "session.configured" ? event.payload.config : undefined, {
+        f5ReadOnlyEnforcement: effective ?? enforcement,
+        f5ReadOnlyEnforcementSummary: summary,
+      });
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect.each([
+  // What the adapter reports at the first start and at the recovered one (undefined: as asked).
+  { effective: ["sandbox", "sandbox"], lines: ["sandbox"] },
+  { effective: [undefined, undefined], lines: ["policy"] },
+  // Requirements were relaxed in between: "sandboxed" must not stay over an unsandboxed stage.
+  { effective: ["sandbox", undefined], lines: ["sandbox", "policy"] },
+  { effective: [undefined, "sandbox"], lines: ["policy", "sandbox"] },
+] as const)(
+  "labels a recovered read-only stage again only when its mode changed (effective: $effective)",
+  ({ effective, lines }) => {
+    const codex = makeFakeCodexAdapter();
+    const start = codex.startSession.getMockImplementation()!;
+    let starts = 0;
+    codex.startSession.mockImplementation((input) => {
+      const reported = effective[Math.min(starts++, effective.length - 1)];
+      return start(input).pipe(
+        Effect.map((session) =>
+          reported ? { ...session, readOnlyEnforcement: reported } : session,
+        ),
+      );
+    });
+    const adapter = {
+      ...codex.adapter,
+      capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+    };
+    const layer = makeProviderServiceLayerForAdapters(
+      new Map([["codex", adapter]]),
+      {},
+      {},
+      makeProjectMcpConfigServiceTestLayer({}),
+      { nestedSandboxAvailable: () => false },
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("recovered-read-only-stage");
+      const seen: Array<unknown> = [];
+      yield* Stream.runForEach(
+        Stream.filter(
+          provider.streamEvents,
+          (event) => event.type === "session.configured" && event.threadId === threadId,
+        ),
+        (event) =>
+          Effect.sync(() => {
+            if (event.type === "session.configured")
+              seen.push(event.payload.config.f5ReadOnlyEnforcement);
+          }),
+      ).pipe(Effect.forkChild);
+      yield* sleep(20);
+      yield* provider.startSession(threadId, {
+        threadId,
+        provider: "codex",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "attended-readonly",
+      });
+      yield* codex.stopAll();
+      yield* provider.sendTurn({ threadId, input: "resume", attachments: [] });
+      // Wait for the expected lines, then a moment more for one that shouldn't come.
+      for (let attempt = 0; attempt < 100 && seen.length < lines.length; attempt++)
+        yield* sleep(20);
+      yield* sleep(20);
+      // The recovered start asks for the recorded request again.
+      assert.equal(codex.startSession.mock.calls.length, 2);
+      assert.equal(codex.startSession.mock.calls[1]?.[0].readOnlyEnforcement, "policy");
+      assert.deepEqual(seen, [...lines]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
 it.effect("persists Codex fork adoption before a failed final read", () => {
   const codex = makeFakeCodexAdapter();
   const adapter = {
@@ -1014,7 +1517,6 @@ it.effect("stamps and answers a startup form processed before the new binding is
       Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
       Layer.provide(gatedDirectoryLayer),
       Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-      Layer.provideMerge(AnalyticsService.layerTest),
     ),
     NodeServices.layer,
   );
@@ -1343,7 +1845,6 @@ it.effect("ProviderServiceLive keeps persisted resumable sessions on startup", (
       Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
       Layer.provide(directoryLayer),
       Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-      Layer.provide(AnalyticsService.layerTest),
     );
 
     yield* Effect.gen(function* () {
@@ -1398,7 +1899,6 @@ it.effect(
         Layer.provide(Layer.succeed(ProviderAdapterRegistry, firstRegistry)),
         Layer.provide(firstDirectoryLayer),
         Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-        Layer.provide(AnalyticsService.layerTest),
       );
 
       const started = yield* Effect.gen(function* () {
@@ -1446,7 +1946,6 @@ it.effect(
         Layer.provide(Layer.succeed(ProviderAdapterRegistry, secondRegistry)),
         Layer.provide(secondDirectoryLayer),
         Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-        Layer.provide(AnalyticsService.layerTest),
       );
 
       secondCodex.startSession.mockClear();
@@ -1522,7 +2021,6 @@ it.effect("ProviderServiceLive shutdown leaves settled stopped sessions untouche
       ),
       Layer.provide(ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer))),
       Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-      Layer.provide(AnalyticsService.layerTest),
     );
     const liveThreadId = asThreadId("thread-live");
     yield* Effect.gen(function* () {
@@ -2813,6 +3311,136 @@ const durableFanout = makeProviderServiceLayer({
       if (event.type === "turn.completed") persistedTerminalFailure = event.payload.errorMessage;
     }),
 });
+for (const userStop of [false, true]) {
+  it.effect(
+    userStop
+      ? "keeps a user Stop in flight at the retry deadline from becoming a retry failure"
+      : "records a failed turn before the exit of a session stopped for a stalled retry",
+    () => {
+      const codex = makeFakeCodexAdapter();
+      let terminalError: string | undefined;
+      const layer = makeProviderServiceLayerForAdapters(
+        new Map([["codex", codex.adapter]]),
+        {},
+        {},
+        undefined,
+        {
+          recordTerminalEvent: (event) =>
+            Effect.sync(() => {
+              if (event.type === "turn.completed") terminalError = event.payload.errorMessage;
+            }),
+        },
+      );
+      return Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const repository = yield* ProviderSessionRuntimeRepository;
+        const threadId = asThreadId("thread-stalled-retry");
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const { turnId } = yield* provider.sendTurn({ threadId, input: "Work" });
+        const binding = yield* repository.getByThreadId({ threadId });
+        assert(Option.isSome(binding));
+        const generation = readPersistedSessionGeneration(binding.value.runtimePayload);
+        const base = { provider: "codex", threadId, createdAt: new Date().toISOString() } as const;
+        const armed = yield* Deferred.make<void>();
+        const observed = yield* provider.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId),
+          Stream.tap((event) =>
+            event.providerRetry?.status === "running"
+              ? Deferred.succeed(armed, undefined)
+              : Effect.void,
+          ),
+          Stream.takeUntil((event) =>
+            userStop ? event.type === "turn.completed" : event.type === "session.exited",
+          ),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const list = codex.listSessions.getMockImplementation()!;
+        const stop = codex.stopSession.getMockImplementation()!;
+        codex.listSessions.mockImplementation(() =>
+          list().pipe(
+            Effect.map((sessions) =>
+              sessions.map((session) =>
+                session.threadId === threadId
+                  ? { ...session, status: "running", activeTurnId: turnId }
+                  : session,
+              ),
+            ),
+          ),
+        );
+        codex.stopSession.mockImplementationOnce(() =>
+          stop(threadId).pipe(
+            Effect.andThen(
+              Effect.sync(() =>
+                codex.emit({
+                  ...base,
+                  type: "session.exited",
+                  eventId: asEventId("evt-stalled-retry-exit"),
+                  sessionGeneration: generation,
+                  payload: { reason: "Session stopped" },
+                }),
+              ),
+            ),
+          ),
+        );
+        yield* sleep(20);
+        codex.emit({
+          ...base,
+          turnId,
+          type: "runtime.warning",
+          eventId: asEventId("evt-stalled-retry"),
+          payload: { message: "Retrying" },
+          providerRetry: { status: "running", delayMs: 60_000, message: "Provider overloaded" },
+        });
+        yield* Deferred.await(armed);
+        if (userStop) {
+          yield* TestClock.adjust("959 seconds");
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          codex.interruptTurn.mockImplementationOnce(() =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          );
+          const stopping = yield* provider
+            .interruptTurn({ threadId, turnId })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust("11 seconds");
+          assert.deepEqual(codex.interruptTurn.mock.calls, [[threadId, turnId]]);
+          assert.equal(codex.stopSession.mock.calls.length, 0);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(stopping);
+          codex.emit({
+            ...base,
+            turnId,
+            type: "turn.completed",
+            eventId: asEventId("evt-user-interrupt"),
+            payload: { state: "interrupted" },
+          });
+          const events = Array.from(yield* Fiber.join(observed));
+          assert.deepEqual(events.at(-1)?.payload, { state: "interrupted" });
+          return;
+        }
+        yield* TestClock.adjust("16 minutes");
+        assert.deepEqual(codex.interruptTurn.mock.lastCall, [threadId, turnId]);
+        yield* TestClock.adjust("10 seconds");
+        const events = Array.from(yield* Fiber.join(observed));
+        const failure = events.at(-2);
+        assert.equal(failure?.type, "turn.completed");
+        assert.equal(failure?.turnId, turnId);
+        assert.deepEqual(failure?.payload, {
+          state: "failed",
+          errorMessage: "Provider overloaded",
+        });
+        assert.equal(terminalError, "Provider overloaded");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+}
+
 durableFanout.layer("ProviderServiceLive durable terminal fanout", (it) => {
   it.effect("redacts terminal errors before the recovery receipt and subscriber fanout", () =>
     Effect.gen(function* () {
@@ -3403,7 +4031,6 @@ it.effect("does not mark an accepted running usage recovery for another restart 
       Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
       Layer.provide(directory),
       Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-      Layer.provide(AnalyticsService.layerTest),
       Layer.provide(ServerSettingsService.layerTest({ resumeActiveTurnsAfterRestart: true })),
       Layer.provideMerge(persistence),
     );
@@ -4703,7 +5330,6 @@ it.effect("marks only an opted-in idle session's owned live background work for 
       ),
       Layer.provide(directory),
       Layer.provide(makeProjectMcpConfigServiceTestLayer()),
-      Layer.provide(AnalyticsService.layerTest),
       Layer.provide(
         ServerSettingsService.layerTest({
           resumeActiveTurnsAfterRestart: true,
@@ -5411,3 +6037,82 @@ it.live(
     ).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("shows the MCP hub's approvals and answers them without the provider", () => {
+  const codex = makeFakeCodexAdapter();
+  const answers: Array<[string, string, string]> = [];
+  return Effect.gen(function* () {
+    const events = yield* PubSub.unbounded<ProviderRuntimeEvent>();
+    const governance = {
+      approvalEvents: Stream.fromPubSub(events),
+      isHubRequest: (requestId: string) => requestId.startsWith("mcp-hub-"),
+      respondToApproval: (threadId: string, requestId: string, decision: string) => {
+        answers.push([threadId, requestId, decision]);
+        return requestId === "mcp-hub-open";
+      },
+    } as unknown as McpHubGovernanceShape;
+    const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+      Layer.provide(SqlitePersistenceMemory),
+    );
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
+    const layer = Layer.mergeAll(
+      makeProviderServiceLive().pipe(
+        Layer.provide(providerServiceConfigLayer),
+        Layer.provide(
+          Layer.succeed(ProviderAdapterRegistry, makeAdapterRegistryMock({ codex: codex.adapter })),
+        ),
+        Layer.provide(directoryLayer),
+        Layer.provide(makeProjectMcpConfigServiceTestLayer()),
+        Layer.provide(Layer.succeed(McpHubGovernanceService, governance)),
+      ),
+      NodeServices.layer,
+    );
+    yield* Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("hub-approval");
+      const seen = yield* provider.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      for (let turn = 0; turn < 5; turn++) yield* Effect.yieldNow;
+      yield* PubSub.publish(events, {
+        type: "request.opened",
+        eventId: EventId.makeUnsafe("hub-event"),
+        provider: "codex",
+        threadId,
+        createdAt: new Date().toISOString(),
+        requestId: "mcp-hub-open",
+        payload: { requestType: "mcp_elicitation_approval", appName: "github" },
+      } as unknown as ProviderRuntimeEvent);
+      const [opened] = [...(yield* Fiber.join(seen))];
+      assert.equal(opened?.type, "request.opened");
+
+      // No provider session exists: the hub answers on its own.
+      yield* provider.respondToRequest({
+        threadId,
+        requestId: asRequestId("mcp-hub-open"),
+        decision: "accept",
+      });
+      assert.deepEqual(answers, [[threadId, "mcp-hub-open", "accept"]]);
+      assert.equal(codex.respondToRequest.mock.calls.length, 0);
+      const always = yield* provider
+        .respondToRequest({
+          threadId,
+          requestId: asRequestId("mcp-hub-open"),
+          decision: "acceptAlways",
+        })
+        .pipe(Effect.flip);
+      assert.include(String(always.message), "set it to Allow in MCP settings");
+      const stale = yield* provider
+        .respondToRequest({
+          threadId,
+          requestId: asRequestId("mcp-hub-gone"),
+          decision: "decline",
+        })
+        .pipe(Effect.flip);
+      assert.include(String(stale.message), "no longer waiting");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  });
+});

@@ -321,6 +321,52 @@ it.layer(layer)("compactThreadEvents", (it) => {
     }),
   );
 
+  it.effect("leaves imported slot revisions intact for replay", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM orchestration_events`;
+      yield* sql`DELETE FROM orchestration_event_compaction`;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_thread_command_executions`;
+      yield* seed;
+      const messageId = MessageId.makeUnsafe("import:thread:0");
+      for (const [createdAt, role, text] of [
+        [at, "user", "Original slot"],
+        [new Date(Date.parse(at) + 60_000).toISOString(), "assistant", "Replacement slot"],
+      ] as const) {
+        yield* store.append({
+          ...threadEvent({
+            type: "thread.message-sent",
+            payload: {
+              ...message({ messageId, text, streaming: false, createdAt }),
+              role,
+              turnId: null,
+            },
+          }),
+          metadata: { source: "agent-history-import" },
+        });
+      }
+      yield* (yield* OrchestrationProjectionPipeline).bootstrap;
+      yield* compactThreadEvents({ nowMs: Date.now(), maxDurationMs: 60_000 });
+      const rows = yield* sql<{ readonly payload: string }>`
+        SELECT payload_json AS payload FROM orchestration_events
+        WHERE json_extract(payload_json, '$.messageId') = ${messageId}
+        ORDER BY sequence
+      `;
+      assert.deepEqual(
+        rows.map(({ payload }) => {
+          const { role, createdAt } = JSON.parse(payload);
+          return [role, createdAt];
+        }),
+        [
+          ["user", at],
+          ["assistant", new Date(Date.parse(at) + 60_000).toISOString()],
+        ],
+      );
+    }),
+  );
+
   it.effect("applies verified output repairs by sequence and replays them after compaction", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

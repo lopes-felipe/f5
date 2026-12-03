@@ -1,4 +1,9 @@
-import { FilesystemPath, ForwardCompatibleArray, NonNegativeInt } from "./baseSchemas";
+import {
+  EnvironmentId,
+  FilesystemPath,
+  ForwardCompatibleArray,
+  NonNegativeInt,
+} from "./baseSchemas";
 import { Schema } from "effect";
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas";
 import {
@@ -198,6 +203,8 @@ export const ProviderRuntimeCapabilities = Schema.Struct({
   instanceInventory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /** Deleting an F5 thread also removes the native transcript from the instance store. */
   nativeSessionCleanup: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** The runtime can be confined to read-only tools for workflow review turns. */
+  readOnlyWorkflowTurns: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
 });
 export type ProviderRuntimeCapabilities = typeof ProviderRuntimeCapabilities.Type;
 
@@ -346,6 +353,7 @@ const ServerCustomKeybindings = ForwardCompatibleKeybindingsConfig.pipe(
 );
 
 export const ServerConfig = Schema.Struct({
+  environmentId: Schema.optionalKey(EnvironmentId),
   cwd: FilesystemPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
@@ -356,6 +364,7 @@ export const ServerConfig = Schema.Struct({
   // failing the whole config decode.
   availableEditors: ForwardCompatibleArray(EditorId),
   settings: Schema.optional(ServerSettings),
+  themeBackgrounds: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   diagnostics: Schema.optionalKey(DiagnosticsConfiguration),
   /**
    * Whether this host can run the Cursor SDK harness, so Add provider can offer
@@ -365,6 +374,16 @@ export const ServerConfig = Schema.Struct({
     Schema.Struct({
       available: Schema.Boolean,
       reason: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+  /**
+   * Privacy switches read from the server's environment. `doNotTrack` mirrors
+   * `DO_NOT_TRACK`; clients then skip their own background requests (remote file
+   * icons). Absent on older servers, which means false.
+   */
+  privacy: Schema.optionalKey(
+    Schema.Struct({
+      doNotTrack: Schema.Boolean,
     }),
   ),
 });
@@ -420,6 +439,7 @@ export const ServerConfigUpdatedPayload = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviders,
   settings: Schema.optional(ServerSettings),
+  themeBackgrounds: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 
@@ -527,3 +547,62 @@ export const ServerHealth = Schema.Struct({
   slowStatements: Schema.Array(ServerHealthSlowOperation),
 });
 export type ServerHealth = typeof ServerHealth.Type;
+
+export const DoctorCheckStatus = Schema.Literals(["ok", "warn", "error"]);
+export type DoctorCheckStatus = typeof DoctorCheckStatus.Type;
+
+export const DoctorCheckCategory = Schema.Literals([
+  "environment",
+  "database",
+  "providers",
+  "storage",
+]);
+export type DoctorCheckCategory = typeof DoctorCheckCategory.Type;
+
+export const DoctorCheck = Schema.Struct({
+  id: Schema.String,
+  category: DoctorCheckCategory,
+  title: Schema.String,
+  status: DoctorCheckStatus,
+  summary: Schema.String,
+  detail: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
+});
+export type DoctorCheck = typeof DoctorCheck.Type;
+
+export const DoctorProviderSummary = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  status: Schema.Literals(["ready", "warning", "error", "missing", "disabled"]),
+  version: Schema.NullOr(Schema.String),
+  summary: Schema.String,
+});
+export type DoctorProviderSummary = typeof DoctorProviderSummary.Type;
+
+/**
+ * Point-in-time diagnostic report returned by `f5 doctor` and `server.getDoctorReport`.
+ * Scrubs common credentials, tokens, emails, and user home paths; review before sharing publicly.
+ */
+export const ServerDoctorReport = Schema.Struct({
+  generatedAt: IsoDateTime,
+  overallStatus: DoctorCheckStatus,
+  runtime: Schema.Struct({
+    appVersion: Schema.String,
+    platform: Schema.String,
+    arch: Schema.String,
+    runtimeKind: Schema.Literals(["node", "bun"]),
+    runtimeVersion: Schema.String,
+    profileSlug: Schema.String,
+    profileName: Schema.String,
+    isDefaultProfile: Schema.Boolean,
+    mode: Schema.Literals(["web", "desktop", "cli"]),
+  }),
+  counts: Schema.Struct({
+    ok: NonNegativeInt,
+    warn: NonNegativeInt,
+    error: NonNegativeInt,
+  }),
+  providers: Schema.Array(DoctorProviderSummary),
+  checks: Schema.Array(DoctorCheck),
+});
+export type ServerDoctorReport = typeof ServerDoctorReport.Type;

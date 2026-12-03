@@ -14,6 +14,39 @@ import {
   threadToolDefinitions,
 } from "./threadMcpTools.ts";
 
+const mcpSessions = new Map<string, string>();
+
+/** Posts one JSON-RPC message on the endpoint's MCP connection, opened on first use. */
+async function postMcp(url: string, credential: string, message: unknown): Promise<Response> {
+  const headers = { authorization: `Bearer ${credential}`, "content-type": "application/json" };
+  const key = `${url} ${credential}`;
+  let session = mcpSessions.get(key);
+  if (!session) {
+    const init = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "test", version: "0.0.0" },
+        },
+      }),
+    });
+    await init.arrayBuffer();
+    session = init.headers.get("mcp-session-id") ?? undefined;
+    if (session) mcpSessions.set(key, session);
+  }
+  return fetch(url, {
+    method: "POST",
+    headers: { ...headers, ...(session ? { "mcp-session-id": session } : {}) },
+    body: JSON.stringify(message),
+  });
+}
+
 it("tells agents to leave a rendered page on the thread's own background", () => {
   const description =
     THREAD_TOOL_DEFINITIONS.find((tool) => tool.name === "html_render")?.description ?? "";
@@ -133,18 +166,11 @@ it.effect(
         const token = Object.values(thread.env)[0]!;
         const invoke = (url: string, credential: string, method: string) =>
           Effect.promise(async () => {
-            const response = await fetch(url, {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${credential}`,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method,
-                params: { name: "thread_status", arguments: { threadId: "spoof" } },
-              }),
+            const response = await postMcp(url, credential, {
+              jsonrpc: "2.0",
+              id: 1,
+              method,
+              params: { name: "thread_status", arguments: { threadId: "spoof" } },
             });
             return {
               status: response.status,
@@ -161,6 +187,8 @@ it.effect(
         assert.deepStrictEqual(
           tools.body.result?.tools?.map((tool) => tool.name),
           [
+            "link_pull_requests",
+            "unlink_pull_requests",
             "pull_request_read",
             "pull_request_list",
             "pull_request_create",
@@ -169,7 +197,10 @@ it.effect(
             "pull_request_review",
             "pull_request_merge",
             "ci_logs",
+            "repository_file_read",
             "ci_rerun",
+            "theme_read",
+            "theme_set",
             "image_publish",
             "thread_read",
             "thread_settle",
@@ -225,12 +256,23 @@ it("guides agents to chart data, follow the theme and leave the page unannounced
   assert.equal(height.maximum, 100_000);
   assert.include(height.description, "Pass contentHeight from html_preview");
 });
-it("lists only thread_read in the read-only catalog", () => {
+const READ_ONLY_CATALOG = [
+  "pull_request_read",
+  "pull_request_list",
+  "ci_logs",
+  "repository_file_read",
+  "thread_read",
+  "pull_request_review_guide_read",
+];
+it("lists only the reading tools in the read-only catalog", () => {
+  const tools = threadToolDefinitions("read-only");
   assert.deepStrictEqual(
-    threadToolDefinitions("read-only").map((tool) => tool.name),
-    ["thread_read"],
+    tools.map((tool) => tool.name),
+    READ_ONLY_CATALOG,
   );
-  assert.strictEqual(threadToolDefinitions("full"), THREAD_TOOL_DEFINITIONS);
+  for (const tool of tools) assert.isTrue(tool.annotations.readOnlyHint, tool.name);
+  assert.deepStrictEqual(threadToolDefinitions("full", true), THREAD_TOOL_DEFINITIONS);
+  assert.isFalse(threadToolDefinitions("full").some((tool) => tool.name === "send_to_user"));
 });
 
 it.effect(
@@ -328,10 +370,11 @@ it.effect("serves a read-only HTTP thread session", () =>
       const token = Object.values(session.env)[0]!;
       const invoke = (method: string, params?: unknown) =>
         Effect.promise(async () => {
-          const response = await fetch(server.getUrl("thread"), {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+          const response = await postMcp(server.getUrl("thread"), token, {
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            ...(params === undefined ? {} : { params }),
           });
           return (await response.json()) as {
             result?: { tools?: Array<{ name: string }>; isError?: boolean };
@@ -339,11 +382,16 @@ it.effect("serves a read-only HTTP thread session", () =>
         });
       assert.deepStrictEqual(
         (yield* invoke("tools/list")).result?.tools?.map((tool) => tool.name),
-        ["thread_read"],
+        READ_ONLY_CATALOG,
       );
       assert.isTrue(
         (yield* invoke("tools/call", { name: "thread_settle", arguments: {} })).result?.isError,
       );
+      for (const writer of ["pull_request_merge", "pull_request_respond", "ci_rerun"])
+        assert.isTrue(
+          (yield* invoke("tools/call", { name: writer, arguments: { number: 1 } })).result?.isError,
+          writer,
+        );
       const read = yield* invoke("tools/call", {
         name: "thread_read",
         arguments: { threadId: "source-1" },

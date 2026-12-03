@@ -194,8 +194,9 @@ export function benchmarkDeliveryRows(
       f.cache_write_tokens AS cacheWrite, f.total_tokens AS tokens, f.provider_cost_usd AS cost,
       t.state AS turnState, t.started_at AS startedAt, t.completed_at AS completedAt,
       EXISTS (
-        SELECT 1 FROM next_turn_queue q JOIN next_turn_queue_state s ON s.thread_id = q.thread_id
-        WHERE q.thread_id = d.threadId AND s.paused = 1 AND q.deleted_at IS NULL
+        SELECT 1 FROM next_turn_queue q
+        WHERE q.thread_id = d.threadId AND q.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM next_turn_queue_holds h WHERE h.thread_id = q.thread_id)
           AND q.status IN ('queued','dispatching')
           AND json_extract(q.command_json,'$.workflowContinuationTurnId') = d.turnId
           AND NOT EXISTS (SELECT 1 FROM provider_turn_deliveries next

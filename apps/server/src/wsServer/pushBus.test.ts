@@ -85,15 +85,30 @@ class MockWebSocket extends EventEmitter {
 }
 
 describe("makeServerPushBus", () => {
+  it.effect("drops optional status progress while a final response can still be queued", () =>
+    Effect.gen(function* () {
+      const ws = new MockWebSocket();
+      ws.autoCompleteSends = false;
+      const client = ws as unknown as WebSocket;
+      const clients = yield* Ref.make(new Set([client]));
+      const sender = makeWebSocketSendController({ clients, maxClientBufferedBytes: 16 });
+      expect(yield* sender.send(client, "in-flight")).toBe(true);
+      expect(yield* sender.send(client, "progress", true)).toBe(false);
+      expect(yield* sender.send(client, "final")).toBe(true);
+      ws.completeNextSend();
+      expect(ws.sent).toEqual(["in-flight", "final"]);
+      expect(ws.closes).toEqual([]);
+      ws.completeNextSend();
+    }),
+  );
   it("coalesces next-turn queue snapshots independently per thread", () => {
     const first = pushCoalescingKey(WS_CHANNELS.nextTurnQueueUpdated, {
       threadId: ThreadId.makeUnsafe("thread-a"),
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });
@@ -102,9 +117,8 @@ describe("makeServerPushBus", () => {
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });

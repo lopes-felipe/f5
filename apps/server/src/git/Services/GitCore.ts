@@ -165,6 +165,7 @@ export interface GitSetBranchUpstreamInput {
 
 export interface GitRemote {
   readonly name: string;
+  /** Redacted fetch URL for repository identification and display. Use the remote name for Git I/O. */
   readonly url: string | null;
 }
 
@@ -222,7 +223,34 @@ export interface GitCoreShape extends MoveSnapshotOperations {
     path: string;
     branch: string | null;
     threadId?: string;
+    /**
+     * Judge an existing root checkout by where it is and which repository it
+     * belongs to, not by the branch HEAD is on. For readiness only: a caller
+     * that confirms the checkout is on `branch` must leave this unset.
+     */
+    anyHead?: boolean;
   }) => Effect.Effect<{ ready: boolean; recoverable: boolean } | null, GitCommandError>;
+  /**
+   * Inspect an observed checkout before preparing the metadata transaction's writes.
+   *
+   * A worktree group with a root follows its root: members that are on the
+   * branch move with it, the others keep their own record. A group made of
+   * members alone moves once all of them are on the branch; until then this
+   * resolves to `null`, which means there is nothing to record.
+   */
+  readonly prepareObservedWorktreeBranch?: (input: {
+    projectRoot: string;
+    path: string;
+    threadId: string;
+    previousBranch: string | null;
+    branch: string;
+  }) => Effect.Effect<
+    {
+      verifyBranch: Effect.Effect<void, GitCommandError>;
+      commit: Effect.Effect<void, GitCommandError>;
+    } | null,
+    GitCommandError
+  >;
   /** Await refreshes admitted for an owned checkout before releasing its files. */
   readonly drainUpstreamRefreshes?: (cwd: string) => Effect.Effect<void>;
 
@@ -244,6 +272,8 @@ export interface GitCoreShape extends MoveSnapshotOperations {
       aheadOf?: string;
       statusTimeoutMs?: number;
       recoveryFingerprint?: boolean;
+      /** Refuse removal if tracked files have changes hidden by index flags. */
+      verifyHiddenTrackedChanges?: boolean;
       /** Fingerprint the changes and list untracked files individually, for exact discard. */
       changesFingerprint?: boolean;
     },
@@ -397,6 +427,12 @@ export interface GitCoreShape extends MoveSnapshotOperations {
       };
       /** Live checkout and submodule progress, for the worktree setup card. */
       progress?: GitWorktreeProgress;
+      /**
+       * Create `newBranch` under the next free `-1`, `-2`… name, chosen under the
+       * repository lock so concurrent requests for the same placeholder cannot
+       * collide. The result reports the name used.
+       */
+      resolveAvailableNewBranch?: boolean;
     },
   ) => Effect.Effect<GitCreateWorktreeResult, GitCommandError>;
 

@@ -1,14 +1,15 @@
-import type {
-  DesktopPreviewColorScheme,
+import {
+  type DesktopPreviewColorScheme,
   PreviewAutomationClickInput,
   PreviewAutomationEvaluateInput,
   PreviewAutomationPressInput,
   PreviewAutomationScrollInput,
   PreviewAutomationTypeInput,
   PreviewAutomationWaitForInput,
-  PreviewViewportSize,
+  type PreviewViewportSize,
 } from "@t3tools/contracts";
-import type { IpcMain } from "electron";
+import { Option, Schema } from "effect";
+import type { AppIpcRegistrar } from "../ipcRegistry";
 
 export const PREVIEW_IPC_CHANNELS = {
   getConfig: "desktop-preview:get-config",
@@ -71,9 +72,9 @@ export interface PreviewIpcOperations {
   readonly captureThumbnail: (tabId: string) => unknown;
   readonly setViewport: (tabId: string, viewport: PreviewViewportSize | null) => unknown;
   readonly setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => unknown;
-  readonly captureScreenshot: (tabId: string) => unknown;
+  readonly captureScreenshot: (tabId: string, agent: boolean) => unknown;
   readonly setArtifactRetention: (days: number | null) => unknown;
-  readonly recordingStart: (tabId: string) => unknown;
+  readonly recordingStart: (tabId: string, agent: boolean) => unknown;
   readonly recordingAppend: (recordingId: string, chunk: Uint8Array) => unknown;
   readonly recordingStop: (recordingId: string) => unknown;
   readonly recordingDiscard: (recordingId: string) => unknown;
@@ -86,28 +87,33 @@ function nonEmptyString(value: unknown, label: string): string {
   return value;
 }
 
+function automationInput<S extends Schema.Decoder<unknown>>(schema: S, input: unknown): S["Type"] {
+  const parsed = Schema.decodeUnknownOption(schema)(input);
+  if (Option.isNone(parsed)) throw new Error("Invalid preview automation input.");
+  return parsed.value;
+}
+
 function replaceHandler(
-  ipcMain: IpcMain,
+  handleAppIpc: AppIpcRegistrar,
   channel: string,
   operationsForSender: (senderWebContentsId: number) => PreviewIpcOperations,
   handler: (operations: PreviewIpcOperations, ...args: unknown[]) => unknown,
 ): void {
-  ipcMain.removeHandler(channel);
-  ipcMain.handle(channel, (event, ...args) =>
+  handleAppIpc(channel, "Preview controls", ({ event }, ...args: unknown[]) =>
     handler(operationsForSender(event.sender.id), ...args),
   );
 }
 
 export function registerPreviewIpc(
-  ipcMain: IpcMain,
+  handleAppIpc: AppIpcRegistrar,
   operationsForSender: (senderWebContentsId: number) => PreviewIpcOperations,
 ): void {
   const channels = PREVIEW_IPC_CHANNELS;
-  replaceHandler(ipcMain, channels.getConfig, operationsForSender, (operations) =>
+  replaceHandler(handleAppIpc, channels.getConfig, operationsForSender, (operations) =>
     operations.getConfig(),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.createTab,
     operationsForSender,
     (operations, tabId, defaults) => {
@@ -132,11 +138,11 @@ export function registerPreviewIpc(
       return operations.createTab(nonEmptyString(tabId, "Preview tab id"));
     },
   );
-  replaceHandler(ipcMain, channels.closeTab, operationsForSender, (operations, tabId) =>
+  replaceHandler(handleAppIpc, channels.closeTab, operationsForSender, (operations, tabId) =>
     operations.closeTab(nonEmptyString(tabId, "Preview tab id")),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.registerWebview,
     operationsForSender,
     (operations, tabId, webContentsId) => {
@@ -151,7 +157,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.navigate,
     operationsForSender,
     (operations, tabId, url, options) =>
@@ -174,15 +180,23 @@ export function registerPreviewIpc(
     [channels.automationStatus, "automationStatus"],
     [channels.automationCancel, "automationCancel"],
     [channels.captureThumbnail, "captureThumbnail"],
-    [channels.captureScreenshot, "captureScreenshot"],
-    [channels.recordingStart, "recordingStart"],
   ] as const) {
-    replaceHandler(ipcMain, channel, operationsForSender, (operations, tabId) =>
+    replaceHandler(handleAppIpc, channel, operationsForSender, (operations, tabId) =>
       operations[operationName](nonEmptyString(tabId, "Preview tab id")),
     );
   }
+  for (const [channel, operation] of [
+    [channels.captureScreenshot, "captureScreenshot"],
+    [channels.recordingStart, "recordingStart"],
+  ] as const) {
+    replaceHandler(handleAppIpc, channel, operationsForSender, (operations, tabId, agent) => {
+      if (agent !== undefined && typeof agent !== "boolean")
+        throw new Error("Invalid preview recording or screenshot request.");
+      return operations[operation](nonEmptyString(tabId, "Preview tab id"), agent === true);
+    });
+  }
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setNavigationPolicy,
     operationsForSender,
     (operations, tabId, externalHosts) => {
@@ -200,7 +214,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setArtifactRetention,
     operationsForSender,
     (operations, days) => {
@@ -211,7 +225,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationSnapshot,
     operationsForSender,
     (operations, tabId, save) => {
@@ -221,67 +235,67 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationClick,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationClick(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationClickInput,
+        automationInput(PreviewAutomationClickInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationType,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationType(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationTypeInput,
+        automationInput(PreviewAutomationTypeInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationPress,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationPress(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationPressInput,
+        automationInput(PreviewAutomationPressInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationScroll,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationScroll(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationScrollInput,
+        automationInput(PreviewAutomationScrollInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationEvaluate,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationEvaluate(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationEvaluateInput,
+        automationInput(PreviewAutomationEvaluateInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.automationWaitFor,
     operationsForSender,
     (operations, tabId, input) =>
       operations.automationWaitFor(
         nonEmptyString(tabId, "Preview tab id"),
-        input as PreviewAutomationWaitForInput,
+        automationInput(PreviewAutomationWaitForInput, input),
       ),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setViewport,
     operationsForSender,
     (operations, tabId, viewport) => {
@@ -305,7 +319,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.setColorScheme,
     operationsForSender,
     (operations, tabId, colorScheme) => {
@@ -319,7 +333,7 @@ export function registerPreviewIpc(
     },
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.recordingAppend,
     operationsForSender,
     (operations, recordingId, chunk) => {
@@ -333,11 +347,15 @@ export function registerPreviewIpc(
       return operations.recordingAppend(nonEmptyString(recordingId, "Preview recording id"), bytes);
     },
   );
-  replaceHandler(ipcMain, channels.recordingStop, operationsForSender, (operations, recordingId) =>
-    operations.recordingStop(nonEmptyString(recordingId, "Preview recording id")),
+  replaceHandler(
+    handleAppIpc,
+    channels.recordingStop,
+    operationsForSender,
+    (operations, recordingId) =>
+      operations.recordingStop(nonEmptyString(recordingId, "Preview recording id")),
   );
   replaceHandler(
-    ipcMain,
+    handleAppIpc,
     channels.recordingDiscard,
     operationsForSender,
     (operations, recordingId) =>

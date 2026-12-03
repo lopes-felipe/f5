@@ -8,6 +8,11 @@ import {
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { CheckpointStoreLiveWithoutCredentials } from "./CheckpointStore.ts";
+import { REVIEW_PATCH_LIMIT_BYTES } from "../../git/patchTruncation.ts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -29,6 +34,7 @@ import { checkpointRefForThreadTurn } from "../Utils.ts";
 import { CheckpointDiffQueryLive } from "./CheckpointDiffQuery.ts";
 import { CheckpointStore, type CheckpointStoreShape } from "../Services/CheckpointStore.ts";
 import { CheckpointDiffQuery } from "../Services/CheckpointDiffQuery.ts";
+import { CheckpointInvariantError } from "../Errors.ts";
 
 const notImplemented = () => Effect.die("not implemented in CheckpointDiffQuery test");
 
@@ -149,6 +155,81 @@ function buildLayer(input: {
 }
 
 describe("CheckpointDiffQueryLive", () => {
+  it("hashes the complete oversized checkpoint while keeping the smaller changes", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const git = (...args: string[]) =>
+          execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 2_000_000 });
+        git("init", "-q", "-b", "main");
+        git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "baseline",
+        );
+        const store = yield* CheckpointStore;
+        const threadId = ThreadId.makeUnsafe("large");
+        const projectId = ProjectId.makeUnsafe("project");
+        const from = checkpointRefForThreadTurn(threadId, 0);
+        const to = checkpointRefForThreadTurn(threadId, 1);
+        yield* store.captureCheckpoint({ cwd, checkpointRef: from });
+        const layer = buildLayer({
+          thread: Option.some(makeThreadRow({ threadId, projectId, worktreePath: cwd })),
+          project: Option.some(makeProjectRow({ projectId, workspaceRoot: cwd })),
+          checkpoints: [makeCheckpointRow({ threadId, checkpointTurnCount: 1, checkpointRef: to })],
+          checkpointStore: store,
+        });
+        yield* Effect.gen(function* () {
+          const query = yield* CheckpointDiffQuery;
+          const input = { threadId, toTurnCount: 1 };
+          yield* store.captureCheckpoint({ cwd, checkpointRef: to });
+          const empty = yield* query.getImplementationReviewPatch(input);
+          expect(empty).toEqual({
+            patchText: "",
+            fullPatchHash: createHash("sha256").digest("hex"),
+            truncated: false,
+            truncationReason: null,
+          });
+          for (const name of ["router", "theme", "menu"])
+            writeFileSync(path.join(cwd, name + ".ts"), name + "x".repeat(31_500) + "\n");
+          mkdirSync(path.join(cwd, "admin-private"));
+          const generated = "admin-private/diagrams.generated.json";
+          let previousHash = "";
+          for (const content of ["x", "y"]) {
+            writeFileSync(
+              path.join(cwd, generated),
+              JSON.stringify(content.repeat(921_000)) + "\n",
+            );
+            yield* store.captureCheckpoint({ cwd, checkpointRef: to });
+            const expected = git("diff", "--minimal", from, to);
+            expect(Buffer.byteLength(expected)).toBeGreaterThan(1_000_000);
+            const failure = yield* Effect.flip(query.getFullThreadDiff(input));
+            expect(failure.message).toContain("output exceeded 1000000 bytes");
+            const result = yield* query.getImplementationReviewPatch(input);
+            expect(result.fullPatchHash).toBe(createHash("sha256").update(expected).digest("hex"));
+            expect(result.fullPatchHash).not.toBe(previousHash);
+            previousHash = result.fullPatchHash;
+            expect(result.patchText).toBe(expected.slice(expected.indexOf("diff --git a/menu.ts")));
+            expect(Buffer.byteLength(result.patchText)).toBeLessThanOrEqual(
+              REVIEW_PATCH_LIMIT_BYTES,
+            );
+            expect(result.truncationReason).toContain(generated);
+          }
+        }).pipe(Effect.provide(layer));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          CheckpointStoreLiveWithoutCredentials.pipe(Layer.provideMerge(NodeServices.layer)),
+        ),
+      ),
+    );
+  });
   it("diffs the repositories in a plain project and skips repositories without a baseline", async () => {
     const projectId = ProjectId.makeUnsafe("project-1");
     const threadId = ThreadId.makeUnsafe("thread-1");
@@ -162,12 +243,24 @@ describe("CheckpointDiffQueryLive", () => {
             recursive: true,
           });
         }
+        let failLast = false;
         const checkpointStore: CheckpointStoreShape = {
           isGitRepository: () => Effect.succeed(true),
-          captureCheckpoint: () => Effect.void,
+          captureCheckpoint: () => Effect.die("unused"),
+          fingerprintWorkspace: () => Effect.succeed(null),
+          reuseCheckpoint: () => Effect.succeed(false),
           hasCheckpointRef: ({ cwd, checkpointRef }) =>
             Effect.succeed(path.basename(cwd) !== "late" || checkpointRef === toRef),
           restoreCheckpoint: () => Effect.succeed(true),
+          streamCheckpointDiff: ({ options }, onText) =>
+            failLast && options?.repositoryPath === "packages/web"
+              ? Effect.fail(
+                  new CheckpointInvariantError({
+                    operation: "stream",
+                    detail: "last repository failed",
+                  }),
+                )
+              : Effect.sync(() => onText(options?.repositoryPath + "\n")),
           diffCheckpoints: ({ options }) => Effect.succeed(options?.repositoryPath + "\n"),
           readCheckpointRefs: () => Effect.succeed({}),
           deleteCheckpointRefs: () => Effect.void,
@@ -182,6 +275,16 @@ describe("CheckpointDiffQueryLive", () => {
         }).pipe(Layer.provide(NodeServices.layer));
         return yield* Effect.gen(function* () {
           const query = yield* CheckpointDiffQuery;
+          const artifact = yield* query.getImplementationReviewPatch({ threadId, toTurnCount: 1 });
+          expect(artifact.patchText).toBe("api\npackages/web\n");
+          expect(artifact.fullPatchHash).toBe(
+            createHash("sha256").update(artifact.patchText).digest("hex"),
+          );
+          failLast = true;
+          expect(
+            (yield* Effect.flip(query.getImplementationReviewPatch({ threadId, toTurnCount: 1 })))
+              .message,
+          ).toContain("last repository failed");
           return yield* query.getTurnDiff({ threadId, fromTurnCount: 0, toTurnCount: 1 });
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -203,13 +306,16 @@ describe("CheckpointDiffQueryLive", () => {
 
     const checkpointStore: CheckpointStoreShape = {
       isGitRepository: () => Effect.succeed(true),
-      captureCheckpoint: () => Effect.void,
+      captureCheckpoint: () => Effect.die("unused"),
+      fingerprintWorkspace: () => Effect.succeed(null),
+      reuseCheckpoint: () => Effect.succeed(false),
       hasCheckpointRef: ({ checkpointRef }) =>
         Effect.sync(() => {
           hasCheckpointRefCalls.push(checkpointRef);
           return true;
         }),
       restoreCheckpoint: () => Effect.succeed(true),
+      streamCheckpointDiff: notImplemented,
       diffCheckpoints: ({ fromCheckpointRef, toCheckpointRef, cwd, options }) =>
         Effect.sync(() => {
           diffCheckpointsCalls.push({
@@ -272,9 +378,12 @@ describe("CheckpointDiffQueryLive", () => {
 
     const checkpointStore: CheckpointStoreShape = {
       isGitRepository: () => Effect.succeed(true),
-      captureCheckpoint: () => Effect.void,
+      captureCheckpoint: () => Effect.die("unused"),
+      fingerprintWorkspace: () => Effect.succeed(null),
+      reuseCheckpoint: () => Effect.succeed(false),
       hasCheckpointRef: () => Effect.succeed(true),
       restoreCheckpoint: () => Effect.succeed(true),
+      streamCheckpointDiff: notImplemented,
       diffCheckpoints: ({ options }) =>
         Effect.sync(() => {
           diffCheckpointsCalls.push(
@@ -325,9 +434,12 @@ describe("CheckpointDiffQueryLive", () => {
 
     const checkpointStore: CheckpointStoreShape = {
       isGitRepository: () => Effect.succeed(true),
-      captureCheckpoint: () => Effect.void,
+      captureCheckpoint: () => Effect.die("unused"),
+      fingerprintWorkspace: () => Effect.succeed(null),
+      reuseCheckpoint: () => Effect.succeed(false),
       hasCheckpointRef: () => Effect.succeed(true),
       restoreCheckpoint: () => Effect.succeed(true),
+      streamCheckpointDiff: notImplemented,
       diffCheckpoints: ({ fromCheckpointRef, toCheckpointRef }) =>
         Effect.sync(() => {
           diffCheckpointsCalls.push({ fromCheckpointRef, toCheckpointRef });
@@ -376,9 +488,12 @@ describe("CheckpointDiffQueryLive", () => {
 
     const checkpointStore: CheckpointStoreShape = {
       isGitRepository: () => Effect.succeed(true),
-      captureCheckpoint: () => Effect.void,
+      captureCheckpoint: () => Effect.die("unused"),
+      fingerprintWorkspace: () => Effect.succeed(null),
+      reuseCheckpoint: () => Effect.succeed(false),
       hasCheckpointRef: () => Effect.succeed(true),
       restoreCheckpoint: () => Effect.succeed(true),
+      streamCheckpointDiff: notImplemented,
       diffCheckpoints: () => Effect.succeed(""),
       readCheckpointRefs: () => Effect.succeed({}),
       deleteCheckpointRefs: () => Effect.void,

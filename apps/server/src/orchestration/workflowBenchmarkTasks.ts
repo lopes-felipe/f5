@@ -5,9 +5,21 @@ import type {
   ThreadId,
   WorkflowBenchmarkPhase,
   WorkflowModelSlot,
+  WorkflowParticipantId,
+  WorkflowReviewSlot,
   WorkflowRunKind,
 } from "@t3tools/contracts";
+import { WORKFLOW_PARTICIPANT_IDS } from "@t3tools/contracts";
 import { isDocumentWorkflow } from "@t3tools/shared/documentWorkflow";
+import {
+  codeReviewReviewers,
+  investigationCrossReviews,
+  investigationInvestigators,
+  planningBranches,
+  planReviewReviewerBranchId,
+  requirePlanningBranch,
+  workflowUsesMesh,
+} from "@t3tools/shared/workflowParticipants";
 
 export type BenchmarkWorkflow = PlanningWorkflow | CodeReviewWorkflow | InvestigationWorkflow;
 
@@ -60,7 +72,7 @@ export function benchmarkPhase(taskId: string): WorkflowBenchmarkPhase | null {
   if (taskId.startsWith("revision-")) return "revision";
   if (taskId.startsWith("investigator-")) return "investigation";
   if (taskId.startsWith("implementation-review-")) return "code-review";
-  if (/^(cross-review|self-review|reviewer)-[ab]$/.test(taskId)) return "reviews";
+  if (/^(cross-review|self-review|reviewer)-/.test(taskId)) return "reviews";
   return Object.hasOwn(BENCHMARK_PHASES, taskId) ? (taskId as WorkflowBenchmarkPhase) : null;
 }
 
@@ -106,13 +118,37 @@ export interface BenchmarkTask {
   readonly commandId?: string | null | undefined;
 }
 
+export function benchmarkPlanReviewTaskId(
+  workflow: PlanningWorkflow,
+  reviewed: WorkflowParticipantId,
+  slot: WorkflowReviewSlot,
+  reviewer: WorkflowParticipantId | undefined,
+) {
+  return slot === "cross" && reviewer && workflowUsesMesh(planningBranches(workflow).length)
+    ? `cross-review-${reviewed}-${reviewer}`
+    : `${slot}-review-${reviewed}`;
+}
+
+export function benchmarkImplementationReviewTaskId(index: number) {
+  return `implementation-review-${WORKFLOW_PARTICIPANT_IDS[index] ?? "a"}`;
+}
+
+export function benchmarkInvestigationCrossReviewTaskId(
+  workflow: InvestigationWorkflow,
+  reviewer: WorkflowParticipantId,
+  reviewee: WorkflowParticipantId,
+) {
+  return workflowUsesMesh(investigationInvestigators(workflow).length)
+    ? `cross-review-${reviewer}-${reviewee}`
+    : `cross-review-${reviewer}`;
+}
+
 export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
   if ("reviewerA" in run) {
     return [
-      ...(["reviewerA", "reviewerB"] as const).map((key, index) => {
-        const stage = run[key];
+      ...codeReviewReviewers(run).map(({ id, reviewer: stage }) => {
         return {
-          id: index === 0 ? "reviewer-a" : "reviewer-b",
+          id: `reviewer-${id}`,
           threadId: stage.threadId,
           slot: stage.slot,
           status: stage.status,
@@ -132,30 +168,17 @@ export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
   }
   if ("investigatorA" in run) {
     const tasks: BenchmarkTask[] = [];
-    for (const [suffix, stage] of [
-      ["a", run.investigatorA],
-      ["b", run.investigatorB],
-    ] as const) {
-      tasks.push(
-        {
-          id: `investigator-${suffix}`,
-          threadId: stage.investigationThreadId,
-          slot: stage.slot,
-          status: stage.investigationStatus,
-          turnId: stage.investigationTurnId,
-          messageId: stage.investigationMessageId,
-          commandId: stage.investigationDispatchCommandId,
-        },
-        {
-          id: `cross-review-${suffix}`,
-          threadId: stage.crossReviewThreadId,
-          slot: stage.slot,
-          status: stage.crossReviewStatus,
-          turnId: stage.crossReviewTurnId,
-          messageId: stage.crossReviewMessageId,
-          commandId: stage.crossReviewDispatchCommandId,
-        },
-      );
+    const investigators = investigationInvestigators(run);
+    for (const { id: suffix, investigator: stage } of investigators) {
+      tasks.push({
+        id: `investigator-${suffix}`,
+        threadId: stage.investigationThreadId,
+        slot: stage.slot,
+        status: stage.investigationStatus,
+        turnId: stage.investigationTurnId,
+        messageId: stage.investigationMessageId,
+        commandId: stage.investigationDispatchCommandId,
+      });
       if (run.selfReviewEnabled)
         tasks.push({
           id: `self-review-${suffix}`,
@@ -166,6 +189,19 @@ export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
           messageId: stage.selfReviewMessageId,
           commandId: stage.selfReviewDispatchCommandId,
         });
+    }
+    for (const review of investigationCrossReviews(run)) {
+      const reviewer = investigators.find(({ id }) => id === review.reviewerId)?.investigator;
+      if (!reviewer) continue;
+      tasks.push({
+        id: benchmarkInvestigationCrossReviewTaskId(run, review.reviewerId, review.revieweeId),
+        threadId: review.threadId,
+        slot: reviewer.slot,
+        status: review.status,
+        turnId: review.turnId,
+        messageId: review.messageId,
+        commandId: review.dispatchCommandId,
+      });
     }
     tasks.push({
       id: "synthesis",
@@ -178,7 +214,7 @@ export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
   }
 
   const tasks: BenchmarkTask[] = [];
-  for (const branch of [run.branchA, run.branchB]) {
+  for (const branch of planningBranches(run)) {
     tasks.push(
       {
         id: `author-${branch.branchId}`,
@@ -200,11 +236,11 @@ export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
       },
     );
     for (const review of branch.reviews) {
-      const peer = branch.branchId === "a" ? run.branchB : run.branchA;
+      const reviewer = planReviewReviewerBranchId(run, branch.branchId, review);
       tasks.push({
-        id: `${review.slot}-review-${branch.branchId}`,
+        id: benchmarkPlanReviewTaskId(run, branch.branchId, review.slot, reviewer),
         ...review,
-        slot: review.slot === "self" ? branch.authorSlot : peer.authorSlot,
+        slot: requirePlanningBranch(run, reviewer).authorSlot,
         turnId: review.pinnedTurnId,
         messageId: review.pinnedAssistantMessageId,
       });
@@ -262,7 +298,7 @@ export function benchmarkTasks(run: BenchmarkWorkflow): BenchmarkTask[] {
         commandId: implementation.revisionDispatchCommandId,
       },
       ...implementation.codeReviews.map((review, index) => ({
-        id: index === 0 ? "implementation-review-a" : "implementation-review-b",
+        id: benchmarkImplementationReviewTaskId(index),
         threadId: review.threadId,
         slot: review.reviewerSlot,
         status: review.status,

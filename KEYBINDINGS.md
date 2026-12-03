@@ -101,6 +101,16 @@ See the full schema for more details: [`packages/contracts/src/keybindings.ts`](
     "when": "!terminalFocus && !dialogFocus"
   },
   {
+    "key": "alt+arrowdown",
+    "command": "timeline.nextIssue",
+    "when": "!editableFocus && !terminalFocus && !dialogFocus"
+  },
+  {
+    "key": "alt+arrowup",
+    "command": "timeline.previousIssue",
+    "when": "!editableFocus && !terminalFocus && !dialogFocus"
+  },
+  {
     "key": "mod+shift+a",
     "command": "composer.runtimeMode",
     "when": "isElectron && !terminalFocus && !dialogFocus"
@@ -348,9 +358,13 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
   default binding)
 - `composer.effortUp` / `composer.effortDown`: step the reasoning effort (`Mod+Alt+Up` /
   `Mod+Alt+Down` by default)
+- `timeline.nextIssue` / `timeline.previousIssue`: jump to the next or previous work log group with
+  an error or warning, opening it and focusing its header (`Alt+Down` / `Alt+Up` by default, outside
+  text fields)
 - `commandPalette.toggle`: open or close the command palette
 - `workspace.focusNext` / `workspace.focusPrevious`: move focus to the next or previous workspace area (`F6` / `Shift+F6` by default)
 - `help.shortcuts`: open or close the keyboard shortcuts reference (`Mod+/` by default)
+- `thread.regenerateTitle`: regenerate the focused thread's title. Assign a shortcut in **Settings → Keyboard**.
 - `palette.files`: open the command palette in project-file mode
 - `projectContentSearch.toggle`: open the command palette in project-content mode
 - `script.{id}.run`: run a project script by id (for example `script.test.run`)

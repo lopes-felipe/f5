@@ -1,3 +1,5 @@
+import type { ProviderRuntimeBindingWithMetadata } from "./ProviderSessionDirectory.ts";
+
 /**
  * ProviderService - Service interface for provider sessions, turns, and checkpoints.
  *
@@ -179,6 +181,10 @@ export interface ProviderServiceShape {
   readonly stopSession: (
     input: ProviderStopSessionInput,
   ) => Effect.Effect<void, ProviderServiceError>;
+  readonly stopSessionIf: <E>(
+    threadId: ThreadId,
+    check: (current: ProviderRuntimeBindingWithMetadata) => Effect.Effect<boolean, E>,
+  ) => Effect.Effect<boolean, ProviderServiceError | E>;
   /** Serialize a fresh-context record with stopping the exact idle binding. */
   readonly withStoppedSessionForCompaction?: (input: {
     readonly threadId: ThreadId;

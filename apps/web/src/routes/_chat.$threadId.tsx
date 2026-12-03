@@ -22,7 +22,11 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
+import { retainRemoteEnvironment } from "../wsNativeApi";
+import { environmentAllows } from "../environmentCapabilities";
+import { useRemoteEnvironments } from "../remoteEnvironments";
 
 import { Schema } from "effect";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
@@ -386,6 +390,29 @@ function ChatThreadRouteView() {
       ? (store.projects.find((project) => project.id === effectiveProjectId) ?? null)
       : null,
   );
+  const environmentId = thread?.environmentId ?? activeProject?.environmentId;
+  const { rows: environments } = useRemoteEnvironments();
+  const remote = environmentId && environments.find((row) => row.id === environmentId);
+  const remoteConnecting =
+    remote && (remote.status === "connecting" || remote.status === "installing");
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteAttempt, setRemoteAttempt] = useState(0);
+  useEffect(() => {
+    setRemoteError(null);
+    if (!environmentId || environmentId === "local") return;
+    let active = true;
+    const connection = retainRemoteEnvironment(environmentId);
+    void connection.ready.catch((error: unknown) => {
+      if (active)
+        setRemoteError(
+          error instanceof Error ? error.message : "The remote environment could not connect.",
+        );
+    });
+    return () => {
+      active = false;
+      connection.release();
+    };
+  }, [environmentId, remoteAttempt]);
   const routeThreadExists = threadExists || draftThread !== null;
   useThreadLinkPrompt(threadId, startupReady && routeThreadExists);
   useContextDocumentTitle({
@@ -393,7 +420,7 @@ function ChatThreadRouteView() {
     itemTitle: thread?.title ?? (draftThread ? "New thread" : null),
   });
   const threadDetailQuery = useThreadDetail(
-    thread || (startupReady && !draftThread) ? threadId : null,
+    (thread && !thread.offlineAt) || (startupReady && !draftThread && !thread) ? threadId : null,
   );
   const routeRenderState = resolveThreadRouteRenderState({
     startupReady,
@@ -468,7 +495,10 @@ function ChatThreadRouteView() {
     effectiveProjectId && workspaceBrowserRoot
       ? workspaceIdentityForRoot(effectiveProjectId, workspaceBrowserRoot)
       : null;
-  const previewAvailable = typeof window !== "undefined" && Boolean(window.desktopBridge?.preview);
+  const previewAvailable =
+    environmentAllows(environmentId, "preview") &&
+    typeof window !== "undefined" &&
+    Boolean(window.desktopBridge?.preview);
   const { copyToClipboard } = useCopyToClipboard<{ relativePath: string }>({
     onCopy: ({ relativePath }) => {
       toastManager.add({
@@ -803,6 +833,7 @@ function ChatThreadRouteView() {
               />
             );
           case "preview":
+            if (!environmentAllows(environmentId, "preview")) return null;
             return loadingOnly ? (
               <DiffPanelLoadingState label="Loading preview..." />
             ) : (
@@ -864,6 +895,7 @@ function ChatThreadRouteView() {
       markdownCwd,
       openWorkspaceFile,
       retryAgents,
+      environmentId,
       rightPanelState.activeSurfaceId,
       rightPanelState.isOpen,
       filePreviewVisible,
@@ -929,6 +961,37 @@ function ChatThreadRouteView() {
     return <StartupThreadRouteSkeleton />;
   }
 
+  if (thread?.offlineAt || (environmentId && environmentId !== "local" && remoteError)) {
+    return (
+      <SidebarInset className="flex h-dvh items-center justify-center bg-background text-foreground">
+        <div className="space-y-2 p-6 text-sm">
+          <p className="font-medium">{thread?.title ?? "Remote thread"}</p>
+          <p>
+            {remoteError ??
+              (remote ? remote.reason : undefined) ??
+              (remoteConnecting
+                ? "Connecting to the remote environment…"
+                : "Remote environment offline.")}
+          </p>
+          {thread?.offlineAt && (
+            <p className="text-muted-foreground">
+              {thread.offlineTurnActive ? "Turn was active" : "No active turn"} as of{" "}
+              {new Date(thread.offlineAt).toLocaleString()}
+            </p>
+          )}
+          {!remoteConnecting && (
+            <button
+              type="button"
+              className="underline"
+              onClick={() => setRemoteAttempt((attempt) => attempt + 1)}
+            >
+              Reconnect
+            </button>
+          )}
+        </div>
+      </SidebarInset>
+    );
+  }
   if (!routeThreadExists) {
     if (threadDetailQuery.isError && !threadDetailQuery.isFetching) {
       return (

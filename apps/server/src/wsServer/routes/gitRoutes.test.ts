@@ -52,6 +52,7 @@ const makeRoutes = (options: Options = {}) => {
     },
     gitManager: {
       status: member("status"),
+      invalidateStatus: () => Effect.void,
       resolvePullRequest: member("resolvePullRequest"),
       preparePullRequestThread: switching("preparePullRequestThread"),
       runStackedAction: switching("runStackedAction"),
@@ -63,6 +64,7 @@ const makeRoutes = (options: Options = {}) => {
         expect(ws).toBe(socket);
         calls.push(["progress", event]);
       }),
+    publishStatusProgress: () => Effect.void,
     createWorktree: member("createWorktree"),
     prepareWorktree: member("prepareWorktree"),
     runtime: Effect.suspend(() =>

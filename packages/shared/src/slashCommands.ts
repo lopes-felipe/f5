@@ -197,7 +197,7 @@ export function buildSlashComposerMenuItems(input: {
   if (!query) {
     return slashItems;
   }
-  return slashItems.filter((item) => {
+  const matches = slashItems.filter((item) => {
     if (item.type === "slash-command") {
       return (
         item.command.includes(query) ||
@@ -211,6 +211,11 @@ export function buildSlashComposerMenuItems(input: {
       item.description.toLowerCase().includes(query)
     );
   });
+  const exactMatchIndex = matches.findIndex((item) => item.label.toLowerCase() === "/" + query);
+  if (exactMatchIndex > 0) {
+    matches.unshift(...matches.splice(exactMatchIndex, 1));
+  }
+  return matches;
 }
 
 export function buildComposerSkillReplacement(skillName: string, provider?: ProviderKind): string {

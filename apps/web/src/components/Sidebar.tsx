@@ -37,7 +37,8 @@ import { getMostRecentProject, getMostRecentThreadForProject } from "../lib/thre
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { useStore } from "../store";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { gitStatusQueryOptions } from "../lib/gitReactQuery";
+import { gitStatusQueryOptions, useObservedChatGitStatus } from "../lib/gitReactQuery";
+import { environmentAllows } from "../environmentCapabilities";
 import { resolveThreadPullRequests, threadBranchPullRequest } from "../lib/threadPullRequests";
 import {
   linkedPullRequestLookupCwd,
@@ -89,6 +90,7 @@ import { setWorkflowArchived } from "../archiveActions";
 import {
   findShelfBucketForThread,
   polledSidebarGitStatusCwds,
+  sharedFolderWorkflowThreadIds,
   sidebarPullRequestLinkTargets,
   reconcileFrozenOrder,
   type SidebarShelfBucket,
@@ -292,15 +294,31 @@ export default function Sidebar() {
     () => new Map(projects.map((project) => [project.id, project] as const)),
     [projects],
   );
+  const sharedFolderThreadIds = useMemo(
+    () =>
+      sharedFolderWorkflowThreadIds({
+        planningWorkflows,
+        codeReviewWorkflows,
+        investigationWorkflows,
+      }),
+    [codeReviewWorkflows, investigationWorkflows, planningWorkflows],
+  );
   const threadGitTargets = useMemo(
     () =>
-      threads.map((thread) => ({
-        threadId: thread.id,
-        branch: thread.branch,
-        archived: thread.archivedAt !== null,
-        cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
-      })),
-    [projectById, threads],
+      threads
+        .filter((thread) => !thread.environmentId || thread.environmentId === "local")
+        .map((thread) => ({
+          threadId: thread.id,
+          // A workflow thread in the shared project folder has no branch PR of its own: its
+          // recorded branch is the folder's checkout. Only its linked PRs (the reviewed PR) count.
+          branch:
+            thread.worktreePath === null && sharedFolderThreadIds.has(thread.id)
+              ? null
+              : thread.branch,
+          archived: thread.archivedAt !== null,
+          cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
+        })),
+    [projectById, sharedFolderThreadIds, threads],
   );
   const threadGitStatusCwds = useMemo(
     () => [
@@ -313,9 +331,11 @@ export default function Sidebar() {
     ],
     [threadGitTargets],
   );
+  const activeChatGit = useObservedChatGitStatus(routeThreadId);
+  const activeChatCwd = activeChatGit?.cwd ?? null;
   const polledGitStatusCwds = useMemo(
-    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId),
-    [routeThreadId, threadGitTargets],
+    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId, activeChatCwd),
+    [activeChatCwd, routeThreadId, threadGitTargets],
   );
   const threadGitStatusQueries = useQueries({
     queries: threadGitStatusCwds.map((cwd) => ({
@@ -324,13 +344,14 @@ export default function Sidebar() {
         autoRefresh: appSettings.gitStatusAutoRefreshIntervalSeconds > 0,
         staleTimeMs: 30_000,
         refetchIntervalMs: appSettings.gitStatusAutoRefreshIntervalSeconds * 1000,
-        // Rows only show the branch's PR, so they never fetch from the remote.
         includeRemote: false,
         // Focus and reconnect respect the 30 s stale time instead of refetching every row.
         refetchOnFocus: true,
         refetchOnReconnect: true,
         priority: "background",
       }),
+      // The active chat owns this query. Its exact key can differ from the local poll.
+      ...(activeChatGit?.cwd === cwd ? { queryKey: activeChatGit.queryKey } : {}),
       enabled: polledGitStatusCwds.has(cwd),
     })),
   });
@@ -345,7 +366,10 @@ export default function Sidebar() {
       const status = query?.data;
       if (status) {
         statusByCwd.set(cwd, status);
-      } else if (query?.status === "pending" && polledGitStatusCwds.has(cwd)) {
+      } else if (
+        query?.status === "pending" &&
+        (polledGitStatusCwds.has(cwd) || cwd === activeChatCwd)
+      ) {
         pendingCwds.add(cwd);
       }
     }
@@ -360,7 +384,13 @@ export default function Sidebar() {
       }
     }
     return { prByThreadId: map, prPendingThreadIds: pending };
-  }, [polledGitStatusCwds, threadGitStatusCwds, threadGitStatusQueries, threadGitTargets]);
+  }, [
+    activeChatCwd,
+    polledGitStatusCwds,
+    threadGitStatusCwds,
+    threadGitStatusQueries,
+    threadGitTargets,
+  ]);
   const threadPullRequestLookupCwds = useMemo(
     () =>
       new Map(
@@ -456,11 +486,31 @@ export default function Sidebar() {
       threads,
     ],
   );
+  // Threads with a linked PR whose state is still loading: like a branch PR's git status,
+  // "no PR" isn't known for them yet.
+  const linkPendingThreadIds = useMemo(
+    () =>
+      new Set(
+        threads.flatMap((thread) => {
+          const lookupCwd = threadPullRequestLookupCwds.get(thread.id) ?? null;
+          const externalCwds = externalCwdsByProject.get(thread.projectId);
+          return thread.pullRequests?.some((link) =>
+            linkedPullRequestState.isPending(
+              linkedRepositoryCwd(lookupCwd, link.repositoryPath, externalCwds),
+              link.url,
+            ),
+          )
+            ? [thread.id]
+            : [];
+        }),
+      ),
+    [externalCwdsByProject, linkedPullRequestState, threadPullRequestLookupCwds, threads],
+  );
   const indicatorsForThread: SidebarIndicatorsForThread = (thread) => ({
     threadStatus: pillForStatus(threadStatusById.get(thread.id) ?? "none"),
     isUnread: unreadThreadIds.has(thread.id),
     prStatus: prStatusByThreadId.get(thread.id) ?? null,
-    prPending: prPendingThreadIds.has(thread.id),
+    prPending: prPendingThreadIds.has(thread.id) || linkPendingThreadIds.has(thread.id),
   });
   const projectSidebarListsById = useMemo(
     () =>
@@ -811,18 +861,21 @@ export default function Sidebar() {
       // The home for threads without a project has no path, worktrees or identity to change.
       const menuProject = projects.find((entry) => entry.id === projectId);
       const scratch = isScratchProject(menuProject);
+      const local = environmentAllows(menuProject?.environmentId, "localPath");
       const clicked = await api.contextMenu.show(
         scratch
           ? [{ id: "settle-idle", label: "Settle idle threads" }]
-          : [
-              { id: "toggle-pin", label: menuProject?.pinned ? "Unpin project" : "Pin project" },
-              { id: "worktrees", label: "Worktrees…" },
-              { id: "settle-idle", label: "Settle idle threads" },
-              { id: "settings", label: "Project settings…" },
-              { id: "change-path", label: "Change project path..." },
-              { id: "rename", label: "Rename project" },
-              { id: "delete", label: "Remove project", destructive: true },
-            ],
+          : (
+              [
+                { id: "toggle-pin", label: menuProject?.pinned ? "Unpin project" : "Pin project" },
+                { id: "worktrees", label: "Worktrees…" },
+                { id: "settle-idle", label: "Settle idle threads" },
+                { id: "settings", label: "Project settings…" },
+                { id: "change-path", label: "Change project path..." },
+                { id: "rename", label: "Rename project" },
+                { id: "delete", label: "Remove project", destructive: true },
+              ] as const
+            ).filter((item) => local || ["toggle-pin", "rename", "delete"].includes(item.id)),
         position,
       );
       const project = projects.find((entry) => entry.id === projectId);
@@ -1030,7 +1083,12 @@ export default function Sidebar() {
       }
 
       if (command === "workflow.new") {
-        if (!projectId || isScratchProject(projects.find((entry) => entry.id === projectId)))
+        const project = projects.find((entry) => entry.id === projectId);
+        if (
+          !projectId ||
+          isScratchProject(project) ||
+          !environmentAllows(project?.environmentId, "workflows")
+        )
           return;
         event.preventDefault();
         event.stopPropagation();

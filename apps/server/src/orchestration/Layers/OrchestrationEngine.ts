@@ -5,6 +5,7 @@ import {
   prepareWorkflowBenchmarkDispatch,
   reconcileMissingBenchmarkOutputs,
 } from "../workflowBenchmarkPersistence.ts";
+import { makeQueueHolds } from "../../nextTurnQueue/Layers/queueHolds.ts";
 import { hydrateDeciderReadModel, withoutDeletedThreadDetails } from "../deciderReadModel.ts";
 import { coldThreadIdsOf, eventThreadId, withThreadActivities } from "../coldThreadActivities.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -99,6 +100,7 @@ import { withStartupPhaseTiming } from "../../startupTiming.ts";
 
 interface CommandEnvelope {
   command: OrchestrationCommand;
+  guard?: import("../Services/OrchestrationEngine.ts").OrchestrationCommandGuard;
   workspaceWrite?: WorkspaceWrite | null;
   result: Deferred.Deferred<{ sequence: number }, OrchestrationDispatchError>;
   startedAtMs: number;
@@ -166,6 +168,15 @@ function controlCommandConflict(existing: CommandEnvelope, command: Orchestratio
       });
 }
 
+/** Commands whose decision reads live provider snapshots (read-only workflow certification). */
+const COMMANDS_READING_PROVIDER_SNAPSHOTS: ReadonlySet<string> = new Set([
+  "thread.turn.start",
+  "project.workflow.create",
+  "project.code-review-workflow.create",
+  "project.investigation-workflow.create",
+  "project.debug-workflow.create",
+]);
+
 /** Only unclaimed control delivery expires; a running side effect keeps its lease. */
 export const ControlDeliveryClock = ServiceMap.Reference<() => number>(
   "f5/orchestration/ControlDeliveryClock",
@@ -175,6 +186,7 @@ const CONTROL_DELIVERY_TIMEOUT_MS = 30_000;
 
 const makeOrchestrationEngine = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const queueHolds = makeQueueHolds(sql);
   const transitions = yield* Effect.serviceOption(WorkspaceTransitions);
   const queueStore = yield* Effect.serviceOption(NextTurnQueueStore);
   const commitSideEffects = makeCommitSideEffects({ sql, transitions, queueStore });
@@ -634,7 +646,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           if (active && active.operationId !== envelope.workspaceWrite?.operationId)
             return yield* new OrchestrationCommandInvariantError({
               commandType: command.type,
-              detail: "A workspace transition must be resolved before continuing.",
+              detail: "A workspace switch is still running. Wait for it to finish.",
             });
           if (!changingWorkspace || command.type !== "thread.meta.update") return;
           const thread = readModel.threads.find((entry) => entry.id === command.threadId);
@@ -649,6 +661,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             !thread ||
             thread.branch !== write.expected.branch ||
             thread.worktreePath !== write.expected.worktreePath ||
+            (write.verifyObservation &&
+              (thread.session?.activeTurnId || thread.latestTurn?.state === "running")) ||
             (!write.operationId &&
               !write.observation &&
               (thread.session?.updatedAt ?? null) !== write.expected.sessionUpdatedAt)
@@ -720,6 +734,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             envelope.command,
             projectionSnapshotQuery.getRetainedThreadDetails,
           );
+        if (envelope.guard && !envelope.guard(commandReadModel))
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: envelope.command.type,
+            detail: "The action is no longer current.",
+          });
         const dispatchCommand =
           command.type === "thread.turn.start" || command.type === "thread.turn.steer"
             ? yield* prepareWorkflowBenchmarkDispatch(
@@ -733,15 +752,18 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           nativeRemovedMessageIds,
           command: dispatchCommand,
           readModel: commandReadModel,
-          ...(envelope.command.type === "thread.turn.start" && providerRegistry._tag === "Some"
+          ...(COMMANDS_READING_PROVIDER_SNAPSHOTS.has(envelope.command.type) &&
+          providerRegistry._tag === "Some"
             ? { providerInstances: yield* providerRegistry.value.getProviders }
             : {}),
         });
         const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
+        yield* envelope.workspaceWrite?.verifyObservation ?? Effect.void;
         const committedCommand = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               yield* checkWorkspaceBarrier;
+              yield* envelope.workspaceWrite?.commitObservation ?? Effect.void;
               if (
                 envelope.command.type === "thread.compacted.record" &&
                 envelope.command.freshSessionGuard
@@ -930,6 +952,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               const lastSavedEvent = committedEvents.at(-1) ?? null;
               if (lastSavedEvent === null) {
+                if (envelope.command.type === "thread.import") {
+                  // A concurrent import may already have applied this history.
+                  const lastSequence = nextReadModel.snapshotSequence;
+                  yield* commandReceiptRepository.upsert({
+                    commandId: envelope.command.commandId,
+                    aggregateKind: aggregateRef.aggregateKind,
+                    aggregateId: aggregateRef.aggregateId,
+                    acceptedAt: new Date().toISOString(),
+                    resultSequence: lastSequence,
+                    status: "accepted",
+                    error: null,
+                  });
+                  return { committedEvents, lastSequence, nextReadModel } as const;
+                }
                 return yield* new OrchestrationCommandInvariantError({
                   commandType: envelope.command.type,
                   detail: "Command produced no events.",
@@ -967,14 +1003,29 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 ) {
                   // Consume only this setup handoff's ownership in the completion transaction.
                   // Manual and unrelated pauses remain untouched.
-                  yield* sql`UPDATE next_turn_queue_state SET
+                  const consumed = yield* sql`UPDATE next_turn_queue_state SET
                     worktree_block_token=NULL,
-                    paused=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN 0 ELSE paused END,
-                    pause_detail=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_detail END,
-                    resumed_at=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN ${lastSavedEvent.occurredAt} ELSE resumed_at END,
-                    pause_reason_code=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_reason_code END,
                     revision=revision+1
-                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})`;
+                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})
+                    RETURNING thread_id`;
+                  if (consumed.length > 0) {
+                    for (const reason of [
+                      "worktree_setup_failed",
+                      "worktree_setup_cancelled",
+                      "worktree_setup_cancelled_kept",
+                    ] as const) {
+                      for (const token of [record.setupOwnerOperationId, null])
+                        yield* queueHolds
+                          .releaseHold({
+                            threadId: record.threadId,
+                            kind: "workspace",
+                            onlyIfReason: reason,
+                            onlyIfToken: token,
+                            actor: "workspace-transition",
+                          })
+                          .pipe(Effect.orDie);
+                    }
+                  }
                 }
                 yield* transitions.value
                   .update(record, { phase: "completed", error: null })
@@ -1325,7 +1376,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       ? Effect.void
       : Effect.promise(() => NodeFS.rmdir(created.folder!).catch(() => undefined));
 
-  const dispatch: OrchestrationEngineShape["dispatch"] = (incoming) =>
+  const dispatch: OrchestrationEngineShape["dispatch"] = (incoming, guard) =>
     Effect.gen(function* () {
       const created: { folder: string | undefined } = { folder: undefined };
       const command = yield* withScratchFolder(incoming, created);
@@ -1362,11 +1413,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               branch: workspace.branch,
             },
             command.type === "thread.turn.start",
-            {
-              allowBranchDrift:
-                command.expectedTurnId !== undefined &&
-                thread.session?.activeTurnId === command.expectedTurnId,
-            },
           ).pipe(
             Effect.mapError((error) =>
               error instanceof WorktreeInspectionError
@@ -1434,6 +1480,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       const envelope: CommandEnvelope = {
         command,
         result,
+        ...(guard ? { guard } : {}),
         startedAtMs: Date.now(),
         admissionOrder: 0,
         workspaceWrite: yield* WorkspaceWriteContext,

@@ -9,13 +9,19 @@ import { createServer } from "node:http";
 import { Effect, Option } from "effect";
 import { afterEach, describe, it, expect } from "vitest";
 import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
-import { detectMcpImports, readMcpImportFile } from "./McpImportDetection.ts";
+import {
+  detectMcpImports,
+  otherClientConfigFiles,
+  readMcpImportFile,
+  serverUserConfigLocation,
+} from "./McpImportDetection.ts";
 import { probeMcpServer } from "./McpProbe.ts";
 import {
   collectMcpSecrets,
   resolveMcpSecrets,
   validateStoredMcpSecrets,
 } from "./McpSecretResolver.ts";
+import { resolvedMcpSecretsIn } from "./mcpResolvedSecrets.ts";
 import type { ServerSecretStoreShape } from "../auth/Services/ServerSecretStore.ts";
 
 const dirs: string[] = [];
@@ -125,6 +131,96 @@ describe("MCP feature boundaries", () => {
       "codex",
     ]);
   });
+  it("offers Cursor, VS Code, Claude Desktop, and OpenCode servers without preselecting them", async () => {
+    const dir = await temp();
+    const project = join(dir, "project");
+    const xdg = join(dir, "xdg");
+    await mkdir(join(dir, ".cursor"), { recursive: true });
+    await mkdir(join(project, ".vscode"), { recursive: true });
+    await mkdir(join(xdg, "opencode"), { recursive: true });
+    await writeFile(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { cursor_user: { command: "cursor-server" } } }),
+    );
+    await writeFile(
+      join(project, ".vscode", "mcp.json"),
+      `{
+  // VS Code allows comments and trailing commas.
+  "servers": { "vscode": { "type": "http", "url": "https://vscode.example/mcp", }, },
+  "inputs": [],
+}`,
+    );
+    await writeFile(
+      join(xdg, "opencode", "opencode.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          oc_local: { type: "local", command: ["npx", "server"], environment: { K: "{env:K}" } },
+          oc_remote: { type: "remote", url: "https://oc.example/mcp", enabled: false },
+        },
+      }),
+    );
+    const result = await detectMcpImports({
+      environment: { HOME: dir, XDG_CONFIG_HOME: xdg, CLAUDE_CONFIG_DIR: join(dir, "none") },
+      cwd: project,
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.candidates.map((entry) => [entry.name, entry.selectedByDefault])).toEqual([
+      ["cursor_user", false],
+      ["oc_local", false],
+      ["oc_remote", false],
+      ["vscode", false],
+    ]);
+    expect(result.candidates[1]!.server).toEqual({
+      type: "stdio",
+      command: "npx",
+      args: ["server"],
+      env: { K: "${env:K}" },
+    });
+    expect(result.candidates[2]!.server).toMatchObject({ type: "http", enabled: false });
+    expect(result.candidates[3]!.server).toMatchObject({
+      type: "http",
+      url: "https://vscode.example/mcp",
+    });
+  });
+  it("lists other clients' configuration paths per platform", () => {
+    expect(
+      otherClientConfigFiles({ environment: {}, home: "/Users/a", cwd: "/w", platform: "darwin" }),
+    ).toEqual([
+      "/Users/a/.cursor/mcp.json",
+      "/Users/a/Library/Application Support/Code/User/mcp.json",
+      "/Users/a/Library/Application Support/Claude/claude_desktop_config.json",
+      "/Users/a/.config/opencode/opencode.json",
+      "/Users/a/.config/opencode/opencode.jsonc",
+      "/w/.cursor/mcp.json",
+      "/w/.vscode/mcp.json",
+      "/w/opencode.json",
+      "/w/opencode.jsonc",
+    ]);
+    expect(
+      otherClientConfigFiles({
+        environment: { APPDATA: "C:\\Users\\a\\AppData\\Roaming" },
+        home: "C:\\Users\\a",
+        platform: "win32",
+      })[2],
+    ).toBe("C:\\Users\\a\\AppData\\Roaming\\Claude\\claude_desktop_config.json");
+  });
+  it("refuses to test a server that needs an unset environment variable", async () => {
+    const result = await Effect.runPromise(
+      probeMcpServer(
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          serverName: "needs-env",
+          server: { type: "http", url: "https://${env:F5_TEST_UNSET_HOST}/mcp" },
+        },
+        { environment: {}, cwd: tmpdir() },
+      ),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: "This server needs the environment variable F5_TEST_UNSET_HOST, which is not set.",
+    });
+  });
   it("ignores Codex TOML without MCP servers during detection", async () => {
     const dir = await temp();
     await mkdir(join(dir, ".codex"));
@@ -135,7 +231,156 @@ describe("MCP feature boundaries", () => {
     expect(await detectMcpImports({ environment: { HOME: dir } })).toEqual({
       candidates: [],
       issues: [],
+      readFiles: [join(dir, ".codex/config.toml")],
     });
+  });
+  async function separateProfileFixture() {
+    const dir = await temp();
+    const user = join(dir, "user");
+    const project = join(dir, "project");
+    const userConfig = join(user, "cfg");
+    // Where otherClientConfigFiles looks for VS Code's user mcp.json on this platform.
+    const userAppData =
+      process.platform === "darwin" ? join(user, "Library", "Application Support") : userConfig;
+    const profileHome = join(dir, "profile", "provider-homes", "claude");
+    const profileCodex = join(dir, "profile", "provider-homes", "codex");
+    await mkdir(join(user, ".cursor"), { recursive: true });
+    await mkdir(join(user, ".codex"), { recursive: true });
+    await mkdir(join(userAppData, "Code", "User"), { recursive: true });
+    await mkdir(join(profileHome, ".claude"), { recursive: true });
+    await mkdir(profileCodex, { recursive: true });
+    await mkdir(project, { recursive: true });
+    await writeFile(
+      join(user, ".claude.json"),
+      JSON.stringify({
+        mcpServers: { personal_claude: { command: "a" } },
+        projects: { [project]: { mcpServers: { personal_project: { command: "p" } } } },
+      }),
+    );
+    await writeFile(
+      join(user, ".codex", "config.toml"),
+      '[mcp_servers.personal_codex]\ncommand="b"',
+    );
+    await writeFile(
+      join(user, ".cursor", "mcp.json"),
+      JSON.stringify({
+        mcpServers: { cursor_user: { command: "c" }, profile_claude: { command: "x" } },
+      }),
+    );
+    await writeFile(
+      join(userAppData, "Code", "User", "mcp.json"),
+      JSON.stringify({ servers: { vscode_user: { type: "http", url: "https://v.example/mcp" } } }),
+    );
+    await writeFile(
+      join(profileHome, ".claude", ".claude.json"),
+      JSON.stringify({ mcpServers: { profile_claude: { command: "d" } } }),
+    );
+    return {
+      user,
+      project,
+      profileHome,
+      environment: {
+        F5_PROFILE_ISOLATED: "1",
+        HOME: profileHome,
+        CLAUDE_CONFIG_DIR: join(profileHome, ".claude"),
+        CODEX_HOME: profileCodex,
+        XDG_CONFIG_HOME: join(profileHome, ".config"),
+      },
+      userLocation: () => ({
+        home: user,
+        environment: { HOME: user, XDG_CONFIG_HOME: userConfig, APPDATA: userConfig },
+      }),
+    };
+  }
+  it("reads the user's own home in a separate profile only when asked", async () => {
+    const fixture = await separateProfileFixture();
+    const withoutHome = await detectMcpImports({
+      environment: fixture.environment,
+      cwd: fixture.project,
+      userLocation: fixture.userLocation,
+    });
+    expect(withoutHome.candidates.map((entry) => entry.name)).toEqual(["profile_claude"]);
+    expect(withoutHome.readFiles).toEqual([join(fixture.profileHome, ".claude", ".claude.json")]);
+    expect(withoutHome.userHome).toEqual({ path: fixture.user, included: false });
+
+    const result = await detectMcpImports({
+      environment: fixture.environment,
+      cwd: fixture.project,
+      includeUserHome: true,
+      userLocation: fixture.userLocation,
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.userHome).toEqual({ path: fixture.user, included: true });
+    expect(result.candidates.map((entry) => [entry.name, entry.selectedByDefault])).toEqual([
+      ["profile_claude", undefined],
+      ["personal_claude", false],
+      ["personal_project", false],
+      ["personal_codex", false],
+      ["cursor_user", false],
+      ["profile_claude", false],
+      ["vscode_user", false],
+    ]);
+    // The Cursor copy of profile_claude is flagged against the profile's own entry.
+    expect(result.candidates[5]!.issues).toEqual([
+      expect.objectContaining({ field: "name", severity: "warning" }),
+    ]);
+    expect(result.readFiles).toHaveLength(5);
+  });
+  it("keeps the Default profile on the account's home even when asked for the user's", async () => {
+    const dir = await temp();
+    await mkdir(join(dir, ".cursor"));
+    await writeFile(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { cursor_user: { command: "c" } } }),
+    );
+    await writeFile(
+      join(dir, ".claude.json"),
+      JSON.stringify({ mcpServers: { account: { command: "a" } } }),
+    );
+    let asked = false;
+    const result = await detectMcpImports({
+      // CLAUDE_CONFIG_DIR is blank, so it must fall back to HOME, not the working directory.
+      environment: { HOME: dir, CLAUDE_CONFIG_DIR: " " },
+      includeUserHome: true,
+      userLocation: () => {
+        asked = true;
+        return { home: join(dir, "elsewhere"), environment: {} };
+      },
+    });
+    expect(asked).toBe(false);
+    expect(result.userHome).toBeUndefined();
+    expect(result.candidates.map((entry) => [entry.name, entry.selectedByDefault])).toEqual([
+      ["account", undefined],
+      ["cursor_user", false],
+    ]);
+  });
+  it("reads a file reached through two spellings once", async () => {
+    const dir = await temp();
+    const codex = join(dir, "codex");
+    await mkdir(codex);
+    await symlink(codex, join(dir, "codex-link"));
+    await writeFile(join(codex, "config.toml"), '[mcp_servers.once]\ncommand="a"');
+    const result = await detectMcpImports({
+      environment: { F5_PROFILE_ISOLATED: "1", HOME: join(dir, "profile"), CODEX_HOME: codex },
+      includeUserHome: true,
+      userLocation: () => ({
+        home: join(dir, "user"),
+        environment: { CODEX_HOME: join(dir, "codex-link") },
+      }),
+    });
+    expect(result.candidates.map((entry) => entry.name)).toEqual(["once"]);
+    expect(result.readFiles).toEqual([join(codex, "config.toml")]);
+  });
+  it("finds the server user's home from HOME, then the account database", () => {
+    expect(serverUserConfigLocation({ HOME: "/work/home" }, () => "/home/a").home).toBe(
+      "/work/home",
+    );
+    expect(serverUserConfigLocation({ HOME: "" }, () => "/home/a").home).toBe("/home/a");
+    expect(
+      serverUserConfigLocation({}, () => {
+        throw new Error("no account entry");
+      }).home.length,
+    ).toBeGreaterThan(0);
   });
   it("refuses symlinks, directories, and oversized import files", async () => {
     const dir = await temp();
@@ -204,7 +449,7 @@ describe("MCP feature boundaries", () => {
     // The first effect acquires admission before yielding to spawn.
     await new Promise((resolve) => setTimeout(resolve, 50));
     const second = await Effect.runPromise(probe());
-    expect(second.error).toBe("A test is already running.");
+    expect(second.error).toBe("This server is already being tested.");
     expect((await first).ok).toBe(false);
   });
   it("kills a forked grandchild after a successful probe", async () => {
@@ -296,7 +541,9 @@ describe("MCP feature boundaries", () => {
         execution,
       ),
     );
-    expect(result.error).toBe("A test is already running.");
+    expect(result.error).toBe(
+      "Too many tests are running (limit 4). Wait for one to finish and try again.",
+    );
     expect((await Promise.all(pending)).every((entry) => !entry.ok)).toBe(true);
   });
   it("recognizes HTTP 401 without beginning an authentication flow", async () => {
@@ -368,6 +615,31 @@ describe("MCP feature boundaries", () => {
     await expect(Effect.runPromise(validateStoredMcpSecrets(servers, store))).rejects.toThrow(
       "missing.headers.Authorization",
     );
+    // References inside values, arguments and URLs resolve too, and are remembered for redaction.
+    const reference = "${f5-secret:" + id + "}";
+    const embedded = await Effect.runPromise(
+      resolveMcpSecrets(
+        {
+          cli: {
+            type: "stdio",
+            command: "node",
+            args: [`--token=${reference}`],
+            env: { AUTH: `Bearer ${reference}` },
+          },
+          remote: { type: "http", url: `https://example.com/mcp?key=${reference}` },
+        },
+        store,
+      ),
+    );
+    expect(embedded.issues).toEqual([]);
+    expect(embedded.servers.cli?.args).toEqual(["--token=private-value"]);
+    expect(embedded.servers.cli?.env?.AUTH).toBe("Bearer private-value");
+    expect(embedded.servers.remote?.url).toBe("https://example.com/mcp?key=private-value");
+    // The whole field and the value itself, longest first.
+    expect(resolvedMcpSecretsIn("--token=private-value")).toEqual([
+      "--token=private-value",
+      "private-value",
+    ]);
     await Effect.runPromise(collectMcpSecrets(store, servers));
     expect(removed).toEqual(["mcp-secret-stale"]);
   });

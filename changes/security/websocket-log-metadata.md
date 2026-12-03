@@ -1,0 +1,1 @@
+- Keep WebSocket push logs limited to event metadata so messages and tool output stay out of server diagnostics.

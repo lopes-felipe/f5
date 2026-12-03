@@ -19,9 +19,9 @@ const browserConfig = mergeConfig(
       },
     },
     server: {
-      // Transforming the first "use memo" module loads Babel and the React
-      // Compiler (about half a second); do it at startup instead of inside
-      // whichever test first renders an annotated component.
+      // Loading Babel and the React Compiler on the first transformed web module
+      // takes about half a second; warm up a representative component at startup
+      // instead of paying that cost inside whichever browser test runs first.
       warmup: { clientFiles: ["./src/components/Sidebar.tsx"] },
     },
     test: {
@@ -45,5 +45,6 @@ const browserConfig = mergeConfig(
   }),
 );
 
-// Vite merges reporter arrays; replace them here to avoid writing each report twice.
+// Vite merges reporter and setup-file arrays, and vite.config.ts already applies
+// ciTestReports(); replace them here so each report and the quarantine hook appear once.
 export default { ...browserConfig, test: { ...browserConfig.test, ...ciTestReports() } };

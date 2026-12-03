@@ -112,6 +112,8 @@ const fixture = Effect.gen(function* () {
     calls: 0,
     fail: false,
     rateLimited: false,
+    forbidden: false,
+    timelineFails: false,
     queueFail: false,
     delay: false,
     closed: false,
@@ -130,7 +132,7 @@ const fixture = Effect.gen(function* () {
         if (state.fail)
           return yield* new SourceControlProviderError({
             provider: "gitlab",
-            kind: state.rateLimited ? "rate_limited" : "network",
+            kind: state.rateLimited ? "rate_limited" : state.forbidden ? "forbidden" : "network",
             operation: "test",
             detail: "private-do-not-leak",
             ...(state.rateLimited
@@ -153,7 +155,16 @@ const fixture = Effect.gen(function* () {
         };
       }),
     getTimeline: () =>
-      Effect.succeed({ entries: state.comments, pageInfo, refreshedAt: now, stale: false }),
+      state.timelineFails
+        ? Effect.fail(
+            new SourceControlProviderError({
+              provider: "gitlab",
+              kind: "network",
+              operation: "timeline",
+              detail: "network unavailable",
+            }),
+          )
+        : Effect.succeed({ entries: state.comments, pageInfo, refreshedAt: now, stale: false }),
     getReviewThreads: () =>
       Effect.succeed({ threads: [], pageInfo, comparisonVersion: "head:base", refreshedAt: now }),
   };
@@ -379,7 +390,7 @@ it.effect("rejects a late result after stop/restart and cancels queued wakes on 
   ),
 );
 it.effect(
-  "rate limits pause without failure credit; eight failed reads stop and explain the watch",
+  "survives host outages and stops after eight permanent detail failures even if activity fails",
   () =>
     run((f) =>
       Effect.gen(function* () {
@@ -392,12 +403,32 @@ it.effect(
         assert.equal(f.state.calls, 1);
         yield* TestClock.adjust("5 minutes");
         f.state.rateLimited = false;
+        f.state.forbidden = true;
+        yield* f.service.sweep;
+        assert.equal((yield* f.watches.get(threadId, key))?.readFailures, 1);
+        yield* TestClock.adjust("2 minutes");
+        f.state.forbidden = false;
+        for (let i = 0; i < 15; i++) {
+          yield* f.service.sweep;
+          yield* TestClock.adjust("2 minutes");
+        }
+        assert.equal((yield* f.watches.get(threadId, key))?.readFailures, 0);
+        f.state.fail = false;
+        f.state.checks = [
+          { name: "required", status: "success", description: null, url: null, required: true },
+        ];
+        yield* f.service.sweep;
+        assert.lengthOf(yield* f.service.list(threadId), 1);
+        assert.lengthOf(yield* f.items(), 1);
+        f.state.fail = true;
+        f.state.forbidden = true;
+        f.state.timelineFails = true;
         for (let i = 0; i < 8; i++) {
           yield* f.service.sweep;
           yield* TestClock.adjust("2 minutes");
         }
         assert.lengthOf(yield* f.service.list(threadId), 0);
-        assert.match(f.state.notices[0]!, /eight failed reads/);
+        assert.match(f.state.notices[0]!, /eight access or not-found errors/);
         assert.isFalse(f.state.notices.join().includes("private-do-not-leak"));
       }),
     ),

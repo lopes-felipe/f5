@@ -352,13 +352,13 @@ describe("GitCore unit", () => {
     ).toBe(1);
   });
 
-  it("lists every configured remote with its fetch URL", async () => {
+  it("lists every remote's fetch URL without embedded HTTP credentials", async () => {
     const scripted = makeScriptedGitService((input) => {
       if (argsEqual(input, ["rev-parse", "--git-common-dir"])) return { stdout: ".git\n" };
       if (argsEqual(input, ["remote", "-v"])) {
         return {
           stdout:
-            "origin\thttps://github.com/octo/repo.git (fetch)\norigin\thttps://github.com/octo/repo.git (push)\nupstream\tgit@gitlab.com:octo/repo.git (fetch)\nupstream\tgit@gitlab.com:octo/repo.git (push)\n",
+            "origin\thttps://user:password@github.com/octo/repo.git?token=fetch-secret (fetch)\norigin\thttps://github.com/octo/repo.git (push)\nupstream\tgit@gitlab.com:octo/repo.git (fetch)\nupstream\tgit@gitlab.com:octo/repo.git (push)\n",
         };
       }
       return {};
@@ -373,7 +373,7 @@ describe("GitCore unit", () => {
 
   it("parses porcelain status and combines staged and unstaged numstat", async () => {
     const scripted = makeScriptedGitService((input) => {
-      if (argsEqual(input, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])) {
+      if (argsEqual(input, ["rev-parse", "--symbolic-full-name", "@{upstream}"])) {
         return { stdout: "\n" };
       }
       if (argsEqual(input, ["status", "--porcelain=2", "--branch", "-z"])) {
@@ -382,13 +382,28 @@ describe("GitCore unit", () => {
             "# branch.head feature/parser\x00# branch.upstream origin/feature/parser\x00# branch.ab +2 -3\x001 .M N... 100644 100644 100644 a b src/a.ts\x00? notes.txt\x00",
         };
       }
-      if (argsEqual(input, ["diff-files", "-M", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"])
+      ) {
         return { stdout: "4\t1\tsrc/a.ts\x002\t0\tnotes.txt\x00" };
       }
-      if (argsEqual(input, ["diff", "--cached", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])
+      ) {
         return { stdout: "3\t2\tsrc/a.ts\x00" };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return { stdout: "3\t1\tsrc/a.ts\x002\t0\tnotes.txt\x00" };
       }
       return {};
@@ -571,10 +586,8 @@ describe("GitCore unit", () => {
       const scripted = makeScriptedGitService((input) => {
         if (legacy && input.args[0] === "fetch" && input.args.includes("--no-write-fetch-head"))
           return { code: 129, stderr: "error: unknown option `no-write-fetch-head'" };
-        if (
-          argsEqual(input, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
-        ) {
-          return { stdout: "origin/feature/cache\n" };
+        if (argsEqual(input, ["rev-parse", "--symbolic-full-name", "@{upstream}"])) {
+          return { stdout: "refs/remotes/origin/feature/cache\n" };
         }
         if (argsEqual(input, ["rev-parse", "--verify", "refs/remotes/origin/feature/cache"]))
           return { stdout: `${"a".repeat(40)}\n` };
@@ -665,7 +678,18 @@ describe("GitCore unit", () => {
           stdout: "# branch.oid (initial)\x00# branch.head main\x00? README.md\x00",
         };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return { code: 128, stderr: "fatal: ambiguous argument 'HEAD'" };
       }
       return {};
@@ -690,13 +714,28 @@ describe("GitCore unit", () => {
             "# branch.head main\x002 R. N... 100644 100644 100644 a b R100 dir/new name.txt\x00dir/old name.txt\x001 .M N... 100644 100644 100644 a b café.txt\x00",
         };
       }
-      if (argsEqual(input, ["diff", "--cached", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])
+      ) {
         return { stdout: "0\t0\t\x00dir/old name.txt\x00dir/new name.txt\x00" };
       }
-      if (argsEqual(input, ["diff-files", "-M", "--numstat", "-z"])) {
+      if (
+        argsEqual(input, ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"])
+      ) {
         return { stdout: "1\t0\tcafé.txt\x00" };
       }
-      if (argsEqual(input, ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"])) {
+      if (
+        argsEqual(input, [
+          "diff-index",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-M",
+          "--numstat",
+          "-z",
+          "HEAD",
+          "--",
+        ])
+      ) {
         return {
           stdout: "0\t0\t\x00dir/old name.txt\x00dir/new name.txt\x001\t0\tcafé.txt\x00",
         };
@@ -795,7 +834,7 @@ describe("GitCore unit", () => {
     });
   });
 
-  it("reuses a remote whose normalized fetch URL already matches", async () => {
+  it("reuses a clean remote when the requested URL has credentials", async () => {
     const scripted = makeScriptedGitService((input) =>
       argsEqual(input, ["remote", "-v"])
         ? {
@@ -810,7 +849,7 @@ describe("GitCore unit", () => {
       core.ensureRemote({
         cwd: process.cwd(),
         preferredName: "Octo Cat",
-        url: "https://github.com/octocat/f5/",
+        url: "https://user:password@github.com/octocat/f5/?token=fetch-secret",
       }),
     );
 
@@ -818,11 +857,12 @@ describe("GitCore unit", () => {
     expect(scripted.calls.some((call) => call.args[1] === "add")).toBe(false);
   });
 
-  it("sanitizes and suffixes a conflicting preferred remote name", async () => {
+  it.each([
+    ["https://", "https://alice@bitbucket.org/octocat/f5.git"],
+    ["https::https://", "https::https://alice:password@bitbucket.org/octocat/f5.git?token=secret"],
+  ])("adds a clean %s remote rather than reusing a credentialed one", async (prefix, dirtyUrl) => {
     const scripted = makeScriptedGitService((input) =>
-      argsEqual(input, ["remote", "-v"])
-        ? { stdout: "Octo-Cat https://github.com/other/repo (fetch)\n" }
-        : {},
+      argsEqual(input, ["remote", "-v"]) ? { stdout: "Octo-Cat " + dirtyUrl + " (fetch)\n" } : {},
     );
     const core = await makeCore(scripted.service);
 
@@ -830,7 +870,7 @@ describe("GitCore unit", () => {
       core.ensureRemote({
         cwd: process.cwd(),
         preferredName: " Octo Cat ",
-        url: "https://github.com/octocat/f5.git",
+        url: dirtyUrl,
       }),
     );
 
@@ -840,8 +880,21 @@ describe("GitCore unit", () => {
       "add",
       "--",
       "Octo-Cat-1",
-      "https://github.com/octocat/f5.git",
+      prefix + "bitbucket.org/octocat/f5.git",
     ]);
+  });
+
+  it("withholds remote command output on failure", async () => {
+    const scripted = makeScriptedGitService((input) =>
+      argsEqual(input, ["remote", "-v"])
+        ? { code: 1, stderr: "failed to read https://user:secret@github.com/octocat/f5.git" }
+        : {},
+    );
+    const core = await makeCore(scripted.service);
+
+    await expect(Effect.runPromise(core.listRemotes(process.cwd()))).rejects.toThrow(
+      / - Git could not inspect or update the repository remotes\.$/,
+    );
   });
 
   it("uses an argument separator and finds an available suffix when renaming", async () => {
@@ -1710,14 +1763,30 @@ describe("real repositories", () => {
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
-  const makeRealCore = async () =>
-    makeCore(
-      await Effect.runPromise(
-        Effect.service(GitService).pipe(
-          Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
-        ),
+  const makeRealCore = async ({ legacyLsFiles = false } = {}) => {
+    const service = await Effect.runPromise(
+      Effect.service(GitService).pipe(
+        Effect.provide(GitServiceLive.pipe(Layer.provide(NodeServices.layer))),
       ),
     );
+    return makeCore(
+      legacyLsFiles
+        ? {
+            execute: (input) =>
+              input.args[0] === "ls-files" && input.args.includes("--sparse")
+                ? Effect.fail(
+                    new GitCommandError({
+                      operation: input.operation,
+                      command: "ls-files",
+                      cwd: input.cwd,
+                      detail: "unknown option 'sparse'",
+                    }),
+                  )
+                : service.execute(input),
+          }
+        : service,
+    );
+  };
   const makeRepo = (name = "local") => {
     const root = mkdtempSync(join(tmpdir(), "f5-git-core-real-"));
     roots.push(root);
@@ -1735,6 +1804,48 @@ describe("real repositories", () => {
     runGit(cwd, ["commit", "-m", file]);
     return runGit(cwd, ["rev-parse", "HEAD"]);
   };
+
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "keeps a worktree with a modified %s file",
+    async (flag) => {
+      const { root, cwd } = makeRepo();
+      const file = "with spaces.txt";
+      commitFile(cwd, file);
+      const checkout = join(root, "linked");
+      runGit(cwd, ["worktree", "add", "-b", "linked", checkout]);
+      runGit(checkout, ["update-index", flag, "--", file]);
+      const core = await makeRealCore();
+      const inspect = core.inspectCheckout(checkout, { verifyHiddenTrackedChanges: true });
+      expect((await Effect.runPromise(inspect)).hasTrackedChanges).toBe(false);
+      writeFileSync(join(checkout, file), "uncommitted work\n");
+      expect(runGit(checkout, ["status", "--porcelain"])).toBe("");
+      const removal = await Effect.runPromise(
+        Effect.result(core.removeWorktree({ cwd, path: checkout })),
+      );
+      expect(removal._tag).toBe("Failure");
+      if (removal._tag === "Failure")
+        expect(removal.failure.detail).toContain("hidden from Git status");
+      expect(fs.readFileSync(join(checkout, file), "utf8")).toBe("uncommitted work\n");
+    },
+    30_000,
+  );
+
+  it("accepts over 10,000 omitted paths in a sparse checkout on older Git", async () => {
+    const { cwd } = makeRepo();
+    mkdirSync(join(cwd, "selected"));
+    mkdirSync(join(cwd, "omitted"));
+    commitFile(cwd, "selected/a.txt");
+    for (let index = 0; index < 10_001; index++)
+      writeFileSync(join(cwd, "omitted", index + ".txt"), "omitted\n");
+    runGit(cwd, ["add", "omitted"]);
+    runGit(cwd, ["commit", "-m", "many omitted files"]);
+    runGit(cwd, ["sparse-checkout", "set", "--no-sparse-index", "selected"]);
+    const core = await makeRealCore({ legacyLsFiles: true });
+    expect(
+      (await Effect.runPromise(core.inspectCheckout(cwd, { verifyHiddenTrackedChanges: true })))
+        .hasTrackedChanges,
+    ).toBe(false);
+  }, 30_000);
 
   it("reads the current branch by name when a tag shares it", async () => {
     const { cwd } = makeRepo();
@@ -1808,5 +1919,25 @@ describe("real repositories", () => {
     expect(runGit(origin, ["rev-parse", "refs/heads/feature"])).toBe(
       runGit(cwd, ["rev-parse", "HEAD"]),
     );
+  }, 30_000);
+
+  it("pushes to the configured upstream when a local branch shadows its short name", async () => {
+    const { root, cwd } = makeRepo();
+    const first = commitFile(cwd, "README.md");
+    const origin = join(root, "origin.git");
+    runGit(root, ["init", "--bare", "--initial-branch=main", origin]);
+    runGit(cwd, ["remote", "add", "origin", origin]);
+    runGit(cwd, ["push", "-u", "origin", "main"]);
+    const head = commitFile(cwd, "change.txt");
+    runGit(cwd, ["branch", "origin/main", head]);
+    const core = await makeRealCore();
+
+    const status = await Effect.runPromise(core.statusDetails(cwd));
+    expect(status.aheadCount).toBe(1);
+    expect(status.upstreamRef).toBe("origin/main");
+    expect(runGit(origin, ["rev-parse", "refs/heads/main"])).toBe(first);
+    const result = await Effect.runPromise(core.pushCurrentBranch(cwd, null));
+    expect(result).toMatchObject({ status: "pushed", upstreamBranch: "origin/main" });
+    expect(runGit(origin, ["rev-parse", "refs/heads/main"])).toBe(head);
   }, 30_000);
 });

@@ -99,7 +99,14 @@ describe("settings item descriptors", () => {
       "storage.backup-credentials",
     );
     expect(filterSettingsItems("merge method")[0]?.id).toBe("git.merge-method");
+    expect(filterSettingsItems("scroll to new messages")[0]?.id).toBe("conversation.follow-motion");
+    expect(filterSettingsItems("follow new messages")[0]?.id).toBe("conversation.follow-motion");
+    expect(filterSettingsItems("smooth scroll")[0]?.id).toBe("conversation.follow-motion");
     expect(filterSettingsItems("manage worktrees")[0]?.id).toBe("git.manage-worktrees");
+    expect(filterSettingsItems("doctor support bundle")[0]?.id).toBe("general.doctor");
+    expect(filterSettingsItems("sqlite quick_check")[0]?.id).toBe("general.doctor");
+    expect(filterSettingsItems("providers pi")[0]?.id).toBe("providers.instances");
+    expect(filterSettingsItems("providers antigravity")[0]?.id).toBe("providers.instances");
   });
 
   it("limits search to the items the current scope renders", () => {
@@ -189,6 +196,67 @@ describe("resolveSettingsCategoryFromSearch", () => {
 });
 
 describe("resolveSettingsSearch", () => {
+  it("routes the old server health link to Performance", () => {
+    expect(resolveSettingsSearch({ category: "general", item: "general.server-health" })).toEqual({
+      category: "performance",
+      item: "performance.server-health",
+    });
+  });
+
+  it("keeps a provider instance focus only on the instances item", () => {
+    expect(
+      resolveSettingsSearch({
+        category: "providers",
+        item: "providers.instances",
+        instance: "codex_work",
+      }),
+    ).toEqual({ category: "providers", item: "providers.instances", instance: "codex_work" });
+    expect(
+      resolveSettingsSearch({ category: "providers", item: "providers.updates", instance: "x" }),
+    ).toEqual({ category: "providers", item: "providers.updates" });
+    expect(resolveSettingsSearch({ category: "providers", instance: "codex_work" })).toEqual({
+      category: "providers",
+    });
+    expect(
+      resolveSettingsSearch({ item: "providers.instances", instance: "x".repeat(300) }),
+    ).toEqual({ category: "providers", item: "providers.instances" });
+  });
+
+  it("keeps the inventory project only alongside an instance focus", () => {
+    expect(
+      resolveSettingsSearch({
+        item: "providers.instances",
+        instance: "codex_work",
+        instanceProject: "p-1",
+      }),
+    ).toEqual({
+      category: "providers",
+      item: "providers.instances",
+      instance: "codex_work",
+      instanceProject: "p-1",
+    });
+    expect(resolveSettingsSearch({ item: "providers.instances", instanceProject: "p-1" })).toEqual({
+      category: "providers",
+      item: "providers.instances",
+    });
+  });
+
+  it("keeps an MCP server focus only on the MCP servers item", () => {
+    expect(resolveSettingsSearch({ item: "tools.mcp", server: "docs" })).toEqual({
+      category: "tools",
+      item: "tools.mcp",
+      server: "docs",
+    });
+    expect(resolveSettingsSearch({ item: "providers.instances", server: "docs" })).toEqual({
+      category: "providers",
+      item: "providers.instances",
+    });
+    expect(resolveSettingsSearch({ item: "tools.mcp", server: "x".repeat(300) })).toEqual({
+      category: "tools",
+      item: "tools.mcp",
+    });
+  });
+
   it("rewrites legacy item deep links to the new page", () => {
     expect(
       resolveSettingsSearch({ category: "integrations", item: "integrations.keybindings" }),

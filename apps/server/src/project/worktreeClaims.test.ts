@@ -33,6 +33,40 @@ describe("effective workspace claims and removal gate", () => {
     vi.restoreAllMocks();
     for (const cleanup of cleanups.splice(0)) await cleanup();
   });
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "reports a hidden %s edit as the storage cleanup blocker",
+    async (flag) => {
+      const repo = await makeClonedRepo("f5-hidden-cleanup-");
+      cleanups.push(repo.cleanup);
+      const world = makeWorld();
+      world.projects.push(project("p", repo.root));
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const config = yield* ServerConfig;
+          const target = path.join(config.worktreesDir, "hidden");
+          git(repo.root, "worktree", "add", "-q", "-b", "hidden", target, "main");
+          const input = {
+            projectCwd: repo.root,
+            path: target,
+            policy: { kind: "storageMaintenance", ownThreadId: null } as const,
+          };
+          git(target, "update-index", flag, "--", "README.md");
+          expect((yield* evaluateWorktreeRemoval(input)).blockedReasons).toEqual([]);
+          yield* Effect.promise(() => fs.writeFile(path.join(target, "README.md"), "keep me\n"));
+          expect(git(target, "status", "--porcelain")).toBe("");
+          expect((yield* removeWorktreeSafely(input)).blockedReasons).toEqual([
+            "has changes hidden from Git status or an unverifiable hidden tracked path",
+          ]);
+          expect(
+            yield* Effect.promise(() => fs.readFile(path.join(target, "README.md"), "utf8")),
+          ).toBe("keep me\n");
+        }).pipe(
+          Effect.provide(automationLayer(world, {}, "f5-hidden-cleanup-state-")),
+          Effect.scoped,
+        ),
+      );
+    },
+  );
   it("runs native activity inspection before acquiring the engine-wide maintenance gate", async () => {
     const repo = await makeClonedRepo("f5-probe-lock-scope-");
     cleanups.push(repo.cleanup);

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { ProviderModelOptions } from "@t3tools/contracts";
+import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import {
+  createClaudeModelCapabilities,
+  createModelCapabilities,
   createReportedClaudeModelCapabilities,
   createReportedCodexModelCapabilities,
 } from "@t3tools/shared/model";
-import { WorkflowReasoningPicker } from "./SlotRow";
 import "../../index.css";
 
 import type { ReactElement } from "react";
@@ -22,12 +24,14 @@ import {
   OrchestrationCreateWorkflowInput,
   ProjectId,
   ProviderDriverKind,
+  type ProviderInstanceId,
   ResolvedKeybindingsConfig,
   ServerProvider,
   WorkflowPlatformCreateRunInput,
 } from "@t3tools/contracts";
 
 import { appendAttachedFilesToPrompt } from "../../lib/attachedFiles";
+import { toastManager } from "../ui/toast";
 import { serverQueryKeys } from "../../lib/serverReactQuery";
 import { isMacPlatform } from "../../lib/utils";
 import {
@@ -35,6 +39,7 @@ import {
   useModelPreferencesStore,
 } from "../../modelPreferencesStore";
 import { useStore } from "../../store";
+import { useWorkflowCreatePreferencesStore } from "../../workflowCreatePreferencesStore";
 import { workspaceIdentityForRoot, writeFileTreeDragMention } from "../fileTreeDragMention";
 
 const nativeApiMocks = vi.hoisted(() => ({
@@ -55,6 +60,29 @@ const nativeApiMocks = vi.hoisted(() => ({
     relativePath: input.relativePath,
     kind: "file" as const,
   })),
+  uploadAttachment: vi.fn(async (_baseUrl: string, threadId: string, file: File) => ({
+    uploadId: "00000000-0000-4000-8000-000000000001",
+    draftThreadId: threadId,
+    kind: "image" as const,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    contentHash: "hash",
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  })),
+  materializeUploads: vi.fn(async (input: { threadId: string; uploadIds: string[] }) => ({
+    files: input.uploadIds.map((uploadId) => ({
+      uploadId,
+      path: `/state/workflow-attachments/${uploadId}/image.png`,
+    })),
+  })),
+  releaseUploads: vi.fn(async () => ({})),
+  discardMaterialized: vi.fn(async () => ({})),
+}));
+
+vi.mock("../../lib/attachmentUploadQueue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/attachmentUploadQueue")>()),
+  uploadAttachment: nativeApiMocks.uploadAttachment,
 }));
 
 vi.mock("../../nativeApi", () => {
@@ -101,6 +129,11 @@ vi.mock("../../nativeApi", () => {
     projects: {
       authorizeEntry: nativeApiMocks.authorizeEntry,
     },
+    attachments: {
+      materializeUploads: nativeApiMocks.materializeUploads,
+      releaseUploads: nativeApiMocks.releaseUploads,
+      discardMaterialized: nativeApiMocks.discardMaterialized,
+    },
   };
   return {
     ensureNativeApi: () => api,
@@ -145,6 +178,23 @@ import { WorkflowCreateDialog } from "./WorkflowCreateDialog";
 import { normalizeWorkflowSlotModelOptions } from "./workflowSlots";
 
 const desktopBridgePathByFileName = new Map<string, string>();
+
+/** The default `uploadAttachment` mock's id, and the path `materializeUploads` returns for it. */
+const FIRST_UPLOAD_ID = "00000000-0000-4000-8000-000000000001";
+const FIRST_UPLOAD_PATH = `/state/workflow-attachments/${FIRST_UPLOAD_ID}/image.png`;
+
+function uploadRecord(threadId: string, file: File, uploadId: string) {
+  return {
+    uploadId,
+    draftThreadId: threadId,
+    kind: "image" as const,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    contentHash: "hash",
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+}
 
 function createTestQueryClient(
   keybindings: ResolvedKeybindingsConfig = DEFAULT_RESOLVED_KEYBINDINGS,
@@ -260,33 +310,127 @@ function findProviderFieldButton(labelText: string): HTMLButtonElement {
   return button;
 }
 
-function findMenuItemRadio(text: string): HTMLElement | null {
-  return (
-    Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '[role="menuitemradio"], [role="option"], [data-slot="combobox-item"]',
-      ),
-    ).find(
-      (element) =>
-        element.getAttribute("aria-label") === text || element.textContent?.trim() === text,
-    ) ?? null
+/** The select button of a model picker row whose display name is `name`. */
+function findModelRow(name: string): HTMLButtonElement | null {
+  for (const row of document.querySelectorAll<HTMLElement>("[data-model-picker-row]")) {
+    const select = row.querySelector<HTMLButtonElement>("[data-model-picker-select]");
+    if (select?.querySelector("[data-model-picker-name]")?.textContent?.trim() === name)
+      return select;
+  }
+  return null;
+}
+
+/** The model picker filter chip for a provider's default instance. */
+function findProviderChip(provider: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-model-picker-provider="instance:${defaultInstanceIdForDriver(ProviderDriverKind.make(provider))}"]`,
   );
 }
 
-function findMenuItem(text: string): HTMLElement | null {
-  if (text === "Claude") {
-    const providerButton = document.querySelector<HTMLElement>(
-      '[data-model-picker-provider="claudeAgent"]',
-    );
-    if (providerButton) {
-      return providerButton;
-    }
-  }
-  return (
-    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-      (element) => element.textContent?.trim() === text,
-    ) ?? null
+function providerSnapshot(
+  provider: string,
+  models: ReadonlyArray<{
+    slug: string;
+    name: string;
+    capabilities?: ServerProvider["models"][number]["capabilities"];
+  }>,
+  overrides: Partial<ServerProvider> = {},
+): ServerProvider {
+  const driver = ProviderDriverKind.make(provider);
+  return {
+    instanceId: defaultInstanceIdForDriver(driver),
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-07-28T00:00:00.000Z",
+    models: models.map((model) => ({
+      slug: model.slug,
+      name: model.name,
+      isCustom: false,
+      capabilities: model.capabilities ?? null,
+    })),
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+const EMPTY_MODEL_OPTIONS_BY_INSTANCE = new Map<ProviderInstanceId, never[]>();
+
+/** An Antigravity snapshot whose Gemini row has a thinking level, as the live runtime reports. */
+function antigravityProvider(readOnlyWorkflowTurns: boolean): ServerProvider {
+  return providerSnapshot(
+    "antigravity",
+    [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        capabilities: createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "thinking",
+              label: "Thinking",
+              type: "select",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+          ],
+        }),
+      },
+    ],
+    {
+      displayName: "Antigravity",
+      runtimeCapabilities: {
+        nativeReview: false,
+        nativeCompaction: false,
+        nativeFork: false,
+        nativeGoals: false,
+        nativeAttachments: false,
+        childTaskInspection: false,
+        childTaskStop: false,
+        fileCheckpointing: false,
+        turnSteering: true,
+        conversationRollback: false,
+        rollbackAffectsFiles: false,
+        rollbackReadback: false,
+        asyncQuestions: false,
+        maxImagesPerTurn: 20,
+        reportedModels: true,
+        sessionCommandCatalog: true,
+        instanceInventory: false,
+        nativeSessionCleanup: false,
+        readOnlyWorkflowTurns,
+      },
+    },
   );
+}
+
+const CODEX_EFFORT_BY_LABEL: Record<string, string> = {
+  Low: "low",
+  Medium: "medium",
+  High: "high",
+  "Extra High": "xhigh",
+  Max: "max",
+  Ultra: "ultra",
+};
+
+/** Codex and Claude snapshots with the models the dialog tests pick from. */
+function defaultTestProviders(): ServerProvider[] {
+  return [
+    providerSnapshot("codex", [
+      { slug: "gpt-5-codex", name: "GPT-5 Codex" },
+      { slug: "gpt-5.4", name: "GPT-5.4" },
+    ]),
+    providerSnapshot("claudeAgent", [
+      { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+      { slug: "claude-opus-4-7", name: "Claude Opus 4.7" },
+    ]),
+  ];
 }
 
 async function seedModelPreferences(state: {
@@ -309,6 +453,22 @@ async function typeRequirementPrompt(text: string): Promise<void> {
   // Exercise Lexical's input events instead of racing its controlled draft with fill().
   await page.getByTestId("composer-editor").click();
   await userEvent.keyboard(text);
+}
+
+function addActorButton(label: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll("button")).find(
+    (element) => element.textContent?.trim() === label,
+  );
+  if (!(button instanceof HTMLButtonElement)) throw new Error(`${label} button not found.`);
+  return button;
+}
+
+/** "Reviewer A", "Reviewer B", ... for the rows currently shown. */
+function actorRowLabels(noun: string): string[] {
+  const pattern = new RegExp(`^${noun} [A-F]$`);
+  return Array.from(document.querySelectorAll("label"))
+    .map((element) => element.textContent?.trim() ?? "")
+    .filter((text) => pattern.test(text));
 }
 
 function createWorkflowButton(): HTMLButtonElement {
@@ -369,6 +529,16 @@ async function dropFilesOnRequirement(files: File[]) {
   );
 }
 
+function pasteFilesOnRequirement(files: File[]) {
+  const dataTransfer = new DataTransfer();
+  for (const file of files) {
+    dataTransfer.items.add(file);
+  }
+  getRequirementEditorSurface().dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dataTransfer }),
+  );
+}
+
 describe("WorkflowCreateDialog", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -399,6 +569,12 @@ describe("WorkflowCreateDialog", () => {
       lastModelOptions: null,
       lastWorkflowProviderBySlot: {},
     });
+    // A submit in an earlier test would otherwise open the next one on its type.
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: null,
+      setupsByType: {},
+      autoPostProjectIds: [],
+    });
   });
 
   afterEach(() => {
@@ -410,6 +586,11 @@ describe("WorkflowCreateDialog", () => {
     nativeApiMocks.createInvestigationWorkflow.mockClear();
     nativeApiMocks.getConfig.mockClear();
     nativeApiMocks.authorizeEntry.mockClear();
+    nativeApiMocks.uploadAttachment.mockClear();
+    nativeApiMocks.materializeUploads.mockClear();
+    nativeApiMocks.releaseUploads.mockClear();
+    nativeApiMocks.discardMaterialized.mockClear();
+    vi.restoreAllMocks();
     useStore.setState({
       projects: [],
       threads: [],
@@ -424,23 +605,13 @@ describe("WorkflowCreateDialog", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const onModelOptionsChange = vi.fn();
-    const screen = await render(
+    const screen = await renderWithQueryClient(
       <SlotRow
         label="Branch A"
         provider="codex"
         model="gpt-5-codex"
         modelOptions={{ codex: { reasoningEffort: "high" } }}
-        modelOptionsByProvider={{
-          codex: [{ slug: "gpt-5-codex", name: "GPT-5 Codex" }],
-          claudeAgent: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
-          cursor: [{ slug: "auto", name: "Auto" }],
-          opencode: [{ slug: "openai/gpt-5", name: "OpenAI GPT-5" }],
-          grok: [{ slug: "grok-build", name: "Grok Build" }],
-          antigravity: [],
-          muse: [],
-          acp: [],
-          pi: [],
-        }}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
         onProviderModelChange={() => {}}
         onModelOptionsChange={onModelOptionsChange}
       />,
@@ -454,7 +625,7 @@ describe("WorkflowCreateDialog", () => {
         expect(document.body.textContent ?? "").toContain("Extra High");
       });
 
-      await page.getByRole("menuitemradio", { name: "Medium" }).click();
+      await page.getByRole("menuitemradio", { name: /^Medium/ }).click();
 
       await vi.waitFor(() => {
         expect(document.body.textContent ?? "").not.toContain("Extra High");
@@ -469,28 +640,20 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
-  it("divides the model and effort pickers only when reasoning controls render", async () => {
-    const modelOptionsByProvider = {
-      codex: [{ slug: "gpt-5-codex", name: "GPT-5 Codex" }],
-      claudeAgent: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
-      cursor: [{ slug: "auto", name: "Auto" }],
-      opencode: [{ slug: "openai/gpt-5", name: "OpenAI GPT-5" }],
-      grok: [{ slug: "grok-build", name: "Grok Build" }],
-      antigravity: [],
-      muse: [],
-      acp: [],
-      pi: [],
-    };
+  it("lines up the model field of a row without reasoning when the effort column is reserved", async () => {
     const host = document.createElement("div");
+    host.style.width = "480px";
     document.body.append(host);
-    const screen = await render(
+    const screen = await renderWithQueryClient(
       <>
         <SlotRow
           label="With reasoning"
           provider="codex"
           model="gpt-5-codex"
           modelOptions={{ codex: { reasoningEffort: "high" } }}
-          modelOptionsByProvider={modelOptionsByProvider}
+          modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+          reserveTraitsColumn
+          reserveTrailing
           onProviderModelChange={() => {}}
           onModelOptionsChange={() => {}}
         />
@@ -499,7 +662,107 @@ describe("WorkflowCreateDialog", () => {
           provider="cursor"
           model="auto"
           modelOptions={undefined}
-          modelOptionsByProvider={modelOptionsByProvider}
+          modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+          reserveTraitsColumn
+          reserveTrailing
+          trailing={<button type="button" aria-label="Remove" className="size-7" />}
+          onProviderModelChange={() => {}}
+          onModelOptionsChange={() => {}}
+        />
+      </>,
+      { container: host },
+    );
+
+    try {
+      const modelRight = (name: string) =>
+        page
+          .getByRole("group", { name })
+          .element()
+          .querySelector('[data-slot="workflow-slot-model"]')!
+          .getBoundingClientRect().right;
+      expect(modelRight("Without reasoning")).toBe(modelRight("With reasoning"));
+      // The effort trigger is neutral in a slot: no effort-level tint.
+      const effortTrigger = page
+        .getByRole("group", { name: "With reasoning" })
+        .element()
+        .querySelector<HTMLElement>("[data-slot='workflow-slot-traits'] button")!;
+      expect(effortTrigger.className).not.toMatch(/bg-effort-/);
+      // The chevron sits at the trigger's trailing edge (inside its 8px padding), not right
+      // after the label.
+      const chevron = effortTrigger.querySelector("svg")!.getBoundingClientRect();
+      const triggerRect = effortTrigger.getBoundingClientRect();
+      expect(triggerRect.right - chevron.right).toBeLessThanOrEqual(10);
+      // Wide enough for one line: the label sits beside the model field.
+      const row = page.getByRole("group", { name: "With reasoning" }).element();
+      expect(row.querySelector("label")!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        row.querySelector('[data-slot="workflow-slot-model"]')!.getBoundingClientRect().left,
+      );
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("moves the label above the fields in a phone-width container so the model stays readable", async () => {
+    const host = document.createElement("div");
+    // About the dialog's content width on a 375px phone.
+    host.style.width = "327px";
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <SlotRow
+        label="Author C"
+        provider="codex"
+        model="gpt-5-codex"
+        modelOptions={{ codex: { reasoningEffort: "high" } }}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+        reserveTraitsColumn
+        reserveTrailing
+        trailing={<button type="button" aria-label="Remove Author C" className="size-7" />}
+        onProviderModelChange={() => {}}
+        onModelOptionsChange={() => {}}
+      />,
+      { container: host },
+    );
+
+    try {
+      const row = page.getByRole("group", { name: "Author C" }).element();
+      const label = row.querySelector("label")!.getBoundingClientRect();
+      const model = row.querySelector('[data-slot="workflow-slot-model"]')!;
+      const traits = row
+        .querySelector('[data-slot="workflow-slot-traits"]')!
+        .getBoundingClientRect();
+      expect(label.bottom).toBeLessThanOrEqual(model.getBoundingClientRect().top);
+      // Model, effort and Remove still share one line.
+      expect(traits.top).toBe(model.getBoundingClientRect().top);
+      const modelName = model.querySelector<HTMLElement>("button span.truncate")!;
+      expect(modelName.textContent?.length).toBeGreaterThan(0);
+      expect(modelName.clientWidth).toBeGreaterThanOrEqual(64);
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders the effort field only when reasoning controls render", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <>
+        <SlotRow
+          label="With reasoning"
+          provider="codex"
+          model="gpt-5-codex"
+          modelOptions={{ codex: { reasoningEffort: "high" } }}
+          modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+          onProviderModelChange={() => {}}
+          onModelOptionsChange={() => {}}
+        />
+        <SlotRow
+          label="Without reasoning"
+          provider="cursor"
+          model="auto"
+          modelOptions={undefined}
+          modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
           onProviderModelChange={() => {}}
           onModelOptionsChange={() => {}}
         />
@@ -510,10 +773,113 @@ describe("WorkflowCreateDialog", () => {
     try {
       const withReasoning = page.getByRole("group", { name: "With reasoning" }).element();
       const withoutReasoning = page.getByRole("group", { name: "Without reasoning" }).element();
-      expect(withReasoning.querySelector('[data-slot="workflow-slot-divider"]')).not.toBeNull();
+      expect(withReasoning.querySelector('[data-slot="workflow-slot-traits"]')).not.toBeNull();
       expect(withReasoning.querySelector("button[aria-haspopup='menu']")?.textContent).toBe("High");
-      expect(withoutReasoning.querySelector('[data-slot="workflow-slot-divider"]')).toBeNull();
+      expect(withoutReasoning.querySelector('[data-slot="workflow-slot-traits"]')).toBeNull();
       expect(withoutReasoning.querySelector("button[aria-haspopup='menu']")).toBeNull();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("offers Cursor's reported reasoning levels and stores the pick for dispatch", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const cursor = providerSnapshot("cursor", [
+      {
+        slug: "gpt-5.6-sol",
+        name: "GPT-5.6 Sol",
+        capabilities: createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "reasoning",
+              label: "Reasoning",
+              type: "select",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        }),
+      },
+    ]);
+    const onModelOptionsChange = vi.fn();
+    const screen = await renderWithQueryClient(
+      <SlotRow
+        label="Cursor slot"
+        provider="cursor"
+        model="gpt-5.6-sol"
+        modelOptions={undefined}
+        providers={[cursor]}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+        onProviderModelChange={() => {}}
+        onModelOptionsChange={onModelOptionsChange}
+      />,
+      { container: host },
+    );
+
+    try {
+      const row = page.getByRole("group", { name: "Cursor slot" }).element();
+      expect(row.querySelector('[data-slot="workflow-slot-traits"]')).not.toBeNull();
+      const trigger = row.querySelector<HTMLElement>("button[aria-haspopup='menu']")!;
+      expect(trigger.textContent).toContain("Medium");
+      // The generic picker's chevron also pins to the trailing edge of the effort field.
+      expect(
+        trigger.getBoundingClientRect().right -
+          trigger.querySelector("svg")!.getBoundingClientRect().right,
+      ).toBeLessThanOrEqual(10);
+      trigger.click();
+      await page.getByRole("menuitemradio", { name: /^High/ }).click();
+      expect(onModelOptionsChange).toHaveBeenCalledWith({ cursor: { reasoning: "high" } });
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("shows no traits for OpenCode slots, whose traits workflow turns never apply", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const opencode = providerSnapshot("opencode", [
+      {
+        slug: "openai/gpt-5",
+        name: "GPT-5",
+        capabilities: createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "variant",
+              label: "Variant",
+              type: "select",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+          ],
+        }),
+      },
+    ]);
+    const screen = await renderWithQueryClient(
+      <SlotRow
+        label="OpenCode slot"
+        provider="opencode"
+        model="openai/gpt-5"
+        modelOptions={{ opencode: { variant: "low" } }}
+        providers={[opencode]}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+        onProviderModelChange={() => {}}
+        onModelOptionsChange={() => {}}
+      />,
+      { container: host },
+    );
+
+    try {
+      const row = page.getByRole("group", { name: "OpenCode slot" }).element();
+      expect(row.querySelector('[data-slot="workflow-slot-traits"]')).toBeNull();
+      expect(row.querySelector("button[aria-haspopup='menu']")).toBeNull();
     } finally {
       await screen.unmount();
       host.remove();
@@ -524,23 +890,13 @@ describe("WorkflowCreateDialog", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const onModelOptionsChange = vi.fn();
-    const screen = await render(
+    const screen = await renderWithQueryClient(
       <SlotRow
         label="Branch A"
         provider="codex"
         model="gpt-6-astra"
         modelOptions={{ codex: { reasoningEffort: "ultra" } }}
-        modelOptionsByProvider={{
-          codex: [{ slug: "gpt-6-astra", name: "GPT-6 Astra" }],
-          claudeAgent: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
-          cursor: [{ slug: "auto", name: "Auto" }],
-          opencode: [{ slug: "openai/gpt-5", name: "OpenAI GPT-5" }],
-          grok: [{ slug: "grok-build", name: "Grok Build" }],
-          antigravity: [],
-          muse: [],
-          acp: [],
-          pi: [],
-        }}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
         onProviderModelChange={() => {}}
         onModelOptionsChange={onModelOptionsChange}
       />,
@@ -552,7 +908,7 @@ describe("WorkflowCreateDialog", () => {
       await vi.waitFor(() => {
         expect(document.body.textContent ?? "").not.toContain("Ultra");
       });
-      await page.getByRole("menuitemradio", { name: "Max" }).click();
+      await page.getByRole("menuitemradio", { name: /^Max/ }).click();
       expect(onModelOptionsChange).toHaveBeenCalledWith({
         codex: { reasoningEffort: "max" },
       });
@@ -566,23 +922,22 @@ describe("WorkflowCreateDialog", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const onModelOptionsChange = vi.fn();
-    const screen = await render(
+    const screen = await renderWithQueryClient(
       <SlotRow
         label="Branch A"
         provider="claudeAgent"
         model="claude-opus-4-7"
         modelOptions={undefined}
-        modelOptionsByProvider={{
-          codex: [{ slug: "gpt-5-codex", name: "GPT-5 Codex" }],
-          claudeAgent: [{ slug: "claude-opus-4-7", name: "Claude Opus 4.7" }],
-          cursor: [{ slug: "auto", name: "Auto" }],
-          opencode: [{ slug: "openai/gpt-5", name: "OpenAI GPT-5" }],
-          grok: [{ slug: "grok-build", name: "Grok Build" }],
-          antigravity: [],
-          muse: [],
-          acp: [],
-          pi: [],
-        }}
+        providers={[
+          providerSnapshot("claudeAgent", [
+            {
+              slug: "claude-opus-4-7",
+              name: "Claude Opus 4.7",
+              capabilities: createClaudeModelCapabilities("claude-opus-4-7"),
+            },
+          ]),
+        ]}
+        modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
         onProviderModelChange={() => {}}
         onModelOptionsChange={onModelOptionsChange}
       />,
@@ -599,11 +954,13 @@ describe("WorkflowCreateDialog", () => {
         expect(text).not.toContain("Ultrathink");
       });
 
-      await page.getByRole("menuitemradio", { name: "Max" }).click();
+      await page.getByRole("menuitemradio", { name: /^Max/ }).click();
 
       await vi.waitFor(() => {
+        // Like a thread, the Claude control saves its shown traits, including the default
+        // context window.
         expect(onModelOptionsChange).toHaveBeenCalledWith({
-          claudeAgent: { effort: "max" },
+          claudeAgent: { effort: "max", contextWindow: "200k" },
         });
       });
     } finally {
@@ -625,25 +982,29 @@ describe("WorkflowCreateDialog", () => {
     document.body.append(host);
     const screen = await renderWithQueryClient(
       <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: host },
+      { container: host, providers: defaultTestProviders() },
     );
 
     try {
       findProviderFieldButton("Author A").click();
 
       await vi.waitFor(() => {
-        expect(findMenuItem("Claude")).not.toBeNull();
+        expect(findProviderChip("claudeAgent")).not.toBeNull();
       });
 
-      findMenuItem("Claude")?.click();
+      findProviderChip("claudeAgent")?.click();
 
       await vi.waitFor(() => {
-        const rememberedOption = findMenuItemRadio("Claude Opus 4.7");
+        const rememberedOption = findModelRow("Claude Opus 4.7");
         expect(rememberedOption).not.toBeNull();
-        expect(rememberedOption?.textContent ?? "").not.toContain("Active");
+        expect(
+          rememberedOption
+            ?.closest("[data-model-picker-row]")
+            ?.hasAttribute("data-model-picker-active"),
+        ).toBe(false);
       });
 
-      findMenuItemRadio("Claude Sonnet 4.6")?.click();
+      findModelRow("Claude Sonnet 4.6")?.click();
 
       await vi.waitFor(() => {
         expect(useModelPreferencesStore.getState().lastProvider).toBe("claudeAgent");
@@ -780,23 +1141,23 @@ describe("WorkflowCreateDialog", () => {
     document.body.append(firstHost);
     const firstScreen = await renderWithQueryClient(
       <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: firstHost },
+      { container: firstHost, providers: defaultTestProviders() },
     );
 
     try {
       findProviderFieldButton("Merge").click();
 
       await vi.waitFor(() => {
-        expect(findMenuItem("Claude")).not.toBeNull();
+        expect(findProviderChip("claudeAgent")).not.toBeNull();
       });
 
-      findMenuItem("Claude")?.click();
+      findProviderChip("claudeAgent")?.click();
 
       await vi.waitFor(() => {
-        expect(findMenuItemRadio("Claude Sonnet 4.6")).not.toBeNull();
+        expect(findModelRow("Claude Sonnet 4.6")).not.toBeNull();
       });
 
-      findMenuItemRadio("Claude Sonnet 4.6")?.click();
+      findModelRow("Claude Sonnet 4.6")?.click();
 
       await vi.waitFor(() => {
         expect(useModelPreferencesStore.getState().lastWorkflowProviderBySlot.merge).toBe(
@@ -812,7 +1173,7 @@ describe("WorkflowCreateDialog", () => {
     document.body.append(secondHost);
     const secondScreen = await renderWithQueryClient(
       <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: secondHost },
+      { container: secondHost, providers: defaultTestProviders() },
     );
 
     try {
@@ -822,6 +1183,573 @@ describe("WorkflowCreateDialog", () => {
     } finally {
       await secondScreen.unmount();
       secondHost.remove();
+    }
+  });
+
+  it("reopens on the last submitted code review with its reviewers and auto-post", async () => {
+    const autoPost = () =>
+      page.getByRole("checkbox", { name: /Post merged review to the PR when it finishes/ });
+    const firstHost = document.createElement("div");
+    document.body.append(firstHost);
+    const firstScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: firstHost, providers: defaultTestProviders() },
+    );
+    try {
+      await page.getByRole("button", { name: "Code Review", exact: true }).click();
+      addActorButton("Add reviewer").click();
+      await vi.waitFor(() => expect(actorRowLabels("Reviewer")).toHaveLength(3));
+      await typeRequirementPrompt("Review https://github.com/acme/app/pull/42");
+      await expect.element(autoPost()).toBeEnabled();
+      await autoPost().click();
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      createWorkflowButton().click();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.createCodeReviewWorkflow).toHaveBeenCalledTimes(1),
+      );
+      await vi.waitFor(() => {
+        const state = useWorkflowCreatePreferencesStore.getState();
+        expect(state.lastWorkflowType).toBe("codeReview");
+        expect(state.setupsByType.codeReview?.actors).toHaveLength(3);
+        expect(state.autoPostProjectIds).toEqual(["project-1"]);
+      });
+    } finally {
+      await firstScreen.unmount();
+      firstHost.remove();
+    }
+    const submitted = nativeApiMocks.createCodeReviewWorkflow.mock.calls[0]![0];
+
+    const secondHost = document.createElement("div");
+    document.body.append(secondHost);
+    const secondScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: secondHost, providers: defaultTestProviders() },
+    );
+    try {
+      expect(
+        page
+          .getByRole("button", { name: "Code Review", exact: true })
+          .element()
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(actorRowLabels("Reviewer")).toEqual(["Reviewer A", "Reviewer B", "Reviewer C"]);
+      // The brief is per-run, so the dialog cannot start until one is typed.
+      expect(getRequirementEditorSurface().textContent).not.toContain("pull/42");
+      expect(createWorkflowButton().disabled).toBe(true);
+      // The remembered opt-in is visible before a PR is named, and can be turned off.
+      await expect.element(autoPost()).toBeChecked();
+      await expect.element(autoPost()).toBeEnabled();
+      await expect.element(page.getByText(/untick to turn auto-post off/)).toBeVisible();
+      await typeRequirementPrompt("Review https://github.com/acme/app/pull/43");
+      await expect.element(autoPost()).toBeChecked();
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      createWorkflowButton().click();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.createCodeReviewWorkflow).toHaveBeenCalledTimes(2),
+      );
+      const resubmitted = nativeApiMocks.createCodeReviewWorkflow.mock.calls[1]![0];
+      expect(resubmitted).toMatchObject({
+        autoPost: true,
+        reviewerA: submitted.reviewerA,
+        reviewerB: submitted.reviewerB,
+        additionalReviewers: submitted.additionalReviewers,
+        consolidation: submitted.consolidation,
+      });
+    } finally {
+      await secondScreen.unmount();
+      secondHost.remove();
+    }
+  });
+
+  it("loads each type's saved setup on a type switch and keeps unsaved edits", async () => {
+    const codex = { provider: "codex" as const, model: "gpt-5.4" };
+    const claude = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: "codeReview",
+      setupsByType: {
+        planning: { actors: [codex, claude], merge: codex, selfReviewEnabled: false },
+        codeReview: { actors: [codex, claude, claude], merge: claude },
+      },
+      autoPostProjectIds: [],
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: defaultTestProviders() },
+    );
+    const optionsSummary = () =>
+      page.getByRole("button", { name: /^Options/ }).element().textContent ?? "";
+    try {
+      expect(actorRowLabels("Reviewer")).toEqual(["Reviewer A", "Reviewer B", "Reviewer C"]);
+
+      await page.getByRole("button", { name: "Feature", exact: true }).click();
+      await vi.waitFor(() => expect(actorRowLabels("Author")).toEqual(["Author A", "Author B"]));
+      expect(optionsSummary()).not.toContain("Own-model review");
+
+      addActorButton("Add author").click();
+      await vi.waitFor(() => expect(actorRowLabels("Author")).toHaveLength(3));
+
+      await page.getByRole("button", { name: "Code Review", exact: true }).click();
+      await vi.waitFor(() => expect(actorRowLabels("Reviewer")).toHaveLength(3));
+
+      await page.getByRole("button", { name: "Feature", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(actorRowLabels("Author")).toEqual(["Author A", "Author B", "Author C"]),
+      );
+
+      // Investigation was never submitted, so the rows on screen carry over.
+      await page.getByRole("button", { name: "Investigation", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(actorRowLabels("Investigator")).toEqual([
+          "Investigator A",
+          "Investigator B",
+          "Investigator C",
+        ]),
+      );
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("does not keep auto-post when the review started without a PR to post to", async () => {
+    const autoPost = () =>
+      page.getByRole("checkbox", { name: /Post merged review to the PR when it finishes/ });
+    const firstHost = document.createElement("div");
+    document.body.append(firstHost);
+    const firstScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: firstHost, providers: defaultTestProviders() },
+    );
+    try {
+      await page.getByRole("button", { name: "Code Review", exact: true }).click();
+      await typeRequirementPrompt("https://github.com/acme/app/pull/42");
+      await autoPost().click();
+      await expect.element(autoPost()).toBeChecked();
+      // Removing the link leaves the box ticked but the run will not post.
+      await page.getByTestId("composer-editor").click();
+      await userEvent.keyboard("{Control>}a{/Control}{Meta>}a{/Meta}");
+      await userEvent.keyboard("Review the branch");
+      await expect.element(page.getByText(/untick to turn auto-post off/)).toBeVisible();
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      createWorkflowButton().click();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.createCodeReviewWorkflow).toHaveBeenCalledTimes(1),
+      );
+      expect(nativeApiMocks.createCodeReviewWorkflow.mock.calls[0]![0]).not.toHaveProperty(
+        "autoPost",
+      );
+      await vi.waitFor(() =>
+        expect(useWorkflowCreatePreferencesStore.getState().lastWorkflowType).toBe("codeReview"),
+      );
+      expect(useWorkflowCreatePreferencesStore.getState().autoPostProjectIds).toEqual([]);
+    } finally {
+      await firstScreen.unmount();
+      firstHost.remove();
+    }
+
+    const secondHost = document.createElement("div");
+    document.body.append(secondHost);
+    const secondScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: secondHost, providers: defaultTestProviders() },
+    );
+    try {
+      await expect.element(autoPost()).not.toBeChecked();
+      await expect.element(autoPost()).toBeDisabled();
+    } finally {
+      await secondScreen.unmount();
+      secondHost.remove();
+    }
+  });
+
+  it("keeps an auto-post opt-in to the project it was made in", async () => {
+    useStore.setState({
+      projects: [
+        ...useStore.getState().projects,
+        {
+          id: "project-2" as ProjectId,
+          name: "Other",
+          cwd: "/repo/other",
+          model: "gpt-5",
+          createdAt: "2026-04-10T00:00:00.000Z",
+          expanded: true,
+          scripts: [],
+          memories: [],
+        },
+      ],
+    });
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: "codeReview",
+      setupsByType: {},
+      autoPostProjectIds: ["project-1"],
+    });
+    const autoPost = () =>
+      page.getByRole("checkbox", { name: /Post merged review to the PR when it finishes/ });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-2" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: defaultTestProviders() },
+    );
+    try {
+      await typeRequirementPrompt("Review https://github.com/other/repo/pull/7");
+      await expect.element(autoPost()).toBeEnabled();
+      await expect.element(autoPost()).not.toBeChecked();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+
+    const ownHost = document.createElement("div");
+    document.body.append(ownHost);
+    const ownScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: ownHost, providers: defaultTestProviders() },
+    );
+    try {
+      await expect.element(autoPost()).toBeChecked();
+      // Unticking before naming a PR turns it off for this run.
+      await autoPost().click();
+      await expect.element(autoPost()).not.toBeChecked();
+      await expect.element(autoPost()).toBeDisabled();
+    } finally {
+      await ownScreen.unmount();
+      ownHost.remove();
+    }
+  });
+
+  it("loads a saved setup on a keyboard type switch and gives an unsaved type its defaults", async () => {
+    const codex = { provider: "codex" as const, model: "gpt-5.4" };
+    const claude = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: "planning",
+      setupsByType: {
+        planning: { actors: [codex, claude], merge: codex, selfReviewEnabled: false },
+        codeReview: { actors: [codex, claude, claude], merge: claude },
+      },
+      autoPostProjectIds: [],
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: defaultTestProviders() },
+    );
+    const optionsSummary = () =>
+      page.getByRole("button", { name: /^Options/ }).element().textContent ?? "";
+    try {
+      expect(actorRowLabels("Author")).toEqual(["Author A", "Author B"]);
+      expect(optionsSummary()).not.toContain("Own-model review");
+
+      page.getByRole("button", { name: "Feature", exact: true }).element().focus();
+      await userEvent.keyboard("{ArrowRight}");
+      await vi.waitFor(() =>
+        expect(actorRowLabels("Reviewer")).toEqual(["Reviewer A", "Reviewer B", "Reviewer C"]),
+      );
+
+      // Document was never submitted: it must not inherit Feature's own-model review off.
+      await page.getByRole("button", { name: "Document", exact: true }).click();
+      await vi.waitFor(() => expect(optionsSummary()).toContain("Own-model review"));
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("restores a picked reader and slot options, following a reader model that fell back", async () => {
+    const codex = { provider: "codex" as const, model: "gpt-5.4" };
+    const sonnet = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: "document",
+      setupsByType: {
+        document: {
+          actors: [codex, { ...sonnet, modelOptions: { claudeAgent: { effort: "medium" } } }],
+          merge: codex,
+          readerReviewEnabled: true,
+          // A model the live snapshot no longer lists, with options that belonged to it.
+          reader: {
+            provider: "claudeAgent",
+            model: "claude-retired-1",
+            modelOptions: { claudeAgent: { effort: "max" } },
+          },
+        },
+      },
+      autoPostProjectIds: [],
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: defaultTestProviders() },
+    );
+    try {
+      await typeRequirementPrompt("Explain the queue design");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+      const request = nativeApiMocks.createRun.mock.calls[0]![0];
+      if (request.templateId !== "builtin.document.dual") throw new Error("Expected a document.");
+      expect(request.input.branchB.modelOptions?.claudeAgent?.effort).toBe("medium");
+      const reader = request.input.reader!;
+      expect(reader.provider).toBe("claudeAgent");
+      expect(reader.model).not.toBe("claude-retired-1");
+      expect(reader.modelOptions?.claudeAgent?.effort).not.toBe("max");
+      await vi.waitFor(() =>
+        expect(useWorkflowCreatePreferencesStore.getState().setupsByType.document?.reader).toEqual({
+          provider: reader.provider,
+          model: reader.model,
+          ...(reader.modelOptions ? { modelOptions: reader.modelOptions } : {}),
+        }),
+      );
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("shows the row error and blocks starting when a saved provider lost workflow support", async () => {
+    useWorkflowCreatePreferencesStore.setState({
+      lastWorkflowType: "codeReview",
+      setupsByType: {
+        codeReview: {
+          actors: [
+            { provider: "codex", model: "gpt-5.4" },
+            { provider: "antigravity", model: "gemini-4-neon" },
+          ],
+          merge: { provider: "codex", model: "gpt-5.4" },
+        },
+      },
+      autoPostProjectIds: [],
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: [...defaultTestProviders(), antigravityProvider(false)] },
+    );
+    try {
+      await typeRequirementPrompt("Review the branch");
+      // The error renders under the row, next to the row's group.
+      const reviewerB = page.getByRole("group", { name: "Reviewer B" }).element();
+      expect(reviewerB.textContent).toContain("Gemini 4 Neon");
+      await vi.waitFor(() =>
+        expect(reviewerB.parentElement?.textContent).toContain(
+          READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE,
+        ),
+      );
+      expect(
+        page.getByRole("group", { name: "Reviewer A" }).element().parentElement?.textContent,
+      ).not.toContain(READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE);
+      expect(createWorkflowButton().disabled).toBe(true);
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("saves nothing when the dialog is cancelled or the workflow fails to start", async () => {
+    const onOpenChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={"project-1" as ProjectId}
+        onOpenChange={onOpenChange}
+      />,
+      { container: host, providers: defaultTestProviders() },
+    );
+    try {
+      await page.getByRole("button", { name: "Code Review", exact: true }).click();
+      addActorButton("Add reviewer").click();
+      await typeRequirementPrompt("Review the branch");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(useWorkflowCreatePreferencesStore.getState()).toMatchObject({
+        lastWorkflowType: null,
+        setupsByType: {},
+      });
+
+      nativeApiMocks.createCodeReviewWorkflow.mockRejectedValueOnce(new Error("Server offline"));
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      createWorkflowButton().click();
+      await expect.element(page.getByText("Server offline")).toBeVisible();
+      expect(useWorkflowCreatePreferencesStore.getState()).toMatchObject({
+        lastWorkflowType: null,
+        setupsByType: {},
+      });
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("restores a submitted document's type and reader review choice", async () => {
+    const readerReview = () =>
+      page.getByRole("checkbox", { name: /Reader review of the final document/ });
+    const firstHost = document.createElement("div");
+    document.body.append(firstHost);
+    const firstScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: firstHost, providers: defaultTestProviders() },
+    );
+    try {
+      await page.getByRole("button", { name: "Document", exact: true }).click();
+      await page.getByRole("combobox", { name: "Document type" }).click();
+      await page.getByRole("option", { name: "ADR", exact: true }).click();
+      await readerReview().click();
+      await expect.element(readerReview()).not.toBeChecked();
+      await typeRequirementPrompt("Record why we chose queues");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() =>
+        expect(useWorkflowCreatePreferencesStore.getState().lastWorkflowType).toBe("document"),
+      );
+    } finally {
+      await firstScreen.unmount();
+      firstHost.remove();
+    }
+
+    const secondHost = document.createElement("div");
+    document.body.append(secondHost);
+    const secondScreen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: secondHost, providers: defaultTestProviders() },
+    );
+    try {
+      expect(
+        page
+          .getByRole("button", { name: "Document", exact: true })
+          .element()
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      await expect
+        .element(page.getByRole("combobox", { name: "Document type" }))
+        .toHaveTextContent("ADR");
+      await expect.element(readerReview()).not.toBeChecked();
+    } finally {
+      await secondScreen.unmount();
+      secondHost.remove();
+    }
+  });
+
+  it("lists uncertified Antigravity models disabled with the read-only reason", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: [...defaultTestProviders(), antigravityProvider(false)] },
+    );
+
+    try {
+      findProviderFieldButton("Author A").click();
+      await vi.waitFor(() => expect(findProviderChip("antigravity")).not.toBeNull());
+      findProviderChip("antigravity")!.click();
+
+      await vi.waitFor(() => expect(findModelRow("Gemini 4 Neon")).not.toBeNull());
+      const row = findModelRow("Gemini 4 Neon")!;
+      expect(row.disabled).toBe(true);
+      // The reason shows in the row itself, not only as a tooltip.
+      expect(row.textContent).toContain(READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE);
+      expect(document.body.textContent).not.toContain("No models found");
+
+      row.click();
+      expect(findProviderFieldButton("Author A").textContent).not.toContain("Gemini");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("picks a certified Antigravity model and submits its thinking level", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: [...defaultTestProviders(), antigravityProvider(true)] },
+    );
+
+    try {
+      findProviderFieldButton("Author A").click();
+      await vi.waitFor(() => expect(findProviderChip("antigravity")).not.toBeNull());
+      findProviderChip("antigravity")!.click();
+      await vi.waitFor(() => expect(findModelRow("Gemini 4 Neon")?.disabled).toBe(false));
+      findModelRow("Gemini 4 Neon")!.click();
+      await vi.waitFor(() =>
+        expect(findProviderFieldButton("Author A").textContent).toContain("Gemini 4 Neon"),
+      );
+
+      const authorA = page.getByRole("group", { name: "Author A" }).element();
+      authorA.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']")!.click();
+      await page.getByRole("menuitemradio", { name: /^Low/ }).click();
+
+      await typeRequirementPrompt("Plan with Gemini");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+      expect(nativeApiMocks.createWorkflow.mock.calls[0]?.[0].branchA).toMatchObject({
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        modelOptions: { antigravity: { thinking: "low" } },
+      });
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("lists only the instance each workflow slot runs on", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      {
+        container: host,
+        providers: [
+          ...defaultTestProviders(),
+          providerSnapshot("codex", [{ slug: "gpt-5-codex", name: "GPT-5 Codex" }], {
+            instanceId: "codex_work" as ProviderInstanceId,
+            displayName: "Codex Work",
+          }),
+        ],
+      },
+    );
+
+    try {
+      findProviderFieldButton("Author A").click();
+      await vi.waitFor(() => expect(findProviderChip("codex")).not.toBeNull());
+      expect(
+        document.querySelector('[data-model-picker-provider="instance:codex_work"]'),
+      ).toBeNull();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("submits the Codex effort the traits control shows when none was picked", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+      { container: host, providers: defaultTestProviders() },
+    );
+
+    try {
+      const authorA = page.getByRole("group", { name: "Author A" }).element();
+      await vi.waitFor(() =>
+        expect(authorA.querySelector("button[aria-haspopup='menu']")).not.toBeNull(),
+      );
+      const shown = authorA.querySelector("button[aria-haspopup='menu']")!.textContent!.trim();
+      await typeRequirementPrompt("Plan the default effort");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+      const branchA = nativeApiMocks.createWorkflow.mock.calls[0]?.[0].branchA;
+      expect(branchA?.provider).toBe("codex");
+      expect(branchA?.modelOptions?.codex?.reasoningEffort).toBe(CODEX_EFFORT_BY_LABEL[shown]);
+    } finally {
+      await screen.unmount();
+      host.remove();
     }
   });
 
@@ -915,20 +1843,20 @@ describe("WorkflowCreateDialog", () => {
     document.body.append(host);
     const screen = await renderWithQueryClient(
       <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: host },
+      { container: host, providers: defaultTestProviders() },
     );
     const chooseClaude = async (field: string, model: string) => {
       findProviderFieldButton(field).click();
-      await vi.waitFor(() => expect(findMenuItem("Claude")).not.toBeNull());
-      findMenuItem("Claude")!.click();
-      await vi.waitFor(() => expect(findMenuItemRadio(model)).not.toBeNull());
-      findMenuItemRadio(model)!.click();
+      await vi.waitFor(() => expect(findProviderChip("claudeAgent")).not.toBeNull());
+      findProviderChip("claudeAgent")!.click();
+      await vi.waitFor(() => expect(findModelRow(model)).not.toBeNull());
+      findModelRow(model)!.click();
       await vi.waitFor(() =>
         expect(findProviderFieldButton(field).textContent, field).toContain(
           model.replace("Claude ", ""),
         ),
       );
-      await vi.waitFor(() => expect(findMenuItem("Claude")).toBeNull());
+      await vi.waitFor(() => expect(findProviderChip("claudeAgent")).toBeNull());
     };
     try {
       await page.getByRole("button", { name: "Document", exact: true }).click();
@@ -1324,6 +2252,115 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
+  it("adds, removes and relabels author rows up to the maximum", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={"project-1" as ProjectId}
+        onOpenChange={vi.fn()}
+        onWorkflowCreated={vi.fn()}
+      />,
+      // Ready Codex and Claude snapshots, so every row renders an effort field to align.
+      { container: host, providers: defaultTestProviders() },
+    );
+    const addAuthorButton = () => {
+      const button = Array.from(document.querySelectorAll("button")).find(
+        (element) => element.textContent?.trim() === "Add author",
+      );
+      if (!(button instanceof HTMLButtonElement)) throw new Error("Add author button not found.");
+      return button;
+    };
+    const rowLabels = () =>
+      Array.from(document.querySelectorAll("label"))
+        .map((element) => element.textContent?.trim() ?? "")
+        .filter((text) => /^Author [A-F]$/.test(text));
+
+    try {
+      await typeRequirementPrompt("Plan with more authors");
+      expect(rowLabels()).toEqual(["Author A", "Author B"]);
+      const slotRow = (label: string) => {
+        const row = document.querySelector(
+          `[data-slot="workflow-slot-row"][aria-label="${label}"]`,
+        );
+        if (!row) throw new Error(`${label} row not found.`);
+        return row;
+      };
+      const rightEdge = (row: Element, slot: string) =>
+        row.querySelector(`[data-slot="${slot}"]`)?.getBoundingClientRect().right;
+      const authorAEdges = () => [
+        rightEdge(slotRow("Author A"), "workflow-slot-model"),
+        rightEdge(slotRow("Author A"), "workflow-slot-traits"),
+      ];
+      const edgesWithTwoAuthors = authorAEdges();
+      expect(edgesWithTwoAuthors).not.toContain(undefined);
+
+      addAuthorButton().click();
+      addAuthorButton().click();
+      await vi.waitFor(() => {
+        expect(rowLabels()).toEqual(["Author A", "Author B", "Author C", "Author D"]);
+      });
+      // Adding removable authors doesn't shift the existing fields.
+      expect(authorAEdges()).toEqual(edgesWithTwoAuthors);
+      expect(addAuthorButton().disabled).toBe(true);
+      expect(document.body.textContent).toContain(
+        "4 authors: 12 cross-reviews, 4 own-model reviews, 4 revisions, 1 merge",
+      );
+      // Removable and fixed rows share one column grid, and the estimate closes the
+      // section after the merge row.
+      const alignedRows = [slotRow("Author A"), slotRow("Author C"), slotRow("Merge")];
+      const modelEdges = alignedRows.map((row) => rightEdge(row, "workflow-slot-model"));
+      expect(modelEdges[0]).toBeDefined();
+      expect(new Set(modelEdges).size).toBe(1);
+      // Author A and Merge render effort fields; Author C's provider has no effort control,
+      // so its row keeps the column as a reserved spacer. All three edges must match.
+      const effortEdges = [
+        rightEdge(slotRow("Author A"), "workflow-slot-traits"),
+        rightEdge(slotRow("Merge"), "workflow-slot-traits"),
+        rightEdge(slotRow("Author C"), "workflow-slot-traits-reserved"),
+      ];
+      expect(effortEdges).not.toContain(undefined);
+      expect(new Set(effortEdges).size).toBe(1);
+      const estimate = document.querySelector('[data-slot="workflow-turn-estimate"]');
+      if (!estimate) throw new Error("Turn estimate not found.");
+      expect(
+        slotRow("Merge").compareDocumentPosition(estimate) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const rowText = (label: string) =>
+        document.querySelector(`[data-slot="workflow-slot-row"][aria-label="${label}"]`)
+          ?.textContent ?? "";
+      const authorCBefore = rowText("Author C");
+      const authorDBefore = rowText("Author D");
+      expect(authorDBefore).not.toBe(authorCBefore);
+      const removeC = document.querySelector('button[aria-label="Remove Author C"]');
+      if (!(removeC instanceof HTMLButtonElement)) throw new Error("Remove Author C not found.");
+      removeC.click();
+      await vi.waitFor(() => {
+        expect(rowLabels()).toEqual(["Author A", "Author B", "Author C"]);
+      });
+      expect(addAuthorButton().disabled).toBe(false);
+      // The former Author D keeps its model under its new label.
+      expect(rowText("Author C").replace("Author C", "")).toBe(
+        authorDBefore.replace("Author D", ""),
+      );
+
+      await vi.waitFor(() => {
+        expect(createWorkflowButton().disabled).toBe(false);
+      });
+      createWorkflowButton().click();
+      await vi.waitFor(() => {
+        expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1);
+      });
+      const [payload] = nativeApiMocks.createWorkflow.mock.calls[0]!;
+      expect(payload.additionalBranches).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
   it("sends a code review workflow request without title and with titleGenerationModel", async () => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -1500,6 +2537,270 @@ describe("WorkflowCreateDialog", () => {
     } finally {
       await screen.unmount();
       host.remove();
+    }
+  });
+
+  it("attaches a pasted path-less screenshot through a durable server copy", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+
+      await vi.waitFor(() =>
+        expect(
+          page
+            .getByTitle(
+              "/state/workflow-attachments/00000000-0000-4000-8000-000000000001/image.png",
+            )
+            .elements(),
+        ).toHaveLength(1),
+      );
+      expect(nativeApiMocks.uploadAttachment).toHaveBeenCalledTimes(1);
+      const draftThreadId = nativeApiMocks.uploadAttachment.mock.calls[0]![1];
+      expect(draftThreadId).toMatch(/^workflow-draft-/);
+      expect(nativeApiMocks.materializeUploads).toHaveBeenCalledWith({
+        threadId: draftThreadId,
+        uploadIds: ["00000000-0000-4000-8000-000000000001"],
+      });
+      expect(addToast).not.toHaveBeenCalled();
+
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+      expect(nativeApiMocks.createWorkflow.mock.calls[0]?.[0].requirementPrompt).toContain(
+        "/state/workflow-attachments/00000000-0000-4000-8000-000000000001/image.png",
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("reports a failed pasted-file upload without adding a chip", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    nativeApiMocks.uploadAttachment.mockRejectedValueOnce(new Error("Upload capacity is busy."));
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+
+      await vi.waitFor(() =>
+        expect(addToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "error",
+            title: "Couldn't attach the file.",
+            description: "Upload capacity is busy.",
+          }),
+        ),
+      );
+      // The toast fires in `catch`; the pending count clears in `finally`.
+      await vi.waitFor(() => expect(document.body.textContent ?? "").not.toContain("Attaching"));
+      expect(nativeApiMocks.materializeUploads).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-slot="file-chip"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("releases the uploads that succeeded when another file in the paste fails", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    nativeApiMocks.uploadAttachment
+      .mockImplementationOnce(async (_baseUrl: string, threadId: string, file: File) =>
+        uploadRecord(threadId, file, FIRST_UPLOAD_ID),
+      )
+      .mockRejectedValueOnce(new Error("Upload timed out. Retry the file."));
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([
+        new File(["png"], "one.png", { type: "image/png" }),
+        new File(["png"], "two.png", { type: "image/png" }),
+      ]);
+
+      await vi.waitFor(() =>
+        expect(addToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "error",
+            title: "Couldn't attach the files.",
+            description: "Upload timed out. Retry the file.",
+          }),
+        ),
+      );
+      expect(nativeApiMocks.materializeUploads).not.toHaveBeenCalled();
+      expect(nativeApiMocks.releaseUploads).toHaveBeenCalledWith({
+        threadId: expect.stringMatching(/^workflow-draft-/),
+        uploadIds: [FIRST_UPLOAD_ID],
+      });
+      expect(document.querySelector('[data-slot="file-chip"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("releases the uploads and reports the error when saving them fails", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    nativeApiMocks.materializeUploads.mockRejectedValueOnce(
+      new Error("Saved workflow attachments are using their full quota. Retry later."),
+    );
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+
+      await vi.waitFor(() =>
+        expect(addToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "error",
+            title: "Couldn't attach the file.",
+            description: "Saved workflow attachments are using their full quota. Retry later.",
+          }),
+        ),
+      );
+      expect(nativeApiMocks.releaseUploads).toHaveBeenCalledWith({
+        threadId: expect.stringMatching(/^workflow-draft-/),
+        uploadIds: [FIRST_UPLOAD_ID],
+      });
+      expect(document.querySelector('[data-slot="file-chip"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("skips empty files and folders instead of uploading them", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      await dropFilesOnRequirement([new File([], "folder", { type: "" })]);
+
+      await vi.waitFor(() =>
+        expect(addToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "warning",
+            title: "Empty files and folders can't be attached.",
+          }),
+        ),
+      );
+      expect(nativeApiMocks.uploadAttachment).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("discards the saved copy when its chip is removed", async () => {
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-slot="file-chip"]')).not.toBeNull(),
+      );
+
+      await page.getByRole("button", { name: `Remove ${FIRST_UPLOAD_PATH}` }).click();
+
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+          uploadIds: [FIRST_UPLOAD_ID],
+        }),
+      );
+      expect(document.querySelector('[data-slot="file-chip"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("discards saved copies when the dialog closes without starting a workflow", async () => {
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-slot="file-chip"]')).not.toBeNull(),
+    );
+
+    await screen.unmount();
+
+    expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+      uploadIds: [FIRST_UPLOAD_ID],
+    });
+  });
+
+  it("keeps saved copies that a started workflow references", async () => {
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-slot="file-chip"]')).not.toBeNull(),
+      );
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+    } finally {
+      await screen.unmount();
+    }
+    expect(nativeApiMocks.discardMaterialized).not.toHaveBeenCalled();
+  });
+
+  it("discards a copy that finishes saving after the dialog closed", async () => {
+    const addToast = vi.spyOn(toastManager, "add");
+    let finishUpload: (() => void) | undefined;
+    nativeApiMocks.uploadAttachment.mockImplementationOnce(
+      async (_baseUrl: string, threadId: string, file: File) => {
+        await new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        });
+        return uploadRecord(threadId, file, FIRST_UPLOAD_ID);
+      },
+    );
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+    await vi.waitFor(() => expect(finishUpload).toBeDefined());
+
+    await screen.unmount();
+    finishUpload?.();
+
+    await vi.waitFor(() =>
+      expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+        uploadIds: [FIRST_UPLOAD_ID],
+      }),
+    );
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it("blocks starting the workflow while a pasted file is still attaching", async () => {
+    let finishUpload: (() => void) | undefined;
+    nativeApiMocks.uploadAttachment.mockImplementationOnce(
+      async (_baseUrl: string, threadId: string, file: File) => {
+        await new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        });
+        return uploadRecord(threadId, file, FIRST_UPLOAD_ID);
+      },
+    );
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+    );
+    try {
+      await typeRequirementPrompt("Look at this screenshot");
+      expect(createWorkflowButton().disabled).toBe(false);
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+
+      await vi.waitFor(() => expect(document.body.textContent ?? "").toContain("Attaching…"));
+      expect(createWorkflowButton().disabled).toBe(true);
+
+      finishUpload?.();
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      expect(document.body.textContent ?? "").not.toContain("Attaching…");
+    } finally {
+      await screen.unmount();
     }
   });
 
@@ -1850,6 +3151,64 @@ describe("WorkflowCreateDialog", () => {
       host.remove();
     }
   });
+
+  it("notes a file that was still attaching when the project changed and discards its copy", async () => {
+    const baseProject = useStore.getState().projects[0]!;
+    useStore.setState({
+      projects: [
+        baseProject,
+        { ...baseProject, id: "project-2" as ProjectId, name: "Second", cwd: "/repo/second" },
+      ],
+    });
+    let finishUpload: (() => void) | undefined;
+    nativeApiMocks.uploadAttachment.mockImplementationOnce(
+      async (_baseUrl: string, threadId: string, file: File) => {
+        await new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        });
+        return uploadRecord(threadId, file, FIRST_UPLOAD_ID);
+      },
+    );
+    function Host() {
+      const [projectId, setProjectId] = useState("project-1" as ProjectId);
+      return (
+        <WorkflowCreateDialog
+          open
+          projectId={projectId}
+          onOpenChange={() => {}}
+          onProjectChange={setProjectId}
+        />
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await renderWithQueryClient(<Host />, { container: host });
+
+    try {
+      pasteFilesOnRequirement([new File(["png"], "image.png", { type: "image/png" })]);
+      await vi.waitFor(() => expect(document.body.textContent ?? "").toContain("Attaching…"));
+
+      await page.getByRole("combobox", { name: "Project: Project" }).click();
+      await page.getByRole("option", { name: "Second" }).click();
+
+      await expect
+        .element(page.getByText("File references were cleared for the new project."))
+        .toBeVisible();
+      expect(document.body.textContent ?? "").not.toContain("Attaching…");
+
+      finishUpload?.();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+          uploadIds: [FIRST_UPLOAD_ID],
+        }),
+      );
+      expect(document.querySelector('[data-slot="file-chip"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
 });
 
 describe("reported workflow capabilities", () => {
@@ -1873,29 +3232,36 @@ describe("reported workflow capabilities", () => {
       const changes = vi.fn();
       const host = document.createElement("div");
       document.body.append(host);
+      const providers = [providerSnapshot(provider, [{ slug: model, name: model, capabilities }])];
       const Harness = () => {
         const [options, setOptions] = useState<ProviderModelOptions>();
         return (
-          <WorkflowReasoningPicker
+          <SlotRow
+            label="Branch A"
             provider={provider}
             model={model}
-            capabilities={capabilities}
+            providers={providers}
             modelOptions={options}
-            onChange={(next) => {
+            modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+            onProviderModelChange={() => {}}
+            onModelOptionsChange={(next) => {
               setOptions(next);
               changes(next);
             }}
           />
         );
       };
-      const screen = await render(<Harness />, { container: host });
+      const screen = await renderWithQueryClient(<Harness />, { container: host });
       try {
         const defaultEffort = provider === "codex" ? "Low" : "High";
         await page.getByRole("button", { name: defaultEffort, exact: true }).click();
         const nondefaultEffort = provider === "codex" ? "High" : "Low";
         await page.getByRole("menuitemradio", { name: nondefaultEffort, exact: true }).click();
-        await page.getByRole("button", { name: nondefaultEffort, exact: true }).click();
-        await page.getByRole("menuitemradio", { name: "On", exact: true }).click();
+        // Like the composer, the Codex menu closes after an effort pick and Claude's stays open.
+        if (provider === "codex") {
+          await page.getByRole("button", { name: nondefaultEffort, exact: true }).click();
+        }
+        await page.getByRole("menuitemcheckbox", { name: /Fast Mode/ }).click();
         expect(changes.mock.lastCall?.[0]).toEqual(
           provider === "codex"
             ? { codex: { reasoningEffort: "high", fastMode: true } }
@@ -1915,12 +3281,15 @@ it("saves a Codex pick of the built-in default when no capabilities were reporte
   const changes = vi.fn();
   const host = document.createElement("div");
   document.body.append(host);
-  const screen = await render(
-    <WorkflowReasoningPicker
+  const screen = await renderWithQueryClient(
+    <SlotRow
+      label="Branch A"
       provider="codex"
       model="gpt-6.1-sol"
       modelOptions={{ codex: { reasoningEffort: "medium" } }}
-      onChange={changes}
+      modelOptionsByInstance={EMPTY_MODEL_OPTIONS_BY_INSTANCE}
+      onProviderModelChange={() => {}}
+      onModelOptionsChange={changes}
     />,
     { container: host },
   );
@@ -1937,43 +3306,72 @@ it("saves a Codex pick of the built-in default when no capabilities were reporte
 it("walks an unsupported stored effort down, not to the default, and shows fast-only controls", async () => {
   const host = document.createElement("div");
   document.body.append(host);
+  const model = "gpt-future";
   const props = {
+    label: "Branch A",
     provider: "codex" as const,
-    model: "gpt-future",
+    model,
     modelOptions: { codex: { reasoningEffort: "ultra" as const } },
-    onChange: () => {},
+    modelOptionsByInstance: EMPTY_MODEL_OPTIONS_BY_INSTANCE,
+    onProviderModelChange: () => {},
+    onModelOptionsChange: () => {},
   };
+  const queryClient = createTestQueryClient();
   const screen = await render(
-    <WorkflowReasoningPicker
-      {...props}
-      capabilities={createReportedCodexModelCapabilities({
-        model: props.model,
-        supportedReasoningEfforts: [
-          { reasoningEffort: "max" },
-          { reasoningEffort: "high" },
-          { reasoningEffort: "low" },
-        ],
-        defaultReasoningEffort: "low",
-      })}
-    />,
+    <QueryClientProvider client={queryClient}>
+      <SlotRow
+        {...props}
+        providers={[
+          providerSnapshot("codex", [
+            {
+              slug: model,
+              name: model,
+              capabilities: createReportedCodexModelCapabilities({
+                model,
+                supportedReasoningEfforts: [
+                  { reasoningEffort: "max" },
+                  { reasoningEffort: "high" },
+                  { reasoningEffort: "low" },
+                ],
+                defaultReasoningEffort: "low",
+              }),
+            },
+          ]),
+        ]}
+      />
+    </QueryClientProvider>,
     { container: host },
   );
   try {
     // turn/start lowers Ultra to Max; Low (the default) would misstate the run.
     await expect.element(page.getByRole("button", { name: "Max", exact: true })).toBeVisible();
     await screen.rerender(
-      <WorkflowReasoningPicker
-        {...props}
-        capabilities={createReportedCodexModelCapabilities({
-          model: props.model,
-          supportedReasoningEfforts: [],
-          serviceTiers: [{ id: "priority" }],
-        })}
-      />,
+      <QueryClientProvider client={queryClient}>
+        <SlotRow
+          {...props}
+          providers={[
+            providerSnapshot("codex", [
+              {
+                slug: model,
+                name: model,
+                capabilities: createReportedCodexModelCapabilities({
+                  model,
+                  supportedReasoningEfforts: [],
+                  serviceTiers: [{ id: "priority" }],
+                }),
+              },
+            ]),
+          ]}
+        />
+      </QueryClientProvider>,
     );
-    await expect
-      .element(page.getByRole("button", { name: "Fast Mode", exact: true }))
-      .toBeVisible();
+    // A model whose only control is Fast Mode still gets the traits control.
+    const row = page.getByRole("group", { name: "Branch A" }).element();
+    await vi.waitFor(() => {
+      expect(row.querySelector('[data-slot="workflow-slot-traits"]')).not.toBeNull();
+    });
+    row.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']")?.click();
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /Fast Mode/ })).toBeVisible();
   } finally {
     await screen.unmount();
     host.remove();

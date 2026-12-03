@@ -1,0 +1,1 @@
+- Default computer-use password masking to conservative and block access to listed password managers.

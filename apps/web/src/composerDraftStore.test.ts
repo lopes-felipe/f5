@@ -14,9 +14,11 @@ vi.mock("./lib/attachmentUploadQueue", () => ({
 }));
 vi.mock("./lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "http://localhost" }));
 import { resetProtocolStateForTests, setServerBootstrap } from "./protocolState";
+import { attachmentSources } from "./lib/attachmentUploadQueue";
+import { findSnapshotContext } from "./lib/snapshotClipboard";
 import { createComposerMention } from "./composer-editor-mentions";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -26,6 +28,7 @@ import {
   createDeferredStorage,
   flushComposerDraftPersistence,
   mergePersistedRecords,
+  persistComposerAttachment,
   pruneOrphanedDraftThreads,
   clearPromotedDraftThreads,
   settleDraftThreadPromotion,
@@ -255,6 +258,25 @@ describe("composerDraftStore image imports", () => {
     expect(useComposerDraftStore.getState().imageImportsByThreadId[threadA]).toBeUndefined();
   });
 
+  it("stores the snapshot source when preparation replaces the original file", async () => {
+    const original = new File(["png"], "window-abcd.png", { type: "image/png" });
+    const prepared = new File(["webp"], "window-abcd.webp", { type: "image/webp" });
+    attachmentSources.set(original, "snapshot");
+    await useComposerDraftStore.getState().importImages(threadA, [original], {
+      processor: async () => ({
+        ok: true,
+        file: prepared,
+        recompressed: true,
+        originalSizeBytes: original.size,
+        finalSizeBytes: prepared.size,
+      }),
+    });
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadA]?.images[0]).toMatchObject({
+      name: prepared.name,
+      source: "snapshot",
+    });
+  });
+
   it("commits to the destination thread captured when the import starts", async () => {
     let resolveImport!: (result: CompressComposerImageResult) => void;
     const processor: ComposerImageProcessor = () =>
@@ -482,6 +504,37 @@ describe("composerDraftStore syncPersistedAttachments", () => {
     });
     expect(baseStorage.setItem).toHaveBeenCalled();
     expect(getComposerReloadStatus()).toBe("ready");
+  });
+
+  it("restores Snap Shot context for copying after composer reload", async () => {
+    const image = {
+      ...makeImage({ id: "snapshot", previewUrl: "blob:snapshot", name: "window-abcd.png" }),
+      source: "snapshot" as const,
+    };
+    const context = {
+      ...image,
+      id: "context",
+      type: "file" as const,
+      name: "window-abcd-context.txt",
+      mimeType: "text/plain",
+      file: new File(["Window title"], "window-abcd-context.txt", { type: "text/plain" }),
+    };
+    const store = useComposerDraftStore.getState();
+    store.addImages(threadId, [image, context]);
+    store.syncPersistedAttachments(
+      threadId,
+      await Promise.all(
+        [image, context].map((attachment) => persistComposerAttachment(threadId, attachment)),
+      ),
+    );
+    await waitForComposerDraftVerification();
+    await useComposerDraftStore.persist.rehydrate();
+    const attachments = useComposerDraftStore.getState().draftsByThreadId[threadId]!.images;
+    const restoredImage = attachments.find(({ id }) => id === image.id)!;
+    expect(findSnapshotContext(restoredImage, attachments)).toMatchObject({
+      name: context.name,
+      source: "snapshot",
+    });
   });
 
   it.each([
@@ -776,6 +829,42 @@ describe("composerDraftStore prompt stash", () => {
       terminalContexts: [],
     });
     expect(useComposerDraftStore.getState().promptStashes).toHaveLength(1);
+  });
+
+  it("stashes the transferable draft while keeping terminal context on the source", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(sourceThreadId, "Review " + INLINE_TERMINAL_CONTEXT_PLACEHOLDER);
+    store.addTerminalContext(sourceThreadId, makeTerminalContext({ id: "ctx-source" }));
+    store.addImage(sourceThreadId, makeImage({ id: "img-transfer", previewUrl: "blob:transfer" }));
+    const stash = await store.stashPromptDraft({
+      threadId: sourceThreadId,
+      projectId,
+      keepThreadContext: true,
+    });
+    expect(stash).toMatchObject({
+      status: "stored",
+      stash: { draft: { prompt: "Review ", terminalContexts: [] } },
+    });
+    if (stash.status !== "stored") throw new Error(stash.status);
+    expect(
+      await store.restorePromptStash({
+        stashId: stash.stash.id,
+        threadId: destinationThreadId,
+        projectId,
+        workspaceRoots: ["/other"],
+      }),
+    ).toMatchObject({ status: "restored" });
+    const drafts = useComposerDraftStore.getState().draftsByThreadId;
+    expect(drafts[sourceThreadId]).toMatchObject({
+      prompt: INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
+      images: [],
+      terminalContexts: [{ id: "ctx-source" }],
+    });
+    expect(drafts[destinationThreadId]).toMatchObject({
+      prompt: "Review ",
+      images: [{ id: "img-transfer" }],
+      terminalContexts: [],
+    });
   });
 
   it("rolls back the composer if durable stash persistence fails", async () => {
@@ -1892,6 +1981,122 @@ describe("composerDraftStore setModelOptions", () => {
     const secondDraft = useComposerDraftStore.getState().draftsByThreadId[threadId];
 
     expect(secondDraft).toBe(firstDraft);
+  });
+});
+
+describe("composerDraftStore providers beyond the original whitelist", () => {
+  const threadId = ThreadId.makeUnsafe("thread-extra-providers");
+
+  beforeEach(() => {
+    useComposerDraftStore.setState({
+      draftsByThreadId: {},
+      draftThreadsByThreadId: {},
+      projectDraftThreadIdByProjectId: {},
+    });
+  });
+
+  it.each([
+    { provider: "antigravity", id: "thinking", first: "xhigh", second: "low" },
+    { provider: "pi", id: "thinking", first: "high", second: "low" },
+    { provider: "muse", id: "reasoningEffort", first: "high", second: "low" },
+  ] as const)(
+    "stores and updates the $provider $id selection",
+    ({ provider, id, first, second }) => {
+      const store = useComposerDraftStore.getState();
+      const driver = ProviderDriverKind.make(provider);
+
+      store.setProviderModelOptions(threadId, driver, [{ id, value: first }]);
+      expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.modelOptions).toEqual({
+        [provider]: { [id]: first },
+      });
+
+      store.setProviderModelOptions(threadId, driver, [{ id, value: second }]);
+      expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.modelOptions).toEqual({
+        [provider]: { [id]: second },
+      });
+    },
+  );
+
+  it("keeps an Antigravity provider selection", () => {
+    useComposerDraftStore.getState().setProvider(threadId, "antigravity");
+
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.provider).toBe(
+      "antigravity",
+    );
+  });
+
+  it("keeps the Antigravity provider and thinking level across hydration", () => {
+    const merged = useComposerDraftStore.persist.getOptions().merge!(
+      {
+        draftsByThreadId: {
+          [threadId]: {
+            prompt: "keep draft",
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            modelOptions: { antigravity: { thinking: "xhigh" } },
+          },
+        },
+      },
+      useComposerDraftStore.getInitialState(),
+    );
+
+    expect(merged.draftsByThreadId[threadId]).toMatchObject({
+      provider: "antigravity",
+      modelOptions: { antigravity: { thinking: "xhigh" } },
+    });
+  });
+
+  it("keeps the Antigravity provider and thinking level through a prompt stash", async () => {
+    const projectId = ProjectId.makeUnsafe("project-extra-providers");
+    setComposerDraftBaseStorageForTesting(createMockStorage());
+    useComposerDraftStore.setState({ promptStashes: [] });
+    try {
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(threadId, "Plan the migration");
+      store.setProvider(threadId, "antigravity");
+      store.setProviderModelOptions(threadId, ProviderDriverKind.make("antigravity"), [
+        { id: "thinking", value: "xhigh" },
+      ]);
+
+      const saved = await store.stashPromptDraft({
+        threadId,
+        projectId,
+        workspaceRoot: "/repo",
+      });
+      expect(saved.status).toBe("stored");
+      expect(useComposerDraftStore.getState().promptStashes[0]?.draft).toMatchObject({
+        provider: "antigravity",
+        modelOptions: { antigravity: { thinking: "xhigh" } },
+      });
+
+      // Round-trip through persistence so the stash parser runs too.
+      const persistOptions = useComposerDraftStore.persist.getOptions();
+      useComposerDraftStore.setState(
+        persistOptions.merge!(
+          persistOptions.partialize!(useComposerDraftStore.getState()),
+          useComposerDraftStore.getInitialState(),
+        ),
+      );
+      store.setProvider(threadId, "codex");
+      store.setModelOptions(threadId, null);
+
+      const stashId = useComposerDraftStore.getState().promptStashes[0]!.id;
+      expect(
+        await useComposerDraftStore.getState().restorePromptStash({
+          stashId,
+          threadId,
+          projectId,
+          workspaceRoots: ["/repo"],
+        }),
+      ).toMatchObject({ status: "restored" });
+      expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toMatchObject({
+        prompt: "Plan the migration",
+        provider: "antigravity",
+        modelOptions: { antigravity: { thinking: "xhigh" } },
+      });
+    } finally {
+      resetComposerDraftBaseStorageForTesting();
+    }
   });
 });
 

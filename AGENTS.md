@@ -43,9 +43,22 @@ Agents must never run destructive Git or GitHub commands. If a destructive opera
 
 For commands with safe and destructive variants, use the safe variant rather than refusing the entire command family. For example, normal `git push` is allowed while force-push and ref deletion are prohibited; branch checkout is allowed while path checkout that discards changes is prohibited. Use targeted read-only checks to resolve uncertainty. Ask the user only when there is a concrete, unresolved risk that the operation would have a prohibited effect; generalized caution about mutation is not a reason to stop.
 
+## Endpoint Security Command Policy
+
+Some machines run endpoint-security software (for example Cortex XDR) that terminates F5 and cuts
+the network when an agent's commands look like an attack. Unless the task needs it, do not:
+
+- list every process (`ps -ax`, `ps aux`, `pgrep`, `top`, `launchctl`); inspect one you started with `ps -p <pid>`;
+- run, `strings` or `rg -a`/`grep -a` another vendor's executable (the bundled Claude binary, anything inside a `.app`); read its documentation, `--help` output or package metadata;
+- read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor` or keychains, and tests and code must use a temporary home instead of the real one;
+- recursively delete outside your own worktree and the temporary directories.
+
+The server setting `endpointSafeCommands` (Settings → Threads → Endpoint-safe commands, off by
+default) enforces the same list for Claude, Cursor, Antigravity, Grok and custom ACP threads. A refused command is not a bug: use another approach.
+
 ## Project Snapshot
 
-F5 is a desktop and web GUI for coding agents (Codex, Claude Code, Cursor, OpenCode, Grok, Antigravity, Muse Code) with multi-model workflows. It is a fork of T3 Code. This repository is a VERY EARLY WIP. Proposing sweeping changes that improve long-term maintainability is encouraged.
+F5 is a desktop and web GUI for coding agents (Codex, Claude Code, Cursor, OpenCode, Grok, Antigravity, Muse Code, Pi, and custom ACP agents) with multi-model workflows. It is a fork of T3 Code. This repository is a VERY EARLY WIP. Proposing sweeping changes that improve long-term maintainability is encouraged.
 
 ## Core Priorities
 

@@ -4,6 +4,10 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 import type { ProjectWatchedPathChange } from "@t3tools/contracts";
+import { Duration, Effect, Metric } from "effect";
+
+const reconcileChecks = Metric.counter("f5_workspace_watch_reconcile_checks_total");
+const reconcileDuration = Metric.timer("f5_workspace_watch_reconcile_duration");
 
 /**
  * Ref-counted watches on workspace files and directories that clients have
@@ -465,6 +469,7 @@ export class WorkspaceWatchRegistry<S> {
   private startReconciliation(): void {
     if (this.reconciliationTimer) return;
     this.reconciliationTimer = setInterval(() => {
+      const timings: Promise<number>[] = [];
       for (const entry of this.entries.values()) {
         // Failed watches already poll. Do not accumulate observations behind
         // slow I/O or a pending native event's debounce.
@@ -477,9 +482,29 @@ export class WorkspaceWatchRegistry<S> {
           !entry.debounceTimer
         ) {
           entry.needsRearm = true;
-          void this.check(entry);
+          const started = performance.now();
+          timings.push(
+            this.check(entry).then(
+              () => performance.now() - started,
+              () => performance.now() - started,
+            ),
+          );
         }
       }
+      if (timings.length)
+        void Promise.all(timings).then((durations) => {
+          Effect.runSync(
+            Metric.update(reconcileChecks, durations.length).pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  durations,
+                  (duration) => Metric.update(reconcileDuration, Duration.millis(duration)),
+                  { discard: true },
+                ),
+              ),
+            ),
+          );
+        });
     }, this.pollIntervalMs);
     this.reconciliationTimer.unref?.();
   }

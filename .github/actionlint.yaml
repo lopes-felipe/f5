@@ -1,5 +1,7 @@
 self-hosted-runner:
   labels:
+    # GitHub's Xcode 27 image label postdates the pinned actionlint version.
+    - xcode-27
     - f5-computer-interactive
     - windows-10
     - windows-11
@@ -11,6 +13,10 @@ paths:
       # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
   .github/workflows/release-status.yml:
+    ignore:
+      # Same concurrency.queue support gap as ci-main-status.yml.
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/release-mobile-ios.yml:
     ignore:
       # Same concurrency.queue support gap as ci-main-status.yml.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

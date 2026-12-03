@@ -8,10 +8,11 @@ import { runInNewContext } from "node:vm";
 
 import { Effect, Layer, Sink, Stream } from "effect";
 import { ChildProcessSpawner } from "effect/unstable/process";
-import type { ChatAttachment } from "@t3tools/contracts";
+import { ThreadId, type ChatAttachment } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { processOwners } from "../resources/processOwners.ts";
 
 import {
   buildOpenCodePermissionRules,
@@ -91,6 +92,136 @@ describe("OpenCode startup locks", () => {
       },
       30_000,
     );
+  }
+});
+
+it.skipIf(process.env.F5_OPENCODE_LIVE_TEST !== "1")(
+  "requires the generated credential on a real OpenCode server",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "f5-opencode-live-"));
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const runtime = yield* OpenCodeRuntime;
+          const server = yield* runtime.connectToOpenCodeServer({
+            binaryPath: "opencode",
+            environment: {
+              PATH: process.env.PATH,
+              HOME: home,
+              XDG_CONFIG_HOME: path.join(home, "config"),
+              XDG_DATA_HOME: path.join(home, "data"),
+              XDG_CACHE_HOME: path.join(home, "cache"),
+              XDG_STATE_HOME: path.join(home, "state"),
+            },
+          });
+          expect(server.serverPassword).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+          const endpoint = new URL("/session", server.url);
+          const unsigned = yield* Effect.promise(() => fetch(endpoint));
+          expect(unsigned.status).toBe(401);
+          yield* Effect.promise(() => unsigned.body?.cancel() ?? Promise.resolve());
+          const credentials = Buffer.from("opencode:" + server.serverPassword).toString("base64");
+          const signed = yield* Effect.promise(() =>
+            fetch(endpoint, { headers: { Authorization: "Basic " + credentials } }),
+          );
+          expect(signed.status).toBe(200);
+          yield* Effect.promise(() => signed.body?.cancel() ?? Promise.resolve());
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(OpenCodeRuntimeLive.pipe(Layer.provide(NodeServices.layer))),
+        ),
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it("resolves local passwords from the child environment and honors explicit overrides", async () => {
+  const { createServer } = await import("node:http");
+  const received = Promise.withResolvers<string | undefined>();
+  const server = createServer((request, response) => {
+    received.resolve(request.headers.authorization);
+    response.writeHead(200, { "content-type": "application/json" }).end("[]");
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await listening;
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  const directory = mkdtempSync(path.join(tmpdir(), "f5-opencode-auth-"));
+  const pidFile = path.join(directory, "opencode.pid");
+  const threadId = ThreadId.makeUnsafe("opencode-auth-thread");
+  const binaryPath = writeCliScript(
+    path.join(directory, "opencode"),
+    [
+      "if (process.env.OPENCODE_SERVER_PASSWORD !== process.env.EXPECTED_PASSWORD) process.exit(1);",
+      'require("node:fs").writeFileSync(process.env.TEST_SERVER_PID_FILE, String(process.pid));',
+      'console.log("opencode server listening on " + process.env.TEST_SERVER_URL);',
+      "setInterval(() => {}, 1000);",
+    ].join("\n"),
+  );
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const runtime = yield* OpenCodeRuntime;
+        const environment = {
+          ...process.env,
+          OPENCODE_SERVER_PASSWORD: "from-environment",
+          OPENCODE_SERVER_USERNAME: "custom-user",
+          EXPECTED_PASSWORD: "from-environment",
+          TEST_SERVER_URL: "http://127.0.0.1:" + address.port,
+          TEST_SERVER_PID_FILE: pidFile,
+        };
+        const local = yield* runtime.connectToOpenCodeServer({
+          binaryPath,
+          environment,
+          agentThreadId: threadId,
+        });
+        expect(local.serverPassword).toBe("from-environment");
+        expect(
+          processOwners.resolve({
+            pid: Number(readFileSync(pidFile, "utf8")),
+            ppid: process.pid,
+            startedAt: Date.now(),
+            startId: "opencode-fixture",
+            name: "opencode",
+            rssBytes: 1024,
+            cpuTimeMs: 0,
+          }),
+        ).toEqual({ kind: "agent", threadId, label: "OpenCode" });
+        const override = yield* runtime.connectToOpenCodeServer({
+          binaryPath,
+          environment: { ...environment, EXPECTED_PASSWORD: "from-settings" },
+          serverPassword: "from-settings",
+        });
+        expect(override.serverPassword).toBe("from-settings");
+        const client = runtime.createOpenCodeSdkClient({
+          baseUrl: override.url,
+          directory,
+          ...(override.serverPassword ? { serverPassword: override.serverPassword } : {}),
+          ...(override.serverUsername ? { serverUsername: override.serverUsername } : {}),
+        });
+        yield* Effect.promise(() => client.session.list());
+        expect(yield* Effect.promise(() => received.promise)).toBe(
+          "Basic " + Buffer.from("custom-user:from-settings").toString("base64"),
+        );
+        const external = yield* runtime.connectToOpenCodeServer({
+          binaryPath,
+          environment,
+          serverUrl: "https://opencode.example.test",
+        });
+        expect(external.serverPassword).toBeUndefined();
+        expect(external.serverUsername).toBeUndefined();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(OpenCodeRuntimeLive.pipe(Layer.provide(NodeServices.layer))),
+      ),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

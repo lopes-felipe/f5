@@ -1,9 +1,12 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Effect, Option, Schema, SchemaTransformation } from "effect";
 import {
+  AppIconId,
   CLAUDE_SUBAGENT_EFFORT_OPTIONS,
   type ClaudeSubagentEffort,
+  DEFAULT_APP_ICON_ID,
   DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
+  isKnownProviderKind,
   PROJECT_LIST_ENTRIES_DEFAULT_LIMIT,
   PROJECT_LIST_ENTRIES_MAX_LIMIT,
   ProviderInstanceId,
@@ -73,6 +76,9 @@ export type ScreenReaderAnnouncements = (typeof SCREEN_READER_ANNOUNCEMENT_OPTIO
 export type WorkLogMode = (typeof WORK_LOG_MODE_OPTIONS)[number];
 export const WORK_LOG_FILTER_OPTIONS = ["all", "tools", "hooks", "issues"] as const;
 export type WorkLogFilter = (typeof WORK_LOG_FILTER_OPTIONS)[number];
+/** How the timeline follows new content at the end. Reduced motion always jumps. */
+export const TIMELINE_FOLLOW_MOTION_OPTIONS = ["smooth", "instant"] as const;
+export type TimelineFollowMotion = (typeof TIMELINE_FOLLOW_MOTION_OPTIONS)[number];
 export const ONBOARDING_LITE_STATUS_OPTIONS = [
   "eligible",
   "dismissed",
@@ -153,6 +159,7 @@ type PersistedAppSettingsValue = Record<string, unknown> & {
   readonly onboardingLiteStatus?: unknown;
   readonly favoriteModels?: unknown;
   readonly favorites?: unknown;
+  readonly recentModels?: unknown;
   readonly providerModelPreferences?: unknown;
   readonly enableGitStatusAutoRefresh?: unknown;
   readonly gitStatusAutoRefreshIntervalSeconds?: unknown;
@@ -434,7 +441,12 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(CHAT_CONTENT_WIDTH_DEFAULT)),
     Schema.withDecodingDefault(() => CHAT_CONTENT_WIDTH_DEFAULT),
   ),
-  themeId: Schema.String.check(Schema.isMaxLength(64)).pipe(
+  // Browsers only: the desktop app keeps one choice for every profile (see `appIcon.ts`).
+  appIcon: AppIconId.pipe(
+    Schema.withConstructorDefault(() => Option.some(DEFAULT_APP_ICON_ID)),
+    Schema.withDecodingDefault(() => DEFAULT_APP_ICON_ID),
+  ),
+  themeId: Schema.String.check(Schema.isMaxLength(74)).pipe(
     Schema.withConstructorDefault(() => Option.some(DEFAULT_THEME_ID)),
     Schema.withDecodingDefault(() => DEFAULT_THEME_ID),
   ),
@@ -535,6 +547,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("top-right" as const)),
     Schema.withDecodingDefault(() => "top-right" as const),
   ),
+  timelineFollowMotion: Schema.Literals(TIMELINE_FOLLOW_MOTION_OPTIONS).pipe(
+    Schema.withConstructorDefault(() => Option.some("smooth" as const)),
+    Schema.withDecodingDefault(() => "smooth" as const),
+  ),
   showAgentCommandTranscripts: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
   ),
@@ -549,6 +565,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(true)),
   ),
   diffIgnoreWhitespace: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
+  diffHideTestFiles: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
     Schema.withDecodingDefault(() => false),
   ),
@@ -627,6 +647,12 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("all" as const)),
     Schema.withDecodingDefault(() => "all" as const),
   ),
+  // Keep reads, searches and other tool calls of finished turns in the work log instead of
+  // only their edits, MCP calls, automation runs and answered questions.
+  keepEarlierTurnWork: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
   showProviderRuntimeMetadata: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
   ),
@@ -656,6 +682,16 @@ export const AppSettingsSchema = Schema.Struct({
       model: TrimmedNonEmptyString,
       /** Pinned reasoning effort; makes the favorite a model + effort preset. */
       effort: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ).pipe(
+    Schema.withConstructorDefault(() => Option.some([])),
+    Schema.withDecodingDefault(() => []),
+  ),
+  /** The last few models picked in the model picker, most recent first. */
+  recentModels: Schema.Array(
+    Schema.Struct({
+      provider: ProviderInstanceId,
+      model: TrimmedNonEmptyString,
     }),
   ).pipe(
     Schema.withConstructorDefault(() => Option.some([])),
@@ -844,13 +880,7 @@ function normalizeClaudeProjectSettingsRecord(
 }
 
 function normalizeFavoriteProviderKind(value: unknown): ProviderKind | null {
-  return value === "codex" ||
-    value === "claudeAgent" ||
-    value === "cursor" ||
-    value === "opencode" ||
-    value === "grok"
-    ? value
-    : null;
+  return isKnownProviderKind(value) ? value : null;
 }
 
 export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
@@ -939,6 +969,13 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
       )
         ? runtimeMetadataMigrated.toastPosition
         : "top-right",
+      // An unknown value (say, from a newer build) falls back on its own
+      // instead of failing the whole decode and resetting every setting.
+      timelineFollowMotion: TIMELINE_FOLLOW_MOTION_OPTIONS.includes(
+        runtimeMetadataMigrated.timelineFollowMotion as TimelineFollowMotion,
+      )
+        ? runtimeMetadataMigrated.timelineFollowMotion
+        : "smooth",
       composerRichTextEnabled: runtimeMetadataMigrated.composerRichTextEnabled ?? false,
       // The first palette release used `f5-default` for the blue palette.
       // Move that implicit default to the restored black palette exactly once;

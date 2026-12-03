@@ -7,6 +7,7 @@ import { ServerSettingsService } from "../../serverSettings";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
 import { profileGitEnvironment } from "../profileGitEnvironment";
 import { managedGitProcessEnvironment } from "../gitProcessEnvironment.ts";
+import { appendGitConfigPairs } from "../gitConfigEnvironment.ts";
 import { resolveGitExecutable, runsGitWithoutConsole } from "../../spawn/resolveCommand.ts";
 import { terminateOnRelease } from "../../spawn/terminateOnRelease.ts";
 /**
@@ -17,7 +18,7 @@ import { terminateOnRelease } from "../../spawn/terminateOnRelease.ts";
  *
  * @module GitServiceLive
  */
-import { Effect, Layer, Option, Schema, Semaphore, Stream } from "effect";
+import { Effect, Layer, Metric, Option, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { GitCommandError } from "../Errors.ts";
 import {
@@ -32,11 +33,15 @@ const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 /**
  * Short commands share these slots across every service instance, so a burst
  * (status polling across many threads) cannot spawn unbounded processes and
- * stall the server. Longer or unbounded commands bypass the pool: a slow push
+ * stall the server. Longer commands bypass the pool by default: a slow push
  * or clone never holds a slot that short commands wait on. Queue time does not
  * count toward a command's timeout.
  */
 const gitProcesses = Semaphore.makeUnsafe(8);
+const gitSlotWaiters = Metric.gauge("f5_git_slot_waiters");
+let waiters = 0;
+const updateGitWaiters = (delta: number) =>
+  Effect.suspend(() => Metric.update(gitSlotWaiters, (waiters += delta)));
 
 function quoteGitCommand(args: ReadonlyArray<string>): string {
   return `git ${args.join(" ")}`;
@@ -150,7 +155,11 @@ const makeGitService = Effect.gen(function* () {
         : { ...process.env, ...input.env };
 
       const protectedEnvironment = yield* Effect.try({
-        try: () => managedGitProcessEnvironment(environment),
+        try: () =>
+          appendGitConfigPairs(managedGitProcessEnvironment(environment), [
+            // F5 invokes this service before the user runs a Git command.
+            ["core.fsmonitor", "false"],
+          ]),
         catch: toGitCommandError(commandInput, "Invalid Git process configuration."),
       });
       Object.assign(environment, protectedEnvironment);
@@ -296,7 +305,25 @@ const makeGitService = Effect.gen(function* () {
         }),
       ),
     );
-    return yield* timeoutMs > DEFAULT_TIMEOUT_MS ? timed : gitProcesses.withPermits(1)(timed);
+    if (timeoutMs > DEFAULT_TIMEOUT_MS && !input.useProcessPool) return yield* timed;
+    let waiting = true;
+    return yield* Effect.uninterruptibleMask((restore) =>
+      updateGitWaiters(1).pipe(
+        Effect.andThen(
+          restore(
+            gitProcesses.withPermits(1)(
+              Effect.uninterruptible(
+                Effect.sync(() => {
+                  waiting = false;
+                }).pipe(Effect.andThen(updateGitWaiters(-1))),
+              ).pipe(Effect.andThen(timed)),
+            ),
+          ).pipe(
+            Effect.ensuring(Effect.suspend(() => (waiting ? updateGitWaiters(-1) : Effect.void))),
+          ),
+        ),
+      ),
+    );
   });
 
   return {

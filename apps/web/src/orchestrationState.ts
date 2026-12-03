@@ -1,4 +1,5 @@
 import { isKnownProviderKind } from "@t3tools/contracts";
+import { environmentUrl } from "./environmentUrl";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   type OrchestrationCheckpointStatus,
@@ -83,13 +84,7 @@ export function inferProviderForThreadModel(input: {
   readonly model: string;
   readonly sessionProviderName: string | null;
 }): ProviderKind {
-  if (
-    input.sessionProviderName === "codex" ||
-    input.sessionProviderName === "claudeAgent" ||
-    input.sessionProviderName === "cursor" ||
-    input.sessionProviderName === "opencode" ||
-    input.sessionProviderName === "grok"
-  ) {
+  if (isKnownProviderKind(input.sessionProviderName)) {
     return input.sessionProviderName;
   }
   return inferProviderForModel(input.model);
@@ -192,6 +187,7 @@ export function mapMessageAttachmentsFromReadModel(
     | OrchestrationReadModel["threads"][number]["messages"][number]["attachments"]
     | undefined,
   previous: ChatMessage["attachments"] | undefined,
+  environmentId?: string,
 ): ChatMessage["attachments"] | undefined {
   if (!incoming || incoming.length === 0) {
     return undefined;
@@ -200,7 +196,10 @@ export function mapMessageAttachmentsFromReadModel(
   const previousAttachments = previous ?? [];
   let changed = previousAttachments.length !== incoming.length;
   const next = incoming.map((attachment, index) => {
-    const previewUrl = toAttachmentPreviewUrl(attachmentPreviewRoutePath(attachment.id));
+    const previewUrl =
+      environmentId && environmentId !== "local"
+        ? environmentUrl(environmentId, attachmentPreviewRoutePath(attachment.id))
+        : toAttachmentPreviewUrl(attachmentPreviewRoutePath(attachment.id));
     const existing = previousAttachments[index];
     if (
       existing &&

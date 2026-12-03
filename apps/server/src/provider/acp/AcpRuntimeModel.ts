@@ -419,7 +419,16 @@ function makeToolCallState(
     return undefined;
   }
   const title = input.title?.trim() || undefined;
-  const command = extractToolCallCommand(input.rawInput, title);
+  const monitor =
+    isRecord(input.rawInput) &&
+    typeof input.rawInput.variant === "string" &&
+    input.rawInput.variant.trim().toLowerCase() === "monitor";
+  const kind = monitor ? "execute" : normalizeToolKind(input.kind);
+  const command =
+    extractToolCallCommand(input.rawInput, monitor ? undefined : title) ??
+    (kind === "execute" && isRecord(input.rawOutput)
+      ? normalizeCommandValue(input.rawOutput.command)
+      : undefined);
   const extractedContent = extractTextContentFromToolCallContent(input.content);
   const textContent = extractedContent.text;
   const normalizedTitle =
@@ -428,7 +437,6 @@ function makeToolCallState(
       : undefined;
   const data: Record<string, unknown> = { toolCallId };
   if (title) data.title = title;
-  const kind = normalizeToolKind(input.kind);
   if (kind) {
     data.kind = kind;
   }
@@ -504,7 +512,11 @@ export function mergeToolCallState(
   const kind = nextKind ?? previous?.kind;
   const title = next.title ?? previous?.title;
   const status = next.status ?? previous?.status;
-  const command = next.command ?? previous?.command;
+  const output = next.data.rawOutput;
+  const command =
+    next.command ??
+    (kind === "execute" && isRecord(output) ? normalizeCommandValue(output.command) : undefined) ??
+    previous?.command;
   const detail = next.detail ?? previous?.detail;
   return {
     toolCallId: next.toolCallId,
@@ -516,6 +528,7 @@ export function mergeToolCallState(
     data: {
       ...previous?.data,
       ...next.data,
+      ...(command ? { command } : {}),
     },
   };
 }

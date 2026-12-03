@@ -8,7 +8,7 @@
   A desktop and web workspace for coding agents, where each step of a workflow can run on a different provider and model.
 </p>
 
-F5 runs Codex, Claude Code, Cursor, OpenCode, Grok, Antigravity, Muse Code and custom ACP agents against your
+F5 runs Codex, Claude Code, Cursor, OpenCode, Grok, Antigravity, Muse Code, Pi and custom ACP agents against your
 repositories, and chains them into multi-model workflows: competing plans, cross-reviews, merges,
 implementation and code review, with every step on the provider and model you pick.
 
@@ -42,7 +42,7 @@ See [Install F5](docs/install.md), then [Getting started](docs/user/getting-star
 
 - **Run multi-model workflows** for features, code review, investigations and documents → [Workflows](docs/user/workflows.md)
 - **Work in threads** with diffs, checkpoints, terminals and a next-turn queue → [Threads and workspaces](docs/user/threads-and-workspaces.md)
-- **Use seven providers**, several accounts each → [Provider prerequisites](docs/provider-prerequisites.md)
+- **Use eight built-in providers plus custom ACP agents**, several accounts each → [Provider prerequisites](docs/provider-prerequisites.md)
 - **Choose how much agents may do** per thread → [Runtime modes](docs/runtime-modes.md)
 - **Send one message to several models**, each in its own worktree → [Worktrees](docs/user/worktrees-and-storage-automation.md)
 - **Review pull requests** from GitHub, GitLab, Bitbucket, Azure DevOps and Forgejo → [PR Hub](docs/user/pr-hub-forges.md)
@@ -98,6 +98,9 @@ More recipes, including packaging and updating a checkout: [Quick start](docs/qu
 
 Guides, configuration and contributor docs: **[docs/README.md](docs/README.md)**.
 
+F5 sends no telemetry. [Privacy](docs/privacy.md) lists every request it makes on its own and
+what it keeps on disk.
+
 ## Relationship to upstream
 
 F5 is an opinionated fork of [T3 Code](https://github.com/pingdotgg/t3code) by [@pingdotgg](https://github.com/pingdotgg). It keeps the upstream's MIT license and some legacy identifiers (the `t3` npm package, `@t3tools/*` workspace names, `T3CODE_*` environment variables) so existing installations keep working. See [`NOTICE.md`](./NOTICE.md) and [`CHANGELOG.md`](./CHANGELOG.md).
@@ -109,6 +112,8 @@ Need help or want to follow along? Join the [Discord](https://discord.gg/jn4EGJj
 ## Contributing
 
 We are not actively accepting contributions. Small, focused bug fixes and reliability improvements are most likely to be reviewed. Details in [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+
+For changelog entries, see [Changelog fragments](changes/README.md).
 
 ## License
 

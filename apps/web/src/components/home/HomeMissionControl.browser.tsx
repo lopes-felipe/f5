@@ -2,9 +2,11 @@ import "../../index.css";
 import { emptyDiskSpaceStatus } from "../../test/emptyAppRpc";
 
 import {
+  DEFAULT_SERVER_SETTINGS,
   type DiskSpaceStatus,
   type NativeApi,
   type OrchestrationThreadPeeks,
+  type ResourceUsage,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -120,6 +122,7 @@ const serverConfig = async () => ({
   availableEditors: [],
 });
 const getServerConfig = vi.fn(serverConfig);
+const getResourceUsage = vi.fn<NonNullable<NativeApi["server"]["getResourceUsage"]>>();
 const dispatchCommand = vi.fn(async (_command: { type: string; threadId?: string }) => ({
   sequence: 1,
 }));
@@ -164,9 +167,8 @@ function queueSnapshot(threadId: string, overrides: object = {}) {
     items: [],
     revision: 7,
     paused: true,
-    blockedKind: null,
-    reasonCode: null,
-    reasonDetail: null,
+    holds: [],
+    wait: null,
     maxItems: 20,
     quarantinedCount: 0,
     ...overrides,
@@ -375,9 +377,14 @@ async function renderHome(threads: ReadonlyArray<Thread> = []) {
     path: "/$threadId",
     component: ThreadRouteStub,
   });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings",
+    component: () => <div>Settings test route</div>,
+  });
   const router = createRouter({
     history: createMemoryHistory({ initialEntries: ["/"] }),
-    routeTree: rootRoute.addChildren([indexRoute, threadRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, threadRoute, settingsRoute]),
   });
   const pushedPaths: string[] = [];
   const unsubscribe = router.history.subscribe(({ location }) => {
@@ -408,7 +415,7 @@ describe("HomeMissionControl", () => {
         getDiskSpace: () => getDiskSpace(),
         onDiskSpaceUpdated: () => () => {},
       },
-      server: { getProjectSettings, getConfig: getServerConfig },
+      server: { getProjectSettings, getConfig: getServerConfig, getResourceUsage },
       projects: { ensureScratch },
       orchestration: { dispatchCommand, getThreadPeeks, getThreadTailDetails },
       prHub: { getOverview: () => getPrHubOverview(), onChanged: () => () => {} },
@@ -436,6 +443,7 @@ describe("HomeMissionControl", () => {
     previewGate.pending = null;
     controlsGate.pending = null;
     getServerConfig.mockImplementation(serverConfig);
+    getResourceUsage.mockReset();
     listBranches.mockImplementation(repoOnMain);
     resetWsConnectionStateForTests();
     resetProtocolStateForTests();
@@ -1629,6 +1637,7 @@ describe("HomeMissionControl", () => {
               queuedCount: 2,
               dispatchingCount: 0,
               failedCount: 0,
+              holdReasons: [],
               scheduledResumeAt: null,
               paused: true,
             },
@@ -2223,22 +2232,17 @@ describe("HomeMissionControl", () => {
       }
     });
 
-    it("asks before sending to a thread whose branch changed under it", async () => {
+    it("sends to a thread whose folder is on another branch without asking", async () => {
       const thread: Thread = { ...DONE_THREAD, branch: "feature/queue" };
       const view = await renderHome([thread]);
       try {
         const box = page.getByRole("textbox", { name: "Reply" });
         await box.fill("Continue");
         await userEvent.keyboard("{Enter}");
-        const dialog = page.getByRole("dialog", { name: "Thread branch changed" });
-        await expect.element(dialog).toHaveTextContent("feature/queue");
-        expect(listBranches).toHaveBeenCalledWith({ cwd: PROJECT_B.cwd });
-        // Keys under the dialog are not Home's.
-        await userEvent.keyboard("e");
-        await dialog.getByRole("button", { name: "Cancel send" }).click();
-        await expect.element(box).toHaveValue("Continue");
-        expect(submitTurn).not.toHaveBeenCalled();
-        expect(dispatchCommand).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(submitTurn).toHaveBeenCalledTimes(1));
+        expect(submittedCommand().message.text).toBe("Continue");
+        // The server records the folder's branch; nothing is asked first.
+        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
       } finally {
         await view.cleanup();
       }
@@ -2253,6 +2257,7 @@ describe("HomeMissionControl", () => {
               queuedCount: 1,
               dispatchingCount: 0,
               failedCount: 0,
+              holdReasons: [],
               scheduledResumeAt: null,
               paused: true,
             },
@@ -2479,6 +2484,7 @@ describe("HomeMissionControl", () => {
             queuedCount: 1,
             dispatchingCount: 0,
             failedCount: 0,
+            holdReasons: [],
             scheduledResumeAt: null,
             paused: true,
           },
@@ -2489,14 +2495,22 @@ describe("HomeMissionControl", () => {
       queueSummary.mockImplementation(async () => pausedSummary);
       listQueue.mockImplementation(async (input) =>
         queueSnapshot(input.threadId, {
-          reasonCode: "turn_failed",
-          reasonDetail: "The provider crashed.",
+          holds: [
+            {
+              kind: "turn",
+              reasonCode: "turn_failed",
+              detail: "The provider crashed.",
+              actor: "dispatcher",
+              since: "2026-01-01T00:00:00.000Z",
+              actions: ["resume"],
+            },
+          ],
         }),
       );
       setQueuePaused.mockImplementation(async (input) =>
         queueSnapshot(input.threadId, {
           revision: input.expectedRevision + 1,
-          reasonCode: "usage_limit_reset",
+          wait: { reasonCode: "usage_limit_reset", detail: null, retryAt: null },
         }),
       );
       const view = await renderHome([IDLE_THREAD]);
@@ -2538,6 +2552,85 @@ describe("HomeMissionControl", () => {
   });
 
   describe("status strip", () => {
+    const enableResourceCapability = () =>
+      setServerBootstrap({
+        ...serverBootstrapFixture,
+        capabilities: [...serverBootstrapFixture.capabilities, "resource-usage"],
+      });
+    const summary = (reason: "cpu" | "memory" | "eventLoop"): ResourceUsage => ({
+      version: 1,
+      sampleId: "sample",
+      sampledAt: NOW_ISO,
+      intervalMs: 15_000,
+      available: true,
+      unavailableReason: null,
+      coverage: "full",
+      stale: false,
+      runtime: "node",
+      backendIncarnation: "server",
+      host: { logicalCpuCount: 4, totalMemoryBytes: 16 * 1024 ** 3, loadAverage1m: null },
+      totals: { cpuPercent: 350, residentBytes: 9 * 1024 ** 3, processCount: 5 },
+      groups: [],
+      pressure: { level: "high", reasons: [reason] },
+      observer: { probeElapsedMs: null, probeCpuPercent: null },
+      eventLoopP99Ms: 640,
+    });
+
+    it("does not poll resource usage with default settings or without the capability", async () => {
+      enableResourceCapability();
+      const defaults = await renderHome();
+      try {
+        expect(getResourceUsage).not.toHaveBeenCalled();
+        await expect.element(page.getByTestId("home-strip-resources")).not.toBeInTheDocument();
+      } finally {
+        await defaults.cleanup();
+      }
+      setServerBootstrap(serverBootstrapFixture);
+      getServerConfig.mockImplementation(async () => ({
+        ...(await serverConfig()),
+        settings: { ...DEFAULT_SERVER_SETTINGS, resourceHistoryLogging: true },
+      }));
+      const older = await renderHome();
+      try {
+        expect(getResourceUsage).not.toHaveBeenCalled();
+        await expect.element(page.getByTestId("home-strip-resources")).not.toBeInTheDocument();
+      } finally {
+        await older.cleanup();
+      }
+    });
+
+    it.each([
+      ["cpu", null],
+      ["memory", /resident/],
+      ["eventLoop", /event loop 640 ms/],
+    ] as const)("shows the Home resource chip for eligible %s pressure", async (reason, label) => {
+      enableResourceCapability();
+      getServerConfig.mockImplementation(async () => ({
+        ...(await serverConfig()),
+        settings: { ...DEFAULT_SERVER_SETTINGS, resourceHistoryLogging: true },
+      }));
+      getResourceUsage.mockResolvedValue(summary(reason));
+      const view = await renderHome();
+      try {
+        await expect.poll(() => getResourceUsage.mock.calls.length).toBeGreaterThan(0);
+        const chip = page.getByTestId("home-strip-resources");
+        if (label) {
+          await expect.element(chip).toHaveTextContent(label);
+          await chip.click();
+          await expect
+            .poll(() => view.router.state.location.search)
+            .toEqual({
+              category: "performance",
+              item: "performance.overview",
+            });
+        } else {
+          await expect.element(chip).not.toBeInTheDocument();
+        }
+      } finally {
+        await view.cleanup();
+      }
+    });
+
     it("counts work on the other surfaces and never calls Home caught up over it", async () => {
       getPrHubOverview.mockImplementation(async () => ({ counts: { needs_you: 1423 } }));
       getDiskSpace.mockImplementation(async () => ({

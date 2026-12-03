@@ -216,7 +216,6 @@ function makeServerConfig(logsDir: string): ServerConfigShape {
     providerLogsDir,
     providerEventLogPath: path.join(providerLogsDir, "events.log"),
     terminalLogsDir: logsDir,
-    anonymousIdPath: path.join(stateDir, "anonymous-id"),
     staticDir: undefined,
     devUrl: undefined,
     noBrowser: true,
@@ -252,6 +251,7 @@ describe("TerminalManager", () => {
       shellResolver?: () => string;
       subprocessPollIntervalMs?: number;
       processTableReader?: () => Promise<ReadonlySet<number>>;
+      activityTableReader?: (maxAgeMs: number) => Promise<ReadonlySet<number> | null>;
       processKillGraceMs?: number;
       maxRetainedInactiveSessions?: number;
       ptyAdapter?: FakePtyAdapter;
@@ -267,6 +267,7 @@ describe("TerminalManager", () => {
       ...(options.writeHistory ? { writeHistory: options.writeHistory } : {}),
       // Fake PTY PIDs must not query or match real processes on the test host.
       processTableReader: options.processTableReader ?? (async () => new Set()),
+      ...(options.activityTableReader ? { activityTableReader: options.activityTableReader } : {}),
       historyLineLimit,
       shellResolver: options.shellResolver ?? (() => "/bin/bash"),
       ...(options.subprocessPollIntervalMs
@@ -795,6 +796,29 @@ describe("TerminalManager", () => {
     await manager.dispose();
   });
 
+  it("uses cached activity rows and falls back when no complete cached table is available", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const activity = vi
+      .fn<() => Promise<ReadonlySet<number> | null>>()
+      .mockResolvedValue(new Set([9000]));
+    const fallback = vi.fn(async () => new Set<number>());
+    const { manager } = makeManager(5, {
+      activityTableReader: activity,
+      processTableReader: fallback,
+    });
+    try {
+      await manager.open(openInput());
+      await waitFor(() => activity.mock.calls.length === 1);
+      expect(fallback).not.toHaveBeenCalled();
+      activity.mockResolvedValue(null);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fallback).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await manager.dispose();
+    }
+  });
+
   it("shares one process table per poll and preserves activity after failed reads", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const reader = vi.fn(async () => new Set(Array.from({ length: 20 }, (_, i) => 9000 + i)));
@@ -891,9 +915,17 @@ describe("TerminalManager", () => {
       ).toBe(data);
       const attached = await manager.open(openInput());
       expect(Buffer.byteLength(attached.history)).toBe(TERMINAL_HISTORY_MAX_BYTES);
+      const bounded = await manager.open({ ...openInput(), maxHistoryBytes: 9 });
+      expect(bounded.history).toBe("🙂🙂");
+      expect(manager.readSnapshot({ threadId: "thread-1", maxHistoryBytes: 4 })?.history).toBe(
+        "🙂",
+      );
       await manager.close({ threadId: "thread-1" });
       expect(fs.statSync(historyLogPath(logsDir)).size).toBe(TERMINAL_HISTORY_MAX_BYTES);
-      expect((await manager.open(openInput())).history).toBe(attached.history);
+      const reopened = await manager.open({ ...openInput(), maxHistoryBytes: 4 });
+      expect(reopened.history).toBe("🙂");
+      const started = events.findLast((event) => event.type === "started");
+      expect(started?.snapshot.history).toBe(attached.history);
       await manager.clear({ threadId: "thread-1" });
       ptyAdapter.processes.at(-1)!.emitData("\ud83d");
       ptyAdapter.processes.at(-1)!.emitData("\ude42\r\n");
@@ -963,6 +995,7 @@ describe("TerminalManager", () => {
         filePath: historyLogPath(logsDir),
         contents: "before\nfinal🙂",
         durable: false,
+        maxMode: 0o600,
       });
       expect(fs.readFileSync(historyLogPath(logsDir), "utf8")).toBe("before\nfinal🙂");
       const reopened = await manager.open(openInput());

@@ -87,7 +87,9 @@ export async function protocolFetch(
   headers.set(F5_PROTOCOL_HEADER, String(F5_PROTOCOL_VERSION));
   const response = await fetch(input, { ...init, headers });
   if (response.status === 426) {
-    requireProtocolUpgrade();
+    const url = input instanceof Request ? input.url : input.toString();
+    const base = typeof window === "undefined" ? "http://localhost" : window.location.href;
+    if (!new URL(url, base).pathname.startsWith("/env/")) requireProtocolUpgrade();
     throw new Error(F5_UPGRADE_REQUIRED_MESSAGE);
   }
   return response;

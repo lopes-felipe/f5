@@ -1,4 +1,6 @@
 import * as Path from "node:path";
+import { homedir } from "node:os";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { realpath, stat } from "node:fs/promises";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { FileActionAuthorizations } from "./fileActionAuthorization";
@@ -30,7 +32,11 @@ async function resolveLocalTarget(raw: unknown, withPosition: boolean) {
     throw new Error("Invalid local file path.");
   }
   const match = withPosition ? /^(.*?)(:\d+(?::\d+)?)$/u.exec(raw) : null;
-  const filePath = match?.[1] ?? raw;
+  const targetPath = match?.[1] ?? raw;
+  const filePath =
+    withPosition && isHomeRelativePath(targetPath)
+      ? Path.join(homedir(), targetPath.slice(2))
+      : targetPath;
   if (!Path.isAbsolute(filePath)) throw new Error("A local absolute path is required.");
   let absolutePath: string;
   try {
@@ -57,12 +63,26 @@ export function registerDesktopFileActions(
     assertCaller: (event: IpcMainInvokeEvent) => void;
     openExternal: (url: string) => Promise<void>;
     revealFile: (filePath: string) => Promise<void>;
+    startDrag?: (event: IpcMainInvokeEvent, path: string) => Promise<boolean>;
+    canStartDrag?: (event: IpcMainInvokeEvent) => boolean;
   },
 ): {
   nativeMenuSelected: (owner: number, target: string, action?: "editor" | "reveal") => void;
   clearNativeMenu: (owner: number) => void;
 } {
   const authorizations = new FileActionAuthorizations();
+  ipc.removeHandler("desktop:start-file-drag");
+  ipc.handle("desktop:start-file-drag", async (event, raw: unknown, trusted: unknown) => {
+    actions.assertCaller(event);
+    if (trusted !== true || !actions.startDrag || actions.canStartDrag?.(event) === false)
+      return false;
+    try {
+      const target = await resolveLocalTarget(raw, false);
+      return await actions.startDrag(event, target.absolutePath);
+    } catch {
+      return false;
+    }
+  });
   ipc.removeHandler("desktop:release-editor-open");
   ipc.handle("desktop:release-editor-open", (event, authorization: unknown) => {
     actions.assertCaller(event);
@@ -74,7 +94,7 @@ export function registerDesktopFileActions(
     if (
       target !== undefined &&
       (typeof target !== "string" ||
-        !Path.isAbsolute(target) ||
+        (!Path.isAbsolute(target) && !isHomeRelativePath(target)) ||
         target.includes("\0") ||
         target.length > 32768)
     )

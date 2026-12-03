@@ -1,7 +1,8 @@
 import type { ThreadSettlementService } from "../orchestration/Layers/ThreadSettlementService.ts";
 import type { PullRequestWatchService } from "../orchestration/Layers/PullRequestWatchService.ts";
 import type { makeHtmlRenderRuntime } from "../htmlRender/HtmlRenderRuntime.ts";
-import { MessageId, PullRequestKey, type ThreadId } from "@t3tools/contracts";
+import { randomUUID } from "node:crypto";
+import { CommandId, MessageId, PullRequestKey, type ThreadId } from "@t3tools/contracts";
 import { Effect, Option } from "effect";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
@@ -12,6 +13,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { PrHubFederationShape } from "../prHub/Layers/PrHubFederation.ts";
 import type { PrHubReviewGuideService } from "../prHub/Layers/PrHubReviewGuideService.ts";
 import type { PrHubExtensions } from "../prHub/PrHubExtensions.ts";
+import { forgeThreadToolError } from "./forgeToolErrors.ts";
 import type { makePullRequestMcpHandler } from "./pullRequestMcpRuntime";
 import {
   hasHumanThreadReferenceGrant,
@@ -25,11 +27,13 @@ import {
   THREAD_READ_RESULT_MAX_BYTES,
   ThreadToolError,
   type ThreadReadInput,
+  type ThreadToolRequest,
   type ThreadToolHandler,
 } from "./threadMcpTools.ts";
 
 export function makeThreadToolHandler(input: {
   readonly engine: Pick<OrchestrationEngineShape, "getReadModel">;
+  readonly sendMessage?: OrchestrationEngineShape["dispatch"];
   readonly federation: Pick<PrHubFederationShape, "resolve" | "parseUrl">;
   readonly settlement: Pick<ThreadSettlementService["Service"], "settleFromAgent">;
   readonly watches: Pick<PullRequestWatchService["Service"], "startWatch" | "stopWatch">;
@@ -37,7 +41,11 @@ export function makeThreadToolHandler(input: {
   readonly html: Effect.Success<ReturnType<typeof makeHtmlRenderRuntime>>;
   readonly links: Pick<PrHubExtensions["Service"], "getThreadLinks">;
   readonly pullRequests?: ReturnType<typeof makePullRequestMcpHandler>;
-  readonly messages: ThreadReadDependencies["messages"];
+  readonly themes?: (
+    request: Extract<ThreadToolRequest, { name: "theme_read" | "theme_set" }>,
+  ) => Effect.Effect<unknown, ThreadToolError>;
+  readonly messages: ThreadReadDependencies["messages"] &
+    Pick<ProjectionThreadMessageRepositoryShape, "getByMessageId">;
   readonly plans: ThreadReadDependencies["plans"];
   readonly sql: SqlClient.SqlClient;
   readonly publishImage?: (
@@ -51,15 +59,65 @@ export function makeThreadToolHandler(input: {
       const thread = model.threads.find((value) => value.id === threadId && !value.deletedAt);
       if (!thread)
         return yield* new ThreadToolError({ message: "This thread is no longer available." });
+      if (request.name === "send_to_user") {
+        const turn = thread.latestTurn;
+        if (turn?.workflowExecutionProfile || thread.session?.workflowExecutionProfile)
+          return yield* new ThreadToolError({
+            message: "Use the final reply for workflow output.",
+          });
+        if (!input.sendMessage || thread.archivedAt || turn?.state !== "running")
+          return yield* new ThreadToolError({ message: "There is no active turn to send from." });
+        const id = randomUUID();
+        const messageId = MessageId.makeUnsafe(`assistant:send-to-user:${id}`);
+        yield* input
+          .sendMessage({
+            type: "thread.message.assistant.reconcile",
+            commandId: CommandId.makeUnsafe(`send-to-user:${id}`),
+            threadId,
+            turnId: turn.turnId,
+            messageId,
+            expectedText: null,
+            expectedReasoningText: "",
+            requireRunningTurn: true,
+            text: request.message,
+            reasoningText: "",
+            createdAt: new Date().toISOString(),
+          })
+          .pipe(
+            Effect.catchTag("OrchestrationCommandInvariantError", () =>
+              Effect.fail(
+                new ThreadToolError({ message: "The active turn changed before sending." }),
+              ),
+            ),
+          );
+        if (Option.isNone(yield* input.messages.getByMessageId({ threadId, messageId })))
+          return yield* new ThreadToolError({ message: "The active turn changed before sending." });
+        return { message: "Shown to the user. Keep your final reply free of duplicate text." };
+      }
       if (request.name === "forge_pull_request") {
         if (!input.pullRequests)
           return yield* new ThreadToolError({ message: "Pull request tools are unavailable." });
         const project = model.projects.find((value) => value.id === thread.projectId);
-        const links = yield* input.links.getThreadLinks(threadId);
+        const batchLinkChange =
+          request.request.name === "link_pull_requests" ||
+          request.request.name === "unlink_pull_requests";
+        const links = yield* input.links.getThreadLinks(threadId, batchLinkChange ? "all" : 50);
         return yield* input.pullRequests(thread, project, links, request.request);
       }
       if (request.name === "thread_read")
         return yield* readReferencedThread(input, threadId, request.input);
+      if (request.name === "theme_read" || request.name === "theme_set") {
+        if (
+          request.name === "theme_set" &&
+          (thread.archivedAt || thread.runtimeMode !== "full-access")
+        )
+          return yield* new ThreadToolError({
+            message: "Setting the environment theme requires an active full-access thread.",
+          });
+        if (!input.themes)
+          return yield* new ThreadToolError({ message: "Environment themes are unavailable." });
+        return yield* input.themes(request);
+      }
       if (request.name === "image_publish") {
         if (!input.publishImage)
           return yield* new ThreadToolError({ message: "Image publication is unavailable." });
@@ -112,12 +170,36 @@ export function makeThreadToolHandler(input: {
         ? input.guides.generate(target)
         : input.guides.get({ ...target, mode: "force" });
     }).pipe(
+      Effect.tapError((error) =>
+        error instanceof ThreadToolError
+          ? Effect.void
+          : Effect.logWarning("thread tool failed", failureLogFields(request, error)),
+      ),
       Effect.mapError(
-        keepThreadToolError(
-          "Thread tool failed. Check the PR target, account and current thread, then retry.",
-        ),
+        (error) =>
+          forgeThreadToolError(error) ??
+          keepThreadToolError(
+            "Thread tool failed. Check the PR target, account and current thread, then retry.",
+          )(error),
       ),
     );
+}
+
+/** Identifying fields only: an error's detail or message can carry request data. */
+function failureLogFields(request: ThreadToolRequest, error: unknown) {
+  const field = (name: string) => {
+    const value =
+      typeof error === "object" && error !== null && name in error
+        ? (error as Record<string, unknown>)[name]
+        : undefined;
+    return typeof value === "string" ? value : null;
+  };
+  return {
+    tool: request.name === "forge_pull_request" ? request.request.name : request.name,
+    tag: field("_tag"),
+    kind: field("kind"),
+    operation: field("operation"),
+  };
 }
 
 type ThreadReadRefusalReason =

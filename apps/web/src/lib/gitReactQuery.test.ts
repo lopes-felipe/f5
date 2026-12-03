@@ -1,12 +1,22 @@
-import { ProjectId, type GitStatusResult } from "@t3tools/contracts";
+import { ProjectId, type GitStatusResult, type GitStatusProgressPayload } from "@t3tools/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
 const listBranches = vi.hoisted(() => vi.fn());
 const status = vi.hoisted(() => vi.fn());
-vi.mock("../nativeApi", () => ({ ensureNativeApi: () => ({ git: { listBranches, status } }) }));
+const onStatusProgress = vi.hoisted(() => vi.fn());
+const supportsProgress = vi.hoisted(() => ({ value: false }));
+const listWorktrees = vi.hoisted(() => vi.fn());
+vi.mock("../nativeApi", () => ({
+  ensureNativeApi: () => ({
+    git: { listBranches, status, onStatusProgress },
+    worktrees: { list: listWorktrees },
+  }),
+}));
+vi.mock("../protocolState", () => ({ hasServerCapability: () => supportsProgress.value }));
 
 import {
+  refreshWorktreesList,
   worktreesListQueryOptions,
   gitBranchesQueryOptions,
   gitQueryKeys,
@@ -78,6 +88,18 @@ describe("gitMutationKeys", () => {
     expect(gitMutationKeys.runStackedAction("/repo/a")).not.toEqual(
       gitMutationKeys.runStackedAction("/repo/b"),
     );
+  });
+  it("invalidates the cached branch list when turn status observes another branch", () => {
+    const client = new QueryClient();
+    const branches = gitQueryKeys.branches("/repo");
+    client.setQueryData(branches, { branches: [{ name: "old", current: true }] });
+    client.setQueryData(gitQueryKeys.status("/repo"), { branch: "old", pr: { number: 1 } });
+    applyTurnGitStatus(client, "/repo", { branch: "new", pr: null } as never);
+    expect(client.getQueryState(branches)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(gitQueryKeys.status("/repo"))).toMatchObject({
+      branch: "new",
+      pr: null,
+    });
   });
 
   it("scopes pull keys by cwd", () => {
@@ -161,6 +183,63 @@ describe("invalidateGitQueries", () => {
 });
 
 describe("gitStatusQueryOptions", () => {
+  it("uses one RPC on capable servers and ignores an interim delivered after completion", async () => {
+    supportsProgress.value = true;
+    status.mockClear();
+    let listener!: (event: GitStatusProgressPayload) => void;
+    const unsubscribe = vi.fn();
+    onStatusProgress.mockImplementation((callback) => {
+      listener = callback;
+      return unsubscribe;
+    });
+    let resolveResponse!: (value: unknown) => void;
+    status.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveResponse = resolve;
+      }),
+    );
+    const client = new QueryClient();
+    const options = gitStatusQueryOptions({ cwd: "/progress" });
+    const local = { branch: "feature", pr: null } as GitStatusResult;
+    client.setQueryData(
+      gitStatusQueryOptions({ cwd: "/progress", includeRemote: false }).queryKey,
+      {
+        ...local,
+        pr: {
+          number: 5,
+          title: "Known pull request",
+          url: "https://github.com/test/repo/pull/5",
+          baseBranch: "main",
+          headBranch: "feature",
+          state: "open",
+        },
+      },
+    );
+    try {
+      const result = client.fetchQuery(options);
+      await vi.waitFor(() => expect(status).toHaveBeenCalledOnce());
+      const { progressId } = status.mock.calls[0]![0];
+      listener({ progressId: "wrong-request", status: local });
+      expect(client.getQueryData(options.queryKey)).toBeUndefined();
+      listener({ progressId, status: local });
+      expect(client.getQueryData(options.queryKey)).toMatchObject({
+        branch: "feature",
+        pr: { number: 5 },
+      });
+      resolveResponse({ ...local, pr: { number: 7 } });
+      await result;
+      listener({ progressId, status: { ...local, branch: "stale" } });
+      expect(client.getQueryData(options.queryKey)).toMatchObject({
+        branch: "feature",
+        pr: { number: 7 },
+      });
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      supportsProgress.value = false;
+      status.mockClear();
+      onStatusProgress.mockReset();
+    }
+  });
   it("publishes local status while remote status is pending", async () => {
     const local = { branch: "feature", pr: null };
     let resolveRemote!: (value: unknown) => void;
@@ -176,6 +255,7 @@ describe("gitStatusQueryOptions", () => {
     await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2));
     expect(status.mock.calls[0]?.[0]).toEqual({
       cwd: "/local-first",
+      environmentId: "local",
       includeRemote: false,
       includePullRequest: false,
     });
@@ -183,6 +263,20 @@ describe("gitStatusQueryOptions", () => {
     resolveRemote({ ...local, pr: { number: 7 } });
     await pending;
     expect(client.getQueryData(options.queryKey)).toMatchObject({ pr: { number: 7 } });
+  });
+  it("isolates status and branches for two hosts with the same checkout path", async () => {
+    const client = new QueryClient();
+    const environmentId = "a".repeat(32);
+    const local = gitStatusQueryOptions({ cwd: "/repo", includeRemote: false });
+    const hosted = gitStatusQueryOptions({ cwd: "/repo", environmentId, includeRemote: false });
+    status.mockResolvedValueOnce({ branch: "local" }).mockResolvedValueOnce({ branch: "hosted" });
+    await client.fetchQuery(local);
+    await client.fetchQuery(hosted);
+    expect(client.getQueryData(local.queryKey)).toEqual({ branch: "local" });
+    expect(client.getQueryData(hosted.queryKey)).toEqual({ branch: "hosted" });
+    expect(gitQueryKeys.branches("/repo", environmentId)).not.toEqual(
+      gitQueryKeys.branches("/repo"),
+    );
   });
   it("keeps local-only status under its own key that cwd invalidation still covers", async () => {
     const local = gitStatusQueryOptions({ cwd: "/repo/a", includeRemote: false });
@@ -302,14 +396,27 @@ describe("gitBranchesQueryOptions", () => {
 });
 
 describe("worktreesListQueryOptions", () => {
-  it("scopes inventories by project, only refreshes stale results on focus, and never polls", () => {
+  it("scopes inventories by project, never refreshes on focus, and never polls", () => {
     const a = worktreesListQueryOptions(ProjectId.makeUnsafe("a"));
     const b = worktreesListQueryOptions(ProjectId.makeUnsafe("b"));
     expect(a.queryKey).not.toEqual(b.queryKey);
     expect(a.queryKey).not.toEqual(worktreesListQueryOptions().queryKey);
     expect(a.staleTime).toBe(30_000);
-    expect(a.refetchOnWindowFocus).toBe(true);
+    expect(a.refetchOnWindowFocus).toBe(false);
     expect(a.refetchInterval).toBe(false);
+  });
+
+  it("refreshes a fresh inventory with the server's cache bypass and stores the result", async () => {
+    const queryClient = new QueryClient();
+    const projectId = ProjectId.makeUnsafe("a");
+    listWorktrees.mockResolvedValueOnce({ projects: ["first"] });
+    await queryClient.fetchQuery(worktreesListQueryOptions(projectId));
+    listWorktrees.mockResolvedValueOnce({ projects: ["refreshed"] });
+    await refreshWorktreesList(queryClient, projectId);
+    expect(listWorktrees).toHaveBeenLastCalledWith({ projectId, refresh: true });
+    expect(queryClient.getQueryData(worktreesListQueryOptions(projectId).queryKey)).toEqual({
+      projects: ["refreshed"],
+    });
   });
 });
 
@@ -366,7 +473,11 @@ describe("refreshCheckedOutGitBranch", () => {
 
     await refreshCheckedOutGitBranch(queryClient, "/repo/a");
 
-    expect(listBranches).toHaveBeenLastCalledWith({ cwd: "/repo/a", refresh: true });
+    expect(listBranches).toHaveBeenLastCalledWith({
+      cwd: "/repo/a",
+      refresh: true,
+      environmentId: "local",
+    });
     expect(queryClient.getQueryData(statusKey)).toEqual(moved("feature"));
     expect(queryClient.getQueryData(localStatusKey)).toEqual(moved("feature"));
   });

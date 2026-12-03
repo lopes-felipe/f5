@@ -20,6 +20,13 @@ import {
   agentBrowserConfigPayload,
   type ClaudeAgentBrowserState,
 } from "../Layers/claudeAgentBrowser";
+import type { InteractionSession } from "../../mcp/interactionMcpTools";
+import {
+  MCP_SESSION_TOKEN_ENV,
+  MCP_SESSION_URL_ENV,
+  mcpSessionStdioLaunch,
+  type McpSessionStdioLaunch,
+} from "../../mcp/sessionStdioShim";
 import { AcpCredentialScrubber, redactAcpLogPayload } from "./AcpNativeLogging";
 
 type AcpProvider = "cursor" | "grok" | "antigravity" | "acp";
@@ -63,6 +70,27 @@ export function toAcpHttpMcpServer(config: PreviewMcpSessionConfig): McpServer {
     name: config.serverName,
     url: definition.url,
     headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+  };
+}
+
+/** The same catalog for an agent without HTTP MCP: `t3 mcp-session-stdio` relays to it. */
+export function toAcpStdioMcpServer(
+  config: PreviewMcpSessionConfig,
+  launch: McpSessionStdioLaunch,
+): McpServer {
+  const definition = config.serverDefinition;
+  const token = definition.bearerTokenEnvVar ? config.env[definition.bearerTokenEnvVar] : undefined;
+  if (definition.type !== "http" || !definition.url || !token)
+    throw new Error("ACP_MCP_CONFIGURATION_INVALID");
+  return {
+    name: config.serverName,
+    command: launch.command,
+    args: [...launch.args],
+    env: [
+      ...Object.entries(launch.env).map(([name, value]) => ({ name, value })),
+      { name: MCP_SESSION_URL_ENV, value: definition.url },
+      { name: MCP_SESSION_TOKEN_ENV, value: token },
+    ],
   };
 }
 
@@ -155,6 +183,10 @@ export const prepareAcpAutomationCatalogs = (input: {
   verification?: { preview?: boolean; computer?: boolean };
   /** Launch credentials (an Antigravity Gemini API key) scrubbed from logs, errors and events. */
   credentials?: ReadonlyArray<string>;
+  /** Shows the agent's `ask_user_question` calls; offers the interaction catalog when set. */
+  interaction?: InteractionSession;
+  /** Test seam for the stdio relay's launch command. */
+  stdioLaunch?: McpSessionStdioLaunch | undefined;
 }) =>
   Effect.gen(function* () {
     const configs: PreviewMcpSessionConfig[] = [];
@@ -206,6 +238,10 @@ export const prepareAcpAutomationCatalogs = (input: {
     const scrubEventCredentials = (event: ProviderRuntimeEvent): ProviderRuntimeEvent =>
       eventCredentials.length === 0 ? event : (scrubValue(event) as ProviderRuntimeEvent);
     const serverName = `f5_computer_${randomBytes(4).toString("hex")}`;
+    let interactionServerName: string | undefined;
+    let readOnlyThreadServerName: string | undefined;
+    /** Configs that reach the agent over stdio rather than HTTP. */
+    const stdioConfigs = new Map<PreviewMcpSessionConfig, McpSessionStdioLaunch>();
     let computerCapable = input.computerCapableLineage === true;
     let forwardedCredentials = false;
     let disposed = false;
@@ -331,6 +367,25 @@ export const prepareAcpAutomationCatalogs = (input: {
       classify,
       redactForLog,
       scrubDiagnostic: (value: string) => scrubber.scrub(value),
+      /**
+       * How many trailing characters of `text` could be the start of a credential that
+       * runtime events redact. Streamed text holds them back until it knows, so a
+       * credential is never published split across two events.
+       */
+      credentialPrefixHoldback(text: string): number {
+        let longest = 0;
+        for (const credential of eventCredentials)
+          for (
+            let length = Math.min(credential.length - 1, text.length);
+            length > longest;
+            length--
+          )
+            if (text.endsWith(credential.slice(0, length))) {
+              longest = length;
+              break;
+            }
+        return longest;
+      },
       sanitizeEvent(unscrubbed: ProviderRuntimeEvent): ProviderRuntimeEvent {
         const event = scrubEventCredentials(unscrubbed);
         if (!computerCapable) return event;
@@ -391,6 +446,10 @@ export const prepareAcpAutomationCatalogs = (input: {
         addEventCredentials(values);
       },
       agentBrowser: () => agentBrowserConfigPayload(state),
+      /** The registered name of F5's question server, once offered to the agent. */
+      interactionServerName: () => interactionServerName,
+      /** The generated name of the read-only thread server a workflow stage was offered. */
+      readOnlyThreadServerName: () => readOnlyThreadServerName,
       endTurn: (turnId: string) => {
         for (const config of configs) config.endTurn?.(turnId);
       },
@@ -413,10 +472,23 @@ export const prepareAcpAutomationCatalogs = (input: {
           configs.push(preview);
           state.preview = { serverName: preview.serverName, installed: true, verified: true };
         }
-        if (
+        if (input.preview?.supportsThreadCatalog && http && input.readOnlyWorkflow) {
+          // Read-only stages get only the reading thread tools, so forge reads replace the
+          // shell's network. The generated name lets the read-only permission policy tell
+          // this server from any server the user configured.
+          const thread = input.preview.createSessionConfig({
+            threadId: input.threadId,
+            provider: input.provider,
+            catalog: "thread",
+            threadAccess: "read-only",
+            serverName: `f5_thread_${randomBytes(4).toString("hex")}`,
+          });
+          for (const credential of Object.values(thread.env)) scrubber.register(credential);
+          configs.push(thread);
+          readOnlyThreadServerName = thread.serverName;
+        } else if (
           input.preview?.supportsThreadCatalog &&
           http &&
-          !input.readOnlyWorkflow &&
           (input.threadSession ?? input.ordinarySession)
         ) {
           const thread = input.preview.createSessionConfig({
@@ -427,6 +499,27 @@ export const prepareAcpAutomationCatalogs = (input: {
           });
           for (const credential of Object.values(thread.env)) scrubber.register(credential);
           configs.push(thread);
+        }
+        const stdioLaunch = "stdioLaunch" in input ? input.stdioLaunch : mcpSessionStdioLaunch();
+        if (
+          input.interaction &&
+          input.preview &&
+          !input.readOnlyWorkflow &&
+          (input.threadSession ?? input.ordinarySession) &&
+          (http || stdioLaunch)
+        ) {
+          const interaction = input.preview.createSessionConfig({
+            threadId: input.threadId,
+            provider: input.provider,
+            catalog: "interaction",
+            serverName: `f5_interaction_${randomBytes(4).toString("hex")}`,
+            interaction: input.interaction,
+          });
+          // Scrubbed from diagnostics and from published events: the agent may echo its config.
+          addEventCredentials(Object.values(interaction.env));
+          configs.push(interaction);
+          if (!http) stdioConfigs.set(interaction, stdioLaunch!);
+          interactionServerName = interaction.serverName;
         }
         let detail = `Computer control for ${input.provider === "acp" ? "Custom ACP agent" : COMPUTER_AGENT_DISPLAY[input.provider].label} is awaiting verification`;
         if (input.verification?.computer ?? ACP_COMPUTER_CATALOG_VERIFIED[input.provider]) {
@@ -454,7 +547,10 @@ export const prepareAcpAutomationCatalogs = (input: {
           }
         }
         state.computerUse ??= { state: "unavailable", detail };
-        return (memo = configs.map(toAcpHttpMcpServer));
+        return (memo = configs.map((config) => {
+          const launch = stdioConfigs.get(config);
+          return launch ? toAcpStdioMcpServer(config, launch) : toAcpHttpMcpServer(config);
+        }));
       },
     };
   });

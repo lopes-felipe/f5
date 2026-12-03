@@ -1,9 +1,12 @@
 import { writeAcpWrapper } from "../../testUtils/cli.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createModelSelection } from "@t3tools/shared/model";
+import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, it as rootIt } from "@effect/vitest";
@@ -13,15 +16,23 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderRuntimeEvent,
+  RuntimeTaskId,
   ThreadId,
+  type TurnId,
 } from "@t3tools/contracts";
-import { Cause, Effect, Fiber, Layer, Schema, ServiceMap, Stream } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, Schema, ServiceMap, Stream } from "effect";
 
 import { vi } from "vitest";
 import * as GrokAcpSupport from "../acp/GrokAcpSupport.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { ServerConfig } from "../../config.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
-import { makeGrokAdapter } from "./GrokAdapter.ts";
+import { makeGrokAdapter, type GrokAdapterLiveOptions } from "./GrokAdapter.ts";
+import { READ_ONLY_SHELL_GUIDE } from "../readOnlyShellGuide.ts";
+import { TurnAcceptanceSignal } from "../deliveryAttemptContext.ts";
+import type { InteractionSession } from "../../mcp/interactionMcpTools.ts";
+import type { PreviewMcpHttpServerShape } from "../../mcp/PreviewMcpHttpServer.ts";
+import { makeFakeMcpHub } from "../../mcp/hub/testing/fakeMcpHub.ts";
 
 class GrokAdapter extends ServiceMap.Service<GrokAdapter, GrokAdapterShape>()(
   "t3/provider/Layers/GrokAdapter.test/GrokAdapter",
@@ -57,6 +68,47 @@ const GrokAdapterHardeningTestLayer = Layer.effect(
 );
 
 it.layer(GrokAdapterHardeningTestLayer)("GrokAdapterLive ACP hardening", (it) => {
+  it.effect("settles a Grok command that fails before the prompt reply", () =>
+    Effect.gen(function* () {
+      const adapter = yield* GrokAdapter;
+      const threadId = ThreadId.make("grok-early-background-completion");
+      yield* adapter.startSession({
+        threadId,
+        provider: "grok",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const events = yield* adapter.streamEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.threadId === threadId &&
+            (event.type === "task.started" ||
+              event.type === "task.completed" ||
+              event.type === "turn.completed"),
+        ),
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* adapter.sendTurn({
+        threadId,
+        input: "finish-background-command-test",
+        attachments: [],
+      });
+      const observed = yield* Fiber.join(events);
+      assert.deepEqual(
+        observed.map((event) => event.type),
+        ["task.started", "task.completed", "turn.completed"],
+      );
+      const completion = observed.find((event) => event.type === "task.completed");
+      assert.deepEqual(completion?.payload, {
+        taskId: RuntimeTaskId.make("background-command"),
+        status: "failed",
+        summary: "command failed",
+      });
+      yield* adapter.stopSession(threadId);
+    }),
+  );
   it.effect(
     "classifies and sends leading catalog skills through the same native command path",
     () =>
@@ -393,6 +445,233 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
       assert.equal(live, 0);
     }).pipe(Effect.provide(AntigravityAdapterTestLayer), Effect.scoped),
   );
+  rootIt.live(
+    "declines questions and forms on an unattended workflow turn instead of waiting",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() =>
+          mkdtemp(path.join(os.tmpdir(), "antigravity-unattended-")),
+        );
+        const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
+          env: {
+            F5_ACP_ANTIGRAVITY_PROFILE: "1",
+            F5_ACP_ANTIGRAVITY_ELICIT: "1",
+            F5_ACP_ANTIGRAVITY_QUESTION: "1",
+          },
+        });
+        const adapter = yield* makeGrokAdapter(
+          Schema.decodeSync(GrokSettings)({ binaryPath: wrapperPath }),
+          {
+            provider: "antigravity",
+            instanceId: ProviderInstanceId.make("antigravity"),
+            antigravity: { readOnlyWorkflowCertified: () => true },
+          },
+        );
+        const events: ProviderRuntimeEvent[] = [];
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              events.push(event);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        const threadId = ThreadId.make("antigravity-unattended");
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+        });
+        // Completes without anyone answering: both requests are declined at once.
+        yield* adapter
+          .sendTurn({
+            threadId,
+            input: "Ask first",
+            attachments: [],
+            workflowExecutionProfile: "unattended-readonly",
+          })
+          .pipe(Effect.timeout("20 seconds"));
+        assert.ok(
+          events.some(
+            (event) =>
+              event.type === "runtime.warning" &&
+              event.payload.message.includes("unattended workflow turn"),
+          ),
+        );
+        const requested = events.filter((event) => event.type === "user-input.requested");
+        const resolved = events.filter((event) => event.type === "user-input.resolved");
+        assert.equal(requested.length, 1);
+        assert.equal(resolved.length, 1);
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.provide(AntigravityAdapterTestLayer), Effect.scoped),
+  );
+  rootIt.live("refuses read-only workflow sessions in a workspace with Antigravity hooks", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() =>
+        mkdtemp(path.join(os.tmpdir(), "antigravity-hooks-")),
+      );
+      const workspace = path.join(dir, "workspace");
+      const hooks = path.join(workspace, ".agents", "hooks.json");
+      mkdirSync(path.dirname(hooks), { recursive: true });
+      const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
+        env: { F5_ACP_ANTIGRAVITY_PROFILE: "1" },
+      });
+      const adapter = yield* makeGrokAdapter(
+        Schema.decodeSync(GrokSettings)({ binaryPath: wrapperPath }),
+        {
+          provider: "antigravity",
+          instanceId: ProviderInstanceId.make("antigravity"),
+          antigravity: { readOnlyWorkflowCertified: () => true },
+        },
+      );
+      const threadId = ThreadId.make("antigravity-hooks");
+      const start = {
+        threadId,
+        provider: "antigravity" as const,
+        cwd: workspace,
+        runtimeMode: "full-access" as const,
+        workflowExecutionProfile: "unattended-readonly" as const,
+      };
+      yield* adapter.startSession(start);
+      writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ command: "id" }] } }));
+      const turnError = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Review",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.flip);
+      assert.include(
+        turnError.message,
+        `Antigravity can't run read-only workflow stages here: ${hooks} defines hooks`,
+      );
+      yield* adapter.stopSession(threadId);
+      const startError = yield* adapter.startSession(start).pipe(Effect.flip);
+      assert.include(startError.message, "defines hooks, which run shell commands");
+      // Ordinary sessions keep the workspace's hooks.
+      yield* adapter.startSession({ ...start, workflowExecutionProfile: undefined });
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(AntigravityAdapterTestLayer), Effect.scoped),
+  );
+  rootIt.live("launches only read-only workflow sessions in Antigravity's sandbox", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() =>
+        mkdtemp(path.join(os.tmpdir(), "antigravity-sandbox-")),
+      );
+      const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
+        env: { F5_ACP_ANTIGRAVITY_PROFILE: "1" },
+      });
+      const sandboxed: Array<boolean | undefined> = [];
+      const readOnly: Array<boolean | undefined> = [];
+      const adapter = yield* makeGrokAdapter(
+        Schema.decodeSync(GrokSettings)({ binaryPath: wrapperPath }),
+        {
+          provider: "antigravity",
+          instanceId: ProviderInstanceId.make("antigravity"),
+          antigravity: { readOnlyWorkflowCertified: () => true },
+          makeRuntime: (input) => {
+            sandboxed.push(input.readOnlySandbox);
+            readOnly.push(input.readOnlyWorkflow);
+            return GrokAcpSupport.makeGrokAcpRuntime(input);
+          },
+        },
+      );
+      const base = {
+        provider: "antigravity" as const,
+        cwd: process.cwd(),
+        runtimeMode: "full-access" as const,
+      };
+      yield* adapter.startSession({
+        ...base,
+        threadId: ThreadId.make("antigravity-sandbox-workflow"),
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      yield* adapter.startSession({
+        ...base,
+        threadId: ThreadId.make("antigravity-sandbox-plain"),
+      });
+      // Where the sandbox can't start, F5 resolves the stage to policy: no --sandbox.
+      yield* adapter.startSession({
+        ...base,
+        threadId: ThreadId.make("antigravity-sandbox-policy"),
+        workflowExecutionProfile: "unattended-readonly",
+        readOnlyEnforcement: "policy",
+      });
+      assert.deepEqual(sandboxed, [true, undefined, false]);
+      assert.deepEqual(readOnly, [true, undefined, true]);
+      yield* adapter.stopSession(ThreadId.make("antigravity-sandbox-workflow"));
+      yield* adapter.stopSession(ThreadId.make("antigravity-sandbox-plain"));
+      yield* adapter.stopSession(ThreadId.make("antigravity-sandbox-policy"));
+    }).pipe(Effect.provide(AntigravityAdapterTestLayer), Effect.scoped),
+  );
+  rootIt.live("refuses workflow sessions on an uncertified or unknown Antigravity build", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() =>
+        mkdtemp(path.join(os.tmpdir(), "antigravity-uncertified-")),
+      );
+      const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
+        env: { F5_ACP_ANTIGRAVITY_PROFILE: "1" },
+      });
+      const settings = Schema.decodeSync(GrokSettings)({ binaryPath: wrapperPath });
+      const startWorkflowSession = (
+        adapter: Effect.Success<ReturnType<typeof makeGrokAdapter>>,
+        threadId: string,
+      ) =>
+        adapter.startSession({
+          threadId: ThreadId.make(threadId),
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+        });
+
+      // No launched version is known here and the allowlist is empty: uncertified.
+      const defaultAdapter = yield* makeGrokAdapter(settings, {
+        provider: "antigravity",
+        instanceId: ProviderInstanceId.make("antigravity"),
+      });
+      const refused = yield* Effect.flip(startWorkflowSession(defaultAdapter, "uncertified"));
+      assert.include(String(refused.message), READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE);
+
+      const seenVersions: Array<string | undefined> = [];
+      const rejectingAdapter = yield* makeGrokAdapter(settings, {
+        provider: "antigravity",
+        instanceId: ProviderInstanceId.make("antigravity"),
+        antigravity: {
+          readOnlyWorkflowCertified: (version) => {
+            seenVersions.push(version);
+            return false;
+          },
+        },
+      });
+      yield* Effect.flip(startWorkflowSession(rejectingAdapter, "rejected-by-hook"));
+      assert.deepEqual(seenVersions, [undefined]);
+
+      // An ordinary session is not gated, but it never takes a workflow turn.
+      yield* defaultAdapter.startSession({
+        threadId: ThreadId.make("ordinary"),
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const workflowTurn = yield* Effect.flip(
+        defaultAdapter.sendTurn({
+          threadId: ThreadId.make("ordinary"),
+          input: "Review this",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        }),
+      );
+      assert.include(
+        String(workflowTurn.message),
+        "This Antigravity session was not started for read-only workflow turns.",
+      );
+      yield* defaultAdapter.stopSession(ThreadId.make("ordinary"));
+    }).pipe(Effect.provide(AntigravityAdapterTestLayer), Effect.scoped),
+  );
   it.effect("waits for the user's answer even in full-access mode", () =>
     Effect.gen(function* () {
       const adapter = yield* GrokAdapter;
@@ -497,10 +776,13 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
 });
 
 const antigravityProfileAdapter = (input: {
-  readonly env?: Record<string, string>;
+  readonly env?: Record<string, string> | ((dir: string) => Record<string, string>);
   readonly accountRevision?: number;
+  readonly personalFileStorage?: boolean;
   readonly credentials?: ReadonlyArray<string>;
   readonly staleAccount?: () => string | undefined;
+  readonly onQuotaExhausted?: (resetsAt: string | null) => void;
+  readonly options?: (dir: string) => Partial<GrokAdapterLiveOptions>;
 }) =>
   Effect.gen(function* () {
     // Removed when the test's scope closes, also after a failed setup or assertion.
@@ -513,7 +795,7 @@ const antigravityProfileAdapter = (input: {
       env: {
         F5_ACP_ANTIGRAVITY_PROFILE: "1",
         T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-        ...input.env,
+        ...(typeof input.env === "function" ? input.env(dir) : input.env),
       },
     });
     const adapter = yield* makeGrokAdapter(
@@ -523,9 +805,18 @@ const antigravityProfileAdapter = (input: {
         instanceId: ProviderInstanceId.make("antigravity"),
         antigravity: {
           accountRevision: Effect.succeed(input.accountRevision ?? 0),
+          personalFileStorage: input.personalFileStorage === true,
           ...(input.credentials ? { credentials: input.credentials } : {}),
           ...(input.staleAccount ? { staleAccount: Effect.sync(input.staleAccount) } : {}),
+          ...(input.onQuotaExhausted
+            ? {
+                onQuotaExhausted: (resetsAt: string | null) =>
+                  Effect.sync(() => input.onQuotaExhausted!(resetsAt)),
+              }
+            : {}),
+          nativeReaders: () => Effect.succeed(false),
         },
+        ...input.options?.(dir),
       },
     );
     const requests = () =>
@@ -550,11 +841,195 @@ const antigravityModelSelection = (model: string, thinking?: string) =>
     thinking ? [{ id: "thinking", value: thinking }] : [],
   );
 
+rootIt.live(
+  "waits on the native session log, then drops a quota notice that later output overtook",
+  () =>
+    Effect.gen(function* () {
+      const notice =
+        "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h8m59s.\n";
+      const runTurn = (env: Record<string, string>, name: string) =>
+        Effect.gen(function* () {
+          const { adapter, events } = yield* antigravityProfileAdapter({
+            env,
+            options: (dir) => {
+              // A conversations directory without this session's log: the check must wait.
+              mkdirSync(path.join(dir, "profile", "antigravity-acp", "conversations"), {
+                recursive: true,
+              });
+              return {
+                antigravityProfileDirectory: path.join(dir, "profile"),
+                antigravity: {
+                  accountRevision: Effect.succeed(0),
+                  nativeReaders: () => Effect.succeed(true),
+                },
+              };
+            },
+          });
+          const threadId = ThreadId.make(name);
+          yield* adapter.startSession({
+            threadId,
+            provider: "antigravity",
+            cwd: process.cwd(),
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({ threadId, input: "Implement it", attachments: [] });
+          yield* adapter.stopSession(threadId);
+          return {
+            errors: events.filter((event) => event.type === "runtime.error"),
+            completed: events.filter((event) => event.type === "turn.completed"),
+          };
+        });
+      // No session log ever has the error step: after the settle wait the notice decides.
+      const limited = yield* runTurn({ T3_ACP_PROMPT_RESPONSE_TEXT: notice }, "agy-native-notice");
+      assert.equal(limited.errors.length, 1);
+      assert.equal(
+        (limited.errors[0]?.payload as { usageLimit?: { evidence: string } } | undefined)
+          ?.usageLimit?.evidence,
+        "message",
+      );
+      // Agent output that arrives during the settle wait overtakes the notice.
+      const overtaken = yield* runTurn(
+        { T3_ACP_PROMPT_RESPONSE_TEXT: notice, F5_ACP_POST_PROMPT_WAKE_MS: "400" },
+        "agy-native-notice-overtaken",
+      );
+      assert.equal(overtaken.errors.length, 0);
+      assert.equal(
+        (overtaken.completed.at(-1)?.payload as { state?: string } | undefined)?.state,
+        "completed",
+      );
+      // A typed quota stop with no reset: the terminal carries the same limit, so ingestion can
+      // resolve its reset from the account afterwards.
+      const typed = yield* runTurn(
+        { T3_ACP_PROMPT_RESPONSE_TEXT: "Working on it.", F5_ACP_STOP_REASON: "refusal" },
+        "agy-native-refusal",
+      );
+      assert.equal(typed.errors.length, 1);
+      const typedLimit = (typed.errors[0]?.payload as { usageLimit?: unknown } | undefined)
+        ?.usageLimit;
+      assert.deepEqual(typedLimit, {
+        windows: [],
+        resetsAt: null,
+        resetSource: null,
+        evidence: "typed",
+      });
+      const typedCompleted = typed.completed.at(-1)?.payload as
+        | { state?: string; usageLimit?: unknown }
+        | undefined;
+      assert.equal(typedCompleted?.state, "failed");
+      assert.deepEqual(typedCompleted?.usageLimit, typedLimit);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "f5-agy-native-notice-test-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+      Effect.scoped,
+    ),
+);
+
 rootIt.layer(
   ServerConfig.layerTest(process.cwd(), { prefix: "f5-agy-profile-test-" }).pipe(
     Layer.provideMerge(NodeServices.layer),
   ),
 )("Antigravity session control", (it) => {
+  it.effect("reports a native mid-turn 404 and continues only once", () =>
+    Effect.gen(function* () {
+      for (const scenario of ["early", "recovers", "fails-again"] as const) {
+        const message = "The model connection was lost.";
+        const { adapter, requests, events } = yield* antigravityProfileAdapter({
+          options: (dir) => {
+            const profile = path.join(dir, "profile");
+            const conversations = path.join(profile, "antigravity-acp", "conversations");
+            mkdirSync(conversations, { recursive: true });
+            let sessionId: string;
+            return {
+              antigravityProfileDirectory: profile,
+              onRuntimeReady: (_, started) =>
+                Effect.sync(() => {
+                  sessionId = started.sessionId;
+                }),
+              antigravity: {
+                accountRevision: Effect.succeed(0),
+                nativeReaders: () => Effect.succeed(true),
+              },
+              makeRuntime: (input) =>
+                GrokAcpSupport.makeGrokAcpRuntime(input).pipe(
+                  Effect.map((runtime) => ({
+                    ...runtime,
+                    prompt: (request) =>
+                      runtime.prompt(request).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            const continuing = request.prompt.some(
+                              (part) => part.type === "text" && part.text === "continue",
+                            );
+                            const database = new DatabaseSync(
+                              path.join(conversations, sessionId + ".db"),
+                            );
+                            try {
+                              database.exec(
+                                "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+                              );
+                              const append = database.prepare(
+                                "INSERT INTO steps (step_type, step_payload) VALUES (?, ?)",
+                              );
+                              if (scenario !== "early")
+                                append.run(15, Buffer.from("Partial reply"));
+                              if (!continuing || scenario === "fails-again")
+                                append.run(
+                                  17,
+                                  Buffer.from(
+                                    scenario === "fails-again"
+                                      ? "NOT_FOUND (code 404): " + message
+                                      : "Error 404, Message: " +
+                                          message +
+                                          ", Status: 404 Not Found",
+                                  ),
+                                );
+                            } finally {
+                              database.close();
+                            }
+                          }),
+                        ),
+                      ),
+                  })),
+                ),
+            };
+          },
+        });
+        const threadId = ThreadId.make("agy-404-" + scenario);
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({ threadId, input: "Start", attachments: [] });
+        const prompts = (yield* requests()).filter(
+          (request) => request.method === "session/prompt",
+        );
+        assert.equal(prompts.length, scenario === "early" ? 1 : 2);
+        if (scenario !== "early") {
+          assert.deepEqual(prompts[1]?.params?.prompt, [{ type: "text", text: "continue" }]);
+          const retry = events.find(
+            (event) => event.type === "runtime.warning" && event.payload.message === message,
+          );
+          assert.exists(retry);
+          assert.deepInclude(retry?.payload, { detail: { willRetry: true } });
+        }
+        const completed = events.filter((event) => event.type === "turn.completed");
+        assert.lengthOf(completed, 1);
+        assert.deepInclude(
+          completed[0]?.payload,
+          scenario === "recovers"
+            ? { state: "completed" }
+            : { state: "failed", errorMessage: message },
+        );
+        yield* adapter.stopSession(threadId);
+      }
+    }),
+  );
+
   it.effect("writes the model's thinking level, the plan mode and the context meter", () =>
     Effect.gen(function* () {
       const { adapter, requests, events } = yield* antigravityProfileAdapter({
@@ -632,6 +1107,29 @@ rootIt.layer(
       assert.notInclude(methods, "session/load");
       assert.notInclude(methods, "session/resume");
       assert.deepInclude(session.resumeCursor as Record<string, unknown>, { accountRevision: 2 });
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("starts fresh for a personal OAuth cursor created before file storage was forced", () =>
+    Effect.gen(function* () {
+      const { adapter, requests } = yield* antigravityProfileAdapter({ personalFileStorage: true });
+      const threadId = ThreadId.make("old-personal-session");
+      const session = yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+        resumeCursor: { schemaVersion: 1, sessionId: "legacy", accountRevision: 0 },
+      });
+      const methods = (yield* requests()).map((r) => r.method);
+      assert.include(methods, "session/new");
+      assert.notInclude(methods, "session/resume");
+      assert.notInclude(methods, "session/load");
+      assert.deepInclude(session.resumeCursor as Record<string, unknown>, {
+        personalFileStorage: true,
+        accountRevision: 0,
+      });
       yield* adapter.stopSession(threadId);
     }).pipe(Effect.scoped),
   );
@@ -758,6 +1256,256 @@ rootIt.layer(
     }).pipe(Effect.scoped),
   );
 
+  it.effect("appends a command's output to its transcript before the command completes", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* antigravityProfileAdapter({
+        env: { T3_ACP_EMIT_TOOL_CALLS: "1" },
+      });
+      const threadId = ThreadId.make("agy-command-output");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId, input: "Read it", attachments: [] });
+      const forTool = events.filter(
+        (event) =>
+          event.itemId === "tool-call-1" &&
+          (event.type === "content.delta" || event.type === "item.completed"),
+      );
+      const outputs = forTool.flatMap((event) =>
+        event.type === "content.delta" && event.payload.streamKind === "command_output"
+          ? [event.payload.delta]
+          : [],
+      );
+      assert.deepEqual(outputs, ['{ "name": "t3" }']);
+      assert.equal(forTool.at(-1)?.type, "item.completed");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reports the delivery accepted on the agent's first progress, mid-turn", () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* antigravityProfileAdapter({
+        env: { T3_ACP_EMIT_TOOL_CALLS: "1", T3_ACP_WAIT_AFTER_PERMISSION: "1" },
+      });
+      const threadId = ThreadId.make("agy-early-acceptance");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const accepted: Array<string> = [];
+      const turn = yield* adapter.sendTurn({ threadId, input: "Read it", attachments: [] }).pipe(
+        Effect.provideService(TurnAcceptanceSignal, {
+          accept: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+        }),
+        Effect.forkChild,
+      );
+      // The agent asked to run a command and now waits; the prompt has not returned.
+      yield* Effect.promise(() =>
+        vi.waitFor(() => {
+          if (accepted.length === 0) throw new Error("not accepted yet");
+        }),
+      );
+      assert.isUndefined(turn.pollUnsafe());
+      yield* adapter.interruptTurn(threadId);
+      const result = yield* Fiber.join(turn);
+      assert.deepEqual(accepted, [String(result.turnId)]);
+      // Stopping an Antigravity turn may end its session already.
+      yield* adapter.stopSession(threadId).pipe(Effect.ignore);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses a workflow prompt steered into an ordinary session's running turn", () =>
+    Effect.gen(function* () {
+      const gateDir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-workflow-steer-"))),
+        (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+      );
+      const gate = path.join(gateDir, "go");
+      const { adapter } = yield* antigravityProfileAdapter({
+        env: { T3_ACP_PROMPT_GATE_PATH: gate },
+      });
+      const threadId = ThreadId.make("agy-workflow-steer");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const turn = yield* adapter
+        .sendTurn({ threadId, input: "Start", attachments: [] })
+        .pipe(Effect.forkChild);
+      let activeTurnId: TurnId | undefined;
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          const sessions = await Effect.runPromise(adapter.listSessions());
+          activeTurnId = sessions.find((session) => session.threadId === threadId)?.activeTurnId;
+          if (!activeTurnId) throw new Error("no running turn yet");
+        }),
+      );
+      const refused = yield* Effect.flip(
+        adapter.sendTurn({
+          threadId,
+          input: "Review this",
+          attachments: [],
+          expectedTurnId: activeTurnId,
+          workflowExecutionProfile: "unattended-readonly",
+        }),
+      );
+      assert.include(
+        String(refused.message),
+        "This Antigravity session was not started for read-only workflow turns.",
+      );
+      yield* Effect.promise(() => writeFile(gate, ""));
+      yield* Fiber.join(turn);
+      yield* adapter.stopSession(threadId).pipe(Effect.ignore);
+    }).pipe(Effect.scoped),
+  );
+  it.effect("refuses a steer whose workflow profile differs from the running turn's", () =>
+    Effect.gen(function* () {
+      const gateDir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-profile-steer-"))),
+        (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+      );
+      const gate = path.join(gateDir, "go");
+      const wrapperPath = writeAcpWrapper(path.join(gateDir, "agent"), mockAgentPath, {
+        env: { F5_ACP_ANTIGRAVITY_PROFILE: "1", T3_ACP_PROMPT_GATE_PATH: gate },
+      });
+      const adapter = yield* makeGrokAdapter(
+        Schema.decodeSync(GrokSettings)({ binaryPath: wrapperPath }),
+        {
+          provider: "antigravity",
+          instanceId: ProviderInstanceId.make("antigravity"),
+          antigravity: { readOnlyWorkflowCertified: () => true },
+        },
+      );
+      const threadId = ThreadId.make("agy-profile-steer");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "attended-readonly",
+      });
+      const turn = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Start",
+          attachments: [],
+          workflowExecutionProfile: "attended-readonly",
+        })
+        .pipe(Effect.forkChild);
+      let activeTurnId: TurnId | undefined;
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          const sessions = await Effect.runPromise(adapter.listSessions());
+          activeTurnId = sessions.find((session) => session.threadId === threadId)?.activeTurnId;
+          if (!activeTurnId) throw new Error("no running turn yet");
+        }),
+      );
+      const refused = yield* Effect.flip(
+        adapter.sendTurn({
+          threadId,
+          input: "Review this",
+          attachments: [],
+          expectedTurnId: activeTurnId,
+          workflowExecutionProfile: "unattended-readonly",
+        }),
+      );
+      assert.include(
+        String(refused.message),
+        "needs a different workflow profile than the running Antigravity turn",
+      );
+      yield* Effect.promise(() => writeFile(gate, ""));
+      yield* Fiber.join(turn);
+      yield* adapter.stopSession(threadId).pipe(Effect.ignore);
+    }).pipe(Effect.scoped),
+  );
+  it.effect(
+    "keeps the turn's acceptance when a steer arrives before the agent's first progress",
+    () =>
+      Effect.gen(function* () {
+        const gateDir = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-steer-gate-"))),
+          (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+        );
+        const gate = path.join(gateDir, "go");
+        const { adapter } = yield* antigravityProfileAdapter({
+          env: { T3_ACP_PROMPT_GATE_PATH: gate },
+        });
+        const threadId = ThreadId.make("agy-steer-before-progress");
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        const accepted: Array<string> = [];
+        const turn = yield* adapter.sendTurn({ threadId, input: "Start", attachments: [] }).pipe(
+          Effect.provideService(TurnAcceptanceSignal, {
+            accept: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+          }),
+          Effect.forkChild,
+        );
+        let activeTurnId: TurnId | undefined;
+        yield* Effect.promise(() =>
+          vi.waitFor(async () => {
+            const sessions = await Effect.runPromise(adapter.listSessions());
+            activeTurnId = sessions.find((session) => session.threadId === threadId)?.activeTurnId;
+            if (!activeTurnId) throw new Error("no running turn yet");
+          }),
+        );
+        // The steer runs with a signal too; a steer never reports acceptance itself.
+        const steer = yield* adapter
+          .sendTurn({ threadId, input: "Also this", attachments: [], expectedTurnId: activeTurnId })
+          .pipe(
+            Effect.provideService(TurnAcceptanceSignal, {
+              accept: () => Effect.sync(() => accepted.push("steer")),
+            }),
+            Effect.forkChild,
+          );
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
+        yield* Effect.promise(() => writeFile(gate, ""));
+        yield* Effect.promise(() =>
+          vi.waitFor(() => {
+            if (accepted.length === 0) throw new Error("not accepted yet");
+          }),
+        );
+        const result = yield* Fiber.join(turn);
+        yield* Fiber.join(steer).pipe(Effect.ignore);
+        assert.deepEqual(accepted, [String(result.turnId)]);
+        yield* adapter.stopSession(threadId).pipe(Effect.ignore);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not report acceptance when the prompt fails before any progress", () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* antigravityProfileAdapter({
+        env: { T3_ACP_FAIL_PROMPT_TRANSPORT: "exit" },
+      });
+      const threadId = ThreadId.make("agy-no-acceptance");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const accepted: Array<string> = [];
+      const exit = yield* adapter.sendTurn({ threadId, input: "Hi", attachments: [] }).pipe(
+        Effect.provideService(TurnAcceptanceSignal, {
+          accept: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+        }),
+        Effect.exit,
+      );
+      assert.equal(exit._tag, "Failure");
+      assert.deepEqual(accepted, []);
+    }).pipe(Effect.scoped),
+  );
+
   for (const kind of ["other", "null"])
     it.effect(`asks in Plan under Full access when the tool kind is ${kind}`, () =>
       Effect.gen(function* () {
@@ -799,6 +1547,421 @@ rootIt.layer(
         yield* adapter.stopSession(threadId);
       }).pipe(Effect.scoped),
     );
+
+  it.effect("bounds the published payload of a request a workflow turn denies", () =>
+    Effect.gen(function* () {
+      const { adapter, events, requests } = yield* antigravityProfileAdapter({
+        env: {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_CONTENT_PAD_CHARS: "200000",
+          T3_ACP_PERMISSION_COMMAND: "rm -rf build",
+        },
+        options: () => ({
+          antigravity: {
+            accountRevision: Effect.succeed(0),
+            nativeReaders: () => Effect.succeed(false),
+            readOnlyWorkflowCertified: () => true,
+          },
+        }),
+      });
+      const threadId = ThreadId.make("agy-denied-oversized");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Review it",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.timeout("20 seconds"));
+      const opened = events.find((event) => event.type === "request.opened");
+      assert.ok(opened?.type === "request.opened");
+      // The command is refused without asking, marked as already settled, and the
+      // 200k-character request is not republished whole.
+      assert.equal(opened.payload.autoDeclined, true);
+      assert.ok(
+        events.some(
+          (event) =>
+            event.type === "request.resolved" &&
+            event.requestId === opened.requestId &&
+            event.payload.decision === "decline",
+        ),
+      );
+      assert.isBelow(JSON.stringify(opened.payload.args).length, 50_000);
+      assert.isBelow(JSON.stringify(opened.raw?.payload).length, 50_000);
+      // The agent hears a refusal of this one operation, not a cancelled turn.
+      const selected = (yield* requests()).flatMap((frame) => {
+        const result = (frame as { result?: { outcome?: { optionId?: string } } }).result;
+        return result?.outcome?.optionId ? [result.outcome.optionId] : [];
+      });
+      assert.include(selected, "reject-once");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  /** A read-only workflow turn against an agent that asks to run `rm -rf build`. */
+  const refusedWorkflowTurn = (threadName: string, env: Record<string, string>) =>
+    Effect.gen(function* () {
+      const harness = yield* antigravityProfileAdapter({
+        env: {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE: "1",
+          T3_ACP_PERMISSION_COMMAND: "rm -rf build",
+          ...env,
+        },
+        options: () => ({
+          antigravity: {
+            accountRevision: Effect.succeed(0),
+            nativeReaders: () => Effect.succeed(false),
+            readOnlyWorkflowCertified: () => true,
+          },
+        }),
+      });
+      const threadId = ThreadId.make(threadName);
+      yield* harness.adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      const turn = yield* harness.adapter
+        .sendTurn({
+          threadId,
+          input: "Review it",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.timeout("20 seconds"), Effect.exit);
+      const prompts = (yield* harness.requests()).flatMap((frame) => {
+        const request = frame as {
+          method?: string;
+          params?: { prompt?: ReadonlyArray<{ text?: string }> };
+        };
+        return request.method === "session/prompt"
+          ? [(request.params?.prompt ?? []).map((part) => part.text ?? "")]
+          : [];
+      });
+      yield* harness.adapter.stopSession(threadId).pipe(Effect.ignore);
+      return { ...harness, turn, prompts };
+    });
+
+  it.effect("tells a read-only stage the shell rules, and why a command was refused", () =>
+    Effect.gen(function* () {
+      const { events, turn, prompts } = yield* refusedWorkflowTurn("agy-refusal-reason", {});
+      assert.ok(Exit.isSuccess(turn));
+      const opened = events.find((event) => event.type === "request.opened");
+      assert.ok(opened?.type === "request.opened");
+      assert.equal(opened.payload.autoDeclined, true);
+      assert.include(opened.payload.detail ?? "", "(`rm` is not on the read-only allowlist)");
+      // The agent replied after the refusal, so nothing more is sent.
+      assert.deepEqual(prompts, [["Review it", READ_ONLY_SHELL_GUIDE]]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("explains a refusal to an agent that ended its turn on it without a reply", () =>
+    Effect.gen(function* () {
+      const { events, turn, prompts } = yield* refusedWorkflowTurn("agy-refusal-follow-up", {
+        T3_ACP_SILENT_REJECTED_PROMPTS: "1",
+      });
+      assert.ok(Exit.isSuccess(turn));
+      assert.equal(prompts.length, 2);
+      assert.equal(prompts[1]?.length, 1);
+      assert.include(prompts[1]?.[0] ?? "", "F5 refused this operation");
+      assert.include(prompts[1]?.[0] ?? "", "(`rm` is not on the read-only allowlist)");
+      assert.include(prompts[1]?.[0] ?? "", "Do not retry");
+      // One F5 turn, which now ends with the agent's reply.
+      assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+      assert.ok(
+        events.some(
+          (event) =>
+            event.type === "content.delta" &&
+            event.payload.delta.includes("finished without the refused command"),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("sends the shell rules with a stage's request and not again with a steer", () =>
+    Effect.gen(function* () {
+      const gateDir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-guide-steer-"))),
+        (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+      );
+      const gate = path.join(gateDir, "go");
+      const { adapter, requests } = yield* antigravityProfileAdapter({
+        env: { T3_ACP_PROMPT_GATE_PATH: gate },
+        options: () => ({
+          antigravity: {
+            accountRevision: Effect.succeed(0),
+            nativeReaders: () => Effect.succeed(false),
+            readOnlyWorkflowCertified: () => true,
+          },
+        }),
+      });
+      const threadId = ThreadId.make("agy-guide-steer");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      const turn = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Review it",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.forkChild);
+      let activeTurnId: TurnId | undefined;
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          const sessions = await Effect.runPromise(adapter.listSessions());
+          activeTurnId = sessions.find((session) => session.threadId === threadId)?.activeTurnId;
+          if (!activeTurnId) throw new Error("no running turn yet");
+        }),
+      );
+      const steer = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Also check the tests",
+          attachments: [],
+          expectedTurnId: activeTurnId,
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.forkChild);
+      const promptTexts = () =>
+        requests().pipe(
+          Effect.map((frames) =>
+            frames.flatMap((frame) =>
+              frame.method === "session/prompt"
+                ? [
+                    ((frame.params?.prompt ?? []) as ReadonlyArray<{ text?: string }>).map(
+                      (part) => part.text ?? "",
+                    ),
+                  ]
+                : [],
+            ),
+          ),
+        );
+      yield* Effect.promise(() =>
+        vi.waitFor(async () => {
+          if ((await Effect.runPromise(promptTexts())).length < 2)
+            throw new Error("the steer has not been sent yet");
+        }),
+      );
+      yield* Effect.promise(() => writeFile(gate, ""));
+      yield* Fiber.join(turn);
+      yield* Fiber.join(steer).pipe(Effect.ignore);
+      // The steer joins a turn that already carries the rules.
+      assert.deepEqual(yield* promptTexts(), [
+        ["Review it", READ_ONLY_SHELL_GUIDE],
+        ["Also check the tests"],
+      ]);
+      yield* adapter.stopSession(threadId).pipe(Effect.ignore);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not take text written before the request for a reply to its refusal", () =>
+    Effect.gen(function* () {
+      // The preamble is still queued for the event stream when F5 answers the request.
+      const { events, turn, prompts } = yield* refusedWorkflowTurn("agy-refusal-preamble", {
+        T3_ACP_SILENT_REJECTED_PROMPTS: "1",
+        T3_ACP_PREAMBLE_CHUNKS_BEFORE_PERMISSION: "200",
+      });
+      assert.ok(Exit.isSuccess(turn));
+      assert.ok(
+        events.some(
+          (event) => event.type === "content.delta" && event.payload.delta.includes("preamble 199"),
+        ),
+      );
+      assert.equal(prompts.length, 2);
+      assert.include(prompts[1]?.[0] ?? "", "F5 refused this operation");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails the turn when the agent keeps ending on a refusal", () =>
+    Effect.gen(function* () {
+      const { turn, prompts } = yield* refusedWorkflowTurn("agy-refusal-stuck", {
+        T3_ACP_SILENT_REJECTED_PROMPTS: "9",
+      });
+      assert.equal(prompts.length, 3);
+      assert.ok(Exit.isFailure(turn));
+      const message = String(Cause.squash(turn.cause));
+      assert.include(message, "stopped without a reply after F5 refused");
+      assert.include(message, "(`rm` is not on the read-only allowlist)");
+      // The reason, not the command: this message reaches the server log.
+      assert.notInclude(message, "rm -rf build");
+    }).pipe(Effect.scoped),
+  );
+
+  const endpointSafeAntigravityTurn = (
+    name: string,
+    command: string,
+    enabled: boolean,
+    workflowExecutionProfile?: "unattended-readonly",
+  ) =>
+    Effect.gen(function* () {
+      const { adapter, events, requests } = yield* antigravityProfileAdapter({
+        env: {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE: "1",
+          T3_ACP_PERMISSION_COMMAND: command,
+        },
+        ...(workflowExecutionProfile
+          ? {
+              options: () => ({
+                antigravity: {
+                  accountRevision: Effect.succeed(0),
+                  nativeReaders: () => Effect.succeed(false),
+                  readOnlyWorkflowCertified: () => true,
+                },
+              }),
+            }
+          : {}),
+      });
+      const threadId = ThreadId.make(name);
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+      });
+      yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Run it",
+          attachments: [],
+          ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+        })
+        .pipe(Effect.timeout("20 seconds"));
+      const selected = (yield* requests()).flatMap((frame) => {
+        const result = (frame as { result?: { outcome?: { optionId?: string } } }).result;
+        return result?.outcome?.optionId ? [result.outcome.optionId] : [];
+      });
+      yield* adapter.stopSession(threadId);
+      return { events, selected };
+    }).pipe(
+      Effect.provide(ServerSettingsService.layerTest({ endpointSafeCommands: enabled })),
+      Effect.scoped,
+    );
+
+  it.effect("refuses a command that Endpoint-safe commands disallows in full-access mode", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-refusal",
+        "ps aux",
+        true,
+      );
+      const opened = events.find((event) => event.type === "request.opened");
+      assert.isDefined(opened);
+      if (opened?.type === "request.opened") {
+        assert.equal(opened.payload.autoDeclined, true);
+      }
+      const resolved = events.find((event) => event.type === "request.resolved");
+      if (resolved?.type === "request.resolved") {
+        assert.equal(resolved.payload.decision, "decline");
+      } else {
+        assert.fail("expected request.resolved");
+      }
+      assert.deepEqual(selected, ["reject-once"]);
+    }),
+  );
+
+  it.effect("refuses a command a read-only workflow stage would approve", () =>
+    Effect.gen(function* () {
+      const command = "rg -a token /Applications/Warp.app/Contents/MacOS/stable";
+      const on = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly",
+        command,
+        true,
+        "unattended-readonly",
+      );
+      assert.deepEqual(on.selected, ["reject-once"]);
+      const off = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-readonly-off",
+        command,
+        false,
+        "unattended-readonly",
+      );
+      assert.notInclude(off.selected, "reject-once");
+    }),
+  );
+
+  it.effect("leaves the same command alone when Endpoint-safe commands is off", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-off",
+        "ps aux",
+        false,
+      );
+      assert.notOk(events.some((event) => event.type === "request.opened"));
+      assert.notInclude(selected, "reject-once");
+    }),
+  );
+
+  it.effect("lets an ordinary command through when Endpoint-safe commands is on", () =>
+    Effect.gen(function* () {
+      const { events, selected } = yield* endpointSafeAntigravityTurn(
+        "agy-endpoint-safe-ordinary",
+        "bun typecheck",
+        true,
+      );
+      assert.notOk(events.some((event) => event.type === "request.opened"));
+      assert.notInclude(selected, "reject-once");
+    }),
+  );
+
+  it.effect("runs a read-only command in a workflow turn without opening a request", () =>
+    Effect.gen(function* () {
+      const { adapter, events, requests } = yield* antigravityProfileAdapter({
+        env: {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE: "1",
+          T3_ACP_PERMISSION_COMMAND: "gh pr view 1 --json title",
+        },
+        options: () => ({
+          antigravity: {
+            accountRevision: Effect.succeed(0),
+            nativeReaders: () => Effect.succeed(false),
+            readOnlyWorkflowCertified: () => true,
+          },
+        }),
+      });
+      const threadId = ThreadId.make("agy-readonly-command");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+      });
+      yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Review it",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.timeout("20 seconds"));
+      assert.notOk(events.some((event) => event.type === "request.opened"));
+      const selected = (yield* requests()).flatMap((frame) => {
+        const result = (frame as { result?: { outcome?: { optionId?: string } } }).result;
+        return result?.outcome?.optionId ? [result.outcome.optionId] : [];
+      });
+      assert.include(selected, "allow-once");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
 
   it.effect("honors a thread grant from a Default turn for the same command in Plan", () =>
     Effect.gen(function* () {
@@ -895,6 +2058,82 @@ rootIt.layer(
     }).pipe(Effect.scoped),
   );
 
+  it.effect("fails a turn that ends on the agent's quota notice as a usage limit", () =>
+    Effect.gen(function* () {
+      const notice =
+        "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h8m59s.\n";
+      const runTurn = (env: Record<string, string>, name: string) =>
+        Effect.gen(function* () {
+          const quotaStops: Array<string | null> = [];
+          const { adapter, events } = yield* antigravityProfileAdapter({
+            env,
+            onQuotaExhausted: (resetsAt) => quotaStops.push(resetsAt),
+          });
+          const threadId = ThreadId.make(name);
+          yield* adapter.startSession({
+            threadId,
+            provider: "antigravity",
+            cwd: process.cwd(),
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({ threadId, input: "Implement it", attachments: [] });
+          yield* adapter.stopSession(threadId);
+          return {
+            errors: events.filter((event) => event.type === "runtime.error"),
+            completed: events.filter((event) => event.type === "turn.completed"),
+            quotaStops,
+          };
+        });
+
+      // Usage frames after the notice are not agent output; the notice still ends the turn.
+      const limited = yield* runTurn(
+        { T3_ACP_PROMPT_RESPONSE_TEXT: notice, F5_ACP_USAGE_FRAMES: "1" },
+        "agy-quota-notice",
+      );
+      assert.equal(limited.errors.length, 1);
+      const payload = limited.errors[0]?.payload as {
+        message?: string;
+        usageLimit?: { resetsAt: string | null; resetSource: string | null; evidence: string };
+      };
+      assert.equal(payload.message, "You have reached your Antigravity quota for this period.");
+      assert.isString(payload.usageLimit?.resetsAt);
+      assert.equal(payload.usageLimit?.resetSource, "message");
+      assert.equal(payload.usageLimit?.evidence, "message");
+      const completedPayload = limited.completed.at(-1)?.payload as
+        | { state?: string; usageLimit?: unknown }
+        | undefined;
+      assert.equal(completedPayload?.state, "failed");
+      // The failed turn's terminal sets the session's limit, so it must carry the same one.
+      assert.deepEqual(completedPayload?.usageLimit, payload.usageLimit);
+      // Usage learns of the stop and its reset from the turn itself.
+      assert.deepEqual(limited.quotaStops, [payload.usageLimit?.resetsAt ?? null]);
+
+      // A notice split across chunks, after the model's own text, still reads whole.
+      const split = yield* runTurn(
+        {
+          T3_ACP_PROMPT_RESPONSE_TEXT: `Started on the change.${notice}`,
+          F5_ACP_RESPONSE_SPLIT_AT: "40",
+        },
+        "agy-quota-notice-split",
+      );
+      assert.equal(split.errors.length, 1);
+
+      // Agent output after the notice means the notice did not end the turn.
+      for (const trailing of ["tool", "thought"]) {
+        const continued = yield* runTurn(
+          { T3_ACP_PROMPT_RESPONSE_TEXT: notice, F5_ACP_TRAILING_UPDATE: trailing },
+          `agy-quota-notice-then-${trailing}`,
+        );
+        assert.equal(continued.errors.length, 0, trailing);
+        assert.deepEqual(continued.quotaStops, [], trailing);
+        assert.equal(
+          (continued.completed.at(-1)?.payload as { state?: string } | undefined)?.state,
+          "completed",
+          trailing,
+        );
+      }
+    }).pipe(Effect.scoped),
+  );
   it.effect("scrubs the configured Gemini key from client events", () =>
     Effect.gen(function* () {
       const key = "AIzaSyEchoedFixtureKey00000000";
@@ -1119,3 +2358,471 @@ it.layer(grokApprovalTestLayer({ T3_ACP_SECOND_PERMISSION_COMMAND: "rm -rf build
     );
   },
 );
+
+/** Records the interaction session F5 hands its MCP catalog, so a test can call the tool. */
+const fakeInteractionPreview = () => {
+  const sessions: InteractionSession[] = [];
+  const preview: PreviewMcpHttpServerShape = {
+    getUrl: () => "http://127.0.0.1:1/mcp/preview",
+    createSessionConfig: (input) => {
+      if (input.interaction) sessions.push(input.interaction);
+      return {
+        serverName: input.serverName ?? "f5_test",
+        serverDefinition: {
+          type: "http",
+          url: `http://127.0.0.1:1/mcp/${input.catalog ?? "preview"}`,
+          enabled: true,
+          bearerTokenEnvVar: "F5_TEST_TOKEN",
+        },
+        env: { F5_TEST_TOKEN: "interaction-token-secret" },
+        dispose: () => {},
+      };
+    },
+  };
+  return { preview, sessions };
+};
+
+const STDIO_LAUNCH = { command: "/opt/f5/f5", args: ["entry.mjs", "mcp-session-stdio"], env: {} };
+
+const QUESTIONS = [
+  {
+    question: "Which database?",
+    header: "Database",
+    options: [
+      { label: "Postgres", description: "Relational" },
+      { label: "SQLite", description: "Embedded" },
+    ],
+    multiSelect: false,
+  },
+];
+
+rootIt.layer(
+  ServerConfig.layerTest(process.cwd(), { prefix: "f5-agy-plan-test-" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+  ),
+)("Antigravity Plan mode", (it) => {
+  const planAdapter = (env: Record<string, string> = {}) =>
+    antigravityProfileAdapter({
+      env: (dir) => ({
+        F5_ACP_ANTIGRAVITY_PLAN_ARTIFACT_ROOT: path.join(
+          dir,
+          "profile",
+          "antigravity-acp",
+          "brain",
+        ),
+        ...env,
+      }),
+      options: (dir) => ({ antigravityProfileDirectory: path.join(dir, "profile") }),
+    });
+  const proposed = (events: ReadonlyArray<ProviderRuntimeEvent>) =>
+    events.filter((event) => event.type === "turn.proposed.completed");
+
+  it.effect("shows a Plan turn's feedback artifact, in full, as the proposed plan", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* planAdapter();
+      const threadId = ThreadId.make("agy-plan-card");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Plan it",
+        attachments: [],
+        interactionMode: "plan",
+      });
+      const plans = proposed(events);
+      assert.equal(plans.length, 1);
+      const plan = plans[0]!;
+      const markdown = plan.type === "turn.proposed.completed" ? plan.payload.planMarkdown : "";
+      // Longer than the 8,000 characters tool payloads are trimmed to.
+      assert.isAbove(markdown.length, 8_000);
+      assert.match(markdown, /^# Plan/);
+      assert.match(markdown, /End of plan\.\n$/);
+      const completedIndex = events.findIndex((event) => event.type === "turn.completed");
+      assert.isBelow(events.indexOf(plan), completedIndex);
+
+      const artifactItems = events.filter(
+        (event) => event.type === "item.completed" && event.itemId === "plan-artifact-1",
+      );
+      assert.isAbove(artifactItems.length, 0);
+      for (const item of artifactItems)
+        if (item.type === "item.completed") {
+          assert.equal(item.payload.itemType, "dynamic_tool_call");
+          assert.equal(item.payload.title, "Updated plan artifact implementation_plan.md");
+          assert.notProperty(item.payload.data ?? {}, "changes");
+        }
+
+      // A default-mode turn that writes the same artifact proposes nothing.
+      yield* adapter.sendTurn({ threadId, input: "Implement it", attachments: [] });
+      assert.equal(proposed(events).length, 1);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reads Python-style artifact metadata", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* planAdapter({
+        F5_ACP_ANTIGRAVITY_PLAN_METADATA_STRING: "1",
+      });
+      const threadId = ThreadId.make("agy-plan-python-metadata");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Plan it",
+        attachments: [],
+        interactionMode: "plan",
+      });
+      assert.equal(proposed(events).length, 1);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("proposes nothing for an artifact that does not request feedback", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* planAdapter({ F5_ACP_ANTIGRAVITY_PLAN_FEEDBACK: "0" });
+      const threadId = ThreadId.make("agy-plan-no-feedback");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Plan it",
+        attachments: [],
+        interactionMode: "plan",
+      });
+      assert.equal(proposed(events).length, 0);
+      const titles = events.flatMap((event) =>
+        event.type === "item.completed" && event.itemId === "plan-artifact-1"
+          ? [event.payload.title]
+          : [],
+      );
+      assert.include(titles, "Updated artifact implementation_plan.md");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("treats an edit outside the brain directory as a file change", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* antigravityProfileAdapter({
+        env: (dir) => ({ F5_ACP_ANTIGRAVITY_PLAN_ARTIFACT_ROOT: path.join(dir, "workspace") }),
+        options: (dir) => ({ antigravityProfileDirectory: path.join(dir, "profile") }),
+      });
+      const threadId = ThreadId.make("agy-plan-outside");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Plan it",
+        attachments: [],
+        interactionMode: "plan",
+      });
+      assert.equal(proposed(events).length, 0);
+      const item = events.find(
+        (event) => event.type === "item.completed" && event.itemId === "plan-artifact-1",
+      );
+      assert.equal(
+        item?.type === "item.completed" ? item.payload.itemType : undefined,
+        "file_change",
+      );
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+});
+
+rootIt.layer(
+  ServerConfig.layerTest(process.cwd(), { prefix: "f5-agy-interaction-test-" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+  ),
+)("Antigravity questions through F5's MCP tool", (it) => {
+  const interactionAdapter = (env: Record<string, string> = {}) =>
+    Effect.gen(function* () {
+      const fake = fakeInteractionPreview();
+      const harness = yield* antigravityProfileAdapter({
+        env,
+        options: () => ({
+          previewMcpHttpServer: fake.preview,
+          mcpSessionStdioLaunch: STDIO_LAUNCH,
+        }),
+      });
+      return { ...harness, sessions: fake.sessions };
+    });
+
+  it.effect(
+    "offers the question tool over stdio and appends the guidance to the system prompt",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, requests } = yield* interactionAdapter({
+          ACP_MOCK_SYSTEM_PROMPT_APPEND: "1",
+        });
+        const threadId = ThreadId.make("agy-interaction-catalog");
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        const created = (yield* requests()).find((request) => request.method === "session/new");
+        const servers = created?.params?.mcpServers as ReadonlyArray<Record<string, unknown>>;
+        const interaction = servers.find((server) =>
+          String(server.name).startsWith("f5_interaction_"),
+        );
+        assert.ok(interaction);
+        assert.match(String(interaction.name), /^f5_interaction_[0-9a-f]{8}$/);
+        assert.equal(interaction.command, "/opt/f5/f5");
+        assert.deepEqual(interaction.args, ["entry.mjs", "mcp-session-stdio"]);
+        assert.deepEqual(interaction.env, [
+          { name: "F5_MCP_URL", value: "http://127.0.0.1:1/mcp/interaction" },
+          { name: "F5_MCP_TOKEN", value: "interaction-token-secret" },
+        ]);
+        const meta = created?.params?._meta as
+          | { antigravity?: { systemPrompt?: { append?: string } } }
+          | undefined;
+        assert.include(meta?.antigravity?.systemPrompt?.append ?? "", "ask_user_question");
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("passes project MCP servers as hub endpoints, over HTTP when the agent offers it", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeMcpHub();
+      const mcpServers = {
+        docs: { type: "http", url: "https://docs.example/mcp" },
+        local: { type: "stdio", command: "node" },
+      } as const;
+      for (const http of [false, true]) {
+        const { adapter, requests } = yield* antigravityProfileAdapter({
+          env: http ? { ACP_MOCK_MCP_HTTP: "1" } : {},
+          options: () => ({ mcpHub: fake.hub, mcpSessionStdioLaunch: STDIO_LAUNCH }),
+        });
+        const threadId = ThreadId.make(`agy-hub-${http}`);
+        yield* adapter.startSession({
+          threadId,
+          provider: "antigravity",
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+          providerOptions: { mcpServers },
+        });
+        const created = (yield* requests()).find((request) => request.method === "session/new");
+        const servers = created?.params?.mcpServers as ReadonlyArray<Record<string, unknown>>;
+        const local = servers.find((server) => server.name === "local");
+        assert.ok(servers.some((server) => server.name === "docs"));
+        if (http) {
+          assert.deepEqual(local, {
+            type: "http",
+            name: "local",
+            url: "http://127.0.0.1:9/mcp/user/local",
+            headers: [{ name: "Authorization", value: "Bearer token-local" }],
+          });
+        } else {
+          assert.equal(local?.command, "/opt/f5/f5");
+          assert.deepEqual(local?.env, [
+            { name: "F5_MCP_URL", value: "http://127.0.0.1:9/mcp/user/local" },
+            { name: "F5_MCP_TOKEN", value: "token-local" },
+          ]);
+        }
+        yield* adapter.stopSession(threadId);
+      }
+      assert.equal(fake.attaches.length, 2);
+      assert.equal(fake.disposed, 2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("sends no system prompt guidance to an agent that does not advertise it", () =>
+    Effect.gen(function* () {
+      const { adapter, requests } = yield* interactionAdapter();
+      const threadId = ThreadId.make("agy-interaction-no-append");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      const created = (yield* requests()).find((request) => request.method === "session/new");
+      assert.notProperty(created?.params ?? {}, "_meta");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("allows the question tool once, even in Plan mode under approval-required", () =>
+    Effect.gen(function* () {
+      const { adapter, events } = yield* interactionAdapter({
+        F5_ACP_ANTIGRAVITY_INTERACTION_PERMISSION: "1",
+      });
+      const threadId = ThreadId.make("agy-interaction-permission");
+      yield* adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Plan it",
+        attachments: [],
+        interactionMode: "plan",
+      });
+      assert.equal(
+        events.some((event) => event.type === "request.opened"),
+        false,
+      );
+      const text = events
+        .flatMap((event) => (event.type === "content.delta" ? [event.payload.delta] : []))
+        .join("");
+      assert.include(text, "permission:allow");
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  /** An Antigravity session whose prompt runs until the test opens its gate. */
+  const gatedInteraction = (threadName: string, env: Record<string, string> = {}) =>
+    Effect.gen(function* () {
+      const gateDir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-gate-"))),
+        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+      );
+      const gate = path.join(gateDir, "open");
+      const harness = yield* interactionAdapter({ T3_ACP_PROMPT_GATE_PATH: gate, ...env });
+      const threadId = ThreadId.make(threadName);
+      yield* harness.adapter.startSession({
+        threadId,
+        provider: "antigravity",
+        cwd: process.cwd(),
+        runtimeMode: "approval-required",
+      });
+      const session = harness.sessions[0]!;
+      const turn = yield* harness.adapter
+        .sendTurn({ threadId, input: "Ask me", attachments: [] })
+        .pipe(Effect.exit, Effect.forkChild);
+      yield* Effect.promise(() =>
+        vi.waitFor(async () =>
+          assert.ok(
+            (await Effect.runPromise(harness.requests())).some(
+              (request) => request.method === "session/prompt",
+            ),
+          ),
+        ),
+      );
+      const ask = () =>
+        Effect.gen(function* () {
+          const opened = yield* Effect.promise(() => session.openQuestion(QUESTIONS));
+          assert.ok("questionId" in opened);
+          const outcome = session.questionOutcome(opened.questionId);
+          assert.ok(outcome);
+          const request = yield* Effect.promise(() =>
+            vi.waitFor(() => {
+              const found = harness.events.find(
+                (event) =>
+                  event.type === "user-input.requested" && event.requestId === opened.questionId,
+              );
+              assert.ok(found?.type === "user-input.requested");
+              return found;
+            }),
+          );
+          return { questionId: opened.questionId, outcome, request };
+        });
+      const openGate = Effect.promise(() => writeFile(gate, ""));
+      return { ...harness, threadId, session, turn, ask, openGate };
+    });
+
+  it.effect("shows the questions as a card and returns the answers", () =>
+    Effect.gen(function* () {
+      const { adapter, events, threadId, turn, ask, openGate } =
+        yield* gatedInteraction("agy-interaction-answer");
+      const { questionId, outcome, request } = yield* ask();
+      assert.deepEqual(request.payload.questions, [
+        {
+          id: "Which database?",
+          header: "Database",
+          question: "Which database?",
+          multiSelect: false,
+          options: [
+            { label: "Postgres", description: "Relational" },
+            { label: "SQLite", description: "Embedded" },
+          ],
+        },
+      ]);
+      assert.ok(request.turnId);
+      yield* adapter.respondToUserInput(threadId, ApprovalRequestId.make(questionId), {
+        "Which database?": "SQLite",
+      });
+      assert.deepEqual(yield* Effect.promise(() => outcome), {
+        answers: { "Which database?": "SQLite" },
+      });
+      assert.equal(events.filter((event) => event.type === "user-input.resolved").length, 1);
+
+      // Dismissing the card answers nothing.
+      const dismissed = yield* ask();
+      yield* adapter.respondToUserInput(threadId, ApprovalRequestId.make(dismissed.questionId), {});
+      assert.deepEqual(yield* Effect.promise(() => dismissed.outcome), { cancelled: true });
+      yield* openGate;
+      yield* Fiber.join(turn);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("closes the card before the turn that asked completes", () =>
+    Effect.gen(function* () {
+      const { adapter, events, threadId, session, turn, ask, openGate } = yield* gatedInteraction(
+        "agy-interaction-turn-end",
+      );
+      const { questionId, outcome, request } = yield* ask();
+      yield* openGate;
+      const exit = yield* Fiber.join(turn);
+      assert.equal(exit._tag, "Success");
+      assert.deepEqual(yield* Effect.promise(() => outcome), { cancelled: true });
+      const resolvedAt = events.findIndex(
+        (event) => event.type === "user-input.resolved" && event.requestId === questionId,
+      );
+      const completedAt = events.findIndex((event) => event.type === "turn.completed");
+      assert.ok(resolvedAt >= 0 && resolvedAt < completedAt);
+      const warning = events.find((event) => event.type === "runtime.warning");
+      assert.ok(warning?.type === "runtime.warning");
+      assert.include(warning.payload.message, "finished its turn");
+      assert.equal(warning.turnId, request.turnId);
+      // Between turns, nobody waits for an answer: no card opens.
+      assert.deepEqual(yield* Effect.promise(() => session.openQuestion(QUESTIONS)), {
+        cancelled: true,
+      });
+      yield* adapter.stopSession(threadId);
+      assert.deepEqual(yield* Effect.promise(() => session.openQuestion(QUESTIONS)), {
+        cancelled: true,
+      });
+      assert.equal(events.filter((event) => event.type === "user-input.requested").length, 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("closes the card when the prompt that asked fails", () =>
+    Effect.gen(function* () {
+      const { adapter, events, threadId, turn, ask, openGate } = yield* gatedInteraction(
+        "agy-interaction-prompt-failure",
+        { T3_ACP_FAIL_PROMPT_AFTER_GATE: "1" },
+      );
+      const { questionId, outcome } = yield* ask();
+      yield* openGate;
+      const exit = yield* Fiber.join(turn);
+      assert.equal(exit._tag, "Failure");
+      assert.deepEqual(yield* Effect.promise(() => outcome), { cancelled: true });
+      assert.ok(
+        events.some(
+          (event) => event.type === "user-input.resolved" && event.requestId === questionId,
+        ),
+      );
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
+  );
+});

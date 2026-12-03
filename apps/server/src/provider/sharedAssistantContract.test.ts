@@ -9,15 +9,18 @@ import {
   buildCodexInstructionsText as codexInstructionsText,
   buildCodexModeInstructions,
   buildInstructionProfile,
+  buildReadOnlyShellGuide,
   buildSharedAssistantContractText,
   CLAUDE_PLAN_MODE_EDITS,
   CLAUDE_SUPPLEMENT_VERSION,
   CODEX_ADDITIONAL_CONTEXT_MAX_BYTES,
+  CODEX_READ_ONLY_ESCALATION_HINT,
   CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
   CODEX_SUPPLEMENT_VERSION,
   SHARED_ASSISTANT_CONTRACT_VERSION,
   splitUtf8Chunks,
 } from "./sharedAssistantContract";
+import { READ_ONLY_SHELL_GUIDE, READ_ONLY_SHELL_GUIDE_WITH_REASONS } from "./readOnlyShellGuide.ts";
 
 describe("buildCodexAdditionalContext", () => {
   it("uses tool availability in Default mode instead of claiming questions are unavailable", () => {
@@ -68,6 +71,53 @@ describe("buildCodexAdditionalContext", () => {
       );
     }
     expect(context.f5_runtime_context?.value).toContain("- Active model: gpt-5.5");
+  });
+
+  it("tells a Codex read-only stage that asks on escalation to escalate what the sandbox can't run", () => {
+    // What such a stage carries: the requested enforcement, and the mode Codex resolved to.
+    const policy = buildCodexAdditionalContext({
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyEnforcement: "policy",
+      codexReadOnlyEscalation: true,
+    });
+    const keys = Object.keys(policy);
+    // The hint, then the shell rules F5 answers the escalations with.
+    expect(keys.slice(-2)).toEqual(["f5_workflow_escalation", "f5_workflow_shell"]);
+    expect(keys).toEqual(keys.toSorted());
+    expect(policy.f5_workflow_escalation?.value).toBe(CODEX_READ_ONLY_ESCALATION_HINT);
+    expect(policy.f5_workflow_escalation?.value).toContain('"require_escalated"');
+    for (const input of [
+      // The requested enforcement alone never adds it: the sandbox fallback refuses escalations.
+      { workflowExecutionProfile: "unattended-readonly", readOnlyEnforcement: "policy" },
+      { workflowExecutionProfile: "unattended-readonly", readOnlyEnforcement: "sandbox" },
+      { codexReadOnlyEscalation: true },
+    ] as const)
+      expect(buildCodexAdditionalContext(input)).not.toHaveProperty("f5_workflow_escalation");
+  });
+
+  it("gives a policy-enforced read-only stage the shell rules up front", () => {
+    const policy = buildCodexAdditionalContext({
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyEnforcement: "policy",
+    });
+    expect(policy.f5_workflow_shell?.value).toBe(READ_ONLY_SHELL_GUIDE);
+    expect(policy.f5_workflow_shell?.value).toContain("Do not retry it");
+    expect(
+      codexInstructionsText({
+        workflowExecutionProfile: "attended-readonly",
+        readOnlyEnforcement: "policy",
+      }),
+    ).toContain("# Read-Only Shell Rules");
+    // A sandboxed stage runs what its sandbox allows, and a normal thread has no such rules.
+    for (const input of [
+      { workflowExecutionProfile: "unattended-readonly", readOnlyEnforcement: "sandbox" },
+      { workflowExecutionProfile: "unattended-readonly", readOnlyEnforcement: "f5-sandbox" },
+      { workflowExecutionProfile: "unattended-readonly" },
+      { readOnlyEnforcement: "policy" },
+    ] as const) {
+      expect(buildCodexAdditionalContext(input)).not.toHaveProperty("f5_workflow_shell");
+      expect(buildReadOnlyShellGuide(input)).toBeUndefined();
+    }
   });
 
   it("omits the mode prompt, which travels in the collaboration mode", () => {
@@ -387,11 +437,26 @@ describe("sharedAssistantContract", () => {
     expect(text).toContain('Thread title: "Prompt improvements"');
     expect(text).not.toContain("Recorded turns in this thread");
     expect(text).toContain('Working directory: "/tmp/f3-code"');
+    expect(text).toContain(
+      "- Branch naming: name new branches f5/<type>/<kebab-slug> (types: feat, fix, refactor, chore, docs, perf, test); never use t3code/ or wip/. A f5/wip/ branch is a placeholder F5 renames: rename it to that form before pushing it yourself.",
+    );
     expect(text).toContain("Runtime mode: full-access");
     expect(text).toContain("Active model: claude-sonnet-4-6");
     expect(text).toContain("Active reasoning effort: max");
     expect(text).toContain("Treat the `Active model` value in F5 Runtime Context as authoritative");
     expect(text).toContain("Never infer or substitute a model identity from training knowledge");
+  });
+
+  it("names branches with the configured prefix in the runtime context", () => {
+    const text = buildClaudeAssistantInstructions({
+      interactionMode: "default",
+      cwd: "/tmp/project",
+      branchNamePrefix: "Team/Me",
+    });
+    expect(text).toContain("- Branch naming: name new branches team/me/<type>/<kebab-slug>");
+    expect(buildClaudeAssistantInstructions({ interactionMode: "default" })).not.toContain(
+      "Branch naming:",
+    );
   });
 
   it("renders attended and unattended workflow host contracts", () => {
@@ -402,6 +467,15 @@ describe("sharedAssistantContract", () => {
     expect(attended).toContain("# Workflow Read-Only Host Contract");
     expect(attended).toContain("Clarifying questions are supported");
     expect(attended).not.toContain("No user reply path exists");
+    // F5's classifier decides every Claude shell command in a stage, and Claude reads why.
+    expect(attended).toContain(READ_ONLY_SHELL_GUIDE_WITH_REASONS);
+    expect(attended.indexOf("# Read-Only Shell Rules")).toBeGreaterThan(
+      attended.indexOf("# Workflow Read-Only Host Contract"),
+    );
+    expect(attended).not.toContain("without a reason");
+    expect(buildClaudeAssistantInstructions({ interactionMode: "plan" })).not.toContain(
+      "# Read-Only Shell Rules",
+    );
 
     const unattended = codexInstructionsText({
       interactionMode: "plan",
@@ -533,17 +607,17 @@ describe("sharedAssistantContract", () => {
   });
 
   it("exposes stable version metadata", () => {
-    expect(SHARED_ASSISTANT_CONTRACT_VERSION).toBe("v7");
+    expect(SHARED_ASSISTANT_CONTRACT_VERSION).toBe("v8");
     expect(CODEX_SUPPLEMENT_VERSION).toBe("v4");
-    expect(CLAUDE_SUPPLEMENT_VERSION).toBe("v14");
+    expect(CLAUDE_SUPPLEMENT_VERSION).toBe("v15");
     expect(buildInstructionProfile({ provider: "codex" })).toEqual({
-      contractVersion: "v7",
+      contractVersion: "v8",
       providerSupplementVersion: "v4",
       strategy: "codex.developer_instructions",
     });
     expect(buildInstructionProfile({ provider: "claudeAgent" })).toEqual({
-      contractVersion: "v7",
-      providerSupplementVersion: "v14",
+      contractVersion: "v8",
+      providerSupplementVersion: "v15",
       strategy: "claude.append_system_prompt",
     });
   });

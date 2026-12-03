@@ -91,8 +91,9 @@ export function getRenderablePatch(
   cacheScope = "diff-panel",
 ): RenderablePatch | null {
   if (!patch) return null;
-  const normalizedPatch = patch.trim();
-  if (normalizedPatch.length === 0) return null;
+  if (patch.trim().length === 0) return null;
+  // A trailing space can be the marker of the last blank context line.
+  const normalizedPatch = patch.trimStart();
 
   try {
     const parsedPatches = parsePatchFiles(

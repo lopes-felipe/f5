@@ -34,10 +34,18 @@ export const SERVER_BOOTSTRAP: ServerBootstrap = {
   protocolVersion: F5_PROTOCOL_VERSION,
   ...(updateBootstrapOutcome() ? { update: updateBootstrapOutcome() } : {}),
   capabilities: [
+    ...(process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
+    (process.platform === "darwin" || process.platform === "linux")
+      ? ["remote-environments"]
+      : []),
     "image-attachments",
     "custom-model-metadata",
     "assistant-quotes",
     "repository-issue-links",
+    "git-status-progress",
+    "resource-usage",
+    "resource-controls",
+    ...(process.versions.bun ? [] : ["cpu-profile"]),
     // A started thread may switch providers; the server hands the conversation off.
     "provider-context-handoff",
     // On by default. The two open transport/retained-heap gates fail identically

@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import * as NodePath from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import * as AcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,10 +14,14 @@ import {
   applyAntigravityModelSelection,
   applyAntigravitySessionMode,
   applyAntigravityTextGenerationSelection,
+  antigravityReadOnlyWorkflowDecision,
+  antigravityWorkflowRuntimeMode,
+  enterAntigravityWorkflowPlanMode,
   lowestAntigravityThinkingLevel,
   makeAntigravitySelectionState,
 } from "./AntigravityAcpSupport.ts";
 import { antigravityEditTargetsInWorkspace } from "./AntigravityEditLocation.ts";
+import { mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
 
 type Option = EffectAcpSchema.SessionConfigOption;
 
@@ -93,6 +97,36 @@ const select = (
   );
 
 describe("Antigravity model and thinking selection", () => {
+  it("identifies the selected model when its native write is rejected", async () => {
+    const { runtime } = fakeSession("neon");
+    const error = await run(
+      applyAntigravityModelSelection({
+        runtime: {
+          ...runtime,
+          setModel: () => Effect.fail(AcpErrors.AcpRequestError.invalidParams()),
+        },
+        requestedModel: "carbon",
+        requestedThinking: undefined,
+        state: makeAntigravitySelectionState(),
+        mapError: (cause, model) =>
+          Schema.is(AcpErrors.AcpRequestError)(cause)
+            ? mapAcpToAdapterError(
+                "antigravity",
+                "thread" as never,
+                "session/set_config_option",
+                cause,
+                undefined,
+                false,
+                model,
+              )
+            : cause,
+      }).pipe(Effect.flip),
+    );
+    expect(error).toMatchObject({
+      detail:
+        'The agent did not accept the model "carbon". Choose another model for this provider, then retry.',
+    });
+  });
   it("sets the model, then writes a level only when that model lists it", async () => {
     const session = fakeSession("neon");
     const result = await select(session, "carbon", "low");
@@ -390,6 +424,81 @@ describe("Antigravity session modes", () => {
     );
     expect(mode).toBe("default");
     expect(warnings).toHaveLength(1);
+  });
+});
+
+describe("Antigravity read-only workflow turns", () => {
+  const decide = (
+    toolCall: Parameters<typeof antigravityReadOnlyWorkflowDecision>[0]["toolCall"],
+    computerRequest = false,
+  ) => antigravityReadOnlyWorkflowDecision({ toolCall, computerRequest });
+
+  it("allows read, search, think and fetch tools", () => {
+    for (const kind of ["read", "search", "think", "fetch"])
+      expect(decide({ kind, title: "view_file", rawInput: { path: "README.md" } })).toBe("allow");
+  });
+
+  it("denies edits, deletes, moves, commands and unknown or missing kinds", () => {
+    for (const kind of ["edit", "delete", "move", "execute", "switch_mode", "other", "", null])
+      expect(decide({ kind, title: "tool" })).toBe("deny");
+    expect(decide({ title: "tool" })).toBe("deny");
+  });
+
+  it("allows only read-only shell commands, read from the raw input", () => {
+    const run = (CommandLine: string) =>
+      decide({ kind: "execute", title: "run_command", rawInput: { CommandLine } });
+    expect(run("gh pr view 1 --json title")).toBe("allow");
+    expect(run("git log -1 && git diff HEAD~1")).toBe("allow");
+    expect(run("rm -rf build")).toBe("deny");
+    expect(run("gh pr diff 1 > pr.diff")).toBe("deny");
+    // A command only in the title is display text, not what runs.
+    expect(decide({ kind: "execute", title: "`git status`" })).toBe("deny");
+  });
+
+  it("denies computer requests and MCP tools even when their kind reads as read-only", () => {
+    expect(decide({ kind: "read", title: "screenshot" }, true)).toBe("deny");
+    expect(decide({ kind: "read", title: "mcp__github__get_issue" })).toBe("deny");
+    expect(decide({ kind: "fetch", title: "fetch", rawInput: { serverName: "github" } })).toBe(
+      "deny",
+    );
+  });
+
+  it("forces approval-required only for workflow turns", () => {
+    expect(antigravityWorkflowRuntimeMode("full-access", "unattended-readonly")).toBe(
+      "approval-required",
+    );
+    expect(antigravityWorkflowRuntimeMode("auto", "attended-readonly")).toBe("approval-required");
+    expect(antigravityWorkflowRuntimeMode("full-access", undefined)).toBe("full-access");
+  });
+
+  const enterPlan = (runtime: ReturnType<typeof modeRuntime>["runtime"]) =>
+    run(enterAntigravityWorkflowPlanMode({ runtime, mapError: (cause) => cause }));
+
+  it("enters Plan before a workflow prompt and confirms it", async () => {
+    const session = modeRuntime({ modeState: modes("default", "default", "plan") });
+    await expect(enterPlan(session.runtime)).resolves.toBe("plan");
+    expect(session.writes).toEqual(["session/set_mode=plan"]);
+  });
+
+  it("fails before anything is sent when Plan is not offered", async () => {
+    const session = modeRuntime({ modeState: modes("auto", "default", "auto") });
+    await expect(enterPlan(session.runtime)).rejects.toThrow("does not offer Plan mode");
+    expect(session.writes).toEqual([]);
+  });
+
+  it("fails when the session cannot report its mode afterwards", async () => {
+    const session = modeRuntime({});
+    await expect(enterPlan(session.runtime)).rejects.toThrow();
+    const unconfirmed = modeRuntime({ modeState: modes("default", "default", "plan") });
+    let reads = 0;
+    const forgetting = {
+      ...unconfirmed.runtime,
+      getModeState: Effect.suspend(() =>
+        // The mode state disappears once the switch has been written.
+        reads++ < 2 ? unconfirmed.runtime.getModeState : Effect.succeed(undefined),
+      ),
+    };
+    await expect(enterPlan(forgetting)).rejects.toThrow("could not confirm Plan mode");
   });
 });
 

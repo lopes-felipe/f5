@@ -4,6 +4,7 @@ import type {
   CommandId,
   NextTurnQueueItem,
   NextTurnQueueSnapshot,
+  NextTurnQueueSendCondition,
   RuntimeMode,
 } from "@t3tools/contracts";
 import { isAdmittedDeliveryQueueItem, RUNTIME_MODE_VALUES } from "@t3tools/contracts";
@@ -14,6 +15,7 @@ import {
   CopyIcon,
   GripVerticalIcon,
   LoaderCircleIcon,
+  EllipsisIcon,
   PencilIcon,
   PlayIcon,
   RotateCcwIcon,
@@ -24,6 +26,7 @@ import { useEffect, useRef, useState } from "react";
 import { type QueueEditDraft, useNextTurnQueueStore } from "~/nextTurnQueueStore";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SkillInlineChip } from "./SkillInlineChip";
 import { TerminalContextInlineChip } from "./TerminalContextInlineChip";
 import {
@@ -48,6 +51,7 @@ export function NextTurnQueueRow({
   canRunNow,
   onSteer,
   canSteer,
+  onSetSendCondition,
 }: {
   readonly item: NextTurnQueueItem;
   readonly index: number;
@@ -71,6 +75,9 @@ export function NextTurnQueueRow({
   readonly canSteer?: boolean | undefined;
   readonly canRunNow: boolean;
   readonly onRunNow: (item: NextTurnQueueItem) => Promise<void>;
+  readonly onSetSendCondition?:
+    | ((item: NextTurnQueueItem, condition: NextTurnQueueSendCondition | null) => Promise<boolean>)
+    | undefined;
 }) {
   const admitted = isAdmittedDeliveryQueueItem(item);
   const disabled = busy || item.status === "dispatching" || admitted;
@@ -82,6 +89,11 @@ export function NextTurnQueueRow({
   const setEditDraft = useNextTurnQueueStore((store) => store.setEditDraft);
   const editing = draft !== null;
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [sendAt, setSendAt] = useState("");
+  const [showSendAt, setShowSendAt] = useState(false);
+  const condition = item.sendCondition;
+  const setCondition = (value: NextTurnQueueSendCondition | null) =>
+    onSetSendCondition?.(item, value);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Only an edit the user just started takes focus; a draft restored when the
   // panel remounts leaves focus where it is.
@@ -271,6 +283,18 @@ export function NextTurnQueueRow({
               {display.label || "Empty turn"}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-1">
+              {condition && (
+                <span
+                  className="rounded bg-muted px-1.5 py-0.5 text-2xs"
+                  title="Turns behind this one wait too."
+                >
+                  {condition.kind === "at"
+                    ? `Send at ${new Date(condition.at).toLocaleString()}`
+                    : condition.kind === "manual_release"
+                      ? "Held for release"
+                      : "Only after success"}
+                </span>
+              )}
               {item.command.message.skillCall ? (
                 <SkillInlineChip name={item.command.message.skillCall.name} />
               ) : null}
@@ -318,8 +342,85 @@ export function NextTurnQueueRow({
               {item.command.model ? ` · ${item.command.model}` : ""}
               {` · ${item.command.interactionMode} · ${item.command.runtimeMode}`}
             </p>
+            {showSendAt && (
+              <form
+                className="mt-1 flex flex-wrap items-center gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const at = Date.parse(sendAt);
+                  if (!Number.isFinite(at)) return;
+                  void setCondition({ kind: "at", at: new Date(at).toISOString() })?.then(
+                    (saved) => {
+                      if (saved) setShowSendAt(false);
+                    },
+                  );
+                }}
+              >
+                <input
+                  aria-label="Send date and time"
+                  type="datetime-local"
+                  value={sendAt}
+                  onChange={(event) => setSendAt(event.target.value)}
+                  required
+                  className="rounded border bg-background px-1 text-xs"
+                />
+                <Button type="submit" size="xs" disabled={disabled}>
+                  Schedule
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setShowSendAt(false)}
+                >
+                  Cancel
+                </Button>
+              </form>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            {condition?.kind === "manual_release" && onSetSendCondition && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={disabled}
+                onClick={() => void setCondition(null)}
+              >
+                Release
+              </Button>
+            )}
+            {onSetSendCondition && item.status === "queued" && !continuation && (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Queued turn send conditions"
+                      disabled={disabled}
+                    />
+                  }
+                >
+                  <EllipsisIcon />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <MenuItem onClick={() => setShowSendAt(true)}>Send at…</MenuItem>
+                  <MenuItem onClick={() => void setCondition({ kind: "if_previous_succeeded" })}>
+                    Only if previous turn succeeded
+                  </MenuItem>
+                  <MenuItem onClick={() => void setCondition({ kind: "manual_release" })}>
+                    Hold until I release
+                  </MenuItem>
+                  {condition && (
+                    <MenuItem onClick={() => void setCondition(null)}>
+                      Remove send condition
+                    </MenuItem>
+                  )}
+                </MenuPopup>
+              </Menu>
+            )}
             {!admitted && item.status === "failed" ? (
               <Button
                 type="button"
@@ -344,7 +445,7 @@ export function NextTurnQueueRow({
                 <ArrowUpIcon />
               </Button>
             ) : null}
-            {!admitted && canRunNow ? (
+            {!admitted && canRunNow && !condition ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -356,7 +457,7 @@ export function NextTurnQueueRow({
                 <PlayIcon />
               </Button>
             ) : null}
-            {!admitted && onSteer ? (
+            {!admitted && onSteer && !condition ? (
               <Button
                 type="button"
                 variant="ghost"

@@ -1,14 +1,11 @@
 import { EventEmitter } from "node:events";
 
-import {
-  ProjectId,
-  type McpOauthLoginStatusRequest,
-  type ProviderSession,
-} from "@t3tools/contracts";
+import { ProjectId, type ProviderSession } from "@t3tools/contracts";
 import { CODEX_MCP_OAUTH_LOGIN_TIMEOUT_SEC } from "@t3tools/shared/codexOAuthTiming";
 import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CODEX_ADMIN_HUB_CONFIG_VERSION } from "../mcp/hub/nativeHubOptions.ts";
 import { ProjectMcpConfigService } from "../mcp/ProjectMcpConfigService.ts";
 import * as ProviderAccountProbes from "../profiles/ProviderAccountService.ts";
 import type { ProviderServiceShape } from "../provider/Services/ProviderService.ts";
@@ -22,7 +19,11 @@ import {
 import { CodexMcpEventBus } from "./CodexMcpEventBus.ts";
 import { CodexMcpSyncService } from "./CodexMcpSyncService.ts";
 import * as OAuthCallbackPreflight from "./CodexOAuthCallbackPreflight.ts";
-import { CodexOAuthManager, CodexOAuthManagerLive } from "./CodexOAuthManager.ts";
+import {
+  CodexOAuthManager,
+  CodexOAuthManagerLive,
+  type McpOauthLoginStatusRequest,
+} from "./CodexOAuthManager.ts";
 
 const request: McpOauthLoginStatusRequest = {
   projectId: ProjectId.makeUnsafe("project-oauth"),
@@ -79,6 +80,7 @@ function makeProviderServiceStub(input?: {
     respondToRequest: (_input) => unused(),
     respondToUserInput: (_input) => unused(),
     respondToElicitation: (_input) => unused(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: (_input) => unused(),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([] satisfies ReadonlyArray<ProviderSession>),
@@ -263,9 +265,7 @@ describe("CodexOAuthManager", () => {
     });
   });
 
-  it("passes stored OAuth callback settings into the Codex OAuth control client", async () => {
-    // Settings forwarding must not depend on another local login's port.
-    // ProviderAccountService tests cover actual port ownership separately.
+  it("signs in Codex's own servers without F5's servers or their callback settings", async () => {
     const probe = vi.spyOn(ProviderAccountProbes, "assertOAuthPortAvailable").mockResolvedValue();
     const client = new FakeOauthClient();
     let capturedInput: CodexOauthClientAccessInput | undefined;
@@ -304,10 +304,13 @@ describe("CodexOAuthManager", () => {
       );
 
       expect(pending.status).toBe("pending");
-      expect(probe).toHaveBeenCalledExactlyOnceWith(3118);
-      expect(capturedInput?.mcpOAuthCallbackPort).toBe(3118);
-      expect(capturedInput?.mcpOAuthCallbackUrl).toBe("https://callback.example.test/callback");
+      expect(probe).not.toHaveBeenCalled();
+      expect(capturedInput?.mcpServers).toEqual({});
+      expect(capturedInput?.mcpEffectiveConfigVersion).toBe(CODEX_ADMIN_HUB_CONFIG_VERSION);
+      expect(capturedInput?.mcpOAuthCallbackPort).toBeUndefined();
+      expect(capturedInput?.mcpOAuthCallbackUrl).toBeUndefined();
     });
+    probe.mockRestore();
   });
 
   it("marks pending OAuth login failed when the control client exits", async () => {
@@ -556,6 +559,77 @@ describe("CodexOAuthManager", () => {
     });
   });
 
+  it("keeps a login that completes while the lease check is running", async () => {
+    const client = new FakeOauthClient();
+    let leaseActive = false;
+    let completeDuringLeaseCheck = false;
+    const published: unknown[] = [];
+
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(ProviderService, makeProviderServiceStub()),
+      makeProjectMcpConfigServiceStub(),
+      Layer.succeed(CodexMcpEventBus, {
+        publishStatusUpdated: (payload) => Effect.sync(() => void published.push(payload)),
+        streamStatusUpdates: Stream.empty,
+      }),
+      Layer.succeed(CodexMcpSyncService, {
+        getStatus: ({ projectId }) => Effect.succeed({ projectId, support: "supported" as const }),
+      }),
+      Layer.succeed(CodexControlClientRegistry, {
+        getAdminClient: (_input) => Effect.die(new Error("unused in CodexOAuthManager tests")),
+        hasOauthLease: (_input) =>
+          Effect.promise(async () => {
+            if (!completeDuringLeaseCheck) return leaseActive;
+            // The login finishes (and releases its lease) while this check is in flight.
+            client.emit("notification", {
+              method: "mcpServer/oauthLogin/completed",
+              params: { name: request.serverName, success: true },
+            });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return false;
+          }),
+        acquireOauthClient: (_input) =>
+          Effect.sync(() => {
+            leaseActive = true;
+            return {
+              client: client as unknown as CodexControlClient,
+              release: Effect.sync(() => {
+                leaseActive = false;
+              }),
+            };
+          }),
+      }),
+    );
+    const layer = CodexOAuthManagerLive.pipe(Layer.provide(dependencies));
+
+    await withManagerRuntime(layer, async (runtime) => {
+      const pending = await runtime.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* CodexOAuthManager;
+          return yield* manager.startLogin(request);
+        }),
+      );
+      expect(pending.status).toBe("pending");
+
+      completeDuringLeaseCheck = true;
+      const status = await runtime.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* CodexOAuthManager;
+          return yield* manager.getStatus(request);
+        }),
+      );
+      expect(status.status).toBe("completed");
+      expect(status.error).toBeUndefined();
+      const stored = await runtime.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* CodexOAuthManager;
+          return yield* manager.getStatus(request);
+        }),
+      );
+      expect(stored.status).toBe("completed");
+    });
+  });
+
   it("marks OAuth login completed before live MCP reload finishes", async () => {
     const client = new FakeOauthClient();
     let leaseActive = false;
@@ -680,6 +754,56 @@ describe("CodexOAuthManager", () => {
       expect(client.listenerCount("notification")).toBe(0);
     });
   });
+
+  it("completes and publishes a pending login on its own when Codex never announces it", async () => {
+    const client = new FakeOauthClient();
+    let leaseActive = false;
+    const published: unknown[] = [];
+
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(ProviderService, makeProviderServiceStub()),
+      makeProjectMcpConfigServiceStub(),
+      Layer.succeed(CodexMcpEventBus, {
+        publishStatusUpdated: (payload) => Effect.sync(() => void published.push(payload)),
+        streamStatusUpdates: Stream.empty,
+      }),
+      Layer.succeed(CodexControlClientRegistry, {
+        getAdminClient: (_input) => Effect.die(new Error("unused in CodexOAuthManager tests")),
+        hasOauthLease: (_input) => Effect.succeed(leaseActive),
+        acquireOauthClient: (_input) =>
+          Effect.sync(() => {
+            leaseActive = true;
+            return {
+              client: client as unknown as CodexControlClient,
+              release: Effect.sync(() => {
+                leaseActive = false;
+              }),
+            };
+          }),
+      }),
+    );
+    const layer = CodexOAuthManagerLive.pipe(Layer.provide(dependencies));
+
+    await withManagerRuntime(layer, async (runtime) => {
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* CodexOAuthManager;
+          return yield* manager.startLogin(request);
+        }),
+      );
+      client.statuses = [{ name: request.serverName, authStatus: "oAuth", startupStatus: "ready" }];
+      // No client reads the status; the manager's own reconciliation finishes it.
+      await vi.waitFor(() => expect(published.length).toBeGreaterThan(0), { timeout: 8_000 });
+      expect(leaseActive).toBe(false);
+      const status = await runtime.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* CodexOAuthManager;
+          return yield* manager.getStatus(request);
+        }),
+      );
+      expect(status.status).toBe("completed");
+    });
+  }, 15_000);
 
   it("does not complete pending OAuth login from stale failed auth status", async () => {
     const client = new FakeOauthClient();

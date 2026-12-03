@@ -1,4 +1,4 @@
-import { installBrowserPerformanceCounters } from "./browserPerformanceCollector";
+import { installBrowserPerformanceCounters } from "../../scripts/browserPerformanceCollector";
 import { afterEach, expect, it, vi } from "vitest";
 afterEach(() => {
   vi.unstubAllGlobals();

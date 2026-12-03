@@ -18,7 +18,7 @@ export interface ProcessRunOptions {
   cwd?: string | undefined;
   timeoutMs?: number | null | undefined;
   env: NodeJS.ProcessEnv;
-  stdin?: string | undefined;
+  stdin?: string | Uint8Array | undefined;
   allowNonZeroExit?: boolean | undefined;
   maxBufferBytes?: number | undefined;
   maxStdoutBytes?: number | undefined;
@@ -31,6 +31,7 @@ export interface ProcessRunOptions {
 }
 
 export interface ProcessRunResult {
+  pid?: number;
   stdout: string;
   stderr: string;
   code: number | null;
@@ -297,6 +298,7 @@ export async function runProcess(
     };
     const finish = () => {
       const result: ProcessRunResult = {
+        ...(child.pid === undefined ? {} : { pid: child.pid }),
         stdout: options.onStdoutChunk
           ? stdout
           : outputMode === "tail"

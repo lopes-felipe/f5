@@ -1,4 +1,11 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
+import * as NodeOs from "node:os";
 import { acpPdfDocuments } from "../pdfDocuments.ts";
+import {
+  driverSupportsReadOnlyWorkflowTurns,
+  READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE,
+  runtimeBuildTarget,
+} from "@t3tools/shared/workflowProviders";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import {
   applyAcpPlanMode,
@@ -18,7 +25,36 @@ import { makeAutomationRuntimeEventPreparer } from "../prepareAutomationRuntimeE
 import { providerRuntimeCapabilities } from "@t3tools/shared/providerRuntimeCapabilities";
 import { AntigravityTasks } from "../acp/AntigravityTasks.ts";
 import { makeAntigravityToolNormalizer } from "../acp/AntigravityToolCalls.ts";
-import { watchAntigravityPromptOutcome } from "../acp/AntigravityTurnOutcome.ts";
+import {
+  ANTIGRAVITY_PRE_WRITE_UNKNOWN,
+  readAntigravityPreWriteFile,
+} from "../acp/AntigravityEditLocation.ts";
+import {
+  AntigravityPlanArtifactTracker,
+  antigravityBrainRoots,
+  readAntigravityPlanArtifact,
+} from "../acp/AntigravityPlanArtifacts.ts";
+import {
+  antigravityInteractionAnswers,
+  antigravityInteractionQuestions,
+  antigravityInteractionSessionMeta,
+  antigravityInteractionTool,
+  isAntigravityInteractionToolCall,
+} from "../acp/AntigravityInteraction.ts";
+import type { InteractionOutcome, InteractionSession } from "../../mcp/interactionMcpTools.ts";
+import { mcpSessionStdioLaunch, type McpSessionStdioLaunch } from "../../mcp/sessionStdioShim.ts";
+import {
+  describeMcpHubOmissions,
+  type McpHubOmission,
+  type McpHubShape,
+} from "../../mcp/hub/McpHub.ts";
+import { hubEndpointsToAcpServers } from "../../mcp/hub/acpHubServers.ts";
+import {
+  type AntigravityTurnFailure,
+  type AntigravityTurnNotice,
+  parseAntigravityQuotaNotice,
+  watchAntigravityPromptOutcome,
+} from "../acp/AntigravityTurnOutcome.ts";
 import { readAntigravityChildrenAtWork } from "../acp/AntigravityChildWork.ts";
 import { PromptInactivityDeadline } from "../acp/PromptInactivityDeadline";
 import {
@@ -26,6 +62,7 @@ import {
   acpElicitationResponse,
   type AcpElicitationResponse,
 } from "../acp/AcpElicitationForm.ts";
+import { droidElicitation, isDroidAcpCommand } from "../acp/DroidElicitation.ts";
 import { ElicitationRegistry, type ElicitationTerminalReceipt } from "../elicitationRegistry.ts";
 import {
   antigravityApprovalOptions,
@@ -52,6 +89,7 @@ import {
   type ProviderUserInputAnswers,
   ProviderInstanceId,
   type RuntimeMode,
+  type WorkflowTurnExecutionProfile,
   RuntimeRequestId,
   type ThreadId,
   TurnId,
@@ -88,7 +126,15 @@ import {
   ProviderAdapterSessionNotFoundError,
   ProviderAdapterValidationError,
 } from "../Errors.ts";
-import { acpPermissionOutcome, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import {
+  assertReadOnlyProjectConfig,
+  findAntigravityProjectHooksConflict,
+} from "../readOnlyProjectConfig.ts";
+import {
+  acpPermissionOutcome,
+  isAntigravityStartupError,
+  mapAcpToAdapterError,
+} from "../acp/AcpAdapterSupport.ts";
 import {
   type AcpSessionRuntimeShape,
   type AcpSessionRuntimeStartResult,
@@ -102,16 +148,37 @@ import {
   makeAcpRequestResolvedEvent,
   makeAcpToolCallEvent,
 } from "../acp/AcpCoreRuntimeEvents.ts";
+import { AcpCommandOutputTracker, makeAcpCommandOutputEvent } from "../acp/AcpCommandOutput.ts";
+import { AcpPromptProgressGate, firePendingAcceptance } from "../acp/AcpPromptAcceptance.ts";
+import { TurnAcceptanceSignal } from "../deliveryAttemptContext.ts";
 import {
   boundPermissionRequestPayload,
   findModelConfigOption,
   parsePermissionRequest,
 } from "../acp/AcpRuntimeModel.ts";
 import {
+  promptWithReadOnlyRefusalFollowUps,
+  readOnlyRefusalFailureText,
+  type ReadOnlyRefusal,
+} from "../acp/AcpReadOnlyRefusalFollowUp.ts";
+import {
+  ACP_HIDDEN_TOOL_INPUTS_DETAIL,
+  acpReadOnlyGitRefusal,
+  acpReadOnlyRefusalDetail,
+  acpRequestWithoutToolCallId,
+} from "../acp/AcpReadOnlyWorkflowPolicy.ts";
+import { acpEndpointSafeRefusal } from "../acp/AcpEndpointSafePolicy.ts";
+import { makeEndpointSafeCommandsFlag } from "../endpointSafeCommandsFlag.ts";
+import { acpReadOnlyShellGuide } from "../readOnlyShellGuide.ts";
+import {
   AntigravityModelUnavailableError,
   AntigravityModeUnavailableError,
   antigravityAdvertisedModes,
   antigravityApprovalDecision,
+  antigravityReadOnlyGitGuard,
+  antigravityReadOnlyWorkflowVerdict,
+  antigravityWorkflowRuntimeMode,
+  enterAntigravityWorkflowPlanMode,
   antigravityLaunchedVersion,
   antigravityTargetMode,
   antigravityThinkingLevels,
@@ -137,6 +204,7 @@ import {
   makeXAiAskUserQuestionCancelledResponse,
   makeXAiAskUserQuestionResponse,
   XAiAskUserQuestionRequest,
+  XAiTaskCompletion,
 } from "../acp/XAiAcpExtension.ts";
 import { type GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import {
@@ -148,11 +216,20 @@ import { buildProviderAttachmentRuntimeContext } from "../attachmentRuntimeConte
 
 import {
   buildGrokBackgroundTaskEvents,
+  GrokBackgroundTaskCompletions,
   type GrokBackgroundTaskRecord,
 } from "../acp/XAiBackgroundTasks.ts";
 
 const PROVIDER: ProviderKind = "grok";
 const GROK_RESUME_VERSION = 1 as const;
+/** Enough of the turn's trailing agent text to hold the harness's quota notice. */
+const ANTIGRAVITY_TRAILING_TEXT_CHARS = 2_048;
+
+/** A log failure whose reset came from a notice that turned out not to end the turn. */
+function withoutNoticeReset(failure: AntigravityTurnFailure): AntigravityTurnFailure {
+  const { resetSource: _resetSource, ...rest } = failure;
+  return { ...rest, resetAt: null };
+}
 
 export interface GrokAdapterLiveOptions {
   readonly antigravityProfileDirectory?: string;
@@ -160,7 +237,11 @@ export interface GrokAdapterLiveOptions {
   readonly promptInactivityTimeoutMs?: number;
   /** Certification/test seam; production drivers leave this unset. */
   readonly automationCatalogVerification?: { preview?: boolean; computer?: boolean };
+  /** Test seam: how the stdio MCP relay starts; null offers no stdio catalogs. */
+  readonly mcpSessionStdioLaunch?: McpSessionStdioLaunch | null;
   readonly previewMcpHttpServer?: PreviewMcpHttpServerShape;
+  /** Serves the project's MCP servers through loopback endpoints. */
+  readonly mcpHub?: McpHubShape;
   readonly computerAutomationBroker?: ComputerAutomationBrokerRuntime;
   readonly provider?: ProviderKind;
   readonly nativeCompaction?: boolean;
@@ -193,9 +274,15 @@ export interface AntigravityCatalogObservation {
   readonly advertisedModes: ReadonlyArray<string>;
   /** The account revision the observing session started under; others are discarded. */
   readonly accountRevision?: number;
+  /**
+   * The runtime version the observing session was launched with, when known; a report from a
+   * runtime other than the installed one is discarded.
+   */
+  readonly runtimeVersion?: string | null;
 }
 
 export interface AntigravityAdapterHooks {
+  readonly personalFileStorage?: boolean;
   /** Account revision; a resume cursor from another revision starts a fresh native session. */
   readonly accountRevision?: Effect.Effect<number>;
   /** Thread sessions report the catalog entry for the model they select. */
@@ -208,10 +295,21 @@ export interface AntigravityAdapterHooks {
   /** Launch credentials (the Gemini API key) registered with each session's scrubber. */
   readonly credentials?: ReadonlyArray<string>;
   /**
+   * A turn ended on an exhausted quota; `resetsAt` is the reset the runtime reported, when it
+   * reported one. Usage shows it without asking Google anything.
+   */
+  readonly onQuotaExhausted?: (resetsAt: string | null) => Effect.Effect<void>;
+  /**
    * Whether the runtime version is certified for the private turn-outcome and child-work
    * formats. When false the session runs standard ACP only. Absent means certified.
    */
   readonly nativeReaders?: (runtime: object) => Effect.Effect<boolean>;
+  /**
+   * Whether the launched executable (its version, when known) may run unattended read-only
+   * workflow turns. Defaults to the certified allowlist, where an unknown version is uncertified.
+   * Certification runs and tests inject the candidate build here.
+   */
+  readonly readOnlyWorkflowCertified?: (launchedVersion: string | undefined) => boolean;
 }
 
 interface PendingApproval {
@@ -225,6 +323,12 @@ type PendingUserInputResolution =
 interface PendingUserInput {
   readonly validate?: (answers: ProviderUserInputAnswers) => boolean;
   readonly resolution: Deferred.Deferred<PendingUserInputResolution>;
+  /**
+   * Asked through F5's MCP question tool. Nothing ends it but the user, the
+   * end of the turn that asked, or the session; `done` completes once its card
+   * has closed (`user-input.resolved` published).
+   */
+  readonly interaction?: { readonly turnId: TurnId; readonly done: Deferred.Deferred<void> };
 }
 
 interface GrokSessionContext {
@@ -245,10 +349,13 @@ interface GrokSessionContext {
   /** The last turn this adapter emitted `turn.completed` for. */
   completedTurnId: TurnId | undefined;
   promptsInFlight: number;
+  /** The active turn has already retried a native outcome failure. */
+  antigravityOutcomeResumed?: boolean;
   currentModelId: string | undefined;
   stopped: boolean;
   transportFailure?: string | undefined;
   readonly backgroundTasks: Map<string, GrokBackgroundTaskRecord>;
+  readonly backgroundTaskCompletions: GrokBackgroundTaskCompletions;
   readonly antigravityTasks: AntigravityTasks;
   readonly normalizeAntigravityTool: ReturnType<typeof makeAntigravityToolNormalizer>;
   nativeChildrenPolling: boolean;
@@ -261,8 +368,29 @@ interface GrokSessionContext {
   antigravityAutoUnavailable: boolean;
   /** Antigravity: the latest turn asked for Plan; its requests keep Plan's rules. */
   antigravityPlanRequested: boolean;
+  /**
+   * Antigravity: the read-only workflow profile of the latest turn (or the session start). While
+   * set, permission requests follow the read-only workflow policy and never prompt.
+   */
+  antigravityWorkflowProfile: WorkflowTurnExecutionProfile | undefined;
+  /** Antigravity: the session started for a read-only workflow (approval-required, no catalogs). */
+  readonly antigravityWorkflowSession: boolean;
+  /** Antigravity: the plan artifact the current turn wrote, for the proposed-plan card. */
+  readonly antigravityPlanArtifacts: AntigravityPlanArtifactTracker;
   /** Antigravity: a mode warning not yet published, kept until a turn starts. */
   antigravityPendingWarning: string | undefined;
+  /**
+   * Antigravity: the agent text streamed since its last other output (a bounded tail). Any other
+   * agent output clears it, so only a quota notice that ends the turn explains its outcome.
+   */
+  antigravityTrailingText: (AntigravityTurnNotice & { readonly turnId: TurnId }) | undefined;
+  /**
+   * Antigravity read-only stages: what F5 refused since the last prompt was sent, and whether
+   * the agent has written text since the latest one. Antigravity ends its turn on a refusal, so
+   * the prompt loop explains it (AcpReadOnlyRefusalFollowUp).
+   */
+  antigravityReadOnlyRefusals: ReadOnlyRefusal[];
+  antigravityRepliedSinceRefusal: boolean;
   /** Antigravity: private-format readers are certified for the runtime this session launched. */
   readonly antigravityNativeReaders: boolean;
   /** Antigravity: the launched runtime's step numbering was checked, so any error step fails. */
@@ -272,6 +400,12 @@ interface GrokSessionContext {
   readonly antigravitySelection: AntigravitySelectionState;
   /** Antigravity: last context sample emitted, for coalescing. */
   lastContextUsage: string | undefined;
+  /** Output already appended to each running `execute` tool's transcript. */
+  readonly commandOutput: AcpCommandOutputTracker;
+  /** Reports the running prompt's delivery accepted; fired on the agent's first progress. */
+  pendingAcceptance: Effect.Effect<void> | undefined;
+  /** Tells the running prompt's own progress from late updates of earlier tools. */
+  readonly promptProgress: AcpPromptProgressGate;
 }
 
 function settlePendingApprovalsAsCancelled(
@@ -294,16 +428,37 @@ function settlePendingUserInputsAsCancelled(
   );
 }
 
+/** Cancels the questions one turn asked through F5's tool, once their cards have closed. */
+function settleInteractionQuestions(
+  pendingUserInputs: ReadonlyMap<ApprovalRequestId, PendingUserInput>,
+  turnId: TurnId,
+): Effect.Effect<void> {
+  return Effect.forEach(
+    Array.from(pendingUserInputs.values()).flatMap((pending) =>
+      pending.interaction?.turnId === turnId ? [{ pending, done: pending.interaction.done }] : [],
+    ),
+    ({ pending, done }) =>
+      Deferred.succeed(pending.resolution, { _tag: "cancelled" }).pipe(
+        Effect.ignore,
+        Effect.andThen(Deferred.await(done)),
+      ),
+    { discard: true },
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseGrokResume(raw: unknown): { sessionId: string; accountRevision: number } | undefined {
+function parseGrokResume(
+  raw: unknown,
+): { sessionId: string; accountRevision: number; personalFileStorage: boolean } | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.schemaVersion !== GROK_RESUME_VERSION) return undefined;
   if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return undefined;
   return {
     sessionId: raw.sessionId.trim(),
+    personalFileStorage: raw.personalFileStorage === true,
     // Cursors written before account revisions existed belong to revision zero.
     accountRevision:
       typeof raw.accountRevision === "number" && Number.isSafeInteger(raw.accountRevision)
@@ -356,10 +511,28 @@ function selectAutoApprovedPermissionOption(
 
 export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapterLiveOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const PROVIDER = options?.provider ?? "grok";
     const providerLabel =
       PROVIDER === "acp" ? "Custom ACP agent" : PROVIDER === "antigravity" ? "Antigravity" : "Grok";
     const normalizeModel = options?.normalizeModel ?? resolveGrokAcpBaseModelId;
+    /**
+     * Refuses a read-only Antigravity stage in a workspace whose `.agents/hooks.json` defines
+     * hooks: Antigravity runs them as shell commands once the folder is trusted.
+     */
+    const assertAntigravityReadOnlyWorkspace = (
+      cwd: string,
+      operation: "startSession" | "sendTurn",
+    ) =>
+      assertReadOnlyProjectConfig({
+        provider: PROVIDER,
+        providerName: providerLabel,
+        operation,
+        find: () =>
+          findAntigravityProjectHooksConflict(cwd, {
+            homeDir: (options?.environment ?? process.env).HOME?.trim() || NodeOs.homedir(),
+          }),
+      });
     /** Unavailable models and modes fail as validation errors before anything is sent. */
     const antigravityErrorMapper =
       (threadId: ThreadId, operation: "startSession" | "sendTurn") =>
@@ -368,6 +541,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           | EffectAcpErrors.AcpError
           | AntigravityModelUnavailableError
           | AntigravityModeUnavailableError,
+        selectedModel?: string,
       ) =>
         cause instanceof AntigravityModelUnavailableError ||
         cause instanceof AntigravityModeUnavailableError
@@ -383,6 +557,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               cause,
               automationCatalogs.get(threadId)?.scrubDiagnostic,
               automationCatalogs.get(threadId)?.hasSensitiveConfiguration() ?? false,
+              selectedModel,
             );
     const observeAntigravityCatalog = (
       acp: AcpSessionRuntimeShape,
@@ -395,6 +570,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             const modelOption = findModelConfigOption(configOptions);
             const model = modelOption?.currentValue || undefined;
             const levels = antigravityThinkingLevels(configOptions);
+            const runtimeVersion = antigravityLaunchedVersion(acp);
             // The current value is this thread's selection; the catalog's default is the level
             // the model reported right after `setModel`, before F5 wrote one.
             const baseline =
@@ -410,10 +586,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               advertisedModes: antigravityAdvertisedModes(yield* acp.getModeState, configOptions)
                 .modes,
               ...(accountRevision !== undefined ? { accountRevision } : {}),
+              ...(runtimeVersion !== undefined ? { runtimeVersion } : {}),
             });
           })
         : Effect.void;
     const adapterScope = yield* Scope.Scope;
+    const endpointSafeCommands = yield* makeEndpointSafeCommandsFlag(adapterScope);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
     const fileSystem = yield* FileSystem.FileSystem;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -656,6 +834,22 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       return pending;
     };
 
+    const emitBackgroundTaskCompletions = (ctx: GrokSessionContext, turnId?: TurnId) =>
+      Effect.suspend(() =>
+        Effect.forEach(
+          ctx.backgroundTaskCompletions.drain(ctx.backgroundTasks, turnId),
+          (task) =>
+            Effect.gen(function* () {
+              yield* offerRuntimeEvent({
+                ...task,
+                ...(yield* makeEventStamp(ctx)),
+                provider: PROVIDER,
+                threadId: ctx.threadId,
+              });
+            }),
+          { discard: true },
+        ),
+      );
     const getPendingUserInputsForRequest = (threadId: ThreadId) => {
       const ctx = sessions.get(threadId);
       if (ctx && !ctx.stopped) {
@@ -788,13 +982,22 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             ? yield* options.antigravity.staleAccount
             : undefined;
           if (staleStart)
-            return yield* new ProviderAdapterValidationError({
+            return yield* new ProviderAdapterRequestError({
               provider: PROVIDER,
-              operation: "startSession",
-              issue: staleStart,
+              method: "session/start",
+              detail: staleStart,
+              deliveryCertainty: "not_sent",
+              deliveryRetryable: true,
             });
 
           const cwd = nodePath.resolve(input.cwd);
+          if (PROVIDER === "antigravity" && input.workflowExecutionProfile)
+            yield* assertAntigravityReadOnlyWorkspace(cwd, "startSession");
+          // Read-only workflow sessions never start with native auto-approval.
+          const startRuntimeMode: RuntimeMode =
+            PROVIDER === "antigravity"
+              ? antigravityWorkflowRuntimeMode(input.runtimeMode, input.workflowExecutionProfile)
+              : input.runtimeMode;
           const grokModelSelection =
             input.modelSelection?.instanceId === boundInstanceId ? input.modelSelection : undefined;
           const existing = sessions.get(input.threadId);
@@ -829,8 +1032,116 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // retained F5 history; the old account's session is never resumed.
           const resumeSessionId =
             parsedResume &&
-            (PROVIDER !== "antigravity" || parsedResume.accountRevision === accountRevision)
+            (PROVIDER !== "antigravity" ||
+              (parsedResume.accountRevision === accountRevision &&
+                (!options?.antigravity?.personalFileStorage || parsedResume.personalFileStorage)))
               ? parsedResume.sessionId
+              : undefined;
+          const brainRoots =
+            PROVIDER === "antigravity" && options?.antigravityProfileDirectory
+              ? antigravityBrainRoots(options.antigravityProfileDirectory)
+              : [];
+          // Antigravity has no question channel F5 can show; it asks through F5's MCP tool.
+          // A question's outcome outlives each tool call that waits for it: Antigravity cancels
+          // a call after three minutes, then waits again by id while the card stays open.
+          const interactionOutcomes = new Map<string, Deferred.Deferred<InteractionOutcome>>();
+          const openInteractionQuestion = (
+            questions: Parameters<InteractionSession["openQuestion"]>[0],
+          ): Effect.Effect<{ readonly questionId: string } | { readonly cancelled: true }> =>
+            Effect.gen(function* () {
+              const live = sessions.get(input.threadId);
+              const turnId = live?.activeTurnId;
+              // A question belongs to a running turn; between turns nobody waits for the answer.
+              if (
+                !live ||
+                live.stopped ||
+                live.pendingUserInputs !== pendingUserInputs ||
+                live.promptsInFlight === 0 ||
+                !turnId
+              )
+                return { cancelled: true } as const;
+              const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+              const runtimeRequestId = RuntimeRequestId.make(requestId);
+              const resolution = yield* Deferred.make<PendingUserInputResolution>();
+              const done = yield* Deferred.make<void>();
+              const outcome = yield* Deferred.make<InteractionOutcome>();
+              pendingUserInputs.set(requestId, { resolution, interaction: { turnId, done } });
+              interactionOutcomes.set(requestId, outcome);
+              if (interactionOutcomes.size > 64)
+                interactionOutcomes.delete(interactionOutcomes.keys().next().value!);
+              const raw = {
+                source: "acp.antigravity.mcp" as const,
+                method: "tools/call",
+                payload: { questions },
+              };
+              yield* offerRuntimeEvent({
+                type: "user-input.requested",
+                ...(yield* makeEventStamp(live)),
+                provider: PROVIDER,
+                threadId: input.threadId,
+                turnId,
+                requestId: runtimeRequestId,
+                payload: { questions: antigravityInteractionQuestions(questions) },
+                raw,
+              });
+              yield* Effect.gen(function* () {
+                const resolved = yield* Deferred.await(resolution);
+                pendingUserInputs.delete(requestId);
+                yield* offerRuntimeEvent({
+                  type: "user-input.resolved",
+                  ...(yield* makeEventStamp(live)),
+                  provider: PROVIDER,
+                  threadId: input.threadId,
+                  turnId,
+                  requestId: runtimeRequestId,
+                  payload: { answers: resolved._tag === "answered" ? resolved.answers : {} },
+                  raw,
+                });
+                if (resolved._tag === "answered") {
+                  const answers = antigravityInteractionAnswers(questions, resolved.answers);
+                  // Dismissing the card answers nothing.
+                  const settled: InteractionOutcome =
+                    Object.keys(answers).length > 0 ? { answers } : { cancelled: true };
+                  yield* Deferred.succeed(outcome, settled);
+                  return;
+                }
+                // The turn ended before the user answered, while the session lives.
+                if (!live.stopped)
+                  yield* offerRuntimeEvent({
+                    type: "runtime.warning",
+                    ...(yield* makeEventStamp(live)),
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    turnId,
+                    payload: {
+                      message: `${providerLabel} finished its turn before the question was answered. Reply in the composer instead.`,
+                    },
+                  });
+                yield* Deferred.succeed(outcome, { cancelled: true });
+              }).pipe(
+                Effect.ensuring(
+                  Effect.suspend(() => {
+                    pendingUserInputs.delete(requestId);
+                    return Deferred.succeed(outcome, { cancelled: true }).pipe(
+                      Effect.andThen(Deferred.succeed(done, undefined)),
+                      Effect.ignore,
+                    );
+                  }),
+                ),
+                Effect.forkIn(sessionScope),
+              );
+              return { questionId: requestId };
+            });
+          const interaction: InteractionSession | undefined =
+            PROVIDER === "antigravity"
+              ? {
+                  openQuestion: (questions) =>
+                    Effect.runPromise(openInteractionQuestion(questions)),
+                  questionOutcome: (questionId) => {
+                    const outcome = interactionOutcomes.get(questionId);
+                    return outcome ? Effect.runPromise(Deferred.await(outcome)) : undefined;
+                  },
+                }
               : undefined;
           const catalogs = yield* prepareAcpAutomationCatalogs({
             threadId: input.threadId,
@@ -845,6 +1156,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               : {}),
             ...(options?.antigravity?.credentials
               ? { credentials: options.antigravity.credentials }
+              : {}),
+            ...(interaction ? { interaction } : {}),
+            ...(options?.mcpSessionStdioLaunch !== undefined
+              ? { stdioLaunch: options.mcpSessionStdioLaunch ?? undefined }
               : {}),
             readOnlyWorkflow: !!input.workflowExecutionProfile,
             threadSession:
@@ -873,10 +1188,73 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             threadId: input.threadId,
             redactForLog: catalogs.redactForLog,
           });
+          // The project's MCP servers reach the agent through F5's hub; read-only
+          // workflow turns never get them.
+          const projectMcpServers = input.workflowExecutionProfile
+            ? undefined
+            : input.providerOptions?.mcpServers;
+          // Servers the agent did not get, reported once the session is ready.
+          let hubOmissions: ReadonlyArray<McpHubOmission> = [];
+          const withHubServers =
+            (automation: typeof catalogs.mcpServers) =>
+            (
+              init: EffectAcpSchema.InitializeResponse,
+            ): ReadonlyArray<EffectAcpSchema.McpServer> => {
+              const base = automation(init);
+              const hub = options?.mcpHub;
+              if (!projectMcpServers || Object.keys(projectMcpServers).length === 0) return base;
+              if (!hub) {
+                hubOmissions = Object.keys(projectMcpServers).map((serverName) => ({
+                  serverName,
+                  reason: "was skipped because F5's MCP hub is unavailable in this runtime",
+                }));
+                return base;
+              }
+              const attachment = hub.attach({
+                threadId: input.threadId,
+                projectId: input.projectId,
+                provider: PROVIDER,
+                accountKey: boundInstanceId,
+                servers: projectMcpServers,
+                environment: options?.environment ?? process.env,
+                cwd,
+                reservedNames: new Set(base.map((server) => server.name)),
+              });
+              Effect.runFork(
+                Scope.addFinalizer(
+                  sessionScope,
+                  Effect.promise(() => attachment.dispose()),
+                ),
+              );
+              catalogs.registerForwardedCredentials(attachment.credentials);
+              const stdioLaunch =
+                options?.mcpSessionStdioLaunch !== undefined
+                  ? (options.mcpSessionStdioLaunch ?? undefined)
+                  : mcpSessionStdioLaunch();
+              const translated = hubEndpointsToAcpServers(attachment.endpoints, {
+                http: init.agentCapabilities?.mcpCapabilities?.http === true,
+                stdioLaunch,
+              });
+              hubOmissions = [...attachment.omitted, ...translated.omitted];
+              return [...base, ...translated.servers];
+            };
 
           const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
+            processPriority,
+            owner: { kind: "agent", threadId: input.threadId, label: providerLabel },
             grokSettings,
-            runtimeMode: input.runtimeMode,
+            ...(PROVIDER === "antigravity" ? { expectedAccountRevision: accountRevision } : {}),
+            runtimeMode: startRuntimeMode,
+            // Only sessions started for read-only workflow turns may take workflow turns, so the
+            // sandbox is decided here, once, at launch. A policy-enforced stage runs without it:
+            // the sandbox can't start on this host (F5's macOS desktop backend already runs in
+            // one), and F5's command policy decides every command instead.
+            ...(PROVIDER === "antigravity" && input.workflowExecutionProfile
+              ? {
+                  readOnlyWorkflow: true,
+                  readOnlySandbox: input.readOnlyEnforcement !== "policy",
+                }
+              : {}),
             ...(options?.environment ? { environment: options.environment } : {}),
             childProcessSpawner,
             cwd,
@@ -887,22 +1265,80 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               provider: PROVIDER,
             },
             ...acpNativeLoggers,
-            mcpServers: catalogs.mcpServers,
+            mcpServers: withHubServers(catalogs.mcpServers),
+            // Runs after `mcpServers`, so the guidance is sent only with the tool it names.
+            ...(PROVIDER === "antigravity"
+              ? {
+                  sessionMeta: (init: EffectAcpSchema.InitializeResponse) =>
+                    catalogs.interactionServerName()
+                      ? antigravityInteractionSessionMeta(init)
+                      : undefined,
+                }
+              : {}),
             sanitizeStderr: catalogs.scrubDiagnostic,
             hasSensitiveConfiguration: catalogs.hasSensitiveConfiguration,
           }).pipe(
             Effect.provideService(Scope.Scope, sessionScope),
-            Effect.mapError(
-              (error) =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
-                  cause: undefined,
-                }),
+            Effect.mapError((error) =>
+              isAntigravityStartupError(error)
+                ? mapAcpToAdapterError(
+                    PROVIDER,
+                    input.threadId,
+                    "session/start",
+                    error,
+                    catalogs.scrubDiagnostic,
+                  )
+                : new ProviderAdapterProcessError({
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    detail: catalogs.scrubDiagnostic(error.message).slice(0, 2000),
+                    cause: undefined,
+                  }),
             ),
           );
+          // Certification belongs to the executable this session actually launched, not to the
+          // version a status snapshot reported earlier. Later workflow sends need a session
+          // started this way, so they stay bound to the same executable.
+          if (PROVIDER === "antigravity" && input.workflowExecutionProfile !== undefined) {
+            const launchedVersion = antigravityLaunchedVersion(acp) ?? undefined;
+            const certified =
+              options?.antigravity?.readOnlyWorkflowCertified?.(launchedVersion) ??
+              (launchedVersion !== undefined &&
+                driverSupportsReadOnlyWorkflowTurns(
+                  "antigravity",
+                  launchedVersion,
+                  runtimeBuildTarget(),
+                  NodeOs.release(),
+                ));
+            if (!certified)
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "startSession",
+                issue: READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE,
+              });
+          }
           const started = yield* Effect.gen(function* () {
+            if (PROVIDER === "grok")
+              yield* Effect.forEach(
+                ["x.ai/task_completed", "_x.ai/task_completed"] as const,
+                (method) =>
+                  acp.handleExtNotification(method, XAiTaskCompletion, (notification) =>
+                    Effect.gen(function* () {
+                      const live = sessions.get(input.threadId);
+                      if (
+                        !live ||
+                        live.stopped ||
+                        live.acp !== acp ||
+                        live.acpSessionId !== notification.sessionId
+                      )
+                        return;
+                      live.backgroundTaskCompletions.remember(notification);
+                      if (live.promptsInFlight === 0 || live.completedTurnId === live.activeTurnId)
+                        yield* emitBackgroundTaskCompletions(live);
+                    }),
+                  ),
+                { discard: true },
+              );
             yield* Effect.forEach(
               ["x.ai/ask_user_question", "_x.ai/ask_user_question"] as const,
               (method) =>
@@ -956,7 +1392,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 ),
               { discard: true },
             );
-            if (PROVIDER === "antigravity")
+            const droidForms = PROVIDER === "acp" && isDroidAcpCommand(grokSettings.binaryPath);
+            if (PROVIDER === "antigravity" || droidForms)
               yield* acp.handleElicitation((params) =>
                 mapAcpCallbackFailure(
                   Effect.gen(function* () {
@@ -967,6 +1404,65 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     )
                       return { action: { action: "cancel" as const } };
                     const cancelled = { action: { action: "cancel" as const } };
+                    const workflowProfile = live
+                      ? live.antigravityWorkflowProfile
+                      : input.workflowExecutionProfile;
+                    if (workflowProfile === "unattended-readonly") {
+                      // Nobody can answer an unattended workflow turn, so no form opens.
+                      yield* offerRuntimeEvent({
+                        type: "runtime.warning",
+                        ...(yield* makeEventStamp(ctx)),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        payload: {
+                          message: `${providerLabel} asked for input during an unattended workflow turn; it was declined without submitting data.`,
+                        },
+                      });
+                      return cancelled;
+                    }
+                    const droid = droidForms ? droidElicitation(params) : undefined;
+                    if (droid) {
+                      const turnId = live?.activeTurnId;
+                      if (!live || !turnId || live.promptsInFlight === 0) return cancelled;
+                      const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+                      const runtimeRequestId = RuntimeRequestId.make(requestId);
+                      const resolution = yield* Deferred.make<PendingUserInputResolution>();
+                      const done = yield* Deferred.make<void>();
+                      pendingUserInputs.set(requestId, {
+                        resolution,
+                        interaction: { turnId, done },
+                      });
+                      return yield* Effect.gen(function* () {
+                        yield* offerRuntimeEvent({
+                          type: "user-input.requested",
+                          ...(yield* makeEventStamp(live)),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: { questions: droid.questions },
+                        });
+                        const result = yield* Deferred.await(resolution);
+                        const answers = result._tag === "answered" ? result.answers : {};
+                        yield* offerRuntimeEvent({
+                          type: "user-input.resolved",
+                          ...(yield* makeEventStamp(live)),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: { answers },
+                        });
+                        return droid.respond(answers);
+                      }).pipe(
+                        Effect.ensuring(
+                          Effect.sync(() => {
+                            pendingUserInputs.delete(requestId);
+                          }).pipe(Effect.andThen(Deferred.succeed(done, undefined))),
+                        ),
+                      );
+                    }
                     const descriptor = acpElicitationDescriptor(params);
                     if (!descriptor.ok) {
                       yield* offerRuntimeEvent({
@@ -1030,11 +1526,25 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     (!live || live.stopped || live.pendingApprovals !== pendingApprovals)
                   )
                     return { outcome: { outcome: "cancelled" as const } };
+                  // Asking to run something proves the agent is working on the prompt.
+                  if (live) yield* firePendingAcceptance(live);
                   yield* logNative(
                     input.threadId,
                     "session/request_permission",
                     boundPermissionRequestPayload(params),
                   );
+                  // F5's own question tool changes nothing, so every mode allows it, once.
+                  if (
+                    PROVIDER === "antigravity" &&
+                    isAntigravityInteractionToolCall(
+                      params.toolCall,
+                      catalogs.interactionServerName(),
+                    )
+                  ) {
+                    const allowOnce = selectPermissionOptionId(params, "accept");
+                    if (allowOnce !== undefined)
+                      return { outcome: { outcome: "selected" as const, optionId: allowOnce } };
+                  }
                   const computerRequest = catalogs.classify(params.toolCall);
                   const approvalKey = computerRequest ? undefined : sessionApprovalKey(params);
                   if (computerRequest)
@@ -1050,6 +1560,33 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   ) {
                     const question = antigravityQuestion(params);
                     if (!question) return { outcome: { outcome: "cancelled" as const } };
+                    const workflowProfile = live
+                      ? live.antigravityWorkflowProfile
+                      : input.workflowExecutionProfile;
+                    if (workflowProfile === "unattended-readonly") {
+                      // Nobody can answer an unattended workflow turn: decline, and record both
+                      // the question and its resolution so no unanswerable card stays open.
+                      const declinedId = RuntimeRequestId.make(yield* Random.nextUUIDv4);
+                      yield* offerRuntimeEvent({
+                        type: "user-input.requested",
+                        ...(yield* makeEventStamp(ctx)),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: declinedId,
+                        payload: { questions: [question] },
+                      });
+                      yield* offerRuntimeEvent({
+                        type: "user-input.resolved",
+                        ...(yield* makeEventStamp(ctx)),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: declinedId,
+                        payload: { answers: {} },
+                      });
+                      return { outcome: { outcome: "cancelled" as const } };
+                    }
                     const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
                     const resolution = yield* Deferred.make<PendingUserInputResolution>();
                     pendingUserInputs.set(requestId, {
@@ -1085,6 +1622,154 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       }
                     );
                   }
+                  // Refused whatever the access mode, saved grants, Full access and read-only stage: with
+                  // "Endpoint-safe commands" on, F5 does not run these commands. The agent is told
+                  // only that the request was rejected.
+                  const endpointSafeRefusal = endpointSafeCommands.isEnabled()
+                    ? acpEndpointSafeRefusal(params.toolCall, {
+                        cwd,
+                        homeDirectory: NodeOs.homedir(),
+                      })
+                    : undefined;
+                  if (endpointSafeRefusal !== undefined) {
+                    const refusedRequest = parsePermissionRequest(params);
+                    const refusedParams = boundPermissionRequestPayload(params);
+                    const refusedRequestId = RuntimeRequestId.make(yield* Random.nextUUIDv4);
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestOpenedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: refusedRequestId,
+                        permissionRequest: refusedRequest,
+                        detail: acpReadOnlyRefusalDetail(
+                          refusedRequest.detail ??
+                            encodeJsonStringForDiagnostics(
+                              acpRequestWithoutToolCallId(refusedParams),
+                            )?.slice(0, 2000) ??
+                            "[unserializable params]",
+                          `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
+                        ),
+                        args: refusedParams,
+                        source: "acp.jsonrpc",
+                        method: "session/request_permission",
+                        rawPayload: refusedParams,
+                        autoDeclined: true,
+                      }),
+                    );
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestResolvedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: refusedRequestId,
+                        permissionRequest: refusedRequest,
+                        decision: "decline",
+                      }),
+                    );
+                    const rejectOnce = selectPermissionOptionId(params, "decline");
+                    return rejectOnce === undefined
+                      ? { outcome: { outcome: "cancelled" as const } }
+                      : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
+                  }
+                  const readOnlyWorkflowProfile =
+                    PROVIDER === "antigravity"
+                      ? live
+                        ? live.antigravityWorkflowProfile
+                        : input.workflowExecutionProfile
+                      : undefined;
+                  if (readOnlyWorkflowProfile) {
+                    // Runs before the access-mode policy, saved grants and Full access, and
+                    // never prompts: a workflow turn either reads or is refused.
+                    const verdict = antigravityReadOnlyWorkflowVerdict({
+                      toolCall: params.toolCall,
+                      computerRequest: Boolean(computerRequest),
+                      f5ThreadServerName: catalogs.readOnlyThreadServerName(),
+                    });
+                    // A command the policy allows can still run a program a repository's Git
+                    // config names; that reason is recorded with the refusal like any other, and
+                    // an agent that ends its turn on it is told it too.
+                    const gitRefusal =
+                      verdict.decision === "allow"
+                        ? yield* Effect.promise(() =>
+                            acpReadOnlyGitRefusal(
+                              antigravityReadOnlyGitGuard(acp),
+                              params.toolCall,
+                            ),
+                          )
+                        : undefined;
+                    const allowOnce =
+                      verdict.decision === "allow" && gitRefusal === undefined
+                        ? selectPermissionOptionId(params, "accept")
+                        : undefined;
+                    if (allowOnce !== undefined)
+                      return { outcome: { outcome: "selected" as const, optionId: allowOnce } };
+                    const refusalReason =
+                      verdict.decision === "deny"
+                        ? verdict.reason
+                        : (gitRefusal ?? "Antigravity offered no way to approve it once");
+                    const deniedRequest = parsePermissionRequest(params);
+                    if (live && !computerRequest) {
+                      // Text the agent wrote before asking is still queued for the event
+                      // stream, while this request is answered at once. Let the stream catch up
+                      // first, or that text would count as a reply to this refusal.
+                      yield* live.acp.awaitEventBarrier;
+                      live.antigravityReadOnlyRefusals.push({
+                        operation: deniedRequest.detail,
+                        reason: refusalReason,
+                      });
+                      live.antigravityRepliedSinceRefusal = false;
+                    }
+                    // Persisted like an asked request, so a large `rawOutput` or `content` is
+                    // bounded the same way.
+                    const deniedParams = boundPermissionRequestPayload(params);
+                    const deniedRequestId = RuntimeRequestId.make(yield* Random.nextUUIDv4);
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestOpenedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: deniedRequestId,
+                        permissionRequest: deniedRequest,
+                        // What was asked, then why F5 refused it: the model is only told no.
+                        detail: computerRequest
+                          ? ACP_HIDDEN_TOOL_INPUTS_DETAIL
+                          : acpReadOnlyRefusalDetail(
+                              deniedRequest.detail ??
+                                encodeJsonStringForDiagnostics(
+                                  acpRequestWithoutToolCallId(deniedParams),
+                                )?.slice(0, 2000) ??
+                                "[unserializable params]",
+                              refusalReason,
+                            ),
+                        args: deniedParams,
+                        source: "acp.jsonrpc",
+                        method: "session/request_permission",
+                        rawPayload: deniedParams,
+                        autoDeclined: true,
+                      }),
+                    );
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestResolvedEvent({
+                        stamp: yield* makeEventStamp(ctx),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId: sessions.get(input.threadId)?.activeTurnId,
+                        requestId: deniedRequestId,
+                        permissionRequest: deniedRequest,
+                        decision: "decline",
+                      }),
+                    );
+                    // `cancelled` means "the prompt turn was cancelled" in ACP; refusing this one
+                    // operation is `reject_once` whenever the agent offers it.
+                    const rejectOnce = selectPermissionOptionId(params, "decline");
+                    return rejectOnce === undefined
+                      ? { outcome: { outcome: "cancelled" as const } }
+                      : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
+                  }
                   // The runtime applies mode notifications and `set_mode` responses in transport
                   // order, so its state cannot be overwritten by a stale queued `ModeChanged`.
                   const nativeMode =
@@ -1097,7 +1782,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   const antigravityDecision =
                     PROVIDER === "antigravity"
                       ? antigravityApprovalDecision({
-                          runtimeMode: input.runtimeMode,
+                          runtimeMode: startRuntimeMode,
                           sessionMode: nativeMode ?? live?.antigravityMode,
                           planRequested: live?.antigravityPlanRequested === true,
                           computerRequest: Boolean(computerRequest),
@@ -1122,7 +1807,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     if (allowOnce !== undefined)
                       return { outcome: { outcome: "selected" as const, optionId: allowOnce } };
                   }
-                  const runtimeMode: RuntimeMode = input.runtimeMode;
+                  const runtimeMode: RuntimeMode = startRuntimeMode;
                   if (PROVIDER !== "antigravity")
                     switch (runtimeMode) {
                       case "full-access": {
@@ -1240,7 +1925,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
           if (options?.configureRuntime)
             yield* options
-              .configureRuntime(acp, input.runtimeMode)
+              .configureRuntime(acp, startRuntimeMode)
               .pipe(
                 Effect.mapError((cause) =>
                   mapAcpToAdapterError(
@@ -1283,7 +1968,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               yield* acp.getModeState,
               yield* acp.getConfigOptions,
             );
-            if (input.runtimeMode === "auto" && !advertised.modes.includes("auto")) {
+            if (startRuntimeMode === "auto" && !advertised.modes.includes("auto")) {
               antigravityAutoUnavailable = true;
               antigravityStartWarnings.push(
                 "This Antigravity session does not offer native Auto, so it runs as Supervised and asks before acting.",
@@ -1292,7 +1977,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             antigravityStartMode = yield* applyAntigravitySessionMode({
               runtime: acp,
               target: antigravityTargetMode({
-                runtimeMode: input.runtimeMode,
+                runtimeMode: startRuntimeMode,
                 plan: false,
                 advertised: advertised.modes,
               }),
@@ -1352,6 +2037,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       cause,
                       automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                       automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                      requestedStartModelId,
                     ),
                 });
 
@@ -1369,6 +2055,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               sessionId: started.sessionId,
               ...(catalogs.computerCapable() ? { computerCapable: true } : {}),
               ...(PROVIDER === "antigravity" ? { accountRevision } : {}),
+              ...(options?.antigravity?.personalFileStorage ? { personalFileStorage: true } : {}),
             },
             createdAt: now,
             updatedAt: now,
@@ -1396,13 +2083,29 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             currentModelId: boundModelId,
             stopped: false,
             backgroundTasks: new Map(),
+            backgroundTaskCompletions: new GrokBackgroundTaskCompletions(),
             antigravityTasks: new AntigravityTasks(),
-            normalizeAntigravityTool: makeAntigravityToolNormalizer(),
+            // Write targets are snapshotted only while a prompt runs, so a replayed or
+            // between-turn update is never diffed against the file as it is now.
+            // `activeTurnId` outlives its turn; `promptsInFlight` does not.
+            normalizeAntigravityTool: makeAntigravityToolNormalizer(undefined, brainRoots, (path) =>
+              ctx.activeTurnId && ctx.promptsInFlight > 0
+                ? readAntigravityPreWriteFile(path, cwd)
+                : ANTIGRAVITY_PRE_WRITE_UNKNOWN,
+            ),
             nativeChildrenPolling: false,
             antigravityMode: antigravityStartMode,
             antigravityAutoUnavailable,
             antigravityPlanRequested: false,
+            antigravityWorkflowProfile:
+              PROVIDER === "antigravity" ? input.workflowExecutionProfile : undefined,
+            antigravityWorkflowSession:
+              PROVIDER === "antigravity" && input.workflowExecutionProfile !== undefined,
+            antigravityPlanArtifacts: new AntigravityPlanArtifactTracker(brainRoots),
             antigravityPendingWarning: undefined,
+            antigravityTrailingText: undefined,
+            antigravityReadOnlyRefusals: [],
+            antigravityRepliedSinceRefusal: false,
             antigravityNativeReaders,
             antigravityStepLayoutVerified:
               PROVIDER === "antigravity" &&
@@ -1410,6 +2113,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             antigravityAccountRevision: PROVIDER === "antigravity" ? accountRevision : undefined,
             antigravitySelection,
             lastContextUsage: undefined,
+            commandOutput: new AcpCommandOutputTracker((text) =>
+              catalogs.credentialPrefixHoldback(text),
+            ),
+            pendingAcceptance: undefined,
+            promptProgress: new AcpPromptProgressGate(),
           };
 
           let nativeSkillCommands: typeof discoveredSkillCommands = [];
@@ -1438,6 +2146,33 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   event._tag === "AssistantItemStarted"
                 )
                   ctx.antigravityTasks.noteParentProgress();
+                // Agent text accumulates, so a notice split across chunks reads whole; any other
+                // agent output starts over. Usage or mode updates may follow a notice.
+                if (
+                  PROVIDER === "antigravity" &&
+                  (event._tag === "ContentDelta" ||
+                    event._tag === "ToolCallUpdated" ||
+                    event._tag === "PlanUpdated" ||
+                    event._tag === "AssistantItemStarted")
+                ) {
+                  if (event._tag === "ContentDelta" && event.streamKind === undefined)
+                    ctx.antigravityRepliedSinceRefusal = true;
+                  const previous = ctx.antigravityTrailingText;
+                  ctx.antigravityTrailingText =
+                    event._tag === "ContentDelta" &&
+                    event.streamKind === undefined &&
+                    ctx.activeTurnId !== undefined
+                      ? {
+                          turnId: ctx.activeTurnId,
+                          text: (previous?.turnId === ctx.activeTurnId
+                            ? previous.text + event.text
+                            : event.text
+                          ).slice(-ANTIGRAVITY_TRAILING_TEXT_CHARS),
+                          receivedAt: yield* nowIso,
+                        }
+                      : undefined;
+                }
+                if (ctx.promptProgress.observe(event)) yield* firePendingAcceptance(ctx);
                 const computerCall =
                   event._tag === "ToolCallUpdated" && classifyAcpToolEvent(catalogs, event);
                 switch (event._tag) {
@@ -1541,10 +2276,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       ? []
                       : buildGrokBackgroundTaskEvents({
                           tasks: ctx.backgroundTasks,
+                          completions: ctx.backgroundTaskCompletions,
                           toolCallId: event.toolCall.toolCallId,
                           rawInput: event.toolCall.data.rawInput,
                           rawOutput: event.toolCall.data.rawOutput,
                           toolCallStatus: event.toolCall.status,
+                          toolCallKind: event.toolCall.kind,
                           turnId: ctx.activeTurnId,
                         })) {
                       yield* offerRuntimeEvent({
@@ -1554,17 +2291,52 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         threadId: ctx.threadId,
                       });
                     }
+                    if (PROVIDER === "grok" && ctx.promptsInFlight === 0)
+                      yield* emitBackgroundTaskCompletions(ctx);
                     yield* logNative(ctx.threadId, "session/update", event.rawPayload);
+                    // Seen before sanitization, which trims the plan's text.
+                    if (!computerCall && PROVIDER === "antigravity" && ctx.activeTurnId)
+                      ctx.antigravityPlanArtifacts.observe(event.toolCall, ctx.acpSessionId);
+                    const toolCall =
+                      PROVIDER === "antigravity"
+                        ? ctx.normalizeAntigravityTool(event.toolCall)
+                        : event.toolCall;
+                    // Before the lifecycle event, so a completion flushes this output too.
+                    const commandOutput = ctx.commandOutput.next(toolCall);
+                    if (commandOutput !== undefined)
+                      yield* offerRuntimeEvent(
+                        makeAcpCommandOutputEvent({
+                          stamp: yield* makeEventStamp(ctx),
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: ctx.activeTurnId,
+                          toolCallId: toolCall.toolCallId,
+                          text: commandOutput,
+                          rawPayload: event.rawPayload,
+                        }),
+                      );
+                    const interactionTool =
+                      PROVIDER === "antigravity"
+                        ? antigravityInteractionTool(
+                            event.toolCall,
+                            catalogs.interactionServerName(),
+                          )
+                        : undefined;
                     yield* offerRuntimeEvent(
                       makeAcpToolCallEvent({
                         stamp: yield* makeEventStamp(ctx),
                         provider: PROVIDER,
                         threadId: ctx.threadId,
                         turnId: ctx.activeTurnId,
-                        toolCall:
-                          PROVIDER === "antigravity"
-                            ? ctx.normalizeAntigravityTool(event.toolCall)
-                            : event.toolCall,
+                        toolCall: interactionTool
+                          ? {
+                              ...toolCall,
+                              title:
+                                interactionTool === "wait_for_user_answer"
+                                  ? "Waited for an answer"
+                                  : "Asked a question",
+                            }
+                          : toolCall,
                         rawPayload: event.rawPayload,
                       }),
                     );
@@ -1591,7 +2363,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     });
                     return;
                   case "ContentDelta":
-                    yield* logNative(ctx.threadId, "session/update", event.rawPayload);
+                    if (nativeEventLogger) {
+                      for (const payload of Array.isArray(event.rawPayload)
+                        ? event.rawPayload
+                        : [event.rawPayload]) {
+                        yield* logNative(ctx.threadId, "session/update", payload);
+                      }
+                    }
                     yield* offerRuntimeEvent(
                       makeAcpContentDeltaEvent({
                         stamp: yield* makeEventStamp(ctx),
@@ -1652,6 +2430,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             threadId: input.threadId,
             payload: { state: "ready", reason: `${providerLabel} ACP session ready` },
           });
+          const mcpOmissions = describeMcpHubOmissions(providerLabel, hubOmissions);
+          if (mcpOmissions)
+            yield* offerRuntimeEvent({
+              type: "config.warning",
+              ...(yield* makeEventStamp(ctx)),
+              provider: PROVIDER,
+              threadId: input.threadId,
+              payload: mcpOmissions,
+            });
           yield* offerRuntimeEvent({
             type: "thread.started",
             ...(yield* makeEventStamp(ctx)),
@@ -1682,10 +2469,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ? yield* options.antigravity.staleAccount
               : undefined;
             if (staleTurn)
-              return yield* new ProviderAdapterValidationError({
+              return yield* new ProviderAdapterRequestError({
                 provider: PROVIDER,
-                operation: "sendTurn",
-                issue: staleTurn,
+                method: "session/prompt",
+                detail: staleTurn,
+                deliveryCertainty: "not_sent",
+                deliveryRetryable: true,
               });
             if (
               PROVIDER === "antigravity" &&
@@ -1747,34 +2536,67 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 : undefined;
               let antigravityTurnWarning: string | undefined;
               let antigravityModeWarning: string | undefined;
+              // Checked before the steering branch too: a workflow prompt steered into an
+              // ordinary session's running turn would otherwise skip the read-only guards. A steer
+              // keeps the running turn's profile, so one asking for another profile is refused.
+              if (PROVIDER === "antigravity" && input.workflowExecutionProfile) {
+                if (!ctx.antigravityWorkflowSession)
+                  return yield* new ProviderAdapterValidationError({
+                    provider: PROVIDER,
+                    operation: "sendTurn",
+                    issue:
+                      "This Antigravity session was not started for read-only workflow turns. Start a new session to continue.",
+                  });
+                if (
+                  steeringTurnId !== undefined &&
+                  input.workflowExecutionProfile !== ctx.antigravityWorkflowProfile
+                )
+                  return yield* new ProviderAdapterValidationError({
+                    provider: PROVIDER,
+                    operation: "sendTurn",
+                    issue:
+                      "This message needs a different workflow profile than the running Antigravity turn. Wait for the turn to finish before sending it.",
+                  });
+                // Hooks the workspace gained since the stage started would run from now on.
+                if (ctx.session.cwd)
+                  yield* assertAntigravityReadOnlyWorkspace(ctx.session.cwd, "sendTurn");
+              }
               if (PROVIDER === "antigravity" && steeringTurnId === undefined) {
                 // Steers stay inside the running turn: no mode, model or level writes.
                 const mapTurnError = antigravityErrorMapper(input.threadId, "sendTurn");
                 // Set before the mode write, so a request that arrives while the native mode
-                // lags behind is still held to Plan's rules.
-                ctx.antigravityPlanRequested = input.interactionMode === "plan";
+                // lags behind is still held to Plan's and the workflow's rules.
+                ctx.antigravityWorkflowProfile = input.workflowExecutionProfile;
+                ctx.antigravityPlanRequested =
+                  input.interactionMode === "plan" || input.workflowExecutionProfile !== undefined;
                 const advertised = antigravityAdvertisedModes(
                   yield* ctx.acp.getModeState,
                   yield* ctx.acp.getConfigOptions,
                 );
-                ctx.antigravityMode = yield* applyAntigravitySessionMode({
-                  runtime: ctx.acp,
-                  target: antigravityTargetMode({
-                    // Once Auto fell back for this session, later turns stay Supervised.
-                    runtimeMode: ctx.antigravityAutoUnavailable
-                      ? "approval-required"
-                      : ctx.session.runtimeMode,
-                    plan: input.interactionMode === "plan",
-                    advertised: advertised.modes,
-                  }),
-                  mapError: mapTurnError,
-                  onAutoFallback: (warning) => {
-                    ctx.antigravityAutoUnavailable = true;
-                    // Kept on the session until a turn publishes it: a turn that fails later
-                    // (an attachment, an empty prompt) must not swallow the only warning.
-                    ctx.antigravityPendingWarning = warning;
-                  },
-                });
+                ctx.antigravityMode = input.workflowExecutionProfile
+                  ? // Workflow turns run in a confirmed Plan mode; Auto's fallback never applies.
+                    yield* enterAntigravityWorkflowPlanMode({
+                      runtime: ctx.acp,
+                      mapError: mapTurnError,
+                    })
+                  : yield* applyAntigravitySessionMode({
+                      runtime: ctx.acp,
+                      target: antigravityTargetMode({
+                        // Once Auto fell back for this session, later turns stay Supervised.
+                        runtimeMode: ctx.antigravityAutoUnavailable
+                          ? "approval-required"
+                          : ctx.session.runtimeMode,
+                        plan: input.interactionMode === "plan",
+                        advertised: advertised.modes,
+                      }),
+                      mapError: mapTurnError,
+                      onAutoFallback: (warning) => {
+                        ctx.antigravityAutoUnavailable = true;
+                        // Kept on the session until a turn publishes it: a turn that fails later
+                        // (an attachment, an empty prompt) must not swallow the only warning.
+                        ctx.antigravityPendingWarning = warning;
+                      },
+                    });
                 antigravityModeWarning = ctx.antigravityPendingWarning;
               }
               const currentModelId =
@@ -1837,6 +2659,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                           automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                           automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ??
                             false,
+                          requestedTurnModelId,
                         ),
                     });
 
@@ -1899,9 +2722,21 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               const attachmentContext = buildProviderAttachmentRuntimeContext(
                 input.resolvedAttachments ?? [],
               );
+              // F5 answers every command of a read-only stage with its classifier, and the
+              // agent is only told "rejected". ACP has no instruction channel, so the rules go
+              // in the prompt.
+              const shellGuide =
+                PROVIDER === "antigravity"
+                  ? acpReadOnlyShellGuide({
+                      workflowExecutionProfile: ctx.antigravityWorkflowProfile,
+                      steering: steeringTurnId !== undefined,
+                      hasText: Boolean(text),
+                    })
+                  : undefined;
               const promptParts: Array<EffectAcpSchema.ContentBlock> = [
                 ...(text ? [{ type: "text" as const, text }] : []),
                 ...(attachmentContext ? [{ type: "text" as const, text: attachmentContext }] : []),
+                ...(shellGuide ? [{ type: "text" as const, text: shellGuide }] : []),
                 ...imagePromptParts,
               ];
               if (PROVIDER === "antigravity") {
@@ -1938,8 +2773,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ctx.currentModelId = currentModelId;
               const displayModel = currentModelId ? normalizeModel(currentModelId) : undefined;
               ctx.activeTurnId = turnId;
+              ctx.antigravityTrailingText = undefined;
               if (steeringTurnId === undefined) {
+                ctx.antigravityOutcomeResumed = false;
                 ctx.lastPlanFingerprint = undefined;
+                ctx.antigravityPlanArtifacts.reset();
               }
               ctx.session = {
                 ...ctx.session,
@@ -1977,6 +2815,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 displayModel,
                 promptParts,
                 turnId,
+                steering: steeringTurnId !== undefined,
               };
             }).pipe(
               Effect.tapCause(() =>
@@ -1996,13 +2835,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             prepared.context.antigravityNativeReaders
               ? options.antigravityProfileDirectory
               : undefined;
-          const checkOutcome = nativeProfileDirectory
-            ? yield* watchAntigravityPromptOutcome(
-                nativeProfileDirectory,
-                prepared.context.acpSessionId,
-                { unrecognizedErrors: prepared.context.antigravityStepLayoutVerified },
-              )
-            : undefined;
+          const watchOutcome = () =>
+            nativeProfileDirectory
+              ? watchAntigravityPromptOutcome(
+                  nativeProfileDirectory,
+                  prepared.context.acpSessionId,
+                  { unrecognizedErrors: prepared.context.antigravityStepLayoutVerified },
+                )
+              : Effect.succeed(undefined);
+          const checkOutcome = yield* watchOutcome();
           const deadline =
             options?.promptInactivityTimeoutMs ??
             (PROVIDER === "antigravity" ? 15 * 60_000 : undefined);
@@ -2038,42 +2879,168 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               yield* Effect.sleep(Duration.millis(Math.min(remaining, 1_000)));
             }
           });
-          const prompt = prepared.acp
-            .prompt({
-              prompt: prepared.promptParts,
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                mapAcpToAdapterError(
-                  PROVIDER,
-                  input.threadId,
-                  "session/prompt",
-                  error,
-                  automationCatalogs.get(input.threadId)?.scrubDiagnostic,
-                  automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+          const sendPrompt = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>
+            prepared.acp
+              .prompt({ prompt: parts })
+              .pipe(
+                Effect.mapError((error) =>
+                  mapAcpToAdapterError(
+                    PROVIDER,
+                    input.threadId,
+                    "session/prompt",
+                    error,
+                    automationCatalogs.get(input.threadId)?.scrubDiagnostic,
+                    automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                  ),
                 ),
+              );
+          // Antigravity ends its turn when a permission request is refused, which would leave a
+          // read-only stage without a reply: explain the refusal and let it finish.
+          const promptWithRefusals = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>
+            PROVIDER === "antigravity" && prepared.context.antigravityWorkflowProfile !== undefined
+              ? promptWithReadOnlyRefusalFollowUps({
+                  first: parts,
+                  send: sendPrompt,
+                  followUp: (text): ReadonlyArray<EffectAcpSchema.ContentBlock> => [
+                    { type: "text", text },
+                  ],
+                  endedTurn: (response) => response.stopReason === "end_turn",
+                  settle: prepared.acp.awaitEventBarrier,
+                  take: () => {
+                    const state = {
+                      refusals: prepared.context.antigravityReadOnlyRefusals,
+                      repliedSinceRefusal: prepared.context.antigravityRepliedSinceRefusal,
+                    };
+                    prepared.context.antigravityReadOnlyRefusals = [];
+                    prepared.context.antigravityRepliedSinceRefusal = false;
+                    return state;
+                  },
+                  // F5's reason only: this error reaches the server log, and the refused
+                  // command can carry anything the model wrote.
+                  fail: (reason) =>
+                    new ProviderAdapterRequestError({
+                      provider: PROVIDER,
+                      method: "session/prompt",
+                      detail: readOnlyRefusalFailureText(providerLabel, reason),
+                    }),
+                })
+              : sendPrompt(parts);
+          // The prompt request resolves only when the turn ends. Report the delivery accepted
+          // once the agent shows progress on it; a steer joins a turn already accepted.
+          const acceptance = yield* TurnAcceptanceSignal;
+          const pendingAcceptance =
+            acceptance && !prepared.steering
+              ? acceptance.accept({
+                  threadId: input.threadId,
+                  turnId: prepared.turnId,
+                  resumeCursor: prepared.context.session.resumeCursor,
+                })
+              : undefined;
+          // A steer never replaces the main prompt's acceptance, which may still be waiting.
+          if (pendingAcceptance !== undefined)
+            prepared.context.pendingAcceptance = pendingAcceptance;
+          const runPrompt = (request: ReturnType<typeof promptWithRefusals>) =>
+            (deadline === undefined ? request : Effect.raceFirst(request, watchdog)).pipe(
+              Effect.onError(() =>
+                timedOut
+                  ? withThreadLock(
+                      input.threadId,
+                      Effect.suspend(() =>
+                        sessions.get(input.threadId) === prepared.context &&
+                        !prepared.context.stopped
+                          ? stopSessionInternal(
+                              prepared.context,
+                              "Antigravity sent nothing for 15 minutes. F5 stopped the stalled agent. Send a message to continue.",
+                            )
+                          : Effect.void,
+                      ),
+                    ).pipe(Effect.uninterruptible)
+                  : Effect.void,
               ),
             );
-          const result = yield* (
-            deadline === undefined ? prompt : Effect.raceFirst(prompt, watchdog)
+          const readOutcome = Effect.fnUntraced(function* (
+            result: EffectAcpSchema.PromptResponse,
+            check: typeof checkOutcome,
+          ) {
+            if (result.stopReason === "cancelled") return undefined;
+            // The notice arrives just before the prompt result; let the notification fiber see it.
+            if (PROVIDER === "antigravity") yield* prepared.acp.awaitEventBarrier;
+            const trailingText = prepared.context.antigravityTrailingText;
+            const notice =
+              trailingText?.turnId === prepared.turnId
+                ? { text: trailingText.text, receivedAt: trailingText.receivedAt }
+                : undefined;
+            // Without certified native readers the agent's own quota notice still explains the turn.
+            const checkedFailure = check
+              ? yield* check(result, notice)
+              : PROVIDER === "antigravity" && notice && result.stopReason === "end_turn"
+                ? parseAntigravityQuotaNotice(notice.text, notice.receivedAt)
+                : undefined;
+            // The check may have waited on the log; agent output since then means the notice did
+            // not end the turn after all, so nothing taken from it stands.
+            if (checkedFailure?.resetSource === "message") yield* prepared.acp.awaitEventBarrier;
+            return checkedFailure?.resetSource === "message" &&
+              prepared.context.antigravityTrailingText !== trailingText
+              ? checkedFailure.evidence === "message"
+                ? undefined
+                : withoutNoticeReset(checkedFailure)
+              : checkedFailure;
+          });
+          let result = yield* runPrompt(
+            prepared.steering
+              ? sendPrompt(prepared.promptParts)
+              : promptWithRefusals(prepared.promptParts),
           ).pipe(
-            Effect.onError(() =>
-              timedOut
-                ? withThreadLock(
-                    input.threadId,
-                    Effect.suspend(() =>
-                      sessions.get(input.threadId) === prepared.context && !prepared.context.stopped
-                        ? stopSessionInternal(
-                            prepared.context,
-                            "Antigravity sent nothing for 15 minutes. F5 stopped the stalled agent. Send a message to continue.",
-                          )
-                        : Effect.void,
-                    ),
-                  ).pipe(Effect.uninterruptible)
-                : Effect.void,
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (
+                  pendingAcceptance !== undefined &&
+                  prepared.context.pendingAcceptance === pendingAcceptance
+                )
+                  prepared.context.pendingAcceptance = undefined;
+              }),
             ),
           );
-          const nativeFailure = checkOutcome ? yield* checkOutcome(result) : undefined;
+          const promptItems = [{ prompt: prepared.promptParts, result }];
+          let nativeFailure = yield* readOutcome(result, checkOutcome);
+          const resumeWith = nativeFailure?.resumeWith;
+          if (resumeWith && nativeFailure) {
+            const failure = nativeFailure;
+            const resumeCheck = yield* watchOutcome();
+            const resumed = yield* withThreadLock(
+              input.threadId,
+              Effect.gen(function* () {
+                const ctx = sessions.get(input.threadId);
+                if (
+                  ctx !== prepared.context ||
+                  ctx.stopped ||
+                  ctx.activeTurnId !== prepared.turnId ||
+                  ctx.promptsInFlight !== 1 ||
+                  ctx.antigravityOutcomeResumed
+                )
+                  return false;
+                ctx.antigravityOutcomeResumed = true;
+                ctx.antigravityTrailingText = undefined;
+                yield* offerRuntimeEvent({
+                  type: "runtime.warning",
+                  ...(yield* makeEventStamp(ctx)),
+                  provider: PROVIDER,
+                  threadId: input.threadId,
+                  turnId: prepared.turnId,
+                  payload: { message: failure.message, detail: { willRetry: true } },
+                });
+                return true;
+              }),
+            );
+            if (resumed) {
+              const continuation: typeof prepared.promptParts = [
+                { type: "text", text: resumeWith },
+              ];
+              result = yield* runPrompt(promptWithRefusals(continuation));
+              promptItems.push({ prompt: continuation, result });
+              nativeFailure = yield* readOutcome(result, resumeCheck);
+            }
+          }
           const nativeChildren = nativeProfileDirectory
             ? yield* readAntigravityChildrenAtWork({
                 profileDirectory: nativeProfileDirectory,
@@ -2100,14 +3067,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     turn.id === prepared.turnId
                       ? {
                           ...turn,
-                          items: [...turn.items, { prompt: prepared.promptParts, result }],
+                          items: [...turn.items, ...promptItems],
                         }
                       : turn,
                   )
-                : [
-                    ...ctx.turns,
-                    { id: prepared.turnId, items: [{ prompt: prepared.promptParts, result }] },
-                  ];
+                : [...ctx.turns, { id: prepared.turnId, items: promptItems }];
               ctx.session = {
                 ...ctx.session,
                 activeTurnId: prepared.turnId,
@@ -2157,7 +3121,59 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   );
                 }
                 yield* settleElicitationsForTurn(input.threadId, prepared.turnId);
+                // A question asked through the MCP tool cannot outlive the turn that asked it;
+                // its card closes before the turn completes.
+                yield* settleInteractionQuestions(ctx.pendingUserInputs, prepared.turnId);
+                const turnState = nativeFailure
+                  ? "failed"
+                  : result.stopReason === "cancelled"
+                    ? "cancelled"
+                    : "completed";
+                const planArtifact = ctx.antigravityPlanArtifacts.take();
+                const planMarkdown =
+                  PROVIDER === "antigravity" &&
+                  turnState === "completed" &&
+                  ctx.antigravityPlanRequested &&
+                  planArtifact
+                    ? yield* Effect.promise(() =>
+                        readAntigravityPlanArtifact(
+                          planArtifact,
+                          ctx.antigravityPlanArtifacts.brainRoots,
+                        ),
+                      )
+                    : undefined;
+                if (planArtifact && planMarkdown?.trim())
+                  yield* offerRuntimeEvent({
+                    type: "turn.proposed.completed",
+                    ...(yield* makeEventStamp(ctx)),
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    turnId: prepared.turnId,
+                    payload: { planMarkdown },
+                    raw: {
+                      source: "acp.antigravity.artifact",
+                      payload: { path: planArtifact.path },
+                    },
+                  });
                 ctx.completedTurnId = prepared.turnId;
+                if (PROVIDER === "grok") yield* emitBackgroundTaskCompletions(ctx, prepared.turnId);
+                const usageLimit =
+                  nativeFailure?.class === "usage_limit"
+                    ? {
+                        windows: [],
+                        resetsAt: nativeFailure.resetAt ?? null,
+                        resetSource: nativeFailure.resetAt
+                          ? (nativeFailure.resetSource ?? ("provider" as const))
+                          : null,
+                        evidence: nativeFailure.evidence ?? ("typed" as const),
+                      }
+                    : undefined;
+                if (
+                  usageLimit &&
+                  PROVIDER === "antigravity" &&
+                  options?.antigravity?.onQuotaExhausted
+                )
+                  yield* options.antigravity.onQuotaExhausted(usageLimit.resetsAt);
                 if (nativeFailure)
                   yield* offerRuntimeEvent({
                     type: "runtime.error",
@@ -2168,16 +3184,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     payload: {
                       class: "provider_error",
                       message: nativeFailure.message,
-                      ...(nativeFailure.class === "usage_limit"
-                        ? {
-                            usageLimit: {
-                              windows: [],
-                              resetsAt: nativeFailure.resetAt ?? null,
-                              resetSource: nativeFailure.resetAt ? ("provider" as const) : null,
-                              evidence: "typed" as const,
-                            },
-                          }
-                        : {}),
+                      ...(usageLimit ? { usageLimit } : {}),
                     },
                   });
                 yield* offerRuntimeEvent({
@@ -2187,12 +3194,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   threadId: input.threadId,
                   turnId: prepared.turnId,
                   payload: {
-                    state: nativeFailure
-                      ? "failed"
-                      : result.stopReason === "cancelled"
-                        ? "cancelled"
-                        : "completed",
+                    state: turnState,
                     ...(nativeFailure ? { errorMessage: nativeFailure.message } : {}),
+                    // A failed turn's terminal sets the session's usage limit; without it the
+                    // limit the runtime error just recorded is cleared again.
+                    ...(usageLimit ? { usageLimit } : {}),
                     stopReason: result.stopReason ?? null,
                   },
                 });
@@ -2212,11 +3218,17 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               : Effect.failCause(cause),
           ),
           Effect.ensuring(
-            Effect.sync(() => {
+            Effect.suspend(() => {
               const liveCtx = sessions.get(input.threadId);
-              if (liveCtx === prepared.context) {
-                liveCtx.promptsInFlight = Math.max(0, liveCtx.promptsInFlight - 1);
-              }
+              if (liveCtx !== prepared.context) return Effect.void;
+              liveCtx.promptsInFlight = Math.max(0, liveCtx.promptsInFlight - 1);
+              // A failed prompt ends its turn too; the success path already closed the cards.
+              if (liveCtx.promptsInFlight !== 0) return Effect.void;
+              return emitBackgroundTaskCompletions(liveCtx).pipe(
+                Effect.andThen(
+                  settleInteractionQuestions(liveCtx.pendingUserInputs, prepared.turnId),
+                ),
+              );
             }),
           ),
         );
@@ -2380,9 +3392,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         turnCompletionOnReturn: true,
         sessionModelSwitch: "in-session",
         runtimeCapabilities: providerRuntimeCapabilities(PROVIDER),
-        // Grok and Antigravity cannot hold a turn to read-only tools; a custom
-        // ACP agent is trusted with the plan-mode request.
-        enforcesReadOnlyWorkflow: PROVIDER === "acp",
+        // Grok cannot hold a turn to read-only tools; a custom ACP agent is trusted
+        // with the plan-mode request. Antigravity enforces read-only workflow turns
+        // itself, and only on a certified launched version (checked at session start).
+        enforcesReadOnlyWorkflow: PROVIDER === "acp" || PROVIDER === "antigravity",
       },
       // ACP agents read a slash command only as the leading prompt text, and learn
       // their commands after the session starts, so any leading `/name` may be one.

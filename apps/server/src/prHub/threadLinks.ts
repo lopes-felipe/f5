@@ -3,11 +3,11 @@ import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 /** Shared local projection reader; title jobs need only the five most recent links. */
-export const readThreadPullRequestLinks = (threadId: ThreadId, limit: 5 | 50 = 50) =>
+export const readThreadPullRequestLinks = (threadId: ThreadId, limit: 5 | 50 | "all" = 50) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows =
-      yield* sql`SELECT provider,host,repository,number,title,url FROM projection_thread_pull_requests WHERE thread_id=${threadId} ORDER BY updated_at DESC, link_id DESC LIMIT ${limit}`;
+      yield* sql`SELECT provider,host,repository,number,title,url FROM projection_thread_pull_requests WHERE thread_id=${threadId} ORDER BY updated_at DESC, link_id DESC LIMIT ${limit === "all" ? -1 : limit}`;
     return yield* Schema.decodeUnknownEffect(Schema.Array(ThreadPullRequestLink))(rows);
   });
 

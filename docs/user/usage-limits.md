@@ -135,20 +135,44 @@ identity and discard unrelated CLI activity.
 
 **Other providers**
 
-| Provider    | Supported credentials                                                                                                                                                                                                                                                                                                                                             |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cursor      | Explicit token, `CURSOR_API_KEY` (default Cursor endpoint only), or file-based login. Keychain-only credentials are unavailable                                                                                                                                                                                                                                   |
-| Grok        | Standard subscription login                                                                                                                                                                                                                                                                                                                                       |
-| OpenCode Go | Local API credentials. Externally managed servers are not probed                                                                                                                                                                                                                                                                                                  |
-| Antigravity | A CLIProxyAPI hub: set `F5_CLIPROXY_HUB_URL`, `F5_CLIPROXY_ACCOUNT_ID` and a sensitive `F5_CLIPROXY_API_KEY` (optionally `F5_ANTIGRAVITY_PROJECT`) in the instance environment. Alternatively, `F5_CLIPROXY_USAGE_URL` returning `{windows: [{id, label, usedPercent, resetsAt}]}`. The management key goes only to the configured hub, and redirects are refused |
+| Provider    | Supported credentials                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Cursor      | Explicit token, `CURSOR_API_KEY` (default Cursor endpoint only), or file-based login. Keychain-only credentials are unavailable |
+| Grok        | Standard subscription login or a selected xAI account on a CLIProxyAPI hub                                                      |
+| OpenCode Go | Local API credentials. Externally managed servers are not probed                                                                |
 
-`F5_CLIPROXY_HUB_URL` is the hub's base URL. A path prefix is allowed, for example
-`https://hub.example/cliproxy`. The panel URL
-`https://hub.example/cliproxy/management.html` is also accepted. Do not include the API path
-`/v0/management`: F5 appends it to the base URL when requesting accounts and quotas.
+For a Grok hub account, set `F5_CLIPROXY_HUB_URL`, `F5_CLIPROXY_ACCOUNT_ID` and a sensitive
+`F5_CLIPROXY_API_KEY` in the instance environment. The hub URL can include a path prefix or point
+to its panel, such as `https://hub.example/cliproxy/management.html`. F5 appends
+`/v0/management` when it requests account usage. The management key goes only to the configured
+hub, and redirects are refused.
 
-An Antigravity instance that signs in with a Gemini API key has no subscription quota. Its card
-shows "Billed per token" and F5 doesn't read quotas for it.
+**Antigravity** shows the Gemini and Claude & GPT 5-hour and weekly limits, and the AI credits
+balance, for instances signed in with a Google account. F5 runs the CLI's own `/usage` and
+`/credits` commands with that instance's sign-in. Antigravity's terms allow running the
+unmodified CLI in headless mode. They don't allow using its sign-in token in other software, so
+F5 never calls Google's quota APIs or reads limits through CLIProxyAPI. The commands run when
+Usage refreshes, at most once a minute, and on the background quota sampler's schedule (every 10
+minutes while a 5-hour window is close to resetting, otherwise hourly). To stop them, turn off
+**Read limits with the Antigravity CLI** for the instance in **Settings → Providers**. The
+commands need Antigravity 1.5.15 or newer. If a version answers `/usage` with a model turn, or its
+first answer times out or isn't recognised, F5 stops asking on that version. The balance stops
+showing on a version whose `/credits` uses a turn, or times out before it has ever reported a
+balance. Turn the setting off and on to try again. Limits and their history belong to the signed-in Google account, so signing in to another
+account on the same instance starts fresh.
+
+A turn that stops on an exhausted Antigravity quota shows "Quota reached during a turn" on the
+card. When the turn doesn't say when the quota resets, F5 reads `/usage` once more and uses the
+reset of the exhausted window in the thread model's quota group (Gemini, or Claude & GPT), both on
+the card and to resume a queued message automatically. If the model's group is unknown and more
+than one group is exhausted, the reset stays unknown. With
+limit reads off, F5 asks Google nothing and shows the stop from the turn alone. An instance that
+signs in with a Gemini API key shows "Billed per token".
+
+**Use AI credits when quota runs out** (off by default) lets Antigravity spend your Google AI
+credits once a 5-hour or weekly quota is exhausted. F5 writes it to the instance's Antigravity
+settings (`useG1Credits`), so it applies to sessions started after the change. Buying credits stays
+in Google's own client.
 
 </details>
 

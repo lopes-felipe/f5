@@ -96,6 +96,7 @@ import {
   MAX_THREAD_PROPOSED_PLANS,
   MAX_READ_MODEL_ACTIVITIES,
 } from "../readModelRetention.ts";
+import { PROJECTION_TIMINGS_ENV, resolveAliasedBooleanEnv } from "../../envFlags.ts";
 import {
   ProjectionSnapshotQuery,
   type ProjectionSnapshotQueryShape,
@@ -108,8 +109,7 @@ const decodeThreadHistoryPage = Schema.decodeUnknownEffect(OrchestrationThreadHi
 const isTestRuntime = () => process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 const shouldLogProjectionTimings =
   !isTestRuntime() &&
-  (process.env.T3CODE_LOG_PROJECTION_TIMINGS === "1" ||
-    process.env.T3CODE_LOG_PROJECTION_TIMINGS === "true");
+  resolveAliasedBooleanEnv(PROJECTION_TIMINGS_ENV.primary, PROJECTION_TIMINGS_ENV.legacy).enabled;
 const ProjectionProjectDbRowSchema = ProjectionProject.mapFields(
   Struct.assign({
     pinned: Schema.optional(Schema.BooleanFromBit),
@@ -211,6 +211,7 @@ const ProjectionThreadSessionDbRowSchema = ProjectionThreadSession.mapFields(
 const ProjectionCheckpointDbRowSchema = ProjectionCheckpoint.mapFields(
   Struct.assign({
     files: Schema.fromJsonString(Schema.Array(OrchestrationCheckpointFile)),
+    checkpointOverlappedAt: Schema.NullOr(IsoDateTime),
   }),
 );
 const ProjectionLatestTurnDbRowSchema = Schema.Struct({
@@ -363,8 +364,9 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
 /**
  * Retained activities: the newest `MAX_THREAD_ACTIVITIES` per thread (one
  * thread, or every live thread), capped by `MAX_READ_MODEL_ACTIVITIES` plus a
- * sentinel row. Ranking reads keys only, from the covering rank index; payloads
- * are fetched by rowid for the rows that survive. `unarchivedOnly` narrows the
+ * sentinel row. A single thread takes its tail directly from the rank index.
+ * Startup ranks keys across threads before fetching the surviving payloads.
+ * `unarchivedOnly` narrows the
  * all-thread form to threads that are not archived.
  */
 export function retainedThreadActivitiesSql(
@@ -375,8 +377,14 @@ export function retainedThreadActivitiesSql(
   const liveThreadIds = options?.unarchivedOnly
     ? sql`SELECT thread_id FROM projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL`
     : sql`SELECT thread_id FROM projection_threads WHERE deleted_at IS NULL`;
-  return sql`
-    WITH ranked_activities AS (
+  const boundedActivities =
+    threadId !== null
+      ? sql`SELECT rowid AS rid
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId}
+          ORDER BY sequence DESC, created_at DESC, activity_id DESC
+          LIMIT ${MAX_THREAD_ACTIVITIES}`
+      : sql`WITH ranked_activities AS (
       SELECT
         rowid AS rid,
         thread_id,
@@ -391,10 +399,9 @@ export function retainedThreadActivitiesSql(
             activity_id DESC
         ) AS row_number
       FROM projection_thread_activities
-      WHERE ${threadId === null ? sql`thread_id IN (${liveThreadIds})` : sql`thread_id = ${threadId}`}
-    ),
-    bounded_activities AS (
-      SELECT *
+      WHERE thread_id IN (${liveThreadIds})
+    )
+      SELECT rid
       FROM ranked_activities
       WHERE row_number <= ${MAX_THREAD_ACTIVITIES}
       ORDER BY
@@ -406,7 +413,9 @@ export function retainedThreadActivitiesSql(
       -- Fetch one sentinel row so the caller can report when the global
       -- materialization budget truncated retained history.
       LIMIT ${MAX_READ_MODEL_ACTIVITIES + 1}
-    )
+    `;
+  return sql`
+    WITH bounded_activities AS (${boundedActivities})
     SELECT
       activities.activity_id AS "activityId",
       activities.thread_id AS "threadId",
@@ -423,8 +432,10 @@ export function retainedThreadActivitiesSql(
     SELECT activity_id AS "activityId", activities.thread_id AS "threadId", activities.turn_id AS "turnId",
       tone, kind, summary, payload_json AS "payload", sequence, activities.created_at AS "createdAt"
     FROM projection_pending_approvals pending
-    JOIN projection_thread_activities activities ON activities.thread_id = pending.thread_id
+    CROSS JOIN projection_thread_activities activities
+      ON activities.thread_id = pending.thread_id
       AND activities.kind = 'approval.requested'
+      AND json_valid(activities.payload_json)
       AND json_extract(activities.payload_json, '$.requestId') = pending.request_id
     WHERE pending.status = 'pending'
       AND ${threadId === null ? sql`pending.thread_id IN (${liveThreadIds})` : sql`pending.thread_id = ${threadId}`}
@@ -558,6 +569,7 @@ function toReadModelCheckpoint(
     files: row.files,
     assistantMessageId: row.assistantMessageId,
     completedAt: row.completedAt,
+    ...(row.checkpointOverlappedAt ? { checkpointOverlappedAt: row.checkpointOverlappedAt } : {}),
   };
 }
 
@@ -796,6 +808,7 @@ function toProjectionCheckpointRecord(
     files: row.files,
     assistantMessageId: row.assistantMessageId,
     completedAt: row.completedAt,
+    ...(row.checkpointOverlappedAt ? { checkpointOverlappedAt: row.checkpointOverlappedAt } : {}),
   };
 }
 
@@ -1426,6 +1439,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         tone, kind, summary, payload_json AS "payload", sequence, created_at AS "createdAt"
       FROM projection_thread_activities
       WHERE thread_id = ${threadId} AND kind = 'approval.requested'
+        AND json_valid(payload_json)
         AND json_extract(payload_json, '$.requestId') IN (
           SELECT request_id FROM projection_pending_approvals
           WHERE thread_id = ${threadId} AND status = 'pending'
@@ -1515,6 +1529,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           turn_id AS "turnId",
           checkpoint_turn_count AS "checkpointTurnCount",
           checkpoint_ref AS "checkpointRef",
+          checkpoint_overlapped_at AS "checkpointOverlappedAt",
           checkpoint_status AS "status",
           checkpoint_files_json AS "files",
           assistant_message_id AS "assistantMessageId",
@@ -1536,6 +1551,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             turn_id AS "turnId",
             checkpoint_turn_count AS "checkpointTurnCount",
             checkpoint_ref AS "checkpointRef",
+            checkpoint_overlapped_at AS "checkpointOverlappedAt",
             checkpoint_status AS "status",
             checkpoint_files_json AS "files",
             assistant_message_id AS "assistantMessageId",
@@ -1552,6 +1568,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           "turnId",
           "checkpointTurnCount",
           "checkpointRef",
+          "checkpointOverlappedAt",
           "status",
           "files",
           "assistantMessageId",
@@ -1974,6 +1991,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           turn_id AS "turnId",
           checkpoint_turn_count AS "checkpointTurnCount",
           checkpoint_ref AS "checkpointRef",
+          checkpoint_overlapped_at AS "checkpointOverlappedAt",
           checkpoint_status AS "status",
           checkpoint_files_json AS "files",
           assistant_message_id AS "assistantMessageId",
@@ -2032,6 +2050,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",
@@ -2059,6 +2078,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",
@@ -2073,6 +2093,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               turn_id AS "turnId",
               checkpoint_turn_count AS "checkpointTurnCount",
               checkpoint_ref AS "checkpointRef",
+              checkpoint_overlapped_at AS "checkpointOverlappedAt",
               checkpoint_status AS "status",
               checkpoint_files_json AS "files",
               assistant_message_id AS "assistantMessageId",
@@ -3300,7 +3321,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           hasOlderActivities: thread !== null && activityResult.hasOlderActivities,
           hasOlderCommandExecutions:
             thread !== null && commandExecutionResult.hasOlderCommandExecutions,
-          detailSequence: detailSequence ?? 0,
+          // An absent row is provisional even when other threads have projected events.
+          detailSequence: thread === null ? 0 : (detailSequence ?? 0),
         });
       }).pipe(
         Effect.mapError((error) => {

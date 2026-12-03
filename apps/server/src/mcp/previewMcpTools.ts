@@ -93,6 +93,12 @@ const timeoutMs = z
   .describe("Maximum wait in milliseconds. Defaults to 15000.");
 const selector = z.string().optional();
 const locator = z.string().optional();
+const environmentPortTarget = z.strictObject({
+  kind: z.literal("environment-port"),
+  port: z.number().int().min(1).max(65_535),
+  protocol: z.enum(["http", "https"]).optional(),
+  path: z.string().optional(),
+});
 
 const URL_NOTE =
   "Loopback URLs (localhost, 127.0.0.1, *.localhost) are always allowed; other sites only when the user listed them in Settings → Browser.";
@@ -115,9 +121,10 @@ export const PREVIEW_TOOL_DEFINITIONS: ReadonlyArray<PreviewToolDefinition> = [
   {
     name: "preview_open",
     title: "Open browser preview",
-    description: `Open (or reuse) the browser preview for this thread, creating it if needed, and optionally navigate to a URL. ${URL_NOTE}`,
+    description: `Open (or reuse) this thread's browser preview. Pass target.kind='environment-port' for a dev server, or url for direct navigation. If both are supplied, target wins. ${URL_NOTE}`,
     shape: {
       url: z.string().max(2048).optional(),
+      target: environmentPortTarget.optional(),
       show: z.boolean().optional().describe("Defaults to true."),
       reuseExistingTab: z.boolean().optional().describe("Defaults to true."),
     },
@@ -138,14 +145,7 @@ export const PREVIEW_TOOL_DEFINITIONS: ReadonlyArray<PreviewToolDefinition> = [
       target: z
         .union([
           z.object({ kind: z.literal("url"), url: z.string().max(2048) }).strict(),
-          z
-            .object({
-              kind: z.literal("environment-port"),
-              port: z.number().int().min(1).max(65_535),
-              protocol: z.enum(["http", "https"]).optional(),
-              path: z.string().optional(),
-            })
-            .strict(),
+          environmentPortTarget,
         ])
         .optional(),
       readiness: z.enum(["load", "domContentLoaded", "none"]).optional(),
@@ -595,15 +595,19 @@ export async function callPreviewTool(
         }
       }
       case "preview_open": {
-        const input = decodeToolInput(PreviewAutomationOpenInput, rawArguments);
+        const { url, target, show, reuseExistingTab } = decodeToolInput(
+          PreviewAutomationOpenInput,
+          rawArguments,
+        );
         return previewToolResult(
           await invoke("open", {
-            ...input,
-            ...(input.url !== undefined
-              ? { url: normalizeAutomationUrl(input.url, navigationPolicy) }
-              : {}),
-            show: input.show ?? true,
-            reuseExistingTab: input.reuseExistingTab ?? true,
+            ...(target
+              ? { target }
+              : url !== undefined
+                ? { url: normalizeAutomationUrl(url, navigationPolicy) }
+                : {}),
+            show: show ?? true,
+            reuseExistingTab: reuseExistingTab ?? true,
           }),
         );
       }

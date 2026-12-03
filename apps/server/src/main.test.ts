@@ -6,14 +6,13 @@ import * as OS from "node:os";
 import * as Path from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
-import type { OrchestrationReadModel } from "@t3tools/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Logger, Tracer } from "effect";
 import * as Command from "effect/unstable/cli/Command";
 import { FetchHttpClient } from "effect/unstable/http";
-import { beforeEach, afterEach } from "vitest";
+import { afterAll, beforeEach, afterEach } from "vitest";
 afterEach(() => {
   process.exitCode = undefined;
 });
@@ -21,18 +20,21 @@ import { NetService } from "@t3tools/shared/Net";
 import { legacyT3BaseDir, legacyT3UserdataStateDir } from "@t3tools/shared/appStatePaths";
 import { startDesktopAppControl } from "@t3tools/shared/desktopAppControl";
 
-import { CliConfig, recordStartupHeartbeat, t3Cli, type CliConfigShape } from "./main";
+import { CliConfig, removeRetiredTelemetryFiles, t3Cli, type CliConfigShape } from "./main";
 import { ServerConfig, type ServerConfigShape } from "./config";
 import { LEGACY_STATE_MIGRATION_FAILURE_SENTINEL } from "./legacyStateMigration";
 import { withHomeSandbox } from "./testing/homeSandbox.ts";
 import { Open, OpenError, type OpenShape } from "./open";
 import { spanToTraceRecord, type EffectTraceRecord } from "./observability/TraceRecord.ts";
-import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService";
-import { Server, type ServerShape } from "./wsServer";
+import { ISSUE_WEB_LAUNCH_CODE, Server, type ServerShape } from "./wsServer";
 
 // These tests apply real Windows ACLs, including cold PowerShell startup.
 if (process.platform === "win32") vi.setConfig({ testTimeout: 60_000 });
+// State directories must pass that private-ACL check. A literal /tmp resolves to the
+// drive root on Windows and inherits its broad ACLs; the user's temp directory does not.
+const TMP = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-main-test-"));
+const tmp = (name: string) => Path.join(TMP, name);
+afterAll(() => FS.rmSync(TMP, { recursive: true, force: true }));
 
 const start = vi.fn(() => undefined);
 const stop = vi.fn(() => undefined);
@@ -40,7 +42,16 @@ let resolvedConfig: ServerConfigShape | null = null;
 const serverStart = Effect.gen(function* () {
   resolvedConfig = yield* ServerConfig;
   start();
-  return {} as unknown as Http.Server;
+  return {
+    address: () => ({
+      address: resolvedConfig?.host ?? "127.0.0.1",
+      family: "IPv4",
+      port: resolvedConfig?.port ?? 0,
+    }),
+    [ISSUE_WEB_LAUNCH_CODE]: () => "launch-code-private-fixture",
+  } as unknown as Http.Server & {
+    [ISSUE_WEB_LAUNCH_CODE]: () => string;
+  };
 });
 const findAvailablePort = vi.fn((preferred: number) => Effect.succeed(preferred));
 
@@ -66,7 +77,6 @@ const testLayer = Layer.mergeAll(
     openInEditor: () => Effect.void,
     revealInFileManager: () => Effect.void,
   } satisfies OpenShape),
-  AnalyticsService.layerTest,
   FetchHttpClient.layer,
   NodeServices.layer,
 );
@@ -76,7 +86,9 @@ const runCli = (
   env: Record<string, string> = { T3CODE_NO_BROWSER: "true" },
   options: { readonly injectDefaultStateDir?: boolean } = {},
 ) => {
-  const uniqueStateDir = `/tmp/t3-cli-state-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const uniqueStateDir = tmp(
+    `t3-cli-state-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  );
   const baseEnv =
     options.injectDefaultStateDir === false
       ? {}
@@ -136,7 +148,7 @@ it.layer(testLayer)("server CLI command", (it) => {
         "--host",
         "0.0.0.0",
         "--state-dir",
-        "/tmp/t3-cli-state",
+        tmp("t3-cli-state"),
         "--dev-url",
         "http://127.0.0.1:5173",
         "--no-browser",
@@ -148,7 +160,7 @@ it.layer(testLayer)("server CLI command", (it) => {
       assert.equal(resolvedConfig?.mode, "desktop");
       assert.equal(resolvedConfig?.port, 4010);
       assert.equal(resolvedConfig?.host, "0.0.0.0");
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-cli-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-cli-state"));
       assert.equal(resolvedConfig?.devUrl?.toString(), "http://127.0.0.1:5173/");
       assert.equal(resolvedConfig?.noBrowser, true);
       assert.equal(resolvedConfig?.authToken, "auth-secret-auth-secret-auth-secret");
@@ -164,7 +176,7 @@ it.layer(testLayer)("server CLI command", (it) => {
     {
       name: "launch token",
       args: ["--auth-token", "startup-token-private-fixture"],
-      secrets: ["startup-token-private-fixture"],
+      secrets: ["startup-token-private-fixture", "launch-code-private-fixture"],
     },
     {
       name: "development URL credentials",
@@ -217,8 +229,9 @@ it.layer(testLayer)("server CLI command", (it) => {
         assert.ok(records.some((record) => record.name === "server.startup"));
         assert.isFalse(records.some((record) => record.name === "private-browser-attempt"));
         const exported = JSON.stringify({ messages, records });
+        assert.include(opened, "#launch=launch-code-private-fixture");
+        assert.notInclude(opened, "startup-token-private-fixture");
         for (const secret of scenario.secrets) {
-          assert.include(opened, secret, "the private browser target must retain its credentials");
           assert.notInclude(exported, secret);
         }
       });
@@ -234,13 +247,62 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
+  it.effect("starts from a private token file without passing its value to a browser", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return;
+      const directory = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-cli-token-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => FS.rmSync(directory, { recursive: true })),
+      );
+      const file = Path.join(directory, "token");
+      const token = "0123456789abcdef".repeat(2);
+      FS.writeFileSync(file, token, { mode: 0o600 });
+      yield* runCli(
+        ["--auth-token-file", file, "--local-socket", Path.join(directory, "server.sock")],
+        {},
+      );
+      assert.equal(resolvedConfig?.authToken, token);
+      assert.equal(resolvedConfig?.noBrowser, true);
+      assert.equal(resolvedConfig?.localSocket, Path.join(directory, "server.sock"));
+      assert.isString(resolvedConfig?.environmentId);
+      assert.notInclude(Object.values(process.env), token);
+    }),
+  );
+
+  it.effect("refuses conflicting auth token sources before startup", () =>
+    Effect.gen(function* () {
+      const file = "/unused";
+      for (const [args, env] of [
+        [["--auth-token-file", file, "--token", "value"], {}],
+        [["--auth-token-file", file], { F5_AUTH_TOKEN: "value" }],
+        [["--auth-token-file", file], { T3CODE_AUTH_TOKEN: "value" }],
+      ] as const) {
+        const error = yield* runCli(args, env).pipe(Effect.flip);
+        assert.include(String(error), "conflicts");
+      }
+      assert.equal(start.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("resolves quiet networking without changing the agent opt-out environment", () =>
+    Effect.gen(function* () {
+      const doNotTrack = process.env.DO_NOT_TRACK;
+      yield* runCli(["--quiet-network"], {});
+      assert.equal(resolvedConfig?.quietNetwork, true);
+      assert.equal(resolvedConfig?.noBrowser, true);
+      yield* runCli([], { F5_QUIET_NETWORK: "1" });
+      assert.equal(resolvedConfig?.quietNetwork, true);
+      assert.equal(process.env.DO_NOT_TRACK, doNotTrack);
+    }),
+  );
+
   it.effect("uses env fallbacks when flags are not provided", () =>
     Effect.gen(function* () {
       yield* runCli([], {
         T3CODE_MODE: "desktop",
         T3CODE_PORT: "4999",
         T3CODE_HOST: "100.88.10.4",
-        T3CODE_STATE_DIR: "/tmp/t3-env-state",
+        T3CODE_STATE_DIR: tmp("t3-env-state"),
         VITE_DEV_SERVER_URL: "http://localhost:5173",
         T3CODE_NO_BROWSER: "true",
         T3CODE_AUTH_TOKEN: "env-token-env-token-env-token",
@@ -250,7 +312,7 @@ it.layer(testLayer)("server CLI command", (it) => {
       assert.equal(resolvedConfig?.mode, "desktop");
       assert.equal(resolvedConfig?.port, 4999);
       assert.equal(resolvedConfig?.host, "100.88.10.4");
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-env-state"));
       assert.equal(resolvedConfig?.devUrl?.toString(), "http://localhost:5173/");
       assert.equal(resolvedConfig?.noBrowser, true);
       assert.equal(resolvedConfig?.authToken, "env-token-env-token-env-token");
@@ -280,13 +342,13 @@ it.layer(testLayer)("server CLI command", (it) => {
   it.effect("prefers F5_STATE_DIR over legacy T3CODE_STATE_DIR", () =>
     Effect.gen(function* () {
       yield* runCli([], {
-        F5_STATE_DIR: "/tmp/f5-env-state",
-        T3CODE_STATE_DIR: "/tmp/t3-env-state",
+        F5_STATE_DIR: tmp("f5-env-state"),
+        T3CODE_STATE_DIR: tmp("t3-env-state"),
         T3CODE_NO_BROWSER: "true",
       });
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/f5-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "f5-env-state"));
     }),
   );
 
@@ -296,26 +358,26 @@ it.layer(testLayer)("server CLI command", (it) => {
         [],
         {
           F5_STATE_DIR: "   ",
-          T3CODE_STATE_DIR: "/tmp/t3-env-state",
+          T3CODE_STATE_DIR: tmp("t3-env-state"),
           T3CODE_NO_BROWSER: "true",
         },
         { injectDefaultStateDir: false },
       );
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-env-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-env-state"));
     }),
   );
 
   it.effect("prefers CLI --state-dir over F5_STATE_DIR", () =>
     Effect.gen(function* () {
-      yield* runCli(["--state-dir", "/tmp/cli-state"], {
-        F5_STATE_DIR: "/tmp/f5-env-state",
+      yield* runCli(["--state-dir", tmp("cli-state")], {
+        F5_STATE_DIR: tmp("f5-env-state"),
         T3CODE_NO_BROWSER: "true",
       });
 
       assert.equal(start.mock.calls.length, 1);
-      assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/cli-state"));
+      assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "cli-state"));
     }),
   );
 
@@ -325,16 +387,16 @@ it.layer(testLayer)("server CLI command", (it) => {
         yield* runCli(
           [],
           {
-            F5_HOME: "/tmp/f5-home",
-            T3CODE_HOME: "/tmp/t3-home",
+            F5_HOME: tmp("f5-home"),
+            T3CODE_HOME: tmp("t3-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/f5-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/f5-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "f5-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "f5-home/userdata"));
       }),
     ),
   );
@@ -346,15 +408,15 @@ it.layer(testLayer)("server CLI command", (it) => {
           [],
           {
             F5_HOME: "   ",
-            T3CODE_HOME: "/tmp/t3-home",
+            T3CODE_HOME: tmp("t3-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/t3-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/t3-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "t3-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "t3-home/userdata"));
       }),
     ),
   );
@@ -363,17 +425,17 @@ it.layer(testLayer)("server CLI command", (it) => {
     withHomeSandbox(
       Effect.gen(function* () {
         yield* runCli(
-          ["--home-dir", "/tmp/cli-home"],
+          ["--home-dir", tmp("cli-home")],
           {
-            F5_HOME: "/tmp/f5-home",
+            F5_HOME: tmp("f5-home"),
             T3CODE_NO_BROWSER: "true",
           },
           { injectDefaultStateDir: false },
         );
 
         assert.equal(start.mock.calls.length, 1);
-        assert.equal(resolvedConfig?.baseDir, Path.resolve("/tmp/cli-home"));
-        assert.equal(resolvedConfig?.stateDir, Path.resolve("/tmp/cli-home/userdata"));
+        assert.equal(resolvedConfig?.baseDir, Path.resolve(TMP, "cli-home"));
+        assert.equal(resolvedConfig?.stateDir, Path.resolve(TMP, "cli-home/userdata"));
       }),
     ),
   );
@@ -565,15 +627,34 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
+  it.effect("rejects disabled web authentication with a proxy or an external origin", () =>
+    Effect.gen(function* () {
+      for (const flags of [
+        ["--trusted-proxy", "127.0.0.1", "--external-origin", "https://f5.example"],
+        ["--external-origin", "https://f5.example"],
+      ]) {
+        yield* runCli(["--insecure-no-auth", ...flags], { F5_NO_BROWSER: "true" }).pipe(
+          Effect.catch(() => Effect.void),
+        );
+        assert.equal(start.mock.calls.length, 0);
+      }
+    }),
+  );
+
   it.effect("reads trusted proxies from the flag or the environment and rejects bad ones", () =>
     Effect.gen(function* () {
       yield* runCli(["--trusted-proxy", "10.0.0.5, 172.16.0.0/12"], {
         T3CODE_NO_BROWSER: "true",
         F5_TRUSTED_PROXIES: "192.0.2.1",
+        F5_EXTERNAL_ORIGIN: "https://f5.example",
       });
       assert.deepStrictEqual(resolvedConfig?.trustedProxies, ["10.0.0.5", "172.16.0.0/12"]);
 
-      yield* runCli([], { T3CODE_NO_BROWSER: "true", F5_TRUSTED_PROXIES: "192.0.2.1" });
+      yield* runCli([], {
+        T3CODE_NO_BROWSER: "true",
+        F5_TRUSTED_PROXIES: "192.0.2.1",
+        F5_EXTERNAL_ORIGIN: "https://f5.example",
+      });
       assert.deepStrictEqual(resolvedConfig?.trustedProxies, ["192.0.2.1"]);
 
       yield* runCli([], { T3CODE_NO_BROWSER: "true" });
@@ -602,105 +683,36 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
-  it.effect("records a startup heartbeat with thread/project counts", () =>
+  it.effect("removes files left by retired telemetry and keeps the installation id", () =>
     Effect.gen(function* () {
-      const recordTelemetry = vi.fn(
-        (_event: string, _properties?: Readonly<Record<string, unknown>>) => Effect.void,
-      );
-      const getSnapshot = vi.fn(() =>
-        Effect.succeed({
-          snapshotSequence: 2,
-          projects: [{} as OrchestrationReadModel["projects"][number]],
-          planningWorkflows: [],
-          codeReviewWorkflows: [],
-          investigationWorkflows: [],
-          threads: [
-            {} as OrchestrationReadModel["threads"][number],
-            {} as OrchestrationReadModel["threads"][number],
-          ],
-          updatedAt: new Date(1).toISOString(),
-        } satisfies OrchestrationReadModel),
-      );
+      const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-retired-telemetry-"));
+      try {
+        const stateDir = Path.join(root, "userdata");
+        const profilesRoot = Path.join(root, "profiles");
+        FS.mkdirSync(stateDir, { recursive: true });
+        FS.mkdirSync(Path.join(profilesRoot, "locks"), { recursive: true });
+        FS.writeFileSync(Path.join(stateDir, "anonymous-id"), "random");
+        FS.writeFileSync(Path.join(profilesRoot, "installation-id"), "install");
+        for (const suffix of ["", "-wal", "-shm"])
+          FS.writeFileSync(
+            Path.join(profilesRoot, "locks", `telemetry-heartbeat.lock.sqlite${suffix}`),
+            "",
+          );
 
-      yield* recordStartupHeartbeat.pipe(
-        Effect.provideService(ProjectionSnapshotQuery, {
-          searchThread: () => Effect.die("unused thread search"),
-          getSnapshot,
-          getBootstrapSnapshot: getSnapshot,
-          getStartupSnapshot: () =>
-            getSnapshot().pipe(
-              Effect.map((snapshot) => ({
-                snapshot,
-                threadTailDetails: null,
-              })),
-            ),
-          getRewindDrafts: ({ threadId }) => Effect.succeed({ threadId, drafts: [] }),
-          getThreadTailDetails: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              messages: [],
-              checkpoints: [],
-              activities: [],
-              commandExecutions: [],
-              proposedPlans: [],
-              tasks: [],
-              tasksTurnId: null,
-              tasksUpdatedAt: null,
-              sessionNotes: null,
-              threadReferences: [],
-              hasOlderMessages: false,
-              hasOlderCheckpoints: false,
-              hasOlderActivities: false,
-              hasOlderCommandExecutions: false,
-              oldestLoadedMessageCursor: null,
-              oldestLoadedCheckpointTurnCount: null,
-              oldestLoadedActivityCursor: null,
-              oldestLoadedCommandExecutionCursor: null,
-              detailSequence: 2,
-            }),
-          getThreadHistoryPage: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              messages: [],
-              checkpoints: [],
-              activities: [],
-              commandExecutions: [],
-              hasOlderMessages: false,
-              hasOlderCheckpoints: false,
-              hasOlderActivities: false,
-              hasOlderCommandExecutions: false,
-              oldestLoadedMessageCursor: null,
-              oldestLoadedCheckpointTurnCount: null,
-              oldestLoadedActivityCursor: null,
-              oldestLoadedCommandExecutionCursor: null,
-              detailSequence: 2,
-            }),
-          getThreadDetails: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              messages: [],
-              checkpoints: [],
-              tasks: [],
-              tasksTurnId: null,
-              tasksUpdatedAt: null,
-              sessionNotes: null,
-              threadReferences: [],
-              detailSequence: 2,
-            }),
-        }),
-        Effect.provideService(AnalyticsService, {
-          record: recordTelemetry,
-          flush: Effect.void,
-        }),
-      );
+        yield* removeRetiredTelemetryFiles({ stateDir, profilesRoot });
 
-      assert.deepEqual(recordTelemetry.mock.calls[0], [
-        "server.boot.heartbeat",
-        {
-          threadCount: 2,
-          projectCount: 1,
-        },
-      ]);
+        assert.isFalse(FS.existsSync(Path.join(stateDir, "anonymous-id")));
+        assert.deepEqual(FS.readdirSync(Path.join(profilesRoot, "locks")), []);
+        assert.equal(
+          FS.readFileSync(Path.join(profilesRoot, "installation-id"), "utf8"),
+          "install",
+        );
+        // Missing files and a missing profiles root are not errors.
+        yield* removeRetiredTelemetryFiles({ stateDir, profilesRoot });
+        yield* removeRetiredTelemetryFiles({ stateDir });
+      } finally {
+        FS.rmSync(root, { recursive: true, force: true });
+      }
     }),
   );
 
@@ -849,6 +861,67 @@ it.layer(testLayer)("profile startup selection", (it) => {
       }
     }),
   );
+  it.effect("serves a Linux VM guest as the host's profile, keeping the guest's own state", () =>
+    Effect.gen(function* () {
+      const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-profile-guest-"));
+      try {
+        const stateDir = Path.join(root, "state");
+        const hostProfileId = "3f4e411d2db24ee2929521c467030696";
+        yield* runCli(["--state-dir", stateDir], {
+          T3CODE_NO_BROWSER: "true",
+          F5_EXECUTION_ENVIRONMENT: "linux-vm-guest",
+          F5_DESKTOP_PROFILE_ID: hostProfileId,
+        });
+        assert.equal(start.mock.calls.length, 1);
+        assert.equal(resolvedConfig?.guestProfileId, hostProfileId);
+        // Its own Default stays its identity for storage: nothing moves on the data disk.
+        assert.equal(resolvedConfig?.profile?.isDefault, true);
+        assert.equal(resolvedConfig?.stateDir, stateDir);
+      } finally {
+        FS.rmSync(root, { recursive: true, force: true });
+      }
+    }),
+  );
+  it.effect("refuses a Linux VM guest launch without the profile it serves", () =>
+    Effect.gen(function* () {
+      const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-profile-guest-bad-"));
+      try {
+        const stateDir = Path.join(root, "state");
+        for (const id of [undefined, "../default", "A".repeat(32)]) {
+          const result = yield* Effect.result(
+            runCli(["--state-dir", stateDir], {
+              T3CODE_NO_BROWSER: "true",
+              F5_EXECUTION_ENVIRONMENT: "linux-vm-guest",
+              ...(id === undefined ? {} : { F5_DESKTOP_PROFILE_ID: id }),
+            }),
+          );
+          assert.equal(result._tag, "Failure");
+          assert.equal(process.exitCode, 78);
+        }
+        assert.equal(start.mock.calls.length, 0);
+        // It fails before the registry is touched: no registry, no error file.
+        assert.equal(FS.existsSync(`${stateDir}-profiles`), false);
+        assert.equal(FS.existsSync(stateDir), false);
+        // A host backend ignores a stray profile id, and a near-miss environment is a host.
+        for (const environment of [{}, { F5_EXECUTION_ENVIRONMENT: "linux-vm" }]) {
+          resolvedConfig = null;
+          yield* runCli(["--state-dir", stateDir], {
+            T3CODE_NO_BROWSER: "true",
+            F5_DESKTOP_PROFILE_ID: "a".repeat(32),
+            ...environment,
+          });
+          // `runCli` sets it; TypeScript can't see that through the reset above.
+          const config = resolvedConfig as ServerConfigShape | null;
+          assert.notEqual(config, null);
+          assert.equal(config?.guestProfileId, undefined);
+          assert.equal(config?.profile?.isDefault, true);
+        }
+        assert.equal(start.mock.calls.length, 2);
+      } finally {
+        FS.rmSync(root, { recursive: true, force: true });
+      }
+    }),
+  );
   it.effect("refuses a Linux VM profile in local CLI clients before touching its state", () =>
     Effect.gen(function* () {
       const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-profile-vm-cli-"));
@@ -874,5 +947,132 @@ it.layer(testLayer)("profile startup selection", (it) => {
         FS.rmSync(root, { recursive: true, force: true });
       }
     }),
+  );
+  it.effect("prefers primary F5_* server environment variables over legacy T3CODE_* aliases", () =>
+    Effect.gen(function* () {
+      yield* runCli([], {
+        F5_MODE: "desktop",
+        T3CODE_MODE: "web",
+        F5_PORT: "4123",
+        T3CODE_PORT: "4999",
+        F5_HOST: "127.0.0.1",
+        T3CODE_HOST: "0.0.0.0",
+        F5_NO_BROWSER: "true",
+        T3CODE_NO_BROWSER: "false",
+        F5_AUTH_TOKEN: "f5-primary-token-0123456789abcdef",
+        T3CODE_AUTH_TOKEN: "legacy-token-0123456789abcdef0123",
+        F5_LOG_WS_EVENTS: "true",
+        T3CODE_LOG_WS_EVENTS: "false",
+        F5_OBSERVABILITY_ENABLED: "true",
+        T3CODE_OBSERVABILITY_ENABLED: "false",
+      });
+      assert.equal(resolvedConfig?.mode, "desktop");
+      assert.equal(resolvedConfig?.port, 4123);
+      assert.equal(resolvedConfig?.host, "127.0.0.1");
+      assert.equal(resolvedConfig?.noBrowser, true);
+      assert.equal(resolvedConfig?.authToken, "f5-primary-token-0123456789abcdef");
+      assert.equal(resolvedConfig?.logWebSocketEvents, true);
+      assert.equal(resolvedConfig?.observabilityEnabled, true);
+    }),
+  );
+  it.effect(
+    "runs `doctor --json` and writes a redacted support bundle without starting the server",
+    () =>
+      Effect.gen(function* () {
+        const root = FS.mkdtempSync(Path.join(OS.tmpdir(), "f5-doctor-cli-"));
+        const stateDir = Path.join(root, "userdata");
+        const bundlePath = Path.join(root, "support-bundle.json");
+        FS.mkdirSync(stateDir, { recursive: true });
+        const written: string[] = [];
+        const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+          written.push(String(chunk));
+          return true;
+        });
+        const stderrWritten: string[] = [];
+        const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+          stderrWritten.push(String(chunk));
+          return true;
+        });
+        const prevExitCode = process.exitCode;
+        try {
+          yield* runCli(["--state-dir", stateDir, "doctor", "--json", "--bundle", bundlePath]);
+          const parsed = JSON.parse(written.join("")) as {
+            runtime: { mode: string; profileSlug: string };
+            checks: ReadonlyArray<{ id: string; status: string }>;
+          };
+          assert.equal(parsed.runtime.mode, "cli");
+          assert.equal(parsed.runtime.profileSlug, "default");
+          assert.ok(parsed.checks.some((check) => check.id === "env.git"));
+          assert.ok(
+            parsed.checks.some((check) => check.id === "env.network" && check.status === "ok"),
+          );
+          assert.equal(start.mock.calls.length, 0);
+
+          const bundle = JSON.parse(FS.readFileSync(bundlePath, "utf8")) as {
+            schemaVersion: number;
+            doctor: { runtime: { mode: string } };
+          };
+          assert.equal(bundle.schemaVersion, 1);
+          assert.equal(bundle.doctor.runtime.mode, "cli");
+
+          // Refuses overwriting an existing file
+          process.exitCode = undefined;
+          stderrWritten.length = 0;
+          yield* runCli(["--state-dir", stateDir, "doctor", "--json", "--bundle", bundlePath]);
+          assert.equal(process.exitCode, 1);
+          assert.ok(stderrWritten.join("").includes("already exists"));
+
+          // Refuses writing through a symlink
+          const linkPath = Path.join(root, "link-bundle.json");
+          FS.symlinkSync(Path.join(root, "target-does-not-exist.json"), linkPath);
+          process.exitCode = undefined;
+          stderrWritten.length = 0;
+          yield* runCli(["--state-dir", stateDir, "doctor", "--json", "--bundle", linkPath]);
+          assert.equal(process.exitCode, 1);
+          assert.ok(stderrWritten.join("").includes("already exists"));
+
+          // Refuses writing inside stateDir
+          process.exitCode = undefined;
+          stderrWritten.length = 0;
+          yield* runCli([
+            "--state-dir",
+            stateDir,
+            "doctor",
+            "--json",
+            "--bundle",
+            Path.join(stateDir, "state.sqlite"),
+          ]);
+          assert.equal(process.exitCode, 1);
+          assert.ok(stderrWritten.join("").includes("state directory"));
+
+          // Reports error for remote bind without auth token
+          written.length = 0;
+          process.exitCode = undefined;
+          yield* runCli(["--state-dir", stateDir, "--host", "0.0.0.0", "doctor", "--json"]);
+          const remoteParsed = JSON.parse(written.join("")) as {
+            overallStatus: string;
+            checks: ReadonlyArray<{ id: string; status: string }>;
+          };
+          assert.equal(remoteParsed.overallStatus, "error");
+          assert.ok(
+            remoteParsed.checks.some(
+              (check) => check.id === "env.network" && check.status === "error",
+            ),
+          );
+          assert.equal(process.exitCode, 1);
+
+          // Unknown profile via --profile / F5_PROFILE fails cleanly
+          process.exitCode = undefined;
+          stderrWritten.length = 0;
+          yield* runCli(["--state-dir", stateDir, "--profile", "nonexistent", "doctor", "--json"]);
+          assert.equal(process.exitCode, 1);
+          assert.ok(stderrWritten.join("").includes("Unknown F5 profile"));
+        } finally {
+          process.exitCode = prevExitCode;
+          stdout.mockRestore();
+          stderr.mockRestore();
+          FS.rmSync(root, { recursive: true, force: true });
+        }
+      }),
   );
 });

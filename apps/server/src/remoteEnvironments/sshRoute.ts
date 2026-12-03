@@ -1,0 +1,435 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs/promises";
+import { request } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { EnvironmentId, F5_PROTOCOL_VERSION } from "@t3tools/contracts";
+import type { RemoteEnvironmentRecord, RemoteEnvironmentView } from "@t3tools/contracts";
+import { compareCliReleaseVersions, versionToken } from "@t3tools/shared/cliRelease";
+import {
+  assertOpenSshVersion,
+  resolveSshHostPolicy,
+  sshChildEnvironment,
+  sshControlArgs,
+  sshForwardArgs,
+  sshHostKeyRefusal,
+  sshMasterArgs,
+  sshMuxArgs,
+  sshResolveArgs,
+} from "@t3tools/shared/ssh/command";
+import { assertSshSocketPath, prepareSshSocketDirectory } from "@t3tools/shared/ssh/socketPaths";
+import {
+  remoteBootstrapCommand,
+  remoteBootstrapInstallCommand,
+  REMOTE_BOOTSTRAP_SCRIPT,
+} from "../distribution/remoteBootstrap";
+import { uploadRemoteArchive } from "../distribution/remoteUpload";
+import { runProcess, type ProcessRunResult } from "../processRunner";
+import { cacheRuntime, leaseRuntimeArchive, resolveRuntimePin } from "./runtimePins";
+
+export type RemoteState = Pick<
+  RemoteEnvironmentView,
+  "status" | "reason" | "version" | "platform" | "activeTurns" | "bytesReceived" | "bytesTotal"
+>;
+export class RemoteRouteError extends Error {
+  constructor(readonly state: RemoteState) {
+    super(state.reason ?? "Remote environment unavailable.");
+  }
+}
+const refused = (reason: string) => new RemoteRouteError({ status: "refused", reason });
+const runtimeCommand = (args: readonly string[]) => [
+  "sh",
+  "-c",
+  'exec "$HOME/.f5/remote/cli/bin/f5" remote-host "$@"',
+  "f5-remote",
+  ...args,
+];
+
+function descriptor(raw: string) {
+  let item: unknown;
+  try {
+    item = JSON.parse(raw);
+  } catch {
+    throw refused("The installed F5 runtime did not return a server descriptor.");
+  }
+  if (
+    !item ||
+    typeof item !== "object" ||
+    !("environmentId" in item) ||
+    typeof item.environmentId !== "string" ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(item.environmentId) ||
+    !("version" in item) ||
+    !("protocolVersion" in item) ||
+    typeof item.protocolVersion !== "number" ||
+    !Number.isSafeInteger(item.protocolVersion) ||
+    !("socket" in item) ||
+    typeof item.socket !== "string" ||
+    !("token" in item) ||
+    typeof item.token !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(item.token) ||
+    !("platform" in item) ||
+    (item.platform !== "linux-arm64" && item.platform !== "linux-x64") ||
+    !("activeTurns" in item) ||
+    typeof item.activeTurns !== "number" ||
+    !Number.isSafeInteger(item.activeTurns) ||
+    item.activeTurns < 0
+  )
+    throw refused("The host returned an invalid F5 server descriptor.");
+  assertSshSocketPath(item.socket, "remote");
+  return {
+    environmentId: EnvironmentId.makeUnsafe(item.environmentId),
+    version: versionToken(item.version),
+    protocolVersion: item.protocolVersion,
+    socket: item.socket,
+    token: item.token,
+    platform: item.platform,
+    activeTurns: item.activeTurns,
+  };
+}
+
+function probe(socket: string, token: string, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const error = () => reject(new Error("The private SSH forward could not reach F5."));
+    const req = request(
+      {
+        socketPath: socket,
+        path: "/auth/status",
+        headers: { host: "localhost", authorization: "Bearer " + token },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8").on("data", (chunk: string) => {
+          body += chunk;
+          if (body.length > 1024) req.destroy();
+        });
+        response.once("error", error);
+        response.once("end", () => {
+          try {
+            const value = JSON.parse(body);
+            if (
+              response.statusCode === 200 &&
+              value.authenticated === true &&
+              value.required === true
+            )
+              resolve();
+            else reject(refused("F5 did not authenticate the private SSH forward."));
+          } catch {
+            error();
+          }
+        });
+      },
+    );
+    req.once("error", error).once("close", error).end();
+  });
+}
+
+export interface RemoteConnection {
+  readonly descriptor: ReturnType<typeof descriptor>;
+  readonly socket: string;
+  readonly lost: Promise<void>;
+  stopServer(): Promise<void>;
+  installLatest(): Promise<void>;
+  uninstall(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export async function connectSshRoute(input: {
+  record: RemoteEnvironmentRecord;
+  installationRoot: string;
+  cacheRoot: string;
+  cacheLeaseDirectory?: string;
+  profileId: string;
+  signal: AbortSignal;
+  onState: (state: RemoteState) => void;
+  action?: "stop" | "uninstall" | "update";
+  runtime?: { resolve: typeof resolveRuntimePin; cache: typeof cacheRuntime };
+}): Promise<RemoteConnection | undefined> {
+  const route = input.record.routes.find((entry) => entry.kind === "ssh");
+  if (!route?.host) throw refused("This remote has no supported SSH route.");
+  const host = route.host;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([input.signal, lifetime.signal]);
+  const env = sshChildEnvironment(process.env);
+  const run = (
+    args: readonly string[],
+    stdin?: string | Uint8Array,
+    timeoutMs: number | null = 10_000,
+    requestSignal = signal,
+  ) =>
+    runProcess("ssh", args, {
+      env,
+      stdin,
+      timeoutMs,
+      signal: requestSignal,
+      maxBufferBytes: 65_536,
+      outputMode: "truncate",
+      allowNonZeroExit: true,
+    });
+  const detail = (result: ProcessRunResult): Error => {
+    if (/host key verification failed|identification has changed/i.test(result.stderr))
+      return refused(sshHostKeyRefusal(host));
+    if (/permission denied|authentication failed|http (401|403)|not logged in/i.test(result.stderr))
+      return refused(
+        "F5 runs SSH where sign-in prompts cannot appear. Refresh the login in a terminal, then retry.",
+      );
+    return new Error("The SSH connection failed or the host is unavailable.");
+  };
+  let policy: ReturnType<typeof resolveSshHostPolicy>;
+  try {
+    const detected = await run(["-V"]);
+    assertOpenSshVersion(detected.stderr || detected.stdout);
+    const setup = await run(sshResolveArgs(host));
+    if (setup.code !== 0) throw detail(setup);
+    policy = resolveSshHostPolicy(setup.stdout, route.allowUnverifiedHostKey);
+  } catch (error) {
+    if (error instanceof RemoteRouteError) throw error;
+    throw refused(error instanceof Error ? error.message : "SSH setup failed.");
+  }
+  const { directory, control, forward } = await prepareSshSocketDirectory(
+    input.installationRoot,
+    input.profileId,
+    input.record.id,
+  );
+  const ctl = (operation: "check" | "exit") => sshControlArgs(host, control, operation);
+  const check = () =>
+    run(ctl("check"), undefined, 1500).then(
+      (result) => result.code === 0,
+      () => false,
+    );
+  let master: Promise<ProcessRunResult> | undefined;
+  let completed: ProcessRunResult | Error | undefined;
+  const startMaster = async () => {
+    if (master && !completed && (await check())) return;
+    if (await check()) await run(ctl("exit"));
+    await fs.rm(control, { force: true });
+    completed = undefined;
+    const previous = run(sshMasterArgs(host, control, policy.hostKeyChecking), undefined, null);
+    master = previous;
+    void previous.then(
+      (result) => {
+        if (master === previous) completed = result;
+      },
+      (error: Error) => {
+        if (master === previous) completed = error;
+      },
+    );
+    const deadline = Date.now() + 15_000;
+    while (!completed && Date.now() < deadline) {
+      signal.throwIfAborted();
+      if (await check()) return;
+      await delay(150, undefined, { signal });
+    }
+    const outcome = completed as ProcessRunResult | Error | undefined;
+    if (outcome && !(outcome instanceof Error)) throw detail(outcome);
+    throw new Error("The SSH control connection did not become ready.");
+  };
+  const command = (args: readonly string[], stdin?: Buffer | string, timeout?: number) =>
+    run(sshMuxArgs(host, control, args), stdin, timeout);
+  const requireResult = (result: ProcessRunResult, message: string) => {
+    if (result.code !== 0 || result.stdoutTruncated)
+      throw result.code === 255 ? detail(result) : new Error(message);
+    return result.stdout.trim();
+  };
+  let hold: ReturnType<typeof spawn> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const close = async () => {
+    clearInterval(heartbeat);
+    hold?.stdin?.end();
+    await run(ctl("exit"), undefined, 2000, new AbortController().signal).catch(() => undefined);
+    lifetime.abort();
+    await master?.catch(() => undefined);
+    await fs.rm(forward, { force: true });
+    await fs.rm(control, { force: true });
+    await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY") throw error;
+    });
+  };
+  try {
+    await startMaster();
+    const boot = (args: readonly string[], data?: Buffer, timeout?: number) =>
+      command(remoteBootstrapCommand(args), data, timeout);
+    let status = await boot(["status"]);
+    if (status.code === 126 || status.code === 127) {
+      requireResult(
+        await command(remoteBootstrapInstallCommand, REMOTE_BOOTSTRAP_SCRIPT),
+        "Could not install the remote bootstrap.",
+      );
+      status = await boot(["status"]);
+    }
+    const report = requireResult(status, "The host did not report a supported Linux runtime.");
+    let installed: { platform: unknown; version: unknown; environmentId: unknown };
+    try {
+      installed = JSON.parse(report);
+    } catch {
+      throw refused("The SSH bootstrap did not return a runtime status.");
+    }
+    if (installed.platform !== "linux-arm64" && installed.platform !== "linux-x64")
+      throw refused("The remote runtime requires Linux ARM64 or x64 with glibc.");
+    const target = installed.platform;
+    const verifyIdentity = (environmentId: unknown) => {
+      if (input.record.pinnedEnvironmentId && input.record.pinnedEnvironmentId !== environmentId)
+        throw refused(
+          "This host now answers as a different F5 environment. Forget the identity to reconnect.",
+        );
+    };
+    verifyIdentity(installed.environmentId);
+    const installLatest = async () => {
+      const pin = await (input.runtime?.resolve ?? resolveRuntimePin)(target);
+      if (
+        installed.version !== null &&
+        compareCliReleaseVersions(pin.version, versionToken(installed.version)) <= 0
+      )
+        throw new Error("The available runtime cannot upgrade this host.");
+      input.onState({
+        status: "installing",
+        platform: target,
+        version: pin.version,
+        bytesTotal: pin.size,
+      });
+      const source = input.record.installSource ?? (policy.hasProxyCommand ? "upload" : "auto");
+      if (source === "auto") {
+        const fetched = await boot(
+          ["fetch", pin.version, pin.sha256, pin.url, String(pin.size)],
+          undefined,
+          600_000,
+        );
+        if (fetched.code !== 3) {
+          requireResult(
+            fetched,
+            "The remote runtime download failed verification or installation.",
+          );
+          return;
+        }
+      }
+      const cached = await (input.runtime?.cache ?? cacheRuntime)(input.cacheRoot, pin, signal);
+      const file =
+        input.cacheLeaseDirectory && !input.runtime
+          ? await leaseRuntimeArchive(cached, input.cacheLeaseDirectory)
+          : cached;
+      try {
+        await uploadRemoteArchive(
+          { ...pin, file },
+          {
+            chunk: async (args, bytes) => {
+              try {
+                await startMaster();
+                const result = await boot(args, bytes, 120_000);
+                if (result.code === 255 || result.timedOut) return "transport-lost";
+                requireResult(result, "The remote rejected a runtime archive chunk.");
+                return "accepted";
+              } catch (error) {
+                if (error instanceof RemoteRouteError) throw error;
+                if (!signal.aborted && !(await check())) return "transport-lost";
+                throw error;
+              }
+            },
+            finish: async (args) => {
+              requireResult(
+                await boot(args, undefined, 600_000),
+                "Remote runtime installation failed.",
+              );
+            },
+          },
+          {
+            signal,
+            progress: (bytesReceived, bytesTotal) =>
+              input.onState({
+                status: "installing",
+                platform: target,
+                version: pin.version,
+                bytesReceived,
+                bytesTotal,
+              }),
+          },
+        );
+      } finally {
+        if (file !== cached) await fs.rm(file, { force: true });
+      }
+    };
+    const stopServer = async () => {
+      if (installed.version === null) return;
+      requireResult(
+        await command(runtimeCommand(["stop"]), undefined, 20_000),
+        "The managed remote server could not stop.",
+      );
+    };
+    const uninstall = async () => {
+      await stopServer();
+      requireResult(
+        await boot(["uninstall"], undefined, 60_000),
+        "The remote runtime could not uninstall.",
+      );
+    };
+    if (input.action === "stop" || input.action === "uninstall") {
+      if (input.action === "stop") await stopServer();
+      else await uninstall();
+      await close();
+      return;
+    }
+    if (installed.version === null) await installLatest();
+    let server = descriptor(
+      requireResult(
+        await command(runtimeCommand(["ensure", "--json"]), undefined, 45_000),
+        "The managed remote server could not start.",
+      ),
+    );
+    verifyIdentity(server.environmentId);
+    installed.version = server.version;
+    if (input.action === "update") {
+      if (server.protocolVersion >= F5_PROTOCOL_VERSION)
+        throw new Error("This remote protocol does not require an update.");
+      await installLatest();
+      const deadline = Date.now() + 90_000;
+      while (server.protocolVersion !== F5_PROTOCOL_VERSION && Date.now() < deadline) {
+        await delay(500, undefined, { signal });
+        const result = await command(runtimeCommand(["ensure", "--json"]), undefined, 10_000);
+        if (result.code === 0) server = descriptor(result.stdout.trim());
+      }
+      verifyIdentity(server.environmentId);
+    }
+    if (server.protocolVersion !== F5_PROTOCOL_VERSION)
+      throw new RemoteRouteError({
+        status:
+          server.protocolVersion < F5_PROTOCOL_VERSION ? "update-required" : "client-outdated",
+        reason:
+          server.protocolVersion < F5_PROTOCOL_VERSION
+            ? "Update the remote runtime to connect."
+            : "Update F5 on this computer to connect.",
+        version: server.version,
+        platform: server.platform,
+        activeTurns: server.activeTurns,
+      });
+    await fs.rm(forward, { force: true });
+    const forwarded = await run(sshForwardArgs(host, control, forward, server.socket));
+    if (forwarded.code !== 0) throw new Error("The SSH Unix-socket forward could not be opened.");
+    await probe(forward, server.token, signal);
+    {
+      const holdArgs = input.record.keepRunning === false ? ["hold"] : ["hold", "--persistent"];
+      hold = spawn("ssh", sshMuxArgs(host, control, runtimeCommand(holdArgs)), {
+        env,
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      hold.on("error", () => lifetime.abort());
+      hold.stdin?.on("error", () => lifetime.abort());
+      hold.once("exit", () => lifetime.abort());
+      hold.stdin?.write("ping\n");
+      heartbeat = setInterval(() => hold?.stdin?.write("ping\n"), 15_000);
+      heartbeat.unref();
+    }
+    return {
+      descriptor: server,
+      socket: forward,
+      lost: master!.then(
+        () => undefined,
+        () => undefined,
+      ),
+      stopServer,
+      installLatest,
+      uninstall,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

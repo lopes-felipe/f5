@@ -1,3 +1,7 @@
+import {
+  AntigravityInstallation,
+  AntigravityUpdateRequiredError,
+} from "../provider/AntigravityInstallation.ts";
 import { beginAccountChange } from "./ProviderAccountGuard.ts";
 import { createAntigravityAccountProcess } from "./AntigravityAccountProcess.ts";
 import {
@@ -14,7 +18,7 @@ import { PROVIDER_INSTANCE_SECRET_FIELDS } from "@t3tools/shared/serverSettings"
 import * as Path from "node:path";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { cursorConfigDir } from "../provider/cursor/CursorNativeSessions.ts";
+import { cursorHomeDir } from "../provider/cursor/CursorNativeSessions.ts";
 import { Effect, Schema } from "effect";
 import {
   AntigravitySettings,
@@ -72,10 +76,12 @@ function strategyFor(driver: string) {
 }
 
 /**
- * The credential store a Cursor ACP instance's CLI signs in to: its effective
- * config dir (after profile and instance environment) plus the
- * `AGENT_CLI_CREDENTIAL_STORE` selection. SDK-harness instances never use the
- * CLI store and have none.
+ * The credential store a Cursor ACP instance's CLI signs in to: its `~/.cursor`
+ * (after profile and instance environment) plus the `AGENT_CLI_CREDENTIAL_STORE`
+ * selection. The CLI keys credentials on the OS user's keychain or a home-based
+ * `auth.json`, never on `CURSOR_CONFIG_DIR`, so read-only stages (which move only
+ * `CURSOR_CONFIG_DIR`) share their instance's sign-in. SDK-harness instances
+ * never use the CLI store and have none.
  */
 export function cursorCredentialStoreKey(
   instance: ProviderInstanceConfig,
@@ -85,7 +91,7 @@ export function cursorCredentialStoreKey(
   const decoded = Schema.decodeUnknownOption(CursorSettings)(instance.config ?? {});
   if (decoded._tag === "None" || decoded.value.harness !== "acp") return undefined;
   const environment = environmentFor(instance);
-  const configDir = cursorConfigDir(environment);
+  const configDir = cursorHomeDir(environment);
   let canonical = Path.resolve(configDir);
   try {
     canonical = realpathSync(configDir);
@@ -244,9 +250,22 @@ export class ProviderAccountService {
       const config = Schema.decodeUnknownSync(AntigravitySettings)(
         antigravityInstance.config ?? {},
       );
+      try {
+        await new AntigravityInstallation(this.config.stateDir).resolve();
+      } catch (error) {
+        await this.refresh(instanceId);
+        return {
+          status: "unauthenticated",
+          detail:
+            error instanceof AntigravityUpdateRequiredError
+              ? error.message
+              : "Install or update Antigravity in Settings → Providers.",
+        };
+      }
       const readiness = await antigravityReadiness({
         profileDirectory: antigravityProfileDirectory(this.config.stateDir, instanceId),
         auth: antigravityAuthConfig(config),
+        displayName: antigravityInstance.displayName || "Antigravity",
         keyUnavailable: isProviderSecretUnavailable(
           PROVIDER_INSTANCE_SECRET_FIELDS.antigravity,
           config,

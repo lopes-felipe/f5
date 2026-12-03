@@ -238,6 +238,17 @@ export const AntigravitySettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   customModels: Schema.Array(CustomModelSetting).pipe(Schema.withDecodingDefault(() => [])),
   nativeCompaction: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /**
+   * Read subscription limits and the AI credits balance by running the CLI's own `/usage` and
+   * `/credits` commands. On by default: Antigravity's terms permit running the unmodified CLI in
+   * headless mode. F5 never calls Google's quota APIs or uses the sign-in token itself.
+   */
+  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Let Antigravity spend Google AI credits once a quota runs out (the CLI's `useG1Credits`).
+   * Off by default because credits cost money.
+   */
+  useAiCredits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   authMethod: AntigravityAuthMethod.pipe(
     Schema.withDecodingDefault(() => "oauth-personal" as const),
   ),
@@ -594,7 +605,88 @@ export const DEFAULT_USAGE_HISTORY_RETENTION_DAYS = 182;
 export const UsageHistoryRetention = Schema.Union([PositiveInt, Schema.Literal("unlimited")]);
 export type UsageHistoryRetention = typeof UsageHistoryRetention.Type;
 
+const MobileAccessPort = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
+const MobileApnsConfig = Schema.Struct({
+  teamId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+  keyId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+  baseBundleId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+});
+const MobileAccessSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  port: Schema.NullOr(MobileAccessPort).pipe(Schema.withDecodingDefault(() => null)),
+  advertisedHost: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(() => null)),
+  confirmedInterface: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(() => null)),
+  apns: MobileApnsConfig.pipe(
+    Schema.withDecodingDefault(() => ({ teamId: "", keyId: "", baseBundleId: "" })),
+  ),
+});
+
+export const THEME_CSS_MAX_LENGTH = 100_000;
+export const MAX_ENVIRONMENT_THEMES = 32;
+const PublishedThemeId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/));
+const EnvironmentAppearanceMode = Schema.Literals(["light", "dark", "system"]);
+const PublishedThemeColor = Schema.String.check(
+  Schema.isPattern(/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i),
+);
+export const EnvironmentThemeDefinition = Schema.Struct({
+  version: Schema.Literal(1),
+  id: PublishedThemeId,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  parameters: Schema.Struct({
+    baseHue: Schema.Finite,
+    chroma: Schema.Finite,
+    contrast: Schema.Finite,
+  }),
+  overrides: Schema.optional(
+    Schema.Struct({
+      light: Schema.optional(Schema.Record(Schema.String, PublishedThemeColor)),
+      dark: Schema.optional(Schema.Record(Schema.String, PublishedThemeColor)),
+    }),
+  ),
+  css: Schema.optional(Schema.String.check(Schema.isMaxLength(THEME_CSS_MAX_LENGTH))),
+});
+export type EnvironmentThemeDefinition = typeof EnvironmentThemeDefinition.Type;
+export const EnvironmentThemeSetInput = Schema.Struct({
+  remove: Schema.optionalKey(Schema.Boolean),
+  theme: Schema.optionalKey(EnvironmentThemeDefinition),
+  themeId: Schema.optionalKey(PublishedThemeId),
+  appearance: Schema.optionalKey(EnvironmentAppearanceMode),
+});
+export type EnvironmentThemeSetInput = typeof EnvironmentThemeSetInput.Type;
+const EnvironmentThemeSelection = Schema.Struct({
+  theme: Schema.optionalKey(Schema.Struct({ value: PublishedThemeId, generation: Schema.String })),
+  appearance: Schema.optionalKey(
+    Schema.Struct({ value: EnvironmentAppearanceMode, generation: Schema.String }),
+  ),
+});
+const EnvironmentThemes = Schema.Array(EnvironmentThemeDefinition).check(
+  Schema.isMaxLength(MAX_ENVIRONMENT_THEMES),
+  Schema.makeFilter((themes) => new Set(themes.map(({ id }) => id)).size === themes.length),
+  Schema.makeFilter(
+    (themes) => new TextEncoder().encode(JSON.stringify(themes)).byteLength <= 2 * 1024 * 1024,
+  ),
+);
+
+const AgentProcessPriority = Schema.Literals(["normal", "below-normal"]);
+const AgentIdleStopMinutes = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 1440 })),
+);
+const AgentMemoryStopGiB = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+);
+
 export const ServerSettings = Schema.Struct({
+  resourceHistoryLogging: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  agentProcessPriority: AgentProcessPriority.pipe(
+    Schema.withDecodingDefault(() => "below-normal" as const),
+  ),
+  agentIdleStopMinutes: AgentIdleStopMinutes.pipe(Schema.withDecodingDefault(() => 30)),
+  agentMemoryStopGiB: AgentMemoryStopGiB.pipe(Schema.withDecodingDefault(() => null)),
+  environmentThemes: EnvironmentThemes.pipe(Schema.withDecodingDefault(() => [])),
+  environmentThemeSelection: EnvironmentThemeSelection.pipe(Schema.withDecodingDefault(() => ({}))),
+  mobileAccess: MobileAccessSettings.pipe(
+    Schema.withDecodingDefault(() => Schema.decodeSync(MobileAccessSettings)({})),
+  ),
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   textGenerators: Schema.Record(TextGeneratorId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(() => ({})),
@@ -604,6 +696,9 @@ export const ServerSettings = Schema.Struct({
   autoSettleAfterDays: AutoSettleAfterDays.pipe(Schema.withDecodingDefault(() => null)),
   autoSettleKeepPullRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   usagePriceOverrides: Schema.Array(UsagePriceOverride).pipe(Schema.withDecodingDefault(() => [])),
+  usageLocalProviderHistory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  usageCursorAccountHistory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  usageListPricing: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   usageModelAliases: UsageModelAliases.pipe(Schema.withDecodingDefault(() => ({}))),
   usageHistoryRetentionDays: UsageHistoryRetention.pipe(
     Schema.withDecodingDefault(() => DEFAULT_USAGE_HISTORY_RETENTION_DAYS),
@@ -613,6 +708,13 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Background account-limit sampling for quota history and forecasts. */
   usageBackgroundSampling: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Refuse shell commands that corporate endpoint-security software tends to treat as hostile (all-process
+   * listings, scanning another vendor's binary, reading other agents' or secret home folders, bulk deletes
+   * outside the thread's folder). Covers Claude, Cursor, Antigravity, Grok and custom ACP agents: F5 checks each command
+   * before it runs, or before it answers the agent's permission request for it. Not a sandbox.
+   */
+  endpointSafeCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoResumeUsageLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   resumeActiveTurnsAfterRestart: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultRuntimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(() => "full-access" as const)),
@@ -632,6 +734,8 @@ export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableRemoteModelManifest: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** HTML pages agents show may send a confirmed message and tell the agent their state. */
+  htmlRenderInteractivity: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(() => "local" as const satisfies ThreadEnvModeType),
   ),
@@ -696,7 +800,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Global within this profile. Fast masking can miss fields omitted by accessibility. */
   computerUsePasswordMasking: ComputerPasswordMasking.pipe(
-    Schema.withDecodingDefault(() => "fast" as const),
+    Schema.withDecodingDefault(() => "conservative" as const),
   ),
   /** Allow agents to request control of apps. Each app still requires approval. */
   enableAgentComputerUse: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
@@ -846,18 +950,38 @@ const PrHubSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  resourceHistoryLogging: Schema.optionalKey(Schema.Boolean),
+  agentProcessPriority: Schema.optionalKey(AgentProcessPriority),
+  agentIdleStopMinutes: Schema.optionalKey(AgentIdleStopMinutes),
+  agentMemoryStopGiB: Schema.optionalKey(AgentMemoryStopGiB),
+  environmentThemes: Schema.optionalKey(EnvironmentThemes),
+  environmentThemeSelection: Schema.optionalKey(EnvironmentThemeSelection),
+  mobileAccess: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      port: Schema.optionalKey(Schema.NullOr(MobileAccessPort)),
+      advertisedHost: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      confirmedInterface: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      apns: Schema.optionalKey(MobileApnsConfig),
+    }),
+  ),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  htmlRenderInteractivity: Schema.optionalKey(Schema.Boolean),
   textGenerators: Schema.optionalKey(Schema.Record(TextGeneratorId, TextGeneratorConfig)),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleOnPullRequestMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleAfterDays: Schema.optionalKey(AutoSettleAfterDays),
   autoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Array(UsagePriceOverride)),
+  usageLocalProviderHistory: Schema.optionalKey(Schema.Boolean),
+  usageCursorAccountHistory: Schema.optionalKey(Schema.Boolean),
+  usageListPricing: Schema.optionalKey(Schema.Boolean),
   /** Replaces every mapping. */
   usageModelAliases: Schema.optionalKey(UsageModelAliases),
   usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetention),
   usageMonthlyBudget: Schema.optionalKey(Schema.NullOr(UsageMonthlyBudget)),
   usageBackgroundSampling: Schema.optionalKey(Schema.Boolean),
+  endpointSafeCommands: Schema.optionalKey(Schema.Boolean),
   autoResumeUsageLimitedThreads: Schema.optionalKey(Schema.Boolean),
   resumeActiveTurnsAfterRestart: Schema.optionalKey(Schema.Boolean),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -987,6 +1111,17 @@ export const ProjectSkillScanWarning = Schema.Struct({
 });
 export type ProjectSkillScanWarning = typeof ProjectSkillScanWarning.Type;
 export const ProjectSettingsResult = Schema.Struct({
+  ignoredCheckedIn: Schema.optional(
+    Schema.Record(
+      Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS),
+      Schema.optionalKey(
+        Schema.Struct({
+          requested: Schema.Unknown,
+          sourceFile: Schema.Literals(["f5.json", "t3.json"]),
+        }),
+      ),
+    ),
+  ),
   skillScanWarnings: Schema.optional(Schema.Array(ProjectSkillScanWarning)),
   settings: ServerSettings,
   sources: Schema.Record(Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS), ProjectSettingSource),

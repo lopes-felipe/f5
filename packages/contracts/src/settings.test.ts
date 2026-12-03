@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import { ProjectId } from "./baseSchemas";
 import { ProviderInstanceId } from "./providerInstance";
 import {
+  AntigravitySettings,
   ClientSettingsSchema,
   DEFAULT_SERVER_SETTINGS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -16,6 +17,16 @@ const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeProjectSettingsResult = Schema.decodeUnknownSync(ProjectSettingsResult);
+
+it("reads Antigravity limits by default and keeps AI credit spending opt-in", () => {
+  const decode = Schema.decodeUnknownSync(AntigravitySettings);
+  expect(decode({})).toMatchObject({ readLimitsWithCli: true, useAiCredits: false });
+  expect(decode({ readLimitsWithCli: false, useAiCredits: true })).toMatchObject({
+    readLimitsWithCli: false,
+    useAiCredits: true,
+  });
+  expect(decodeServerSettings({}).providers.antigravity.readLimitsWithCli).toBe(true);
+});
 
 it("rejects text generators that shadow native or configured provider ids on settings load", () => {
   const generator = {
@@ -36,6 +47,14 @@ it("rejects text generators that shadow native or configured provider ids on set
   expect(
     decodeServerSettings({ textGenerators: { textgen_unique: generator } }).textGenerators,
   ).toHaveProperty("textgen_unique");
+});
+
+describe("endpointSafeCommands", () => {
+  it("is off unless a user turns it on, including for settings saved before it existed", () => {
+    expect(DEFAULT_SERVER_SETTINGS.endpointSafeCommands).toBe(false);
+    expect(decodeServerSettings({}).endpointSafeCommands).toBe(false);
+    expect(decodeServerSettings({ endpointSafeCommands: true }).endpointSafeCommands).toBe(true);
+  });
 });
 
 describe("usageMonthlyBudget", () => {
@@ -170,13 +189,12 @@ describe("ServerSettings computer defaults", () => {
 });
 
 describe("ServerSettings.computerUsePasswordMasking", () => {
-  it("defaults new and legacy settings to fast and preserves conservative settings", () => {
-    expect(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking).toBe("fast");
-    expect(decodeServerSettings({}).computerUsePasswordMasking).toBe("fast");
+  it("defaults new and legacy settings to conservative and preserves explicit fast settings", () => {
+    expect(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking).toBe("conservative");
+    expect(decodeServerSettings({}).computerUsePasswordMasking).toBe("conservative");
     expect(
-      decodeServerSettings({ computerUsePasswordMasking: "conservative" })
-        .computerUsePasswordMasking,
-    ).toBe("conservative");
+      decodeServerSettings({ computerUsePasswordMasking: "fast" }).computerUsePasswordMasking,
+    ).toBe("fast");
     expect(decodeServerSettingsPatch({ computerUsePasswordMasking: "conservative" })).toEqual({
       computerUsePasswordMasking: "conservative",
     });

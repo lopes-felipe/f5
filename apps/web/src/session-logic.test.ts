@@ -27,6 +27,7 @@ import {
   hasToolActivityForTurn,
   isLatestTurnSettled,
   formatElapsed,
+  matchesWorkLogFilter,
 } from "./session-logic";
 import {
   DEFAULT_INTERACTION_MODE,
@@ -35,6 +36,7 @@ import {
   type Thread,
 } from "./types";
 import { formatUsageResumeTime } from "./lib/usageLimits";
+import { summarizeWorkGroupIssues } from "./components/chat/MessagesTimeline.logic";
 
 function makeActivity(overrides: {
   id?: string;
@@ -140,7 +142,7 @@ describe("deriveLiveWorkActivity", () => {
     ).toEqual({ kind: "thinking", detail: null });
   });
 
-  it("shows a tool that has only started", () => {
+  it("shows a running label when a command starts without shell input", () => {
     expect(
       deriveLiveWorkActivity(
         [
@@ -155,7 +157,7 @@ describe("deriveLiveWorkActivity", () => {
         ],
         turnId,
       ),
-    ).toEqual({ kind: "tool", providerItemId: "cmd", title: "Ran command" });
+    ).toEqual({ kind: "tool", providerItemId: "cmd", title: "Running command" });
   });
 
   it("labels a running command with its command text", () => {
@@ -1113,7 +1115,145 @@ describe("hasActionableProposedPlan", () => {
   });
 });
 
+describe("hook approval failures", () => {
+  const turnId = "turn-hooks";
+  const failure = (
+    id: string,
+    hookEvent: string,
+    sourcePath: string,
+    output = "plugin contents changed; hook approval required",
+    sequence = 1,
+  ) =>
+    makeActivity({
+      id,
+      turnId,
+      kind: "hook.completed",
+      tone: "error",
+      summary: `${hookEvent} hook (failed)`,
+      createdAt: `2026-11-23T10:00:0${sequence}.000Z`,
+      sequence,
+      payload: {
+        hookId: id,
+        hookEvent,
+        outcome: "error",
+        rawStatus: "failed",
+        source: "plugin",
+        sourcePath,
+        output,
+      },
+    });
+  const core = "/Users/me/.codex/plugins/cache/workspace-directory/core/5.3.2279/hooks/hooks.json";
+  const geordie = "/Users/me/.codex/plugins/cache/geordie-ai-local/geordie-ai/0.3.0/hooks.json";
+
+  it("collapses a turn's approval-required failures into one row with deduplicated plugins", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        failure("start-core", "sessionStart", core, undefined, 1),
+        failure("start-geordie", "sessionStart", geordie, undefined, 2),
+        failure("prompt-core", "userPromptSubmit", core, undefined, 3),
+        failure("broken", "stop", core, "exit status 1: boom", 4),
+      ],
+      TurnId.makeUnsafe(turnId),
+    );
+    expect(entries.map((entry) => entry.id)).toEqual(["hook-approval:start-core", "broken"]);
+    const [collapsed, other] = entries;
+    expect(collapsed).toMatchObject({
+      label:
+        "3 hooks need approval after a plugin changed (core@workspace-directory, geordie-ai@geordie-ai-local)",
+      category: "hook",
+      isIssue: true,
+      turnId,
+    });
+    expect(collapsed?.diagnostic).toBeUndefined();
+    expect(collapsed?.hookApproval?.plugins).toEqual([
+      "core@workspace-directory",
+      "geordie-ai@geordie-ai-local",
+    ]);
+    expect(collapsed?.hookApproval?.entries.map((entry) => entry.id)).toEqual([
+      "start-core",
+      "start-geordie",
+      "prompt-core",
+    ]);
+    // Other failed hooks render exactly as before.
+    expect(other?.diagnostic).toMatchObject({ type: "hook", status: "failed" });
+
+    const timeline = deriveTimelineEntries([], [], entries);
+    expect(timeline.map((row) => row.id)).toEqual(["hook-approval:start-core", "broken"]);
+  });
+
+  it("links to the instance that ran the hooks and ignores the phrase inside other output", () => {
+    const withInstance = makeActivity({
+      id: "instance-hook",
+      kind: "hook.completed",
+      tone: "error",
+      createdAt: "2026-11-23T10:00:01.000Z",
+      turnId,
+      payload: {
+        hookId: "instance-hook",
+        hookEvent: "sessionStart",
+        outcome: "error",
+        rawStatus: "failed",
+        sourcePath: core,
+        providerInstanceId: "codex_work",
+        output: "plugin contents changed; hook approval required",
+      },
+    });
+    const chatty = failure(
+      "chatty",
+      "stop",
+      "/repo/.codex/hooks.json",
+      "lint failed: see docs on 'plugin contents changed; hook approval required' errors",
+      2,
+    );
+    const entries = deriveWorkLogEntries([withInstance, chatty], TurnId.makeUnsafe(turnId));
+    expect(entries.map((entry) => entry.id)).toEqual(["hook-approval:instance-hook", "chatty"]);
+    expect(entries[0]?.hookApproval?.instanceId).toBe("codex_work");
+    expect(entries[1]?.diagnostic).toMatchObject({ type: "hook", status: "failed" });
+  });
+
+  it("keeps one row per turn, a stable row object, and the singular label", () => {
+    const first = failure("only", "stop", "/tmp/custom/hooks.json");
+    const second = makeActivity({
+      id: "next-turn",
+      turnId: "turn-next",
+      kind: "hook.completed",
+      tone: "error",
+      createdAt: "2026-11-23T10:00:05.000Z",
+      sequence: 2,
+      payload: {
+        hookId: "next-turn",
+        hookEvent: "stop",
+        outcome: "error",
+        rawStatus: "failed",
+        output: "plugin contents changed; hook approval required",
+      },
+    });
+    const activities = [first, second];
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-next"));
+    const labels = entries.map((entry) => entry.label);
+    expect(labels).toContain("1 hook needs approval after a plugin changed");
+    const again = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-next"));
+    expect(again.find((entry) => entry.id === "hook-approval:next-turn")).toBe(
+      entries.find((entry) => entry.id === "hook-approval:next-turn"),
+    );
+  });
+});
+
 describe("deriveWorkLogEntries", () => {
+  it("keeps the import truncation notice visible after the first turn", () => {
+    const activity: OrchestrationThreadActivity = {
+      id: EventId.makeUnsafe("import-truncated"),
+      kind: "history-truncated",
+      summary: "Imported history was truncated.",
+      tone: "info",
+      turnId: null,
+      createdAt: "2026-11-03T00:00:00Z",
+      payload: null,
+    };
+    expect(deriveWorkLogEntries([activity], TurnId.makeUnsafe("later"))).toMatchObject([
+      { activityKind: "history-truncated", label: activity.summary },
+    ]);
+  });
   it("retains aside answers across later turns without treating them as messages", () => {
     const activity: OrchestrationThreadActivity = {
       id: EventId.makeUnsafe("aside"),
@@ -1434,9 +1574,13 @@ describe("deriveWorkLogEntries", () => {
         ],
         TurnId.makeUnsafe("turn-4"),
       );
-      // turn-2's completed call is shown by its card; the failure and the
-      // request-less turn-4 call keep their rows.
-      expect(entries.map((entry) => entry.id)).toEqual(["q-requested", "ask-rejected"]);
+      // turn-2's completed call is shown by its card; the failure (kept in history like any
+      // failed call) and the request-less turn-4 call keep their rows.
+      expect(entries.map((entry) => entry.id)).toEqual([
+        "ask-failed",
+        "q-requested",
+        "ask-rejected",
+      ]);
       const currentTurn = deriveWorkLogEntries(
         [
           askTool("ask-failed", "turn-2", "failed"),
@@ -1735,6 +1879,103 @@ describe("deriveWorkLogEntries", () => {
     ];
     expect(deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))).toEqual([]);
   });
+
+  it("keeps failed and declined historical calls for the issue pill", () => {
+    const activities = [
+      makeActivity({
+        id: "command-running",
+        kind: "tool.updated",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "inProgress",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "command-failed",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: {
+          itemType: "command_execution",
+          providerItemId: "command-1",
+          status: "failed",
+          detail: "bun run typecheck",
+        },
+      }),
+      makeActivity({
+        id: "edit-declined",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "file_change", status: "declined", changedFiles: ["a.ts"] },
+      }),
+      makeActivity({
+        id: "read-done",
+        kind: "tool.completed",
+        turnId: "turn-1",
+        payload: { itemType: "dynamic_tool_call", status: "completed", detail: "Skill: x" },
+      }),
+    ];
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => [entry.id, entry.status])).toEqual([
+      ["command-failed", "failed"],
+      ["edit-declined", "declined"],
+    ]);
+    expect(summarizeWorkGroupIssues(entries)).toEqual({ errorCount: 1, warningCount: 1 });
+  });
+
+  it.each([
+    ["completed", false],
+    ["completed", true],
+    ["failed", true],
+    ["declined", true],
+  ] as const)(
+    "handles the draft for a %s mid-turn send with an earlier snapshot %s",
+    (status, earlier) => {
+      const entries = deriveWorkLogEntries(
+        [
+          ...(earlier
+            ? [
+                makeActivity({
+                  id: "send-message-updated",
+                  kind: "tool.updated",
+                  turnId: "turn-1",
+                  payload: {
+                    itemType: "mcp_tool_call",
+                    status: "inProgress",
+                    providerItemId: "send-message",
+                    mcpServerName: "f5_thread_2",
+                    mcpToolName: "send_to_user",
+                    mcpInput: '{"message":"The full draft"}',
+                  },
+                }),
+              ]
+            : []),
+          makeActivity({
+            id: "send-message",
+            kind: "tool.completed",
+            turnId: "turn-1",
+            payload: {
+              itemType: "mcp_tool_call",
+              status,
+              providerItemId: "send-message",
+              mcpServerName: "f5_thread_2",
+              mcpToolName: "send_to_user",
+              ...(!earlier ? { mcpInput: '{"message":"The full draft"}' } : {}),
+              mcpResult: '{"message":"Shown to the user."}',
+            },
+          }),
+        ],
+        TurnId.makeUnsafe("turn-1"),
+      );
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.mcpInput).toBe(
+        status === "completed" ? undefined : '{"message":"The full draft"}',
+      );
+      expect(entries[0]?.mcpResult).toContain("Shown to the user");
+    },
+  );
 
   it("folds an MCP call's completion into its first snapshot", () => {
     const activities = [
@@ -2134,6 +2375,58 @@ describe("deriveWorkLogEntries", () => {
     expect(entries.map((entry) => entry.id)).toEqual(["global-warning", "latest-tool"]);
   });
 
+  it("keeps a branch change the folder made between turns visible after later turns", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "branch-changed",
+        createdAt: "2026-02-23T00:00:01.000Z",
+        kind: "workspace.branch-changed",
+        summary: "Now on topic (was main)",
+        tone: "info",
+      }),
+      makeActivity({
+        id: "latest-tool",
+        createdAt: "2026-02-23T00:00:03.000Z",
+        turnId: "turn-2",
+        kind: "tool.completed",
+        summary: "Ran command",
+      }),
+    ];
+
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => entry.id)).toEqual(["branch-changed", "latest-tool"]);
+    expect(entries[0]?.label).toBe("Now on topic (was main)");
+  });
+
+  it("keeps a workspace note visible after later turns", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "switch-unfinished",
+        createdAt: "2026-02-23T00:00:01.000Z",
+        kind: "workspace.note",
+        summary: "Switching to topic did not finish.",
+        tone: "error",
+      }),
+      makeActivity({
+        id: "latest-tool",
+        createdAt: "2026-02-23T00:00:03.000Z",
+        turnId: "turn-2",
+        kind: "tool.completed",
+        summary: "Ran command",
+      }),
+    ];
+
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => entry.id)).toEqual(["switch-unfinished", "latest-tool"]);
+    expect(entries[0]?.label).toBe("Switching to topic did not finish.");
+    // The filter that lists what went wrong includes it.
+    expect(
+      deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"))
+        .filter((entry) => matchesWorkLogFilter(entry, "issues"))
+        .map((entry) => entry.id),
+    ).toEqual(["switch-unfinished"]);
+  });
+
   it("keeps completed historical file_change entries visible across later turns", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
@@ -2239,6 +2532,44 @@ describe("deriveWorkLogEntries", () => {
       mcpApp: payload,
     });
     expect(entries.find((entry) => entry.id === "broken-app")?.mcpApp).toBeUndefined();
+  });
+
+  it("keeps an MCP app call's tool row and result beside its app", () => {
+    const reference = {
+      attachmentId: "app-document",
+      server: "weather",
+      tool: "forecast",
+      resourceUri: "ui://weather/app",
+    };
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "call",
+          kind: "tool.completed",
+          summary: "forecast",
+          payload: {
+            itemType: "mcp_tool_call",
+            status: "completed",
+            title: "forecast",
+            detail: "Sunny",
+          },
+          turnId: "turn-1",
+        }),
+        makeActivity({
+          id: "call:mcp-app",
+          kind: "mcpApp",
+          payload: { reference, arguments: {}, result: { content: [] } },
+          turnId: "turn-1",
+        }),
+      ],
+      TurnId.makeUnsafe("turn-1"),
+    );
+    const call = entries.find((entry) => entry.id === "call");
+    expect(call?.mcpApp).toBeUndefined();
+    expect(call?.itemType).toBe("mcp_tool_call");
+    expect(entries.find((entry) => entry.id === "call:mcp-app")?.mcpApp?.reference).toEqual(
+      reference,
+    );
   });
 
   it("filters noisy account diagnostics from the work log", () => {
@@ -2717,8 +3048,7 @@ describe("deriveWorkLogEntries", () => {
 
     const diagnostics = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(diagnostics.find((entry) => entry.id === "hook-output-replaced")).toMatchObject({
       label: "postToolUse hook applied output replacement",
       isIssue: false,
@@ -2775,8 +3105,7 @@ describe("deriveWorkLogEntries", () => {
 
     const entries = deriveWorkLogEntries(activities, undefined, {
       mode: "diagnostics",
-      filter: "hooks",
-    });
+    }).filter((entry) => matchesWorkLogFilter(entry, "hooks"));
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
       id: "hook-completed",
@@ -2829,9 +3158,9 @@ describe("deriveWorkLogEntries", () => {
     ];
 
     const idsFor = (filter: "all" | "tools" | "hooks" | "issues") =>
-      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics", filter }).map(
-        (entry) => entry.id,
-      );
+      deriveWorkLogEntries(activities, undefined, { mode: "diagnostics" })
+        .filter((entry) => matchesWorkLogFilter(entry, filter))
+        .map((entry) => entry.id);
 
     expect(idsFor("all")).toEqual(["hook-failed", "hook-success", "tool", "warning"]);
     expect(idsFor("tools")).toEqual(["tool"]);
@@ -3481,6 +3810,82 @@ describe("deriveWorkLogEntries", () => {
         lineSummary: "line 12",
       }),
     ]);
+  });
+
+  it("collapses a file change snapshot that only learns its files on completion", () => {
+    const payload = {
+      itemType: "file_change",
+      providerItemId: "provider-item-edit",
+      title: "Changed files",
+      detail: "src/a.ts",
+      fileChangeId: "file-change-edit",
+    };
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "edit-updated",
+          createdAt: "2026-02-23T00:00:01.000Z",
+          kind: "tool.updated",
+          summary: "Tool updated",
+          payload: { ...payload, status: "inProgress" },
+        }),
+        makeActivity({
+          id: "edit-completed",
+          createdAt: "2026-02-23T00:00:02.000Z",
+          kind: "tool.completed",
+          summary: "Tool",
+          payload: { ...payload, changedFiles: ["src/a.ts"] },
+        }),
+        makeActivity({
+          id: "other-edit-completed",
+          createdAt: "2026-02-23T00:00:03.000Z",
+          kind: "tool.completed",
+          summary: "Tool",
+          payload: { ...payload, changedFiles: ["src/b.ts"] },
+        }),
+      ],
+      undefined,
+    );
+
+    expect(entries.map((entry) => [entry.id, entry.changedFiles])).toEqual([
+      ["edit-completed", ["src/a.ts"]],
+      ["other-edit-completed", ["src/b.ts"]],
+    ]);
+  });
+
+  it("collapses a fileless file change whose detail also arrives on completion", () => {
+    const payload = {
+      itemType: "file_change",
+      providerItemId: "provider-item-edit",
+      title: "Changed files",
+      fileChangeId: "file-change-edit",
+    };
+    const snapshot = (id: string, second: number, extra: Record<string, unknown>) =>
+      makeActivity({
+        id,
+        createdAt: `2026-02-23T00:00:0${second}.000Z`,
+        kind: extra.changedFiles ? "tool.completed" : "tool.updated",
+        summary: "Tool",
+        payload: { ...payload, ...extra },
+      });
+    const learned = deriveWorkLogEntries(
+      [
+        snapshot("edit-updated", 1, { status: "inProgress" }),
+        snapshot("edit-completed", 2, { detail: "src/a.ts", changedFiles: ["src/a.ts"] }),
+      ],
+      undefined,
+    );
+    expect(learned.map((entry) => entry.id)).toEqual(["edit-completed"]);
+
+    // A detail that was already shown and then changed is a different row.
+    const changed = deriveWorkLogEntries(
+      [
+        snapshot("edit-updated", 1, { status: "inProgress", detail: "src/a.ts" }),
+        snapshot("edit-completed", 2, { detail: "src/b.ts", changedFiles: ["src/b.ts"] }),
+      ],
+      undefined,
+    );
+    expect(changed.map((entry) => entry.id)).toEqual(["edit-updated", "edit-completed"]);
   });
 
   it("keeps tool snapshots when the visible read range changes", () => {
@@ -4594,5 +4999,284 @@ describe("runtime errors in the work log", () => {
     );
 
     expect(entry?.detail).toBeUndefined();
+  });
+});
+
+describe("deriveWorkLogEntries row identity", () => {
+  const unrelated = (id: string) =>
+    makeActivity({
+      id,
+      createdAt: "2026-02-23T00:01:00.000Z",
+      kind: "tool.completed",
+      summary: "Ran command",
+      payload: { itemType: "command_execution", command: "ls", status: "completed" },
+    });
+
+  it("keeps a counted protocol warning row when an unrelated activity arrives", () => {
+    const warnings = ["one", "two"].map((id, index) =>
+      makeActivity({
+        id,
+        createdAt: `2026-02-23T00:00:0${index + 1}.000Z`,
+        kind: "runtime.warning",
+        summary: "Protocol warning",
+        tone: "info",
+        payload: { message: "Unsupported event", category: "protocol", actionable: true },
+      }),
+    );
+    const first = deriveWorkLogEntries(warnings, undefined);
+    const second = deriveWorkLogEntries([...warnings, unrelated("later")], undefined);
+    expect(first[0]?.warningCount).toBe(2);
+    expect(second[0]).toBe(first[0]);
+    // A new count is a new row.
+    const third = deriveWorkLogEntries(
+      [
+        ...warnings,
+        makeActivity({
+          id: "three",
+          createdAt: "2026-02-23T00:00:03.000Z",
+          kind: "runtime.warning",
+          summary: "Protocol warning",
+          tone: "info",
+          payload: { message: "Unsupported event", category: "protocol", actionable: true },
+        }),
+      ],
+      undefined,
+    );
+    expect(third[0]).not.toBe(first[0]);
+    expect(third[0]?.warningCount).toBe(3);
+  });
+
+  it("keeps a correlated subagent parent row when an unrelated activity arrives", () => {
+    const activities = [
+      makeActivity({
+        id: "collab",
+        kind: "tool.completed",
+        summary: "Subagent activity",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "collab-call-1",
+          data: {
+            item: {
+              type: "collabAgentToolCall",
+              tool: "spawnAgent",
+              receiverThreadIds: ["agent-thread-1"],
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "subagent-activity",
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: "subagent-activity-1",
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      }),
+    ];
+    const first = deriveWorkLogEntries(activities, undefined);
+    const second = deriveWorkLogEntries([...activities, unrelated("later")], undefined);
+    expect(first[0]).toMatchObject({ id: "collab", subagentPath: "/root/reviewer" });
+    expect(second[0]).toBe(first[0]);
+
+    // More activity from the same subagent leaves the parent's correlation, and its row, alone.
+    const child = (id: string) =>
+      makeActivity({
+        id,
+        kind: "subagent.activity",
+        summary: "Subagent interacted",
+        payload: {
+          itemType: "collab_agent_tool_call",
+          providerItemId: id,
+          subagentType: "interacted",
+          subagentThreadId: "agent-thread-1",
+          subagentPath: "/root/reviewer",
+        },
+      });
+    const third = deriveWorkLogEntries([...activities, child("subagent-activity-2")], undefined);
+    const fourth = deriveWorkLogEntries(
+      [...activities, child("subagent-activity-2"), child("subagent-activity-3")],
+      undefined,
+    );
+    expect(third[0]).toBe(first[0]);
+    expect(fourth[0]).toBe(first[0]);
+  });
+
+  it("keeps an incomplete hook row when an unrelated activity arrives", () => {
+    const hook = makeActivity({
+      id: "hook-open",
+      kind: "hook.started",
+      summary: "Running postToolUse hook",
+      tone: "info",
+      payload: { hookId: "hook-open", hookEvent: "postToolUse" },
+    });
+    const first = deriveWorkLogEntries([hook], undefined);
+    const second = deriveWorkLogEntries([hook, unrelated("later")], undefined);
+    expect(first[0]?.diagnostic?.status).toBe("incomplete");
+    expect(second[0]).toBe(first[0]);
+  });
+});
+
+describe("deriveWorkLogEntries category filter", () => {
+  it("delimits automation runs before the filter hides the work between them", () => {
+    const computer = { computerTool: true, mcpToolName: "computer_click" };
+    const activities = [
+      makeActivity({
+        id: "first-run",
+        sequence: 1,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "first", ...computer },
+      }),
+      makeActivity({
+        id: "between",
+        sequence: 2,
+        turnId: "turn-1",
+        kind: "session.note",
+        summary: "Workspace note",
+        tone: "info",
+      }),
+      makeActivity({
+        id: "second-run",
+        sequence: 3,
+        turnId: "turn-1",
+        kind: "tool.completed",
+        payload: { itemType: "mcp_tool_call", providerItemId: "second", ...computer },
+      }),
+    ];
+    const all = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-1"));
+    expect(all.map((entry) => entry.id)).toEqual(["first-run", "between", "second-run"]);
+    // The Tools filter, applied to the rows, hides the note between them; the runs stay separate.
+    const tools = all.filter((entry) => matchesWorkLogFilter(entry, "tools"));
+    expect(tools.map((entry) => entry.id)).toEqual(["first-run", "second-run"]);
+    expect(tools[0]!.automationRunId).not.toBe(tools[1]!.automationRunId);
+  });
+
+  it("matches entries by category and issue flag", () => {
+    expect(matchesWorkLogFilter({ category: "tool" }, "tools")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "hook" }, "tools")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "hook" }, "hooks")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool", isIssue: true }, "issues")).toBe(true);
+    expect(matchesWorkLogFilter({ category: "tool" }, "issues")).toBe(false);
+    expect(matchesWorkLogFilter({ category: "other" }, "all")).toBe(true);
+  });
+});
+
+describe("deriveWorkLogEntries keepEarlierTurnWork", () => {
+  const activities = [
+    makeActivity({
+      id: "earlier-read",
+      sequence: 1,
+      turnId: "turn-1",
+      kind: "tool.completed",
+      summary: "Read file",
+      payload: { itemType: "dynamic_tool_call", requestKind: "file-read", status: "completed" },
+    }),
+    makeActivity({
+      id: "earlier-orphan",
+      sequence: 2,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "orphan-call",
+        command: "sleep 100",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "earlier-subagent",
+      sequence: 3,
+      turnId: "turn-1",
+      kind: "tool.updated",
+      summary: "Subagent",
+      payload: {
+        itemType: "collab_agent_tool_call",
+        providerItemId: "subagent-call",
+        subagentType: "explore",
+        status: "inProgress",
+      },
+    }),
+    makeActivity({
+      id: "latest-running",
+      sequence: 4,
+      turnId: "turn-2",
+      kind: "tool.updated",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        providerItemId: "live-call",
+        command: "bun test",
+        status: "inProgress",
+      },
+    }),
+  ];
+
+  it("drops a finished turn's reads and running calls by default", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"));
+    expect(entries.map((entry) => entry.id)).toEqual(["latest-running"]);
+  });
+
+  it("keeps a finished turn's work and settles its lost completions", () => {
+    const entries = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    expect([...byId.keys()]).toEqual([
+      "earlier-read",
+      "earlier-orphan",
+      "earlier-subagent",
+      "latest-running",
+    ]);
+    expect(byId.get("earlier-read")?.status).toBe("completed");
+    expect(byId.get("earlier-orphan")?.status).toBeUndefined();
+    // A subagent a steer left running and the live turn's call keep their spinner.
+    expect(byId.get("earlier-subagent")?.status).toBe("inProgress");
+    expect(byId.get("latest-running")?.status).toBe("inProgress");
+    // Settled rows keep their identity across derivations.
+    const again = deriveWorkLogEntries(activities, TurnId.makeUnsafe("turn-2"), {
+      keepEarlierTurnWork: true,
+    });
+    expect(again[1]).toBe(entries[1]);
+  });
+
+  it("leaves automation, MCP calls and warnings to their own rules", () => {
+    const earlier = (id: string, sequence: number, kind: string, payload: object) =>
+      makeActivity({ id, sequence, turnId: "turn-1", kind, summary: id, payload: { ...payload } });
+    const entries = deriveWorkLogEntries(
+      [
+        earlier("earlier-click", 1, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "click-call",
+          mcpServerName: "f5_computer",
+          mcpToolName: "computer_click",
+          computerTool: true,
+          status: "inProgress",
+        }),
+        earlier("earlier-mcp", 2, "tool.updated", {
+          itemType: "mcp_tool_call",
+          providerItemId: "mcp-call",
+          mcpServerName: "docs",
+          mcpToolName: "search",
+          status: "inProgress",
+        }),
+        earlier("earlier-warning", 3, "runtime.warning", {
+          message: "Slow response",
+          category: "protocol",
+        }),
+        makeActivity({ id: "latest", sequence: 4, turnId: "turn-2", summary: "Latest" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { keepEarlierTurnWork: true },
+    );
+    // The interrupted click stays interrupted on its card instead of reading as done.
+    expect(entries.find((entry) => entry.id === "earlier-click")?.status).toBe("inProgress");
+    // An unfinished MCP call from a finished turn stays out, as with the setting off.
+    expect(entries.some((entry) => entry.id === "earlier-mcp")).toBe(false);
+    expect(entries.some((entry) => entry.id === "earlier-warning")).toBe(false);
   });
 });

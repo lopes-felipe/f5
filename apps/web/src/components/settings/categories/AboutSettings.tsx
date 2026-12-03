@@ -1,3 +1,6 @@
+import type { DesktopUpdateState } from "@t3tools/contracts";
+
+import { useNowMinute } from "../../../lib/nowTicker";
 import { CliCommandSettings } from "../CliCommandSettings";
 import { useDesktopUpdate } from "../../sidebar/useDesktopUpdate";
 import {
@@ -14,10 +17,19 @@ import { Switch } from "../../ui/switch";
 import { useNavigate } from "@tanstack/react-router";
 
 import { APP_VERSION } from "../../../branding";
+import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { Button } from "../../ui/button";
+import { toastManager } from "../../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 
 export { ABOUT_SETTINGS_DESCRIPTORS } from "./AboutSettings.descriptors";
+
+/** The update status line; "checked 5m ago" keeps counting with the minute clock. */
+function DesktopUpdateStatusSummary(props: { readonly state: DesktopUpdateState }) {
+  const now = useNowMinute();
+  return <>{getDesktopUpdateStatusSummary(props.state, now)}</>;
+}
 
 export function AboutSettings() {
   const navigate = useNavigate();
@@ -27,6 +39,14 @@ export function AboutSettings() {
   const canSetChannel = typeof window.desktopBridge?.setUpdateChannel === "function";
   const action = state ? resolveAboutUpdateAction(state) : "none";
   const { settings, updateSettings } = useSettingsRouteContext();
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onError: (error) =>
+      toastManager.add({
+        type: "error",
+        title: "Could not copy version",
+        description: error.message,
+      }),
+  });
   const showResetOnboardingButton =
     settings.onboardingLiteStatus !== "eligible" && settings.onboardingLiteStatus !== "reopened";
 
@@ -47,14 +67,38 @@ export function AboutSettings() {
           <p className="text-sm font-medium text-foreground">Version</p>
           <p className="text-xs text-muted-foreground">Current version of the application.</p>
         </div>
-        <code className="text-xs font-medium text-muted-foreground">{APP_VERSION}</code>
+        <span className="relative">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={`Copy version ${APP_VERSION}`}
+                  className="rounded text-xs font-medium text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  onClick={() => copyToClipboard(APP_VERSION)}
+                >
+                  <code>{APP_VERSION}</code>
+                </button>
+              }
+            />
+            {!isCopied && <TooltipPopup>Copy version</TooltipPopup>}
+          </Tooltip>
+          {isCopied && (
+            <span
+              role="status"
+              className="pointer-events-none absolute bottom-full right-0 mb-1 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm"
+            >
+              Copied!
+            </span>
+          )}
+        </span>
       </div>
 
       {state && canCheck ? (
         <div className="border-b border-border py-3" data-settings-search-target="about.updates">
           <p className="text-sm font-medium">Updates</p>
           <p className="text-xs text-muted-foreground" role="status">
-            {getDesktopUpdateStatusSummary(state)}
+            <DesktopUpdateStatusSummary state={state} />
           </p>
           {state.status === "downloading" ? (
             <div className="mt-2 max-w-sm">

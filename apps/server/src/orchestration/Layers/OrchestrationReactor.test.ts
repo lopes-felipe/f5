@@ -133,6 +133,9 @@ describe("OrchestrationReactor", () => {
               drain: Effect.void,
               submitAndSettle: () => Effect.die("unsupported"),
               getSnapshot: () => Effect.die("unsupported"),
+              diagnostics: () => Effect.die("unsupported"),
+              getWorkspaceStatus: () => Effect.succeed(null),
+              setWorkspaceRestorer: () => Effect.void,
               getSummary: Effect.die("unsupported"),
               promote: () => Effect.die("unsupported"),
               refreshGate: () => Effect.die("unsupported"),
@@ -170,6 +173,8 @@ describe("OrchestrationReactor", () => {
               deliverTurnStart: () => Effect.die("unsupported"),
               recordTurnStartFailure: () => Effect.void,
               applyMcpConfigToLiveSessions: (_input) =>
+                Effect.die(new Error("unused in OrchestrationReactor tests")),
+              resumeSessionForApps: () =>
                 Effect.die(new Error("unused in OrchestrationReactor tests")),
             }),
           ),

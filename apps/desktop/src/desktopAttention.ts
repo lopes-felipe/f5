@@ -3,7 +3,10 @@ import type { QuitShortcutMode } from "@t3tools/contracts";
 import { makeQuitShortcutHandler } from "./quitHold";
 
 /** One handler spans all web contents, including guests, OAuth windows and DevTools. */
-export function installDesktopAttention(profileForRenderer: (id: number) => string | undefined) {
+export function installDesktopAttention(
+  profileForRenderer: (id: number) => string | undefined,
+  authorize: (event: Electron.IpcMainInvokeEvent, purpose: string) => string,
+) {
   const modes = new Map<string, QuitShortcutMode>();
   const badges = new Map<string, Map<number, number>>();
   let source: WebContents | undefined;
@@ -70,20 +73,14 @@ export function installDesktopAttention(profileForRenderer: (id: number) => stri
       refreshBadge();
     });
   });
-  const authorize = (event: Electron.IpcMainInvokeEvent) => {
-    const profile = profileForRenderer(event.sender.id);
-    if (!profile || event.senderFrame !== event.sender.mainFrame)
-      throw new Error("Untrusted renderer");
-    return profile;
-  };
   ipcMain.handle("desktop:quit-mode", (event, mode: unknown) => {
-    const profile = authorize(event);
+    const profile = authorize(event, "Quit shortcut settings");
     if (mode !== "hold" && mode !== "double-click" && mode !== "direct")
       throw new Error("Invalid quit mode");
     modes.set(profile, mode);
   });
   ipcMain.handle("desktop:attention-badge", (event, count: unknown) => {
-    const profile = authorize(event);
+    const profile = authorize(event, "Desktop attention");
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
       throw new Error("Invalid badge count");
     const counts = badges.get(profile) ?? new Map<number, number>();

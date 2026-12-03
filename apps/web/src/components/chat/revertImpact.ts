@@ -7,6 +7,7 @@ export interface RevertImpactMessage {
 
 export interface RevertImpactTurnDiff {
   readonly files: ReadonlyArray<{ readonly path: string }>;
+  readonly checkpointOverlappedAt?: string | undefined;
 }
 
 export interface RevertImpact {
@@ -16,6 +17,7 @@ export interface RevertImpact {
   readonly laterMessageCount: number;
   /** Distinct files changed by the removed turns, according to their diff summaries. */
   readonly changedFileCount: number;
+  readonly checkpointOverlapped?: boolean;
 }
 
 /**
@@ -35,10 +37,16 @@ export function computeRevertImpact(
   const paths = new Set<string>();
   for (const turnId of turnIds)
     for (const file of turnDiffSummaryByTurnId.get(turnId)?.files ?? []) paths.add(file.path);
+  const precedingTurnId = messages
+    .slice(0, targetIndex)
+    .findLast((message) => message.turnId && !turnIds.has(message.turnId))?.turnId;
+  const checkpointOverlapped =
+    precedingTurnId && turnDiffSummaryByTurnId.get(precedingTurnId)?.checkpointOverlappedAt;
   return {
     removedMessageCount: removed.length,
     laterMessageCount: removed.length - 1,
     changedFileCount: paths.size,
+    ...(checkpointOverlapped ? { checkpointOverlapped: true } : {}),
   };
 }
 

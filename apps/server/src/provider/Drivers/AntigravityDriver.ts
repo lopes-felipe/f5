@@ -1,9 +1,14 @@
 import { Option } from "effect";
 import { PreviewMcpHttpServer } from "../../mcp/PreviewMcpHttpServer";
+import { mcpHubAdapterOption } from "../../mcp/hub/McpHub";
 import { ComputerAutomationBroker } from "../../computer/ComputerAutomationBroker";
 import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";
-import { makeProviderLimits } from "../../usage/providerLimits.ts";
+import {
+  makeAntigravityLimits,
+  type AntigravityQuotaSignal,
+} from "../../usage/antigravityCliUsage.ts";
+import { makeAntigravityUsageRun } from "../antigravityUsageRun.ts";
 import { acquireAccountAdmission } from "../../profiles/ProviderAccountGuard.ts";
 import * as AcpErrors from "effect-acp/errors";
 import { ProviderDriverError } from "../Errors.ts";
@@ -22,6 +27,7 @@ import { Cause, Duration, Effect, FileSystem, Path, Schema, Scope, Stream } from
 import { ChildProcessSpawner } from "effect/unstable/process";
 import { ServerConfig } from "../../config.ts";
 import { makeGrokTextGeneration } from "../../git/Layers/GrokTextGeneration.ts";
+import { makeAntigravityUsageHistory } from "../../usage/externalProviderHistory.ts";
 import { makeGrokAdapter, type AntigravityCatalogObservation } from "../Layers/GrokAdapter.ts";
 import {
   antigravityThinkingFromModel,
@@ -35,10 +41,11 @@ import {
   antigravityAdvertisedModes,
   antigravityThinkingLevels,
   applyAntigravityTextGenerationSelection,
+  antigravityDriverRuntimeInput,
   antigravityLaunchedVersion,
   makeAntigravityAcpRuntime,
   antigravityProfileDirectory,
-  type AntigravityThinkingLevels,
+  antigravityProfileKey,
 } from "../acp/AntigravityAcpSupport.ts";
 import type { GrokAcpRuntimeInput } from "../acp/GrokAcpSupport.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
@@ -48,6 +55,9 @@ import { buildAccountExecutionEnvironment } from "../../providerProcessEnv.ts";
 import { isProviderSecretUnavailable } from "../../serverSettingsSecrets.ts";
 import {
   ANTIGRAVITY_STALE_AUTH_MESSAGE,
+  AntigravityAccountChangedError,
+  AntigravityReconnectRequired,
+  antigravityAccountKey,
   antigravityAuthConfig,
   antigravityReadiness,
   isAntigravityAuthCurrent,
@@ -56,6 +66,14 @@ import {
   updateAntigravityAuthState,
 } from "../antigravityAuthSupport.ts";
 import { AntigravityInstallation } from "../AntigravityInstallation.ts";
+import {
+  antigravityCatalogFromState,
+  antigravityObservationApplies,
+  isAntigravityCatalogPartial,
+  rememberedAntigravityCatalog,
+  withAntigravityCatalog,
+  type AntigravityCatalog,
+} from "../antigravityCatalog.ts";
 import { antigravityPrivateFormatGate } from "../antigravityPrivateFormats.ts";
 
 const driverKind = ProviderDriverKind.make("antigravity");
@@ -90,29 +108,24 @@ const STATIC_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
   "full-access",
 ];
 
-interface AntigravityCatalog {
-  readonly revision: number;
-  readonly version: string | null;
-  choices: ReadonlyArray<{ readonly value: string; readonly name: string }>;
-  /** `undefined` for a model never observed; `null` for a model with no thinking control. */
-  readonly thinking: Map<string, AntigravityThinkingLevels | null>;
-  advertisedModes: ReadonlyArray<string> | undefined;
-  lastSuccessAt: string | undefined;
-  partial: boolean;
-}
-
 /**
  * A redacted class for a failed discovery. Never the message, which can carry paths or
  * account detail.
  */
 export function antigravityDiscoveryFailureClass(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
+  if (
+    Schema.is(AcpErrors.AcpTransportError)(error) &&
+    error.cause instanceof AntigravityReconnectRequired
+  )
+    return "Sign-in required";
   if (Cause.isTimeoutError(error)) return "Timed out";
   if (error instanceof AntigravityDiscoveryRestoreError) return "Default model not restored";
   const record = typeof error === "object" && error !== null ? (error as object) : {};
   const tag = "_tag" in record ? String(record._tag) : "";
   const detail = "detail" in record ? String(record.detail) : "";
   if (detail === ANTIGRAVITY_STALE_AUTH_MESSAGE) return "Sign-in settings changed";
+  if (detail === "Runtime changed during discovery") return detail;
   if (detail.startsWith("Account change in progress")) return "Account change in progress";
   if (tag.startsWith("Acp")) return "Agent error";
   return "Unexpected error";
@@ -189,6 +202,11 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         instance: environment,
       });
       const continuationIdentity = defaultProviderContinuationIdentity({ driverKind, instanceId });
+      const usageHistory = yield* makeAntigravityUsageHistory(
+        processEnv,
+        profileDirectory,
+        enabled,
+      );
       // A method or key change since the last build advances the account revision, so sessions
       // and cached catalogs from the previous account are not reused.
       const before = yield* Effect.promise(() => readAntigravityAuthState(profileDirectory));
@@ -208,19 +226,30 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       // Every launch (threads, metadata, discovery) refuses once newer sign-in settings exist.
       const refuseStale = Effect.flatMap(staleAccount, (reason) =>
         reason
-          ? Effect.fail(new AcpErrors.AcpTransportError({ detail: reason, cause: undefined }))
+          ? Effect.fail(
+              new AcpErrors.AcpTransportError({
+                detail: reason,
+                cause: new AntigravityAccountChangedError(reason),
+              }),
+            )
           : Effect.void,
       );
-      const makeRuntime = (input: GrokAcpRuntimeInput) =>
+      const makeRuntime = (input: GrokAcpRuntimeInput, retryAuthentication = true) =>
         refuseStale.pipe(
           Effect.andThen(
-            makeAntigravityAcpRuntime({
-              ...input,
-              stateDir: server.stateDir,
-              instanceId,
-              environment: processEnv,
-              auth,
-            }),
+            makeAntigravityAcpRuntime(
+              antigravityDriverRuntimeInput(input, {
+                stateDir: server.stateDir,
+                instanceId,
+                displayName: displayName || "Antigravity",
+                retryAuthentication,
+                onAuthTransition: () =>
+                  Effect.runFork(refreshSnapshot.pipe(Effect.forkIn(instanceScope))),
+                environment: processEnv,
+                auth,
+                useAiCredits: config.useAiCredits,
+              }),
+            ),
           ),
         );
       const normalizeModel = (model: string | null | undefined) =>
@@ -242,55 +271,20 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       /** Private-format readers run only on runtimes at or above the supported floor. */
       const nativeReadersCertified = () =>
         runtimeVersion().then((version) => antigravityPrivateFormatGate(version).enabled);
-      /** The persisted catalog identity, when it matches this revision and runtime version. */
-      const rememberedCatalog = (
-        state: Awaited<ReturnType<typeof readAntigravityAuthState>>,
-        version: string | null,
-      ) =>
-        state.catalog &&
-        state.catalog.revision === state.revision &&
-        state.catalog.version === version
-          ? state.catalog
-          : undefined;
+      // A fresh entry for a new revision or runtime version restores the models stored under
+      // that same revision and version (a boot, a rebuild or a re-enable), never the status
+      // cache, whose configuration fingerprint changes with any setting.
       const currentCatalog = async () => {
-        const state = await readAntigravityAuthState(profileDirectory);
+        const state = await reconcile();
         const version = await runtimeVersion();
-        if (!catalog || catalog.revision !== state.revision || catalog.version !== version) {
-          // Native Auto stays offered across restarts and reconnects while the runtime version
-          // and sign-in method that advertised it are unchanged, so saved Auto threads and
-          // scheduled tasks keep starting; a session that no longer offers it falls back to
-          // Supervised with one warning.
-          const autoCarried =
-            state.catalog?.autoAdvertised === true &&
-            state.catalog.version === version &&
-            state.catalog.method !== undefined &&
-            state.catalog.method === state.method;
-          catalog = {
-            revision: state.revision,
-            version,
-            choices: [],
-            thinking: new Map(),
-            advertisedModes: autoCarried ? ["auto"] : undefined,
-            lastSuccessAt: undefined,
-            partial: false,
-          };
-        }
+        if (!catalog || catalog.revision !== state.revision || catalog.version !== version)
+          catalog = antigravityCatalogFromState(state, version);
         return catalog;
       };
-      /** Record which revision and runtime the published catalog belongs to. */
-      const persistCatalogIdentity = (entry: AntigravityCatalog) =>
+      /** Store the catalog with the revision and runtime it belongs to. */
+      const persistCatalog = (entry: AntigravityCatalog) =>
         updateAntigravityAuthState(profileDirectory, (state) =>
-          state.revision === entry.revision
-            ? {
-                ...state,
-                catalog: {
-                  revision: entry.revision,
-                  version: entry.version,
-                  autoAdvertised: entry.advertisedModes?.includes("auto") ?? false,
-                  ...(state.method ? { method: state.method } : {}),
-                },
-              }
-            : state,
+          withAntigravityCatalog(state, entry),
         ).catch(() => undefined);
       const observe = (entry: AntigravityCatalog, observation: AntigravityCatalogObservation) => {
         const before = JSON.stringify([entry.choices, [...entry.thinking], entry.advertisedModes]);
@@ -305,21 +299,15 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       const observeCatalog = (observation: AntigravityCatalogObservation) =>
         Effect.promise(async () => {
           const entry = await currentCatalog();
-          // A session from an older account revision can still report after the account
-          // advanced; its choices belong to the previous account.
-          if (
-            observation.accountRevision !== undefined &&
-            observation.accountRevision !== entry.revision
-          )
-            return false;
+          if (!antigravityObservationApplies(observation, entry)) return false;
           // The saved catalog stays eligible until real replacement choices arrive.
           if (observation.modelChoices.length > 0) hydratable = false;
           const changed = observe(entry, observation);
           // The same completeness rule as discovery: every advertised model's levels read.
-          const partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+          const partial = isAntigravityCatalogPartial(entry);
           const partialChanged = partial !== entry.partial;
           entry.partial = partial;
-          if (changed) await persistCatalogIdentity(entry);
+          if (changed) await persistCatalog(entry);
           return changed || partialChanged;
         }).pipe(Effect.flatMap((changed) => (changed ? refreshSnapshot : Effect.void)));
 
@@ -330,6 +318,15 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
        */
       const discover = Effect.gen(function* () {
         const entry = yield* Effect.promise(currentCatalog);
+        // Store what the run verified however it ends: success, failure, timeout, or an
+        // interruption by a rebuild (a settings change). Only while this entry is still current.
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () =>
+            catalog === entry && entry.choices.length > 0 && (await currentCatalog()) === entry
+              ? persistCatalog(entry)
+              : Promise.resolve(undefined),
+          ),
+        );
         // Admission covers the launch only, so a sign-out or settings change is never refused
         // while discovery runs. Results are published only for the revision discovery started
         // under, and a settings change rebuilds the instance, which interrupts it.
@@ -354,16 +351,26 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         const runtime = yield* makeAntigravityAcpRuntime({
           stateDir: server.stateDir,
           instanceId,
+          displayName: displayName || "Antigravity",
+          expectedAccountRevision: entry.revision,
           environment: processEnv,
           auth,
+          useAiCredits: config.useAiCredits,
           childProcessSpawner,
           cwd,
         });
+        const runtimeChanged = () =>
+          new AcpErrors.AcpTransportError({
+            detail: "Runtime changed during discovery",
+            cause: undefined,
+          });
+        if (antigravityLaunchedVersion(runtime) !== entry.version) return yield* runtimeChanged();
         yield* runtime.handleRequestPermission(() =>
           Effect.succeed({ outcome: { outcome: "cancelled" as const } }),
         );
         yield* runtime.start();
         releaseAdmission();
+        if ((yield* Effect.promise(currentCatalog)) !== entry) return yield* runtimeChanged();
         entry.partial = true;
         const read = Effect.gen(function* () {
           const configOptions = yield* runtime.getConfigOptions;
@@ -377,6 +384,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           };
         });
         const initial = yield* read;
+        // Live choices replace anything the legacy snapshot hydration could still seed.
+        if (initial.choices.length > 0) hydratable = false;
         observe(entry, {
           model: initial.current,
           thinking: antigravityThinkingLevels(initial.configOptions),
@@ -406,8 +415,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           );
           yield* Effect.gen(function* () {
             let changes = 0;
+            // Levels restored from storage are re-read: an explicit refresh corrects them.
             for (const model of discoveryOrder(initial.choices, original)) {
-              if (model === original || entry.thinking.has(model)) continue;
+              if (model === original) continue;
               if (changes >= DISCOVERY_MAX_MODEL_CHANGES - 1) break;
               changes++;
               switched = true;
@@ -421,9 +431,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         }
         // Complete only when every advertised model's levels were read (`null`, no control,
         // counts as read).
-        entry.partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+        entry.partial = isAntigravityCatalogPartial(entry);
         entry.lastSuccessAt = new Date().toISOString();
-        yield* Effect.promise(() => persistCatalogIdentity(entry));
       }).pipe(Effect.scoped, Effect.timeout(DISCOVERY_TIMEOUT));
 
       /**
@@ -438,7 +447,12 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         const persisted = state.discoveryRequested === true;
         if (!(discoveryRequested || persisted) || discoveryInFlight) return;
         const readiness = yield* Effect.promise(() =>
-          antigravityReadiness({ profileDirectory, auth, keyUnavailable }),
+          antigravityReadiness({
+            profileDirectory,
+            auth,
+            keyUnavailable,
+            retryAuthentication: discoveryRequested,
+          }),
         );
         if (!readiness.ready) return;
         if (Date.now() - lastDiscoveryFailureAt < DISCOVERY_FAILURE_BACKOFF_MS) return;
@@ -486,6 +500,38 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         );
       });
 
+      // The last quota stop a turn reported, tagged with the account it ran under. In memory
+      // only: it is evidence from a turn, not a quota reading, so it never enters history and
+      // expires at its reset. Another account signed in on this instance never sees it.
+      let quotaSignal: AntigravityQuotaSignal | undefined;
+      const onQuotaExhausted = (resetsAt: string | null) =>
+        Effect.suspend(() => {
+          // Stamped when the turn reports the stop, before the account lookup: a limits reading
+          // that finishes during the lookup is newer than the stop and must still clear it.
+          const observedAt = new Date().toISOString();
+          return Effect.promise(() =>
+            antigravityAccountKey(profileDirectory).catch(() => undefined),
+          ).pipe(
+            Effect.map((account) => {
+              quotaSignal = {
+                observedAt,
+                resetsAt,
+                ...(account !== undefined ? { account } : {}),
+              };
+            }),
+          );
+        });
+      // Turning limit reads off and on again is how a user retries a refused CLI version.
+      if (!config.readLimitsWithCli && (before.usageCommandRefused || before.creditsCommandRefused))
+        yield* Effect.promise(() =>
+          updateAntigravityAuthState(
+            profileDirectory,
+            ({ usageCommandRefused: _usage, creditsCommandRefused: _credits, ...rest }) => ({
+              ...rest,
+            }),
+          ).catch(() => undefined),
+        );
+
       const previewMcp = Option.getOrUndefined(yield* Effect.serviceOption(PreviewMcpHttpServer));
       const computerBroker = Option.getOrUndefined(
         yield* Effect.serviceOption(ComputerAutomationBroker),
@@ -496,6 +542,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           provider: "antigravity",
           antigravityProfileDirectory: profileDirectory,
           ...(previewMcp ? { previewMcpHttpServer: previewMcp } : {}),
+          ...(yield* mcpHubAdapterOption),
           ...(computerBroker ? { computerAutomationBroker: computerBroker } : {}),
           nativeCompaction: config.nativeCompaction,
           instanceId,
@@ -503,9 +550,11 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           makeRuntime,
           normalizeModel,
           antigravity: {
+            personalFileStorage: auth.authMethod === "oauth-personal",
             accountRevision,
             observeCatalog,
             staleAccount,
+            onQuotaExhausted,
             // The version the session's runtime was spawned from, not whatever is active now.
             nativeReaders: (runtime) => {
               const launched = antigravityLaunchedVersion(runtime);
@@ -534,15 +583,56 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
         },
       );
-      const accountUsage = yield* makeProviderLimits({
-        antigravityProfileDirectory: profileDirectory,
-        provider: "antigravity",
+      const accountUsage = yield* makeAntigravityLimits({
         instanceId,
         displayName: displayName || "Antigravity",
         enabled,
-        environment: processEnv,
-        ...(auth.authMethod === "gemini-api-key" ? { antigravityBilledPerToken: true } : {}),
-        antigravityNativeReaders: nativeReadersCertified,
+        profileKey: antigravityProfileKey(instanceId),
+        billedPerToken: auth.authMethod === "gemini-api-key",
+        readLimitsWithCli: config.readLimitsWithCli,
+        quotaSignal: () => quotaSignal,
+        currentAccount: () => antigravityAccountKey(profileDirectory),
+        usageRun: makeAntigravityUsageRun({
+          stateDir: server.stateDir,
+          instanceId,
+          profileDirectory,
+          auth,
+          keyUnavailable,
+          useAiCredits: config.useAiCredits,
+          environment: processEnv,
+        }),
+        refusal: () =>
+          readAntigravityAuthState(profileDirectory).then((state) => state.usageCommandRefused),
+        refuse: (version, reason) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            usageCommandRefused: { version, reason },
+          })).then(() => undefined),
+        verifiedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then(
+            (state) => state.usageCommandVerifiedVersion,
+          ),
+        verify: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            usageCommandVerifiedVersion: version,
+          })).then(() => undefined),
+        creditsRefusedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then((state) => state.creditsCommandRefused),
+        refuseCredits: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            creditsCommandRefused: version,
+          })).then(() => undefined),
+        creditsVerifiedVersion: () =>
+          readAntigravityAuthState(profileDirectory).then(
+            (state) => state.creditsCommandVerifiedVersion,
+          ),
+        verifyCredits: (version) =>
+          updateAntigravityAuthState(profileDirectory, (state) => ({
+            ...state,
+            creditsCommandVerifiedVersion: version,
+          })).then(() => undefined),
       });
       const textGeneration = yield* makeGrokTextGeneration(
         { enabled, binaryPath: "", customModels: config.customModels },
@@ -573,7 +663,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                       }),
                   ),
                 );
-              return yield* makeRuntime({ ...input, cwd });
+              return yield* makeRuntime({ ...input, cwd }, false);
             }),
           normalizeModel,
           useAccountDefaultModel: true,
@@ -650,6 +740,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         const [snapshot, skills] = yield* Effect.all([
           checkAntigravityProviderStatus(effectiveConfig, server.stateDir, instanceId, models, {
             keyUnavailable,
+            displayName: displayName || "Antigravity",
             availableRuntimeModes,
             healthDetails: catalogHealthDetails(entry, lastDiscoveryFailure),
             ...(entry && entry.choices.length > 0
@@ -705,6 +796,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         enabled,
         adapter,
         accountUsage,
+        usageHistory,
         textGeneration,
         snapshot,
         // No `invalidateModelCatalog`: the registry calls it on every refresh, including startup.
@@ -714,17 +806,24 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         // An explicit refresh also rescans home skills, so an edited `SKILL.md` shows up.
         requestModelDiscovery: Effect.sync(() => {
           discoveryRequested = true;
+          lastDiscoveryFailureAt = 0;
           skillCache = undefined;
         }),
-        // Restores the cached catalog before the first live probe (at startup, or when the
-        // instance is rebuilt), only for the revision and runtime version it was recorded under.
+        // Legacy path: the catalog is restored from the auth state (`currentCatalog`). A state
+        // written before models were stored there only has the identity, so its models are
+        // taken once from the status snapshot, for the revision and runtime version they were
+        // recorded under, and stored so later boots no longer need the snapshot.
         hydrateModelCatalog: (models: ReadonlyArray<ServerProviderModel>) =>
           Effect.promise(async () => {
-            if (!hydratable) return;
+            // A disabled instance neither reads its runtime nor writes its state.
+            if (!enabled || !hydratable) return;
             const entry = await currentCatalog();
             if (entry.choices.length > 0) return;
             const state = await readAntigravityAuthState(profileDirectory);
-            if (!rememberedCatalog(state, entry.version) || state.revision !== entry.revision)
+            // Discovery or a session may have published live choices while this read waited.
+            if (!hydratable || entry.choices.length > 0) return;
+            const remembered = rememberedAntigravityCatalog(state, entry.version);
+            if (!remembered || remembered.models?.length || state.revision !== entry.revision)
               return;
             const native = models.filter(
               (model) => !model.isCustom && model.slug !== ANTIGRAVITY_DEFAULT_MODEL,
@@ -737,7 +836,8 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
               if (thinking) entry.thinking.set(model.slug, thinking);
             }
             // A cached model without levels can't be told apart from an unread one: partial.
-            entry.partial = entry.choices.some((choice) => !entry.thinking.has(choice.value));
+            entry.partial = isAntigravityCatalogPartial(entry);
+            await persistCatalog(entry);
           }),
       };
     }),

@@ -1,0 +1,44 @@
+# Remote environments
+
+One F5 profile can list projects on this computer and on Linux SSH hosts. A
+remote project runs against an F5 server on its host. The profile backend
+authenticates the local client and forwards traffic over SSH. Provider CLIs use
+the remote user's own logins.
+
+## Try the experimental route
+
+1. Start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1` on macOS or Linux.
+2. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
+   later, a non-interactive login, and permission to forward Unix sockets.
+3. Open **Settings → Environments** and add the alias. This route supports
+   Linux ARM64 and x64 with glibc.
+4. Open **Add project** and choose the host under **Location**. Enter a path on
+   that host or browse its directories.
+
+F5 uses known host keys by default. An alias configured to skip verification
+needs explicit consent for that route. F5 pins the environment identity on the
+first connection and requires a matching protocol version on subsequent
+connections. Update an older runtime from Environments.
+
+## Host footprint
+
+| Area            | Behavior                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Access          | User-authenticated SSH. F5 does not forward the SSH agent or X11.                                                       |
+| Listener        | Authenticated loopback HTTP and a Unix socket in a private directory.                                                   |
+| Runtime install | Pinned size and SHA-256. Alias routes with a ProxyCommand default to upload in verified chunks.                         |
+| Egress          | Upload makes runtime requests from the workstation. The host server runs in [quiet mode](privacy.md#quiet-server-mode). |
+| Processes       | A detached user-level launcher, with an optional session-bound hold.                                                    |
+| Files           | Runtime, state, and token are under `~/.f5/remote`.                                                                     |
+| Connection      | On demand, with a ten-minute idle disconnect and at most five reconnect attempts after a connection loss in use.        |
+| Removal         | Remove clears the profile's record. Uninstall stops the managed runtime and removes its state from the host.            |
+
+Users on different workstations who connect as the same remote OS user share that
+host environment. The backend keeps the remote token in memory and the offline
+index contains project and thread metadata.
+
+The shared SSH argument and socket handling lives in `packages/shared/src/ssh`.
+The profile-scoped connector, lifecycle management and gateway live in
+`apps/server/src/remoteEnvironments`. Keep the flag on the experimental path
+until the [real-host acceptance checks](computer-certification/2026-12-01-remote-environment-gate.json)
+are complete.

@@ -40,10 +40,47 @@ the run link and the last error lines, and comments again only when that error
 changes. The next successful publisher run closes it. Cancelled and out-of-order
 results are ignored. Dispatch the workflow with a `run_id` to report a specific run.
 
+Waiting builds, runner-starved CI and held betas all leave the publisher green, so
+its last step also fails, in beta/all mode, once the oldest main commit that should
+reach a release, but that no published release contains, is older than 180
+minutes: `Release publication stalled: main commit … has no published release
+after 180 minutes`. Acceptance-only commits never count, and in beta mode neither
+do stable-request commits, which wait for all mode. Commits merged after a pending
+stable request do count, so a deliberate stable hold in beta mode opens the issue
+too; its error names the request (`stable request <uuid> (<version>) holds later
+betas until all mode`). The error names only the stalled commit and any pending
+stable request, so the issue gets a new comment when publication moves on, not on
+every merge; the run log adds the newest source, its CI run, the unfinished job
+count and the oldest queued job. Git or API failures while checking only log a
+warning, since the publisher's own reconciliation fails visibly on those. Set the
+`F5_RELEASE_STALL_MINUTES` repository variable to change the threshold.
+
 CI queue cleanup supersedes older queued runs before their replacement passes.
-If that replacement later fails, intermediate sources whose CI was cancelled
+A run qualifies once every test job it has not finished is still waiting for a
+runner, even if its Linux and Windows jobs already ran: such a run cannot be green
+on this attempt. A run waiting only on `CI result` has finished every test and is
+kept. Reruns a person started are never superseded; automatic retries from
+`ci-runner-retry.yml` are treated like first attempts. Superseding can discard
+macOS jobs an older run already finished; that is accepted, because the run's
+remaining macOS jobs would otherwise keep competing with the newest source for the
+same runners. A replacement that has not finished but already failed a job does
+not supersede anything. Besides each new main CI run, the sweep runs every ten
+minutes, since a run only becomes eligible when its last running job finishes. If that
+replacement later fails, intermediate sources whose CI was cancelled
 cannot qualify until manually rerun; publication may wait for a newer eligible
 main source to pass. Cleanup skips replacements already known to have failed.
+Once GitHub accepts that cancellation, the same cleanup cancels the superseded
+source's unfinished candidate, since a source without a green CI run cannot
+publish and its packaging jobs would only hold runners. To bring such a source
+back, rerun both runs: `gh run rerun <ci-run-id>` and `gh run rerun
+<candidate-run-id> --failed`, which keeps the candidate jobs that had already
+finished. A cancelled candidate is never rerun automatically: if only CI is
+rerun, the publisher reports the candidate as blocked on every reconciliation and
+prints the same command. If cleanup cannot cancel a candidate (it retries once),
+it still supersedes the rest of the queue and then fails, naming the sources whose
+candidates are still running; cancel those with `gh run cancel <candidate-run-id>`.
+Sources that change `release-intent.json` are never superseded, so stable
+candidates are not affected.
 
 For a stable release:
 
@@ -80,8 +117,10 @@ changelog fragments that landed since the failed preparation into the same
 version's section. Its merge pins a new commit. Published versions, tags and assets are never replaced. Dependency,
 signature, hash, upgrade, missing certification and expired-artifact failures block
 publication. Missing artifacts require explicit recovery, not an implicit rebuild.
-Once publication has reserved a version's immutable tag, resume that exact
-candidate's publication; a recovery PR cannot move the reserved tag to another source.
+Once publication has reserved a version (its draft, which records the exact source
+commit, or its immutable tag), resume that exact candidate's publication; a recovery PR
+cannot move the reservation to another source. Preparation refuses a version that a
+draft or tag already reserves.
 
 To abandon a pending request, open an explicit withdrawal PR:
 
@@ -94,7 +133,7 @@ from the publication queue, and restore package versions to the remaining stable
 base. An invalid or deleted historical intent can be acknowledged by its exact
 commit SHA instead; comma-separated targets are supported. Reverting an intent
 never repins a previously seen UUID. A reserved tag remains immutable; after
-abandoning it, prepare a higher unused stable version. Required static CI checks
+abandoning it (or an unpublished draft), prepare a higher unused stable version. Required static CI checks
 the PR merge result, package versions and pending-request constraints. Require
 CODEOWNERS review and up-to-date `CI result` checks for intent edits.
 
@@ -109,8 +148,9 @@ stable preferences, beta clients retain beta preferences, and no path downgrades
   It uses pinned runtimes, Bun/Electron/builder caches and the Windows Rust cache.
   Every main merge starts its candidate, including signing and notarization.
   The independent release coordinator stops unfinished obsolete betas only after
-  a newer main source passes every required CI job. Stable requests, matching
-  reserved tags and active upgrade proofs remain protected. A publisher records
+  a newer main source passes every required CI job. Stable requests, version-tagged
+  sources and active upgrade proofs remain protected. Sources of abandoned tagless
+  drafts are not: a draft exists only after its build completed. A publisher records
   when selection finishes, including an explicit no-candidate marker while a
   newer build is pending. Selected builds are normally already complete; the
   lease additionally protects a rerun of that build while publication continues.
@@ -146,9 +186,13 @@ stable preferences, beta clients retain beta preferences, and no path downgrades
   against existing candidate artifacts. Only affected upgrade checks rerun; no
   shipping artifact is rebuilt. The proof binds the candidate run/attempt and
   baseline fingerprint.
-- Publication creates an exact-SHA tag and draft, uploads only missing assets,
-  verifies uploaded sizes and API SHA-256 digests, preserves the existing provider
-  certification policy, then undrafts. A matching complete published release is
+- Publication refuses a leftover tag at another commit, creates a tagless draft whose
+  `target_commitish` is the exact source SHA, uploads only missing assets, verifies
+  uploaded sizes and API SHA-256 digests and preserves the existing provider
+  certification policy. Only after every gate passes does it create the exact-SHA tag,
+  immediately followed by undrafting. `releases.atom` lists bare tags, so a tag on an
+  abandoned draft would capture every beta update check; only admins can delete `v*`
+  tags. Desktop beta checks also skip feed entries whose channel files return 404. A matching complete published release is
   success on retry. Mismatched existing assets block rather than overwrite.
   A retry can remove an expected incomplete `starter` upload from its matching
   draft before uploading it again. Complete assets and public releases are never
@@ -185,7 +229,8 @@ The desktop profile and asset contract remain in `scripts/lib/release-profile.ts
 exists, neither preparation nor publication may revert to Windows-only.
 
 Publication checks that every certifying integration record's evidence commit is in
-the candidate's history, before any tag or draft is created and again after uploads.
+the candidate's history, before the draft is created and again after uploads, before
+the tag is created.
 Per-build operator acceptance is not required: a certified record ships in every build
 that embeds it, and its runtime checks (signatures, identity, inventory digest) still
 close the integration when anything drifts. The mounted runtime smoke is not
@@ -207,14 +252,35 @@ Repository security and credentials are maintained by a human. These settings
 must be completed before enabling publication:
 
 1. Install a dedicated GitHub App on **this repository only**, with Contents,
-   Pull requests and Actions write permissions. Create a `release-publish`
+   Pull requests, Actions and Workflows write permissions. Create a `release-publish`
    environment restricted to `main`, without per-run approval. Set environment
    variable `F5_RELEASE_APP_ID` and environment secret `F5_RELEASE_APP_PRIVATE_KEY`
    there. Never keep a repository- or organization-scoped copy of the key.
    Both preparation and publication jobs declare this environment.
    Preparation requests Contents/Pull requests write; publication requests
-   Contents/Actions write. App-authored preparation PRs start normal CI without
-   the extra approval needed by token-authored PRs.
+   Contents/Actions write, plus Workflows write only when the leased candidate is
+   stable (`candidate_kind`). Each token lists its permissions explicitly, because a
+   token without `permission-*` inputs receives everything the installation holds.
+   App-authored preparation PRs start normal CI without the extra approval needed
+   by token-authored PRs.
+
+   Why stable runs request Workflows write: a stable source stays pinned to its merge
+   commit while main moves on. Creating the `v0.1.15` draft at its merge commit
+   returned "Resource not accessible by integration" (403) twice after main had
+   changed workflow files; every draft that succeeded was created at main's tip.
+   Creating a `v*` tag at an older commit does not need it (`v0.1.15-beta.60` was
+   tagged behind workflow changes), so this is a working hypothesis, not a documented
+   GitHub rule. A refused draft logs `Draft creation response:` with
+   `X-Accepted-GitHub-Permissions`. If that header does not list workflows, remove the
+   permission from the workflow and the App and follow the header instead.
+
+   Change App permissions in this order: grant the permission in the App settings,
+   accept it on the repository installation, then merge the workflow that requests it.
+   `create-github-app-token` fails when a requested permission is not accepted, and
+   that stops every publisher run with a candidate, betas included. Removing a
+   permission works the other way round: merge first, then revoke it in the App,
+   because reverting the workflow leaves the installation's grant in place.
+
 2. Permit that App to **create** `v*` tags. Keep independent rules forbidding tag
    updates/deletion, and retain release immutability. Do not give the App a blanket
    bypass of update/delete restrictions. Publishing never needs main write access.
@@ -224,12 +290,11 @@ must be completed before enabling publication:
 4. Keep Apple secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (p8
    contents), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Missing values fail signed
    Mac packaging. The temporary p8 file is removed after packaging.
-5. Optional Windows signing uses `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
+5. Windows candidates require `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
    `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`,
    `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
-   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Set
-   `F5_WINDOWS_SIGNING_REQUIRED=true` when available. Otherwise the installer is
-   explicitly unsigned, retaining the existing published-client policy.
+   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` in the release environment. The
+   packaging job checks the installer’s Authenticode signature and publisher.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 
@@ -319,6 +384,83 @@ report the largest known individual job queue, not a sum; the publication field
 is eligibility-to-reconciliation delay. Timing API/parse failures record null
 measurements and diagnostics without invalidating verified publication or shadow
 memoization. Summary retention is 90 days.
+
+## TestFlight
+
+**Upload iOS build to TestFlight** (`.github/workflows/release-mobile-ios.yml`) reconciles
+the iPhone app with published host betas. Each run first plans on Ubuntu. It selects the
+newest published `v*-beta.N` prerelease whose tag commit is on `main`. Drafts, stable
+releases and tags outside `main` are ignored. The run then does one of three things:
+
+- **none**: the beta is already distributed, or nothing that affects the iPhone binary
+  changed since the last distributed beta. The paths are `apps/mobile`, `packages/contracts`,
+  `packages/shared`, `patches`, `bun.lock`, the root `package.json`, the app icon, the setup
+  action and the TestFlight pipeline itself. Server changes, including the mobile API, do
+  not rebuild the app.
+- **build**: the `xcode-27` job archives the tagged commit with build number
+  `github.run_number` and uploads it. Xcode's automatic build numbering is off, so the
+  uploaded number matches. Then the Ubuntu job distributes it.
+- **distribute**: an earlier run uploaded this beta but did not finish distributing it. The
+  run distributes that build without uploading again.
+
+Distribution waits up to 30 minutes for Apple to process the build. It fails if the build
+reports non-exempt encryption. It checks that `ASC_BETA_GROUP_ID` is an internal group of
+the F5 app. If the build is not already a member, it adds it once and reads the membership
+back. It then waits up to 10 minutes for the build to reach `IN_BETA_TESTING`, which means
+internal testers can install it. Every job writes the host tag, commit, iOS version and
+result to the run summary.
+
+The What to Test note (host tag and short SHA) is best-effort. If Apple refuses it,
+distribution still succeeds, and the run summary shows a warning and "not set". Check the
+summary or the note in App Store Connect.
+
+Progress is recorded in 90-day artifacts:
+
+- `testflight-uploaded-<tag>` and `testflight-distributed-<tag>` record progress. The
+  uploaded receipt's run number is the build number. When no distributed receipt remains,
+  the next eligible beta builds once.
+- `testflight-failed-<tag>` marks a run whose upload or distribution failed. Scheduled runs
+  skip that tag until a newer beta is published or someone runs the workflow manually, so a
+  persistent signing, Apple or configuration problem does not rebuild every 30 minutes.
+- `testflight-planned-<tag>` is kept inside each run. A full rerun reuses that tag, because
+  the rerun keeps the run number and therefore the build number of the earlier attempt.
+
+Only artifacts from this workflow's runs on `main` count.
+
+A 30-minute cron and manual dispatch start the same planner, and runs are queued one at a
+time, so a cron tick never replaces a pending dispatch. There is no release trigger: a
+release run executes on the tag's ref, and releases published with `github.token` emit no
+event. Every job requires `github.ref == 'refs/heads/main'`, so signing credentials only run
+with pipeline scripts from `main`. Cron runs require the repository variable
+`F5_TESTFLIGHT_AUTOMATION=on`. Manual dispatch always runs. Set the variable to `off` to
+stop automatic builds.
+
+One-time setup:
+
+- In the `testflight` environment, set the variable `ASC_BETA_GROUP_ID` to the ID of the
+  internal **F5 M0** group. It is the last path segment of the group's URL in App Store
+  Connect. The existing `ASC_*` key needs the App Manager or Admin role.
+- Limit the `testflight` environment's deployment branches to `main`, so a modified
+  workflow on another branch cannot reach the signing credentials.
+
+Recovery:
+
+- If upload or distribution failed, use **Re-run failed jobs** or **Re-run all jobs**. A
+  rerun keeps the run number and the planned tag, so the upload job finds the existing build
+  and skips the archive. Distribution treats existing membership as success.
+- To build or distribute a specific beta, dispatch the workflow with its tag. A dispatched
+  tag builds even when no iPhone files changed, unless it is already uploaded or
+  distributed. Manual runs ignore failure receipts.
+- If Apple rejects a build (`FAILED` or `INVALID`), its build number cannot be reused.
+  Dispatch with the tag and **force_build**, which uploads it again with the new run's
+  number.
+
+Rollout: keep the variable `off` and dispatch with the latest published beta. Confirm the
+build shows **Testing** in **F5 M0** with its What to Test note, that both receipts exist,
+and that rerunning `distribute` succeeds without changes. Note whether F5 M0 has access to
+all builds and whether the membership read-back passed for it. Also confirm the uploaded
+build number equals the run number. Then set the variable to `on`. Physical iPhone
+acceptance stays manual.
 
 ## Build and validate CLI archives
 

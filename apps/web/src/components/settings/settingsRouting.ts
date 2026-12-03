@@ -5,14 +5,17 @@ export const SETTINGS_CATEGORIES = [
   "conversation",
   "keyboard",
   "notifications",
+  "phone",
   "providers",
   "threads",
   "tools",
   "browser",
   "projects",
+  "environments",
   "git",
   "accounts",
   "storage",
+  "performance",
   "archive",
   "about",
   // Only exists while a project scope is selected.
@@ -51,11 +54,15 @@ export const SETTINGS_CATEGORY_GROUPS: ReadonlyArray<SettingsCategoryGroup> = [
   {
     id: "interface",
     label: "Interface",
-    categories: ["general", "appearance", "conversation", "keyboard", "notifications"],
+    categories: ["general", "appearance", "conversation", "keyboard", "notifications", "phone"],
   },
   { id: "agents", label: "Agents", categories: ["providers", "threads", "tools", "browser"] },
-  { id: "workspace", label: "Workspace", categories: ["projects", "git"] },
-  { id: "account", label: "Account & data", categories: ["accounts", "storage", "archive"] },
+  { id: "workspace", label: "Workspace", categories: ["projects", "environments", "git"] },
+  {
+    id: "account",
+    label: "Account & data",
+    categories: ["accounts", "storage", "performance", "archive"],
+  },
   { id: "about", label: null, categories: ["about"] },
 ];
 
@@ -87,14 +94,17 @@ export const SETTINGS_CATEGORY_LABELS = {
   conversation: "Conversation",
   keyboard: "Keyboard",
   notifications: "Notifications",
+  phone: "Phone access",
   providers: "Providers",
   threads: "Threads",
   tools: "Tools",
   browser: "Browser & Computer",
   projects: "Projects",
+  environments: "Environments",
   git: "Git & GitHub",
   accounts: "Profiles & Accounts",
   storage: "Storage",
+  performance: "Performance",
   archive: "Archive",
   about: "About",
   project: "Project",
@@ -116,6 +126,7 @@ export const LEGACY_SETTINGS_ITEM_ALIASES: Readonly<Record<string, string>> = {
   "general.send-shortcut": "conversation.send-shortcut",
   "general.pr-merge-method": "git.merge-method",
   "general.default-worktree": "threads.default-workspace",
+  "general.server-health": "performance.server-health",
   // Display
   "display.diff-default": "conversation.diff-default",
   "display.diff-colors": "appearance.diff-colors",
@@ -239,6 +250,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "appearance.palette": {
     category: "appearance",
   },
+  "appearance.app-icon": {
+    category: "appearance",
+  },
   "appearance.diff-colors": {
     category: "appearance",
   },
@@ -322,7 +336,13 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "conversation.streaming": {
     category: "conversation",
   },
+  "conversation.follow-motion": {
+    category: "conversation",
+  },
   "conversation.remote-images": {
+    category: "conversation",
+  },
+  "conversation.interactive-html-pages": {
     category: "conversation",
   },
   "conversation.word-wrap": {
@@ -338,6 +358,9 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     category: "conversation",
   },
   "conversation.work-log-category": {
+    category: "conversation",
+  },
+  "conversation.work-log-earlier-turns": {
     category: "conversation",
   },
   "conversation.workflow-expand": {
@@ -381,9 +404,17 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "general.diagnostics": {
     category: "general",
   },
-  "general.server-health": {
+  "general.doctor": {
     category: "general",
   },
+  "performance.overview": { category: "performance" },
+  "performance.groups": { category: "performance" },
+  "performance.threads": { category: "performance" },
+  "performance.processes": { category: "performance" },
+  "performance.activity": { category: "performance" },
+  "performance.server-health": { category: "performance" },
+  "performance.diagnose": { category: "performance" },
+  "performance.controls": { category: "performance" },
   "general.sidebar-preview": {
     category: "general",
   },
@@ -585,6 +616,8 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
     scope: "both",
   },
   "threads.keep-awake": { category: "threads" },
+  "phone.access": { category: "phone" },
+  "phone.push": { category: "phone" },
   "threads.auto-continue": {
     category: "threads",
     scope: "both",
@@ -648,6 +681,20 @@ export interface SettingsSearch {
   readonly category: SettingsCategory;
   readonly item?: string;
   readonly project?: ProjectId;
+  /** With item `providers.instances`: the provider instance to open at its hooks. */
+  readonly instance?: string;
+  /** With `instance`: the project whose project-scoped hooks the inventory lists first. */
+  readonly instanceProject?: string;
+  /** With item `tools.mcp`: the MCP server whose detail panel opens. */
+  readonly server?: string;
+}
+
+const PROVIDER_INSTANCES_ITEM = "providers.instances";
+const MCP_SERVERS_ITEM = "tools.mcp";
+
+function boundedSearchString(search: unknown, field: "instance" | "instanceProject" | "server") {
+  const raw = (search as Record<string, unknown> | null | undefined)?.[field];
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 256 ? raw : undefined;
 }
 
 /**
@@ -662,10 +709,17 @@ export function resolveSettingsSearch(search: unknown): SettingsSearch {
   if (item) {
     const itemScope = item.scope ?? "global";
     if (itemScope === "project" && !project) return { category: "projects" };
+    const instance =
+      item.id === PROVIDER_INSTANCES_ITEM ? boundedSearchString(search, "instance") : undefined;
+    const instanceProject = instance ? boundedSearchString(search, "instanceProject") : undefined;
+    const server = item.id === MCP_SERVERS_ITEM ? boundedSearchString(search, "server") : undefined;
     return {
       category: item.category,
       item: item.id,
       ...(project && itemScope !== "global" ? { project } : {}),
+      ...(instance ? { instance } : {}),
+      ...(instanceProject ? { instanceProject } : {}),
+      ...(server ? { server } : {}),
     };
   }
 

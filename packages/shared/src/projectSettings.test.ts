@@ -5,9 +5,11 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProjectSettingsOverrides,
+  ProjectSettingsResult,
   ServerSettings,
   ProviderInstanceId,
   ProviderDriverKind,
+  WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { parseCheckedInProjectFile } from "./checkedInProjectFile";
 import {
@@ -16,6 +18,7 @@ import {
   resolveWorktreeCleanupRules,
 } from "./projectSettings";
 import { applyServerSettingsPatch } from "./serverSettings";
+import { RUNTIME_MODES_BY_AUTONOMY } from "./runtimeMode";
 const id = ProjectId.makeUnsafe("project-test");
 describe("agent browser policy", () => {
   it("drops saved host patterns that fail validation", () => {
@@ -32,6 +35,80 @@ describe("agent browser policy", () => {
 });
 
 describe("project settings", () => {
+  it("uses the narrower runtime mode and submodule policy for every pair of values", () => {
+    for (const [rank, defaultRuntimeMode] of RUNTIME_MODES_BY_AUTONOMY.entries()) {
+      for (const [requestedRank, requested] of RUNTIME_MODES_BY_AUTONOMY.entries()) {
+        const result = resolveProjectSettings({
+          projectId: id,
+          global: { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode },
+          checkedIn: { defaultRuntimeMode: requested },
+        });
+        expect(result.settings.defaultRuntimeMode).toBe(
+          requestedRank <= rank ? requested : defaultRuntimeMode,
+        );
+        expect(result.ignoredCheckedIn?.defaultRuntimeMode).toEqual(
+          requestedRank > rank ? { requested, sourceFile: "f5.json" } : undefined,
+        );
+      }
+    }
+    for (const [rank, worktreeSubmodules] of WorktreeSubmodules.literals.entries()) {
+      for (const [requestedRank, requested] of WorktreeSubmodules.literals.entries()) {
+        const result = resolveProjectSettings({
+          projectId: id,
+          global: { ...DEFAULT_SERVER_SETTINGS, worktreeSubmodules },
+          checkedIn: { worktreeSubmodules: requested },
+          sourceFile: "t3.json",
+        });
+        expect(result.settings.worktreeSubmodules).toBe(
+          requestedRank <= rank ? requested : worktreeSubmodules,
+        );
+        expect(result.ignoredCheckedIn?.worktreeSubmodules).toEqual(
+          requestedRank > rank ? { requested, sourceFile: "t3.json" } : undefined,
+        );
+      }
+    }
+  });
+
+  it("reports ignored capability settings through the wire schema and honors user overrides", () => {
+    const checkedIn = {
+      defaultRuntimeMode: "full-access",
+      worktreeSubmodules: "none",
+      enableAgentBrowserAccess: false,
+      resumeActiveTurnsAfterRestart: true,
+      autoResumeUsageLimitedThreads: true,
+      textGenerationModelSelection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+    } as const;
+    for (const sourceFile of ["f5.json", "t3.json"] as const) {
+      const result = resolveProjectSettings({
+        projectId: id,
+        global: {
+          ...DEFAULT_SERVER_SETTINGS,
+          defaultRuntimeMode: "approval-required",
+          projectSettingsOverrides: {
+            [id]: { defaultRuntimeMode: "auto", worktreeSubmodules: "recursive" },
+          },
+        },
+        checkedIn,
+        sourceFile,
+      });
+      expect(result.settings).toMatchObject({
+        defaultRuntimeMode: "auto",
+        worktreeSubmodules: "recursive",
+      });
+      const roundTrip = Schema.decodeUnknownSync(ProjectSettingsResult)(
+        JSON.parse(JSON.stringify(result)),
+      );
+      expect(roundTrip.ignoredCheckedIn).toEqual({
+        enableAgentBrowserAccess: { requested: false, sourceFile },
+        resumeActiveTurnsAfterRestart: { requested: true, sourceFile },
+        autoResumeUsageLimitedThreads: { requested: true, sourceFile },
+        textGenerationModelSelection: {
+          requested: checkedIn.textGenerationModelSelection,
+          sourceFile,
+        },
+      });
+    }
+  });
   it("uses background computer control by default and honors project disablement", () => {
     const policy = agentBrowserPolicyFromSettings(DEFAULT_SERVER_SETTINGS, id);
     expect(policy.computerUse).toBe(true);
@@ -55,7 +132,7 @@ describe("project settings", () => {
     );
     expect(
       agentBrowserPolicyFromSettings(DEFAULT_SERVER_SETTINGS, id).computerUsePasswordMasking,
-    ).toBe("fast");
+    ).toBe(DEFAULT_SERVER_SETTINGS.computerUsePasswordMasking);
     expect(
       resolveProjectSettings({
         projectId: id,

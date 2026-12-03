@@ -1,5 +1,6 @@
 import {
   defaultInstanceIdForDriver,
+  KNOWN_PROVIDER_KINDS,
   MessageId,
   EventId,
   ProjectId,
@@ -26,9 +27,11 @@ import {
   createCachedAbsolutePathComparisonNormalizer,
   deriveComposerSendState,
   deriveProviderRuntimeInfoEntries,
+  getComposerModelOptionsByInstance,
   getCustomModelOptionsByProvider,
   getProviderDispatchModelsByProvider,
   identityAbsolutePathNormalizer,
+  partitionAttachedFiles,
   readAttachedFileAbsolutePath,
   resolveClaudeSubagentModel,
   resolveComposerNativeSlashCommands,
@@ -49,6 +52,7 @@ import {
 import type { ChatMessage } from "../types";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { createTestServerProvider } from "../testServerProvider";
+import { detectComposerTrigger } from "../composer-logic";
 
 describe("composer fallback option seeding", () => {
   const requested = ProviderInstanceId.make("codex_old");
@@ -221,6 +225,69 @@ function provider(input: {
 }
 
 describe("getCustomModelOptionsByProvider", () => {
+  const emptyAppSettings = {
+    customCodexModels: [],
+    customClaudeModels: [],
+    customGrokModels: [],
+    providerModelPreferences: {},
+  };
+
+  it("has an entry for every provider kind, with no legacy catalog for newer drivers", () => {
+    const options = getCustomModelOptionsByProvider(emptyAppSettings, [
+      provider({
+        provider: "antigravity",
+        models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }],
+      }),
+    ]);
+
+    expect(Object.keys(options).toSorted()).toEqual([...KNOWN_PROVIDER_KINDS].toSorted());
+    // Antigravity, Muse, ACP and Pi list only what their instance reports.
+    expect(options.antigravity).toEqual([]);
+    expect(options.acp).toEqual([]);
+    expect(options.pi).toEqual([]);
+    expect(options.muse).toEqual([]);
+  });
+
+  it("offers no placeholder model for a live instance that reports none", () => {
+    const byInstance = getComposerModelOptionsByInstance(
+      emptyAppSettings,
+      DEFAULT_UNIFIED_SETTINGS,
+      [provider({ provider: "acp", models: [] }), provider({ provider: "pi", models: [] })],
+    );
+
+    expect(byInstance.get(defaultInstanceIdForDriver(ProviderDriverKind.make("acp")))).toEqual([]);
+    expect(byInstance.get(defaultInstanceIdForDriver(ProviderDriverKind.make("pi")))).toEqual([]);
+  });
+
+  it("builds composer picker options per instance with legacy custom models on the default", () => {
+    const providers = [
+      provider({
+        provider: "codex",
+        models: [{ slug: "gpt-5-codex", name: "GPT-5 Codex" }],
+      }),
+      provider({
+        provider: "antigravity",
+        models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }],
+      }),
+    ];
+    const byInstance = getComposerModelOptionsByInstance(
+      { ...emptyAppSettings, customCodexModels: ["my-codex-model"] },
+      DEFAULT_UNIFIED_SETTINGS,
+      providers,
+    );
+
+    expect(
+      byInstance
+        .get(defaultInstanceIdForDriver(ProviderDriverKind.make("codex")))
+        ?.map((option) => option.slug),
+    ).toEqual(["gpt-5-codex", "my-codex-model"]);
+    expect(
+      byInstance
+        .get(defaultInstanceIdForDriver(ProviderDriverKind.make("antigravity")))
+        ?.map((option) => option.slug),
+    ).toEqual(["gemini-4-neon"]);
+  });
+
   it("keeps hidden runtime models available for non-picker dispatch settings", () => {
     const providers = [
       provider({
@@ -304,7 +371,7 @@ describe("getCustomModelOptionsByProvider", () => {
     ]);
   });
 
-  it("keeps the static Cursor fallback before live discovery reports built-ins", () => {
+  it("keeps only Auto as the static Cursor fallback before the server reports its catalog", () => {
     const options = getCustomModelOptionsByProvider({
       customCodexModels: [],
       customClaudeModels: [],
@@ -312,14 +379,7 @@ describe("getCustomModelOptionsByProvider", () => {
       providerModelPreferences: {},
     });
 
-    expect(options.cursor.map((option) => option.slug)).toEqual([
-      "auto",
-      "composer-2",
-      "composer-1.5",
-      "claude-opus-4-6",
-      "claude-opus-4-5",
-      "claude-sonnet-4-6",
-    ]);
+    expect(options.cursor.map((option) => option.slug)).toEqual(["auto"]);
   });
 
   it("uses live OpenCode-discovered models instead of the static fallback list", () => {
@@ -529,6 +589,21 @@ describe("resolveClaudeSubagentModel", () => {
 });
 
 describe("buildSlashComposerMenuItems", () => {
+  it.each([
+    { prompt: "/compact", names: ["compact", "autocompact"], provider: "claudeAgent" },
+    { prompt: "/COMPACT", names: ["autocompact", "compact"], provider: "claudeAgent" },
+    { prompt: "$compact", names: ["autocompact", "compact"], provider: "codex" },
+  ] as const)("ranks the exact provider match first for $prompt", ({ prompt, names, provider }) => {
+    const trigger = detectComposerTrigger(prompt, prompt.length);
+    expect(trigger?.kind).toBe(provider === "codex" ? "skill" : "slash-command");
+    const items = buildSlashComposerMenuItems({
+      query: trigger?.query ?? "",
+      provider,
+      runtimeSlashCommands: names.map((name) => ({ name, description: name })),
+    });
+    expect(items.map((item) => item.label)).toEqual(["/compact", "/autocompact"]);
+  });
+
   it("shows Codex runtime skills in the slash menu", () => {
     expect(
       buildSlashComposerMenuItems({
@@ -1261,6 +1336,32 @@ describe("deriveComposerSendState", () => {
   });
 });
 
+describe("partitionAttachedFiles", () => {
+  it("separates path-less clipboard files from files the bridge can resolve", () => {
+    const dragged = new File(["test"], "dragged.png", { type: "image/png" });
+    const pasted = new File(["test"], "image.png", { type: "image/png" });
+
+    expect(
+      partitionAttachedFiles([dragged, pasted], {
+        isElectron: true,
+        // Electron's webUtils.getPathForFile returns "" for in-memory clipboard files.
+        desktopBridge: {
+          getPathForFile: (file) => (file === dragged ? "/Users/me/Desktop/dragged.png" : ""),
+        },
+      }),
+    ).toEqual({ withPath: [dragged], pathless: [pasted] });
+  });
+
+  it("treats every file as path-less outside Electron", () => {
+    const file = new File(["test"], "browser.png");
+
+    expect(partitionAttachedFiles([file], { isElectron: false })).toEqual({
+      withPath: [],
+      pathless: [file],
+    });
+  });
+});
+
 describe("readAttachedFileAbsolutePath", () => {
   it("prefers the desktop bridge path lookup when available", () => {
     const file = new File(["test"], "example.ts");
@@ -1519,8 +1620,6 @@ describe("buildFirstSendBootstrap", () => {
   });
 
   it("builds create-thread and worktree bootstrap for local worktree drafts", () => {
-    vi.spyOn(crypto, "randomUUID").mockReturnValue("1234abcd-0000-0000-0000-000000000000");
-
     expect(
       buildFirstSendBootstrap({
         isLocalDraftThread: true,
@@ -1561,14 +1660,13 @@ describe("buildFirstSendBootstrap", () => {
         requireWorktree: true,
         projectCwd: "/repo/project",
         baseBranch: "main",
-        branch: "t3code/1234abcd",
       },
       runSetupScript: true,
     });
   });
 
   it("builds worktree bootstrap for existing server threads", () => {
-    vi.spyOn(crypto, "randomUUID").mockReturnValue("abcddcba-0000-0000-0000-000000000000");
+    // The server names the placeholder branch from the first message.
 
     expect(
       buildFirstSendBootstrap({
@@ -1592,7 +1690,6 @@ describe("buildFirstSendBootstrap", () => {
         requireWorktree: true,
         projectCwd: "/repo/project",
         baseBranch: "main",
-        branch: "t3code/abcddcba",
       },
     });
   });

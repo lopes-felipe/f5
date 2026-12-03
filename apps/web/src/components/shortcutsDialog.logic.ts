@@ -96,6 +96,8 @@ const SHORTCUT_SECTION_DEFINITIONS: ReadonlyArray<{
       "chat.pageDown",
       "chat.scrollToBottom",
       "chat.find",
+      "timeline.nextIssue",
+      "timeline.previousIssue",
     ],
   },
   {
@@ -109,6 +111,7 @@ const SHORTCUT_SECTION_DEFINITIONS: ReadonlyArray<{
       "chat.sendAndNew",
       "workflow.new",
       "thread.stop",
+      "thread.regenerateTitle",
       "thread.togglePin",
       "project.togglePin",
       "thread.toggleSettled",

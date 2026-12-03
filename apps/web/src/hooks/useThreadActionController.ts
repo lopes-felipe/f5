@@ -70,6 +70,7 @@ export type ThreadActionId =
 export type SnoozeThreadActionId = `snooze:${string}`;
 
 const SNOOZE_ACTION_PREFIX = "snooze:";
+const titleRegenerationRequests = new Set<ThreadId>();
 
 function isSnoozeThreadActionId(actionId: ThreadActionId): actionId is SnoozeThreadActionId {
   return actionId.startsWith(SNOOZE_ACTION_PREFIX);
@@ -506,20 +507,24 @@ export function useThreadActionController(input: {
         return;
       }
       if (actionId === "regenerate-title") {
-        await api.orchestration
-          .dispatchCommand({
+        if (thread.titleRegeneration || titleRegenerationRequests.has(threadId)) return;
+        titleRegenerationRequests.add(threadId);
+        try {
+          await api.orchestration.dispatchCommand({
             type: "thread.meta.update",
             commandId: newCommandId(),
             threadId,
             regenerateTitle: true,
-          })
-          .catch((error) => {
-            toastManager.add({
-              type: "error",
-              title: "Failed to regenerate title",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            });
           });
+        } catch (error) {
+          toastManager.add({
+            type: "error",
+            title: "Failed to regenerate title",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          });
+        } finally {
+          titleRegenerationRequests.delete(threadId);
+        }
         return;
       }
       if (actionId === "title-regeneration-pending") return;

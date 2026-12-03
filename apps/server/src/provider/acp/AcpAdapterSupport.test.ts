@@ -3,8 +3,59 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { acpPermissionOutcome, mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
+import {
+  AntigravityAccountChangedError,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+} from "../antigravityAuthSupport.ts";
+import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
 
 describe("AcpAdapterSupport", () => {
+  it("explains model-write invalid params without echoing provider diagnostics", () => {
+    const mapped = mapAcpToAdapterError(
+      "acp",
+      "thread" as never,
+      "session/set_config_option",
+      EffectAcpErrors.AcpRequestError.invalidParams("private provider diagnostic"),
+      undefined,
+      false,
+      "reasoning-xl",
+    );
+    expect(mapped).toMatchObject({
+      detail:
+        'The agent did not accept the model "reasoning-xl". Choose another model for this provider, then retry.',
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: false,
+    });
+    expect(JSON.stringify(mapped)).not.toContain("private provider diagnostic");
+    expect(
+      mapAcpToAdapterError(
+        "acp",
+        "thread" as never,
+        "session/set_config_option",
+        EffectAcpErrors.AcpRequestError.authRequired("Please sign in"),
+        undefined,
+        false,
+        "reasoning-xl",
+      ).message,
+    ).toContain("Please sign in");
+  });
+
+  it.each([
+    [new AntigravityAccountChangedError(), true],
+    [new AntigravityCredentialReadError(), false],
+    [new AntigravityAuthStateUnreadableError(undefined), false],
+    [new AntigravityUpdateRequiredError("1", "2"), false],
+  ] as const)("carries a pre-session failure through delivery mapping (%s)", (cause, retryable) => {
+    const error = new EffectAcpErrors.AcpTransportError({ cause, detail: cause.message });
+    expect(
+      mapAcpToAdapterError("antigravity", "thread" as never, "session/start", error),
+    ).toMatchObject({
+      detail: expect.stringContaining(cause.message),
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: retryable,
+    });
+  });
   it("maps ACP approval decisions to permission outcomes", () => {
     const options = [
       { kind: "allow_once", optionId: "once-id", name: "Allow" },

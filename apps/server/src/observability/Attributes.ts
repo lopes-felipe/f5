@@ -1,9 +1,14 @@
 import { Cause, Exit } from "effect";
+import { redactDiagnosticText } from "../diagnostics/redactDiagnosticText.ts";
 
 export type MetricAttributeValue = string;
 export type MetricAttributes = Readonly<Record<string, MetricAttributeValue>>;
 export type TraceAttributes = Readonly<Record<string, unknown>>;
 export type ObservabilityOutcome = "success" | "failure" | "interrupt";
+
+export function redactTraceText(value: string): string {
+  return value.length > 2000 ? "[OVERSIZED_DIAGNOSTIC]" : redactDiagnosticText(value);
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -18,10 +23,11 @@ function markSeen(value: object, seen: WeakSet<object>): boolean {
 }
 
 function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (typeof value === "string") return redactTraceText(value);
+  if (value instanceof URL) return redactTraceText(value.href);
   if (
     value === null ||
     value === undefined ||
-    typeof value === "string" ||
     typeof value === "number" ||
     typeof value === "boolean"
   ) {
@@ -35,9 +41,9 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
   }
   if (value instanceof Error) {
     return {
-      name: value.name,
-      message: value.message,
-      ...(value.stack ? { stack: value.stack } : {}),
+      name: redactTraceText(value.name),
+      message: redactTraceText(value.message),
+      ...(value.stack ? { stack: redactTraceText(value.stack) } : {}),
     };
   }
   if (Array.isArray(value)) {
@@ -52,7 +58,7 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
     }
     return Object.fromEntries(
       Array.from(value.entries(), ([key, entryValue]) => [
-        String(key),
+        redactTraceText(String(key)),
         normalizeJsonValue(entryValue, seen),
       ]),
     );
@@ -64,13 +70,16 @@ function normalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet(
     return Array.from(value.values(), (entry) => normalizeJsonValue(entry, seen));
   }
   if (!isPlainObject(value)) {
-    return String(value);
+    return redactTraceText(String(value));
   }
   if (markSeen(value, seen)) {
     return "[Circular]";
   }
   return Object.fromEntries(
-    Object.entries(value).map(([key, entryValue]) => [key, normalizeJsonValue(entryValue, seen)]),
+    Object.entries(value).map(([key, entryValue]) => [
+      redactTraceText(key),
+      normalizeJsonValue(entryValue, seen),
+    ]),
   );
 }
 
@@ -79,7 +88,13 @@ export function compactTraceAttributes(
 ): TraceAttributes {
   return Object.fromEntries(
     Object.entries(attributes)
-      .filter(([, value]) => value !== undefined)
+      .filter(
+        ([key, value]) =>
+          value !== undefined &&
+          key !== "db.query.text" &&
+          key !== "db.statement" &&
+          !key.startsWith("db.query.parameter"),
+      )
       .map(([key, value]) => [key, normalizeJsonValue(value)]),
   );
 }
@@ -116,10 +131,7 @@ export function truncateTraceAttributes(attributes: TraceAttributes): TraceAttri
     return value;
   };
   return Object.fromEntries(
-    Object.entries(attributes).map(([key, value]) => [
-      key,
-      truncate(value, key === "db.query.text" ? 200 : 500),
-    ]),
+    Object.entries(attributes).map(([key, value]) => [key, truncate(value)]),
   );
 }
 

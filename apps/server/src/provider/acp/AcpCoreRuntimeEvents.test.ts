@@ -1,5 +1,7 @@
 import { ProviderDriverKind, RuntimeRequestId, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
+import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
+import { extractCommandExecutionCommand } from "../../orchestration/ingestion/runtimeIngestionHelpers.ts";
 
 import {
   makeAcpAssistantItemEvent,
@@ -12,6 +14,52 @@ import {
 } from "./AcpCoreRuntimeEvents.ts";
 
 describe("AcpCoreRuntimeEvents", () => {
+  const toolEvent = (toolCall: Parameters<typeof makeAcpToolCallEvent>[0]["toolCall"]) =>
+    makeAcpToolCallEvent({
+      stamp: { eventId: "event-1" as never, createdAt: "2026-03-27T00:00:00.000Z" },
+      provider: ProviderDriverKind.make("antigravity"),
+      threadId: "thread-1" as never,
+      turnId: TurnId.make("turn-1"),
+      toolCall,
+      rawPayload: {},
+    });
+
+  it.each([
+    [{ rawInput: { file_path: "/workspace/mockup.png" } }, "/workspace/mockup.png"],
+    [{ locations: [{ path: "images/demo.webp" }] }, "images/demo.webp"],
+    [{ rawInput: { path: "README.md" } }, undefined],
+    [{ rawInput: { path: "bad\npath.png" } }, undefined],
+    [{ rawInput: { path: "https://example.com/image.png" } }, undefined],
+    [{ rawInput: { path: "http://example.com/image.png" } }, undefined],
+    [{ rawInput: { path: "file:///workspace/image.png" } }, undefined],
+  ])("projects ACP image reads through the existing preview payload", (data, imagePath) => {
+    const event = toolEvent({ toolCallId: "read", kind: "read", status: "completed", data });
+    expect(readToolActivityPayload(event.payload)?.imagePath).toBe(imagePath);
+  });
+
+  it("omits the preview of a failed ACP image read", () => {
+    const event = toolEvent({
+      toolCallId: "read",
+      kind: "read",
+      status: "failed",
+      data: { rawInput: { path: "image.png" } },
+    });
+    expect(readToolActivityPayload(event.payload)?.imagePath).toBeUndefined();
+  });
+
+  it("keeps a commandless execute title separate from shell input", () => {
+    const event = toolEvent({
+      toolCallId: "execute",
+      kind: "execute",
+      title: "Ran command",
+      status: "inProgress",
+      data: { title: "Monitor build" },
+    });
+    expect(event.payload).toMatchObject({ itemType: "command_execution", title: "Monitor build" });
+    if (event.type !== "item.updated") throw new Error("Expected a tool update");
+    expect(extractCommandExecutionCommand(event)).toBe("[command unavailable]");
+  });
+
   it("maps session notices to warnings without assistant message events", () => {
     expect(
       makeAcpNoticeEvent({

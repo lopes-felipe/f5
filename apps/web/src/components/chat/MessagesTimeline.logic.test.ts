@@ -6,7 +6,151 @@ import {
   parseJsonObject,
   summarizeToolInputPairs,
   timelineIsAtEnd,
+  followGlideStep,
+  advanceFreshTailRows,
+  collectLiveTurnRowIds,
+  FRESH_ROW_LIVE_MS,
+  hasFreshTailRow,
+  isFreshTailRow,
 } from "./MessagesTimeline.logic";
+
+describe("collectLiveTurnRowIds", () => {
+  type Row = { id: string; kind: string; turnId?: string | null; user?: boolean };
+  const collect = (
+    rows: Row[],
+    input: { isWorking?: boolean; activeTurnId?: string | null | undefined },
+  ) =>
+    [
+      ...collectLiveTurnRowIds(rows, {
+        isWorking: input.isWorking ?? true,
+        activeTurnId: input.activeTurnId,
+        turnIdOf: (row) => row.turnId,
+        isUserMessage: (row) => row.user === true,
+      }),
+    ].toSorted();
+
+  it("is empty while idle", () => {
+    expect(collect([{ id: "a", kind: "message", turnId: "t1" }], { isWorking: false })).toEqual([]);
+  });
+
+  it("matches the running turn by id, across a steering message and without a user row", () => {
+    const rows: Row[] = [
+      { id: "old-user", kind: "message", turnId: "t1", user: true },
+      { id: "old-reply", kind: "message", turnId: "t1" },
+      { id: "work", kind: "work", turnId: "t2" },
+      { id: "steer", kind: "message", turnId: null, user: true },
+      { id: "reply", kind: "message", turnId: "t2" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, { activeTurnId: "t2" })).toEqual(["reply", "work", "working"]);
+  });
+
+  it("keeps a continuation turn's previous reply settled", () => {
+    const rows: Row[] = [
+      { id: "user", kind: "message", turnId: "t1", user: true },
+      { id: "previous-reply", kind: "message", turnId: "t1" },
+      { id: "continuation", kind: "message", turnId: "t2" },
+    ];
+    expect(collect(rows, { activeTurnId: "t2" })).toEqual(["continuation"]);
+  });
+
+  it("marks only the working row before any turn is running", () => {
+    const rows: Row[] = [
+      { id: "reply", kind: "message", turnId: "t1" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, { activeTurnId: null })).toEqual(["working"]);
+  });
+
+  it("falls back to rows after the newest user message, never the whole list", () => {
+    const rows: Row[] = [
+      { id: "a", kind: "message" },
+      { id: "user", kind: "message", user: true },
+      { id: "b", kind: "work" },
+      { id: "working", kind: "working" },
+    ];
+    expect(collect(rows, {})).toEqual(["b", "working"]);
+    expect(
+      collect(
+        rows.filter((row) => row.id !== "user"),
+        {},
+      ),
+    ).toEqual(["working"]);
+  });
+});
+
+describe("advanceFreshTailRows", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ id, kind: id === "working" ? "working" : "message" }));
+
+  it("treats the first rows and an unchanged list as nothing new", () => {
+    const first = advanceFreshTailRows(null, rows("a", "b"), 0);
+    expect(hasFreshTailRow(first, 0)).toBe(false);
+    expect(advanceFreshTailRows(first, rows("a", "b"), 10)).toBe(first);
+  });
+
+  it("marks rows appended at the tail, also above a trailing working row, until they expire", () => {
+    const first = advanceFreshTailRows(null, rows("a", "b", "working"), 0);
+    const next = advanceFreshTailRows(first, rows("a", "b", "c", "working"), 100);
+    expect(isFreshTailRow(next, "c", 100)).toBe(true);
+    expect(isFreshTailRow(next, "working", 100)).toBe(false);
+    expect(hasFreshTailRow(next, 100 + FRESH_ROW_LIVE_MS)).toBe(false);
+    const expired = advanceFreshTailRows(
+      next,
+      rows("a", "b", "c", "working"),
+      200 + FRESH_ROW_LIVE_MS,
+    );
+    expect(expired.fresh.size).toBe(0);
+  });
+
+  it("ignores prepended history and rows inserted above the last known row", () => {
+    const first = advanceFreshTailRows(null, rows("b", "c"), 0);
+    const next = advanceFreshTailRows(first, rows("a", "b", "x", "c"), 10);
+    expect(hasFreshTailRow(next, 10)).toBe(false);
+  });
+
+  it("drops a fresh row as soon as it leaves the list", () => {
+    const first = advanceFreshTailRows(null, rows("a"), 0);
+    const added = advanceFreshTailRows(first, rows("a", "optimistic"), 10);
+    expect(hasFreshTailRow(added, 10)).toBe(true);
+    const removed = advanceFreshTailRows(added, rows("a"), 20);
+    expect(hasFreshTailRow(removed, 20)).toBe(false);
+  });
+});
+
+describe("followGlideStep", () => {
+  it("eases toward the end and stops within half a pixel", () => {
+    let delta = 200;
+    let frames = 0;
+    while (delta > 0.5 && frames < 100) {
+      const move = followGlideStep(delta, 16, 700);
+      expect(move).toBeGreaterThan(0);
+      expect(move).toBeLessThanOrEqual(delta);
+      delta -= move;
+      frames += 1;
+    }
+    expect(frames).toBeGreaterThan(3);
+    expect(frames).toBeLessThan(60);
+    expect(followGlideStep(0.4, 16, 700)).toBe(0);
+  });
+
+  it("converges in the same wall time on slow frames", () => {
+    const remainingAfter = (frameMs: number, totalMs: number) => {
+      let delta = 200;
+      for (let elapsed = 0; elapsed < totalMs; elapsed += frameMs) {
+        delta -= followGlideStep(delta, frameMs, 700);
+      }
+      return delta;
+    };
+    expect(remainingAfter(100, 400)).toBeLessThan(8);
+    expect(remainingAfter(16, 400)).toBeLessThan(8);
+  });
+
+  it("jumps to half a viewport short of a far end first", () => {
+    expect(followGlideStep(2_000, 16, 400)).toBe(2_000 - 200);
+    expect(followGlideStep(500, 16, 400)).toBeLessThan(500);
+  });
+});
 
 describe("describeDynamicToolEntry", () => {
   const tool = (detail: string, overrides: { itemType?: string; toolTitle?: string } = {}) =>
@@ -132,7 +276,19 @@ import {
   findLastUserMessageRowIndex,
   findNearestMinimapMarkerIndex,
   formatWorkingLabel,
+  isThoughtOnlyAssistantMessage,
   summarizeWorkGroup,
+  summarizeWorkGroupIssues,
+  workEntryHasIssue,
+  applyWorkLogFilterToEntry,
+  workEntryHasHook,
+  isWorkEntryDetailExpandable,
+  formatWorkGroupMarkdown,
+  hasWorkGroupMarkdownContent,
+  resolveIssueJumpTarget,
+  shouldShowWorkEntryDuration,
+  workEntryDurationMs,
+  workGroupDurationMs,
   type WorkEntryClassificationSource,
   normalizeCompactToolLabel,
   resolveActiveTurnRailIndex,
@@ -394,6 +550,55 @@ describe("timeline turn rail", () => {
       },
     ]);
   });
+
+  it("points both rails at the reply when a turn replied and then ended on a thought", () => {
+    const thought = {
+      role: "assistant" as const,
+      text: "",
+      reasoningText: "Checking the queue",
+      streaming: false,
+    };
+    const rows = [
+      { id: "u1", kind: "message", message: { role: "user" as const, text: "Question" } },
+      {
+        id: "a1",
+        kind: "message",
+        message: { role: "assistant" as const, text: "Partial answer" },
+      },
+      { id: "tool", kind: "work" },
+      { id: "t1", kind: "message", showCompletionDivider: true, message: thought },
+    ];
+    expect(deriveTimelineTurnRailItems(rows).map((item) => item.assistantText)).toEqual([
+      "Partial answer",
+    ]);
+    expect(
+      deriveTimelineAssistantRailItems(rows).map(({ id, rowIndex, assistantText }) => ({
+        id,
+        rowIndex,
+        assistantText,
+      })),
+    ).toEqual([{ id: "a1", rowIndex: 1, assistantText: "Partial answer" }]);
+  });
+
+  it("labels the answer of a turn that never replied", () => {
+    const thought = { role: "assistant" as const, text: "", reasoningTokens: 40, streaming: false };
+    expect(
+      deriveTimelineAssistantRailItems([
+        { id: "u1", kind: "message", message: { role: "user", text: "Question" } },
+        {
+          id: "a0",
+          kind: "message",
+          showCompletionDivider: true,
+          message: { role: "assistant", text: "Earlier turn" },
+        },
+        { id: "t1", kind: "message", showCompletionDivider: true, message: thought },
+      ]).map(({ id, assistantText }) => ({ id, assistantText })),
+    ).toEqual([
+      { id: "a0", assistantText: "Earlier turn" },
+      { id: "t1", assistantText: "Finished without a reply" },
+    ]);
+  });
+
   it("resolves measured gutter geometry", () => {
     expect([47, 48, 0, Number.NaN].map(resolveTimelineTurnRailHasPersistentGutter)).toEqual([
       false,
@@ -614,7 +819,64 @@ describe("summarizeWorkGroup", () => {
         workEntry({ subagentType: "explore" }),
         workEntry({ tone: "error", label: "Failed" }),
       ]),
-    ).toBe("Edited 1 file · 1 agent · 1 error");
+    ).toBe("Edited 1 file · 1 agent");
+  });
+
+  it("counts a file edited or read several times once", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts", "b.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+        workEntry({ requestKind: "file-read", readPaths: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 2 files · Read 1 file");
+  });
+
+  it("counts the paths of reads detected from shell commands", () => {
+    // Shaped like commandTimelineEntry's file-read rows, which keep paths in `changedFiles`.
+    const shellRead = (changedFiles: string[]) =>
+      workEntry({ requestKind: "file-read", label: "Read file", changedFiles });
+    expect(
+      summarizeWorkGroup([
+        shellRead(["src/a.ts"]),
+        shellRead(["src/a.ts"]),
+        workEntry({ requestKind: "file-read", readPaths: ["src/a.ts"] }),
+      ]),
+    ).toBe("Read 1 file");
+    expect(summarizeWorkGroup([shellRead(["a.ts", "b.ts"])])).toBe("Read 2 files");
+  });
+
+  it("counts each pathless edit once alongside distinct paths", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-change", changedFiles: ["a.ts"] }),
+      ]),
+    ).toBe("Edited 3 files");
+  });
+
+  it("leaves errors out of the buckets, so they never fold into the remainder", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ requestKind: "file-change" }),
+        workEntry({ requestKind: "file-read" }),
+        workEntry({ searchSummary: "foo in src" }),
+        workEntry({ command: "ls", itemType: "command_execution" }),
+        workEntry({ tone: "error", label: "Failed" }),
+      ]),
+    ).toBe("Edited 1 file · Read 1 file · 1 search · Ran 1 command");
+  });
+
+  it("falls back to a step count when every entry is an error", () => {
+    expect(
+      summarizeWorkGroup([
+        workEntry({ tone: "error", label: "Failed" }),
+        workEntry({ tone: "error", label: "Failed again" }),
+      ]),
+    ).toBe("2 steps");
   });
 
   it("names at most four buckets and counts the rest as more", () => {
@@ -634,6 +896,335 @@ describe("summarizeWorkGroup", () => {
     expect(summarizeWorkGroup([workEntry({ tone: "info" }), workEntry({ tone: "thinking" })])).toBe(
       "2 steps",
     );
+  });
+});
+
+describe("summarizeWorkGroupIssues", () => {
+  it("counts errors and failed calls apart from declined calls and other issues", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        { tone: "error" },
+        { tone: "tool", status: "failed", isIssue: true },
+        { tone: "tool", status: "declined", isIssue: true },
+        { tone: "info", isIssue: true },
+        { tone: "tool", status: "completed" },
+      ]),
+    ).toEqual({ errorCount: 2, warningCount: 2 });
+  });
+
+  it("counts hooks nested under a call and each occurrence of a merged warning", () => {
+    expect(
+      summarizeWorkGroupIssues([
+        {
+          tone: "tool",
+          status: "completed",
+          nestedDiagnostics: [
+            { tone: "info", isIssue: true },
+            { tone: "error", isIssue: true },
+            { tone: "info", isIssue: false },
+          ],
+        },
+        { tone: "info", isIssue: true, warningCount: 3 },
+      ]),
+    ).toEqual({ errorCount: 1, warningCount: 4 });
+  });
+
+  it("returns one shared empty result for a group without issues", () => {
+    const first = summarizeWorkGroupIssues([{ tone: "tool", status: "completed" }]);
+    expect(first).toEqual({ errorCount: 0, warningCount: 0 });
+    expect(summarizeWorkGroupIssues([])).toBe(first);
+  });
+});
+
+describe("workEntryDurationMs", () => {
+  const at = (seconds: number) => new Date(Date.UTC(2026, 2, 4, 12, 0, seconds)).toISOString();
+
+  it("measures a completion snapshot from its recorded start", () => {
+    expect(workEntryDurationMs({ createdAt: at(5), startedAt: at(2), status: "completed" })).toBe(
+      3_000,
+    );
+  });
+
+  it("measures a coalesced call from its first snapshot to its finish", () => {
+    expect(workEntryDurationMs({ createdAt: at(1), completedAt: at(4), status: "failed" })).toBe(
+      3_000,
+    );
+  });
+
+  it("is unknown without a start, while running, or when the clock went backwards", () => {
+    expect(workEntryDurationMs({ createdAt: at(5), status: "completed" })).toBeUndefined();
+    expect(
+      workEntryDurationMs({ createdAt: at(5), startedAt: at(2), status: "inProgress" }),
+    ).toBeUndefined();
+    expect(
+      workEntryDurationMs({ createdAt: at(2), startedAt: at(5), status: "completed" }),
+    ).toBeUndefined();
+  });
+
+  it("shows durations of a second or more, and any failed call's", () => {
+    expect(shouldShowWorkEntryDuration({ status: "completed" }, 999)).toBe(false);
+    expect(shouldShowWorkEntryDuration({ status: "completed" }, 1_000)).toBe(true);
+    expect(shouldShowWorkEntryDuration({ status: "failed" }, 200)).toBe(true);
+    expect(shouldShowWorkEntryDuration({ status: "failed" }, undefined)).toBe(false);
+  });
+});
+
+describe("workGroupDurationMs", () => {
+  const at = (seconds: number) => new Date(Date.UTC(2026, 2, 4, 12, 0, seconds)).toISOString();
+
+  it("spans from the earliest start to the latest finish", () => {
+    expect(
+      workGroupDurationMs([
+        { createdAt: at(10), startedAt: at(4) },
+        { createdAt: at(6), completedAt: at(20) },
+        { createdAt: at(12) },
+      ]),
+    ).toBe(16_000);
+  });
+
+  it("is unknown for an empty group", () => {
+    expect(workGroupDurationMs([])).toBeUndefined();
+  });
+});
+
+describe("formatWorkGroupMarkdown", () => {
+  const entries = [
+    { label: "Thinking", tone: "thinking" as const },
+    { label: "Read file", tone: "tool" as const, readPaths: ["src/a.ts", "src/b.ts"] },
+    {
+      label: "Ran command",
+      tone: "tool" as const,
+      command: "bun run typecheck",
+      status: "failed" as const,
+      isIssue: true,
+    },
+    { label: "Edited file", tone: "tool" as const, changedFiles: ["src/a.ts"] },
+    { label: "Searched", tone: "tool" as const, searchSummary: "workLogFilter in src" },
+    { label: "Write file", tone: "tool" as const, status: "declined" as const, isIssue: true },
+    { label: "Hook warning", tone: "info" as const, isIssue: true, detail: "slow hook\nmore" },
+  ];
+
+  it("lists each step with its command or paths in code spans and marks failures", () => {
+    expect(formatWorkGroupMarkdown(entries, { durationMs: 221_000 })).toBe(
+      [
+        "## Work log (3m 41s)",
+        "",
+        "- Read file - `src/a.ts`, `src/b.ts`",
+        "- Ran command - `bun run typecheck`: failed",
+        "- Edited file - `src/a.ts`",
+        "- Searched - workLogFilter in src",
+        "- Write file: declined",
+        "- Hook warning - slow hook",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps only issues when asked, and drops a sub-second duration", () => {
+    expect(formatWorkGroupMarkdown(entries, { issuesOnly: true, durationMs: 400 })).toBe(
+      [
+        "## Work log",
+        "",
+        "- Ran command - `bun run typecheck`: failed",
+        "- Write file: declined",
+        "- Hook warning - slow hook",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps a call whose nested hook failed, and lists the hook under it", () => {
+    const call = {
+      label: "Ran command",
+      tone: "tool" as const,
+      status: "completed" as const,
+      command: "bun run lint",
+      nestedDiagnostics: [
+        { label: "preToolUse hook", tone: "info" as const, isIssue: false },
+        { label: "postToolUse hook (failed)", tone: "error" as const, isIssue: true },
+      ],
+    };
+    const read = { label: "Read file", tone: "tool" as const, readPaths: ["a.ts"] };
+    expect(workEntryHasIssue(call)).toBe(true);
+    expect(workEntryHasIssue(read)).toBe(false);
+    expect(formatWorkGroupMarkdown([read, call], { issuesOnly: true })).toBe(
+      ["## Work log", "", "- Ran command - `bun run lint`", "  - postToolUse hook (failed)"].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("uses the row heading it is given and guards code spans that contain backticks", () => {
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "echo `date`" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - `` echo `date` ``"].join("\n"));
+    // A longer run of backticks gets a longer fence.
+    expect(
+      formatWorkGroupMarkdown([{ label: "x", tone: "tool" as const, command: "printf '``'" }], {
+        headingOf: () => "Shell",
+      }),
+    ).toBe(["## Work log", "", "- Shell - ``` printf '``' ```"].join("\n"));
+  });
+
+  it("keeps multi-line headings and searches on their list line", () => {
+    expect(
+      formatWorkGroupMarkdown([
+        { label: "Searched\n# not a heading", tone: "tool" as const, searchSummary: "a\nb" },
+      ]),
+    ).toBe(["## Work log", "", "- Searched # not a heading - a b"].join("\n"));
+  });
+
+  it("has nothing to copy for thinking rows alone", () => {
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }])).toBe(false);
+    expect(hasWorkGroupMarkdownContent([{ tone: "thinking" }, { tone: "tool" }])).toBe(true);
+  });
+
+  it("says a command once when the row heading is the command", () => {
+    expect(
+      formatWorkGroupMarkdown(
+        [{ label: "x", tone: "tool" as const, command: "bun run lint", status: "failed" as const }],
+        { headingOf: () => "Bun run lint" },
+      ),
+    ).toBe(["## Work log", "", "- `bun run lint`: failed"].join("\n"));
+  });
+
+  it("caps long path lists", () => {
+    const paths = Array.from({ length: 7 }, (_, index) => `f${index}.ts`);
+    expect(
+      formatWorkGroupMarkdown([{ label: "Read file", tone: "tool" as const, readPaths: paths }]),
+    ).toContain("`f4.ts` +2 more");
+  });
+});
+
+describe("resolveIssueJumpTarget", () => {
+  const base = { issueRowIndices: [2, 8, 15], firstVisibleIndex: 5, lastVisibleIndex: 12 };
+
+  it("reaches an issue already in view first, either way", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: -1 })).toBe(8);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: -1 })).toBe(8);
+  });
+
+  it("works in a thread that fits on screen, including its first row", () => {
+    const short = { issueRowIndices: [0, 3], firstVisibleIndex: 0, lastVisibleIndex: 5 };
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: -1 })).toBe(3);
+    expect(resolveIssueJumpTarget({ ...short, direction: 1, lastJumpIndex: -1 })).toBe(0);
+    expect(resolveIssueJumpTarget({ ...short, direction: -1, lastJumpIndex: 3 })).toBe(0);
+  });
+
+  it("continues from the last jump while it is still in view", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: 8 })).toBe(15);
+    expect(resolveIssueJumpTarget({ ...base, direction: -1, lastJumpIndex: 8 })).toBe(2);
+  });
+
+  it("ignores a last jump the reader scrolled away from", () => {
+    expect(resolveIssueJumpTarget({ ...base, direction: 1, lastJumpIndex: 15 })).toBe(8);
+  });
+
+  it("does nothing at either end", () => {
+    expect(
+      resolveIssueJumpTarget({
+        ...base,
+        direction: 1,
+        firstVisibleIndex: 15,
+        lastJumpIndex: 15,
+        lastVisibleIndex: 20,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveIssueJumpTarget({
+        issueRowIndices: [8, 15],
+        direction: -1,
+        firstVisibleIndex: 0,
+        lastVisibleIndex: 5,
+        lastJumpIndex: -1,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveIssueJumpTarget({ ...base, issueRowIndices: [], direction: 1, lastJumpIndex: -1 }),
+    ).toBeUndefined();
+  });
+});
+
+describe("applyWorkLogFilterToEntry", () => {
+  const hook = {
+    id: "hook",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "postToolUse hook (failed)",
+    tone: "error" as const,
+    category: "hook" as const,
+    isIssue: true,
+  };
+  const review = {
+    id: "review",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "Approval review",
+    tone: "info" as const,
+    category: "review" as const,
+  };
+  const tool = {
+    id: "tool",
+    createdAt: "2026-03-04T12:00:00.000Z",
+    label: "bun run lint",
+    tone: "tool" as const,
+    category: "tool" as const,
+    nestedDiagnostics: [hook, review],
+  };
+
+  it("keeps a row whose attached results match and narrows them to the matches", () => {
+    expect(applyWorkLogFilterToEntry(tool, "all")).toBe(tool);
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toMatchObject({
+      id: "tool",
+      nestedDiagnostics: [hook],
+    });
+    expect(applyWorkLogFilterToEntry(tool, "issues")?.nestedDiagnostics).toEqual([hook]);
+    const tools = applyWorkLogFilterToEntry(tool, "tools");
+    expect(tools?.id).toBe("tool");
+    expect(tools && "nestedDiagnostics" in tools).toBe(false);
+    // The same row and filter give the same copy back.
+    expect(applyWorkLogFilterToEntry(tool, "hooks")).toBe(applyWorkLogFilterToEntry(tool, "hooks"));
+  });
+
+  it("drops rows with no match and always keeps pending approvals", () => {
+    const read = { ...tool, id: "read", nestedDiagnostics: [] };
+    expect(applyWorkLogFilterToEntry(read, "hooks")).toBeNull();
+    const approval = {
+      id: "approval",
+      createdAt: "2026-03-04T12:00:00.000Z",
+      label: "Approve command",
+      tone: "info" as const,
+      pendingApproval: {
+        requestId: "request-1",
+        requestKind: "command",
+        createdAt: "2026-03-04T12:00:00.000Z",
+      },
+    } as unknown as Parameters<typeof applyWorkLogFilterToEntry>[0];
+    for (const filter of ["tools", "hooks", "issues"] as const) {
+      expect(applyWorkLogFilterToEntry(approval, filter)).toBe(approval);
+    }
+  });
+
+  it("finds hooks attached to a call", () => {
+    expect(workEntryHasHook(tool)).toBe(true);
+    expect(workEntryHasHook({ ...tool, nestedDiagnostics: [review] })).toBe(false);
+  });
+});
+
+describe("isWorkEntryDetailExpandable", () => {
+  it("opens failed rows, multi-line or long details, and asides", () => {
+    expect(isWorkEntryDetailExpandable({ tone: "tool", status: "failed", detail: "exit 2" })).toBe(
+      true,
+    );
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "line one\nline two" })).toBe(true);
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "x".repeat(121) })).toBe(true);
+    expect(
+      isWorkEntryDetailExpandable({ tone: "info", activityKind: "native.aside", detail: "Yes." }),
+    ).toBe(true);
+  });
+
+  it("keeps short single-line details and detail-less rows inline", () => {
+    expect(isWorkEntryDetailExpandable({ tone: "tool", detail: "src/a.ts" })).toBe(false);
+    expect(isWorkEntryDetailExpandable({ tone: "tool", status: "failed" })).toBe(false);
+    expect(isWorkEntryDetailExpandable({ tone: "error", detail: "   " })).toBe(false);
   });
 });
 
@@ -657,5 +1248,31 @@ describe("findLastUserMessageRowIndex", () => {
         { kind: "message", message: { role: "assistant" } },
       ]),
     ).toBe(-1);
+  });
+});
+
+describe("isThoughtOnlyAssistantMessage", () => {
+  const base = { role: "assistant" as const, text: "", streaming: false };
+
+  it("matches finished assistant messages that carry only reasoning", () => {
+    expect(isThoughtOnlyAssistantMessage({ ...base, reasoningText: "Thinking" })).toBe(true);
+    expect(isThoughtOnlyAssistantMessage({ ...base, text: " \n", reasoningText: "Thinking" })).toBe(
+      true,
+    );
+    expect(isThoughtOnlyAssistantMessage({ ...base, reasoningTokens: 120 })).toBe(true);
+  });
+
+  it("leaves streaming, replying, empty and non-assistant messages alone", () => {
+    expect(
+      isThoughtOnlyAssistantMessage({ ...base, streaming: true, reasoningText: "Thinking" }),
+    ).toBe(false);
+    expect(
+      isThoughtOnlyAssistantMessage({ ...base, text: "Done", reasoningText: "Thinking" }),
+    ).toBe(false);
+    expect(isThoughtOnlyAssistantMessage({ ...base, reasoningText: "  " })).toBe(false);
+    expect(isThoughtOnlyAssistantMessage(base)).toBe(false);
+    expect(
+      isThoughtOnlyAssistantMessage({ ...base, role: "user", reasoningText: "Thinking" }),
+    ).toBe(false);
   });
 });

@@ -49,6 +49,58 @@ import {
 describe("WebSocket Server", () => {
   const h = createWsServerTestHarness();
   const { connections, makeTempDir, createTestServer } = h;
+  it("serves only current signed wallpaper URLs for published themes", async () => {
+    const stateDir = makeTempDir("f5-theme-http-");
+    h.server = await createTestServer({ stateDir });
+    const address = h.server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const [ws] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+    const theme = {
+      version: 1,
+      id: "wallpaper-test",
+      name: "Wallpaper",
+      parameters: { baseHue: 240, chroma: 0.15, contrast: 1 },
+    };
+    const imagePath = path.join(stateDir, "themes", theme.id + ".png");
+    fs.writeFileSync(imagePath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    expect(
+      (
+        await sendRequest(ws, WS_METHODS.serverUpdateSettings, {
+          environmentThemes: [{ ...theme, css: "a { background: url(/file.png) }" }],
+        })
+      ).error?.message,
+    ).toContain("CSS without file loads");
+    expect(
+      (
+        await sendRequest(ws, WS_METHODS.serverUpdateSettings, {
+          environmentThemes: [theme],
+        })
+      ).error,
+    ).toBeUndefined();
+    const getUrl = async () => {
+      const config = await sendRequest(ws, WS_METHODS.serverGetConfig);
+      const { themeBackgrounds } = config.result as { themeBackgrounds: Record<string, string> };
+      return new URL(themeBackgrounds[theme.id]!, "http://127.0.0.1:" + port);
+    };
+    const url = await getUrl();
+    const image = await fetch(url);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/png");
+    await image.arrayBuffer();
+    const forged = new URL(url);
+    forged.searchParams.set("signature", "0".repeat(64));
+    expect((await fetch(forged)).status).toBe(404);
+    expect((await fetch(url, { method: "POST" })).status).toBe(404);
+    fs.appendFileSync(imagePath, "changed");
+    expect((await fetch(url)).status).toBe(404);
+    const replacement = await getUrl();
+    expect(
+      (await sendRequest(ws, WS_METHODS.serverUpdateSettings, { environmentThemes: [] })).error,
+    ).toBeUndefined();
+    expect((await fetch(replacement)).status).toBe(404);
+  });
+
   it.each(["write", "setDefault", "read"] as const)(
     "invalidates changed Codex catalogs even when %s returns an error",
     async (type) => {
@@ -365,6 +417,120 @@ describe("WebSocket Server", () => {
     15000,
   );
 
+  it("routes hook approval to Codex instances with the server-resolved workspace root", async () => {
+    const workspaceRoot = makeTempDir("f5-hook-trust-");
+    const codexId = ProviderInstanceId.makeUnsafe("codex-trust-test");
+    const claudeId = ProviderInstanceId.makeUnsafe("claude-trust-test");
+    const hook = (key: string) => ({ key, token: `token-${key}` });
+    const trustHooks = vi.fn(
+      (input: { projectRoot?: string; hooks: ReadonlyArray<{ key: string; token: string }> }) =>
+        Effect.succeed({
+          trusted: input.hooks.map((entry) => entry.key),
+          skipped: [],
+          changed: [],
+          failed: [],
+        }),
+    );
+    const codex = {
+      instanceId: codexId,
+      driverKind: ProviderDriverKind.make("codex"),
+      trustHooks,
+    } as unknown as ProviderInstance;
+    const claude = {
+      instanceId: claudeId,
+      driverKind: ProviderDriverKind.make("claudeAgent"),
+      trustHooks,
+    } as unknown as ProviderInstance;
+    h.server = await createTestServer({
+      cwd: workspaceRoot,
+      providerInstanceRegistryLayer: Layer.succeed(ProviderInstanceRegistry, {
+        getInstance: (id: ProviderInstanceId) =>
+          Effect.succeed(id === codexId ? codex : id === claudeId ? claude : undefined),
+        listInstances: Effect.succeed([codex, claude]),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.acquireRelease(PubSub.unbounded<void>(), PubSub.shutdown).pipe(
+          Effect.flatMap(PubSub.subscribe),
+        ),
+      }),
+    });
+    const address = h.server.address();
+    const [ws] = await connectAndAwaitWelcome(
+      typeof address === "object" && address ? address.port : 0,
+    );
+    connections.push(ws);
+    const projectId = "hook-trust-project";
+    expect(
+      (
+        await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+          type: "project.create",
+          commandId: "hook-trust-project-create",
+          projectId,
+          title: "Hooks",
+          workspaceRoot,
+          defaultModel: "gpt-5",
+          createdAt: new Date().toISOString(),
+        })
+      ).error,
+    ).toBeUndefined();
+
+    const rejected = await sendRequest(ws, WS_METHODS.serverTrustProviderHooks, {
+      instanceId: claudeId,
+      hooks: [hook("k")],
+    });
+    expect(rejected.error?.message).toBe(
+      "Hook approval is only available for a configured Codex provider.",
+    );
+    for (const hooks of [
+      [],
+      Array.from({ length: 65 }, (_, i) => hook(`k${i}`)),
+      [{ key: "k" }],
+      // Bare keys (the pre-token shape) are no longer accepted.
+      ["k"],
+    ]) {
+      const invalid = await sendRequest(ws, WS_METHODS.serverTrustProviderHooks, {
+        instanceId: codexId,
+        hooks,
+      });
+      expect(invalid.error?.message).toContain("Invalid request format");
+    }
+    const missingProject = await sendRequest(ws, WS_METHODS.serverTrustProviderHooks, {
+      instanceId: codexId,
+      projectId: "missing-project",
+      hooks: [hook("k")],
+    });
+    expect(missingProject.error?.message).toBe("Project not found.");
+    expect(trustHooks).not.toHaveBeenCalled();
+
+    const trusted = await sendRequest(ws, WS_METHODS.serverTrustProviderHooks, {
+      instanceId: codexId,
+      projectId,
+      hooks: [hook("a"), hook("b")],
+    });
+    expect(trusted.result).toEqual({ trusted: ["a", "b"], skipped: [], changed: [], failed: [] });
+    expect(trustHooks).toHaveBeenCalledWith({
+      projectRoot: workspaceRoot,
+      hooks: [hook("a"), hook("b")],
+    });
+
+    trustHooks.mockImplementationOnce(
+      () =>
+        Effect.fail(
+          new ProviderDriverError({
+            driver: ProviderDriverKind.make("codex"),
+            instanceId: codexId,
+            detail: "invalid configuration: features.chronicle",
+          }),
+        ) as never,
+    );
+    const failed = await sendRequest(ws, WS_METHODS.serverTrustProviderHooks, {
+      instanceId: codexId,
+      hooks: [hook("a")],
+    });
+    expect(failed.error?.message).toBe("invalid configuration: features.chronicle");
+    expect(trustHooks).toHaveBeenLastCalledWith({ projectRoot: undefined, hooks: [hook("a")] });
+  });
+
   it("resolves project settings over files, replaces overrides and prunes deleted projects", async () => {
     const workspaceRoot = makeTempDir("f5-project-scope-");
     fs.writeFileSync(
@@ -466,6 +632,7 @@ describe("WebSocket Server", () => {
     expect(response.result).toEqual({
       cwd: "/my/workspace",
       keybindingsConfigPath: keybindingsPath,
+      privacy: { doNotTrack: false },
       keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
       customKeybindings: [],
       issues: [],
@@ -765,6 +932,7 @@ describe("WebSocket Server", () => {
     expect(response.result).toEqual({
       cwd: "/my/workspace",
       keybindingsConfigPath: keybindingsPath,
+      privacy: { doNotTrack: false },
       keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
       customKeybindings: [],
       issues: [],
@@ -802,6 +970,7 @@ describe("WebSocket Server", () => {
     expect(response.result).toEqual({
       cwd: "/my/workspace",
       keybindingsConfigPath: keybindingsPath,
+      privacy: { doNotTrack: false },
       keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
       customKeybindings: [],
       issues: [
@@ -899,7 +1068,6 @@ describe("WebSocket Server", () => {
       source: "keybindings",
       issues: [{ kind: "keybindings.malformed-config", message: expect.any(String) }],
       providers: defaultProviderSnapshots,
-      settings: DEFAULT_SERVER_SETTINGS,
     });
 
     const successPush = await rewriteKeybindingsAndWaitForPush(
@@ -912,7 +1080,6 @@ describe("WebSocket Server", () => {
       source: "keybindings",
       issues: [],
       providers: defaultProviderSnapshots,
-      settings: DEFAULT_SERVER_SETTINGS,
     });
   });
 
@@ -1163,6 +1330,7 @@ describe("WebSocket Server", () => {
     expect(response.result).toEqual({
       cwd: "/my/workspace",
       keybindingsConfigPath: keybindingsPath,
+      privacy: { doNotTrack: false },
       keybindings: compileMergedKeybindings(persistedConfig),
       customKeybindings: persistedConfig,
       issues: [],
@@ -1216,6 +1384,7 @@ describe("WebSocket Server", () => {
     expect(configResponse.result).toEqual({
       cwd: "/my/workspace",
       keybindingsConfigPath: keybindingsPath,
+      privacy: { doNotTrack: false },
       keybindings: compileMergedKeybindings(persistedConfig),
       customKeybindings: persistedConfig,
       issues: [],

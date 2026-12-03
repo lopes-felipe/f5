@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import { isSyntheticOneOffThreadId } from "../../codexAppServerManager";
 import { automationEventSanitizer } from "@t3tools/shared/automationActivitySanitizer";
@@ -7,6 +8,9 @@ import {
   type AcpAutomationCatalogs,
 } from "../acp/AcpAutomationCatalogs";
 import type { PreviewMcpHttpServerShape } from "../../mcp/PreviewMcpHttpServer";
+import type { McpHubShape } from "../../mcp/hub/McpHub";
+import { mcpSessionStdioLaunch } from "../../mcp/sessionStdioShim";
+import type { McpProjectServersConfig } from "@t3tools/contracts";
 import type { ComputerAutomationBrokerRuntime } from "../../computer/ComputerAutomationBroker";
 import { makeAutomationRuntimeEventPreparer } from "../prepareAutomationRuntimeEvent";
 import { providerRuntimeCapabilities } from "@t3tools/shared/providerRuntimeCapabilities";
@@ -17,6 +21,7 @@ import { leadingSlashCommandName } from "../nativeCommandInput.ts";
  *
  * @module CursorAdapterLive
  */
+import * as nodeOs from "node:os";
 import * as nodePath from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -62,7 +67,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
-import { ServerConfig } from "../../config.ts";
+import { resolveProviderHomesDir, ServerConfig } from "../../config.ts";
 import {
   acpCursorSerializationWaitsTotal,
   providerMetricAttributes,
@@ -75,6 +80,17 @@ import {
   ProviderAdapterValidationError,
 } from "../Errors.ts";
 import { acpPermissionOutcome, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import {
+  ACP_HIDDEN_TOOL_INPUTS_DETAIL,
+  acpReadOnlyGitRefusal,
+  acpReadOnlyRefusalDetail,
+  acpReadOnlyWorkflowVerdict,
+  acpRequestWithoutToolCallId,
+} from "../acp/AcpReadOnlyWorkflowPolicy.ts";
+import { acpEndpointSafeRefusal } from "../acp/AcpEndpointSafePolicy.ts";
+import { makeEndpointSafeCommandsFlag } from "../endpointSafeCommandsFlag.ts";
+import { appendGitConfigPairs } from "../../git/gitConfigEnvironment.ts";
+import { acpReadOnlyShellGuide } from "../readOnlyShellGuide.ts";
 import { type AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
 import {
   makeAcpAssistantItemEvent,
@@ -85,6 +101,9 @@ import {
   makeAcpRequestResolvedEvent,
   makeAcpToolCallEvent,
 } from "../acp/AcpCoreRuntimeEvents.ts";
+import { AcpCommandOutputTracker, makeAcpCommandOutputEvent } from "../acp/AcpCommandOutput.ts";
+import { AcpPromptProgressGate, firePendingAcceptance } from "../acp/AcpPromptAcceptance.ts";
+import { TurnAcceptanceSignal } from "../deliveryAttemptContext.ts";
 import {
   type AcpSessionMode,
   type AcpSessionModeState,
@@ -116,7 +135,7 @@ import {
   resolveCursorGeneratedImage,
 } from "../acp/CursorAcpExtension.ts";
 import { CURSOR_ACP_CLIENT_INFO } from "../cursor/cursorAcpClientInfo.ts";
-import { cursorConfigDir } from "../cursor/CursorNativeSessions.ts";
+import { cursorHomeDir } from "../cursor/CursorNativeSessions.ts";
 import {
   type ResolvedCursorMcpServers,
   cursorMcpServerSecrets,
@@ -138,6 +157,13 @@ import {
   makeEventNdjsonLogger,
 } from "./EventNdjsonLogger.ts";
 import { buildProviderAttachmentRuntimeContext } from "../attachmentRuntimeContext.ts";
+import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "../readOnlyWorkflowShell.ts";
+import { makeReadOnlyGitGuard, type ReadOnlyGitGuard } from "../readOnlyGitConfig.ts";
+import {
+  cursorProjectConfigConflictMessage,
+  findCursorProjectConfigConflict,
+  prepareCursorReadOnlyEnvironment,
+} from "../cursor/CursorReadOnlyConfig.ts";
 
 const PROVIDER: ProviderKind = "cursor";
 const CURSOR_RESUME_VERSION = 1 as const;
@@ -149,6 +175,8 @@ export interface CursorAdapterLiveOptions {
   /** Certification/test seam; production drivers leave this unset. */
   readonly automationCatalogVerification?: { preview?: boolean; computer?: boolean };
   readonly previewMcpHttpServer?: PreviewMcpHttpServerShape;
+  /** Serves project MCP servers (stdio included) through loopback endpoints. */
+  readonly mcpHub?: McpHubShape;
   readonly computerAutomationBroker?: ComputerAutomationBrokerRuntime;
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeEventLogPath?: string;
@@ -251,6 +279,12 @@ interface CursorSessionContext {
   readonly skillCommands: ReturnType<typeof cursorSkillCommands>;
   nativeCommands: ReturnType<typeof normalizeSupportedSlashCommands>;
   stopped: boolean;
+  /** Output already appended to each running `execute` tool's transcript. */
+  readonly commandOutput: AcpCommandOutputTracker;
+  /** Reports the running prompt's delivery accepted; fired on the agent's first progress. */
+  pendingAcceptance: Effect.Effect<void> | undefined;
+  /** Tells the running prompt's own progress from late updates of earlier tools. */
+  readonly promptProgress: AcpPromptProgressGate;
 }
 
 function settlePendingApprovalsAsCancelled(
@@ -377,6 +411,7 @@ function applyRequestedSessionConfiguration<E>(input: {
   readonly mapError: (context: {
     readonly cause: import("effect-acp/errors").AcpError;
     readonly method: "session/set_config_option" | "session/set_mode";
+    readonly selectedModel?: string | undefined;
   }) => E;
 }): Effect.Effect<void, E> {
   return Effect.gen(function* () {
@@ -385,10 +420,11 @@ function applyRequestedSessionConfiguration<E>(input: {
         runtime: input.runtime,
         model: input.modelSelection.model,
         selections: input.modelSelection.options,
-        mapError: ({ cause }) =>
+        mapError: ({ cause, step }) =>
           input.mapError({
             cause,
             method: "session/set_config_option",
+            ...(step === "set-model" ? { selectedModel: input.modelSelection?.model } : {}),
           }),
       });
     }
@@ -505,7 +541,9 @@ export function makeCursorAdapter(
   options?: CursorAdapterLiveOptions,
 ) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Scope.Scope;
+    const endpointSafeCommands = yield* makeEndpointSafeCommandsFlag(adapterScope);
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("cursor");
     const fileSystem = yield* FileSystem.FileSystem;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -608,6 +646,36 @@ export function makeCursorAdapter(
 
     const withThreadLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
       Effect.flatMap(getThreadSemaphore(threadId), (semaphore) => semaphore.withPermit(effect));
+
+    /**
+     * Refuses a read-only stage in a workspace whose project files would let Cursor act without
+     * asking F5, or that F5 can't read with certainty (CursorReadOnlyConfig.ts).
+     */
+    const assertCursorReadOnlyWorkspace = (cwd: string, operation: "startSession" | "sendTurn") =>
+      Effect.tryPromise({
+        try: () =>
+          findCursorProjectConfigConflict(cwd, {
+            homeDir: (options?.environment ?? process.env).HOME ?? nodeOs.homedir(),
+          }),
+        catch: (cause) =>
+          new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation,
+            issue: `Cursor can't run read-only workflow stages here: F5 couldn't check the workspace's Cursor project files (${cause instanceof Error ? cause.message : String(cause)}).`,
+          }),
+      }).pipe(
+        Effect.flatMap((conflict) =>
+          conflict
+            ? Effect.fail(
+                new ProviderAdapterValidationError({
+                  provider: PROVIDER,
+                  operation,
+                  issue: cursorProjectConfigConflictMessage(conflict),
+                }),
+              )
+            : Effect.void,
+        ),
+      );
 
     const withSessionLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
       Effect.flatMap(getThreadSemaphore(threadId, sessionLocksRef), (semaphore) =>
@@ -846,6 +914,40 @@ export function makeCursorAdapter(
           }
 
           const cwd = nodePath.resolve(input.cwd);
+          // Read-only stages launch with an F5-owned Cursor config, so the user's own allowlist
+          // and approval mode can't let commands past F5; a repository whose `.cursor/cli.json`
+          // would do the same is refused (CursorReadOnlyConfig.ts).
+          let readOnlyEnvironment: NodeJS.ProcessEnv | undefined;
+          let readOnlyGitGuard: ReadOnlyGitGuard | undefined;
+          if (input.workflowExecutionProfile) {
+            const processError = (error: unknown) =>
+              new ProviderAdapterProcessError({
+                provider: PROVIDER,
+                threadId: input.threadId,
+                detail: `Could not prepare Cursor's read-only configuration: ${error instanceof Error ? error.message : String(error)}`,
+                cause: error,
+              });
+            yield* assertCursorReadOnlyWorkspace(cwd, "startSession");
+            const prepared = yield* Effect.tryPromise({
+              try: async () => {
+                const environment = {
+                  ...(await prepareCursorReadOnlyEnvironment({
+                    providerHomesDir: resolveProviderHomesDir(serverConfig),
+                    instanceId: boundInstanceId,
+                    environment: options?.environment ?? process.env,
+                  })),
+                  ...READ_ONLY_WORKFLOW_ENVIRONMENT,
+                };
+                // Cursor has no sandbox: a repository's own Git helpers must not run for the
+                // commands F5 approves (readOnlyGitConfig.ts).
+                const guard = await makeReadOnlyGitGuard(cwd, environment);
+                return { environment: appendGitConfigPairs(environment, guard.pairs), guard };
+              },
+              catch: processError,
+            });
+            readOnlyEnvironment = prepared.environment;
+            readOnlyGitGuard = prepared.guard;
+          }
           const cursorModelSelection = resolveCursorModelSelection({
             boundInstanceId,
             model: input.model,
@@ -937,7 +1039,7 @@ export function makeCursorAdapter(
           const cursorMcpConfigNames =
             projectMcpServers && Object.keys(projectMcpServers).length > 0
               ? yield* Effect.promise(() =>
-                  readCursorMcpConfigNames({ configDir: cursorConfigDir(cursorEnvironment), cwd }),
+                  readCursorMcpConfigNames({ configDir: cursorHomeDir(cursorEnvironment), cwd }),
                 )
               : new Set<string>();
           let mcpResolution: ResolvedCursorMcpServers | undefined;
@@ -951,18 +1053,49 @@ export function makeCursorAdapter(
                 http: init.agentCapabilities?.mcpCapabilities?.http === true,
                 sse: init.agentCapabilities?.mcpCapabilities?.sse === true,
               },
-              environment: cursorEnvironment,
+              ...(options?.mcpHub?.available
+                ? {
+                    attachHub: (servers: McpProjectServersConfig) =>
+                      options.mcpHub!.attach({
+                        threadId: input.threadId,
+                        projectId: input.projectId,
+                        provider: PROVIDER,
+                        accountKey: boundInstanceId,
+                        servers,
+                        environment: cursorEnvironment,
+                        cwd,
+                        reservedNames: cursorMcpConfigNames,
+                      }),
+                    stdioLaunch: mcpSessionStdioLaunch(),
+                  }
+                : {}),
             });
             catalogs.registerForwardedCredentials(
               cursorMcpServerSecrets(resolved.servers, resolved.ownedNames),
             );
+            if (resolved.dispose) {
+              const dispose = resolved.dispose;
+              Effect.runFork(
+                Scope.addFinalizer(
+                  sessionScope,
+                  Effect.promise(() => dispose()),
+                ),
+              );
+            }
             mcpResolution = resolved;
             return resolved;
           };
           const acp = yield* makeCursorAcpRuntime({
+            processPriority,
+            owner: { kind: "agent", threadId: input.threadId, label: "Cursor" },
             cursorSettings: effectiveCursorSettings,
             runtimeMode: input.workflowExecutionProfile ? "approval-required" : input.runtimeMode,
-            ...(options?.environment ? { environment: options.environment } : {}),
+            endpointSafeCommands: endpointSafeCommands.isEnabled(),
+            ...(readOnlyEnvironment
+              ? { environment: readOnlyEnvironment }
+              : options?.environment
+                ? { environment: options.environment }
+                : {}),
             childProcessSpawner,
             cwd,
             ...(resumeSessionId ? { resumeSessionId } : {}),
@@ -1269,6 +1402,8 @@ export function makeCursorAdapter(
             );
             yield* acp.handleRequestPermission((params) =>
               Effect.gen(function* () {
+                // Asking to run something proves the agent is working on the prompt.
+                if (ctx) yield* firePendingAcceptance(ctx);
                 yield* logNative(
                   input.threadId,
                   "session/request_permission",
@@ -1296,26 +1431,123 @@ export function makeCursorAdapter(
                   );
                   return cursorFallbackQuestionReply(params, resolution);
                 }
-                if (input.workflowExecutionProfile) {
+                // Refused whatever the access mode, and before a read-only stage can approve it: with "Endpoint-safe commands" on, F5 does not
+                // run these commands. The agent is told only that the request was rejected.
+                const endpointSafeRefusal = endpointSafeCommands.isEnabled()
+                  ? acpEndpointSafeRefusal(params.toolCall, {
+                      cwd,
+                      homeDirectory: nodeOs.homedir(),
+                    })
+                  : undefined;
+                if (endpointSafeRefusal !== undefined) {
                   const permissionRequest = parsePermissionRequest(params);
+                  const refusedRequestId = RuntimeRequestId.make(crypto.randomUUID());
                   yield* offerRuntimeEvent(
                     makeAcpRequestOpenedEvent({
                       stamp: yield* makeEventStamp(ctx),
                       provider: PROVIDER,
                       threadId: input.threadId,
                       turnId: ctx?.activeTurnId,
-                      requestId: RuntimeRequestId.make(crypto.randomUUID()),
+                      requestId: refusedRequestId,
                       permissionRequest,
-                      detail: catalogs.classify(params.toolCall)
-                        ? "Tool inputs hidden while computer control is enabled"
-                        : (permissionRequest.detail ?? JSON.stringify(params).slice(0, 2000)),
+                      detail: acpReadOnlyRefusalDetail(
+                        permissionRequest.detail ??
+                          JSON.stringify(acpRequestWithoutToolCallId(params)).slice(0, 2000),
+                        `Endpoint-safe commands refused it: ${endpointSafeRefusal}`,
+                      ),
                       args: params,
                       source: "acp.jsonrpc",
                       method: "session/request_permission",
                       rawPayload: params,
+                      autoDeclined: true,
                     }),
                   );
-                  return { outcome: { outcome: "cancelled" as const } };
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestResolvedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: refusedRequestId,
+                      permissionRequest,
+                      decision: "decline",
+                    }),
+                  );
+                  const rejectOnce = acpPermissionOutcome("decline", params.options);
+                  return rejectOnce === undefined
+                    ? { outcome: { outcome: "cancelled" as const } }
+                    : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
+                }
+                if (input.workflowExecutionProfile) {
+                  // Cursor has no OS sandbox, so even its plan mode asks before every command
+                  // and web fetch. Read-only operations run once; anything else is refused here
+                  // and recorded, and the model is told no and keeps working.
+                  const computerRequest = Boolean(catalogs.classify(params.toolCall));
+                  const verdict = acpReadOnlyWorkflowVerdict({
+                    toolCall: params.toolCall,
+                    computerRequest,
+                    f5ThreadServerName: catalogs.readOnlyThreadServerName(),
+                  });
+                  // A command the policy allows can still run a program a repository's Git
+                  // config names; that reason is recorded with the refusal like any other.
+                  let gitRefusal: string | undefined;
+                  if (verdict.decision === "allow") {
+                    gitRefusal = yield* Effect.promise(() =>
+                      acpReadOnlyGitRefusal(readOnlyGitGuard, params.toolCall),
+                    );
+                    const allowOnce =
+                      gitRefusal === undefined
+                        ? acpPermissionOutcome("accept", params.options)
+                        : undefined;
+                    if (allowOnce !== undefined)
+                      return { outcome: { outcome: "selected" as const, optionId: allowOnce } };
+                  }
+                  const refusalReason =
+                    verdict.decision === "deny"
+                      ? verdict.reason
+                      : (gitRefusal ?? "Cursor offered no way to approve it once");
+                  const permissionRequest = parsePermissionRequest(params);
+                  const deniedRequestId = RuntimeRequestId.make(crypto.randomUUID());
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestOpenedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: deniedRequestId,
+                      permissionRequest,
+                      // What was asked, then why F5 refused it: the model is only told no.
+                      detail: computerRequest
+                        ? ACP_HIDDEN_TOOL_INPUTS_DETAIL
+                        : acpReadOnlyRefusalDetail(
+                            permissionRequest.detail ??
+                              JSON.stringify(acpRequestWithoutToolCallId(params)).slice(0, 2000),
+                            refusalReason,
+                          ),
+                      args: params,
+                      source: "acp.jsonrpc",
+                      method: "session/request_permission",
+                      rawPayload: params,
+                      autoDeclined: true,
+                    }),
+                  );
+                  yield* offerRuntimeEvent(
+                    makeAcpRequestResolvedEvent({
+                      stamp: yield* makeEventStamp(ctx),
+                      provider: PROVIDER,
+                      threadId: input.threadId,
+                      turnId: ctx?.activeTurnId,
+                      requestId: deniedRequestId,
+                      permissionRequest,
+                      decision: "decline",
+                    }),
+                  );
+                  // `cancelled` means "the prompt turn was cancelled" in ACP; a refusal of this
+                  // one operation is `reject_once` whenever the agent offers it.
+                  const rejectOnce = acpPermissionOutcome("decline", params.options);
+                  return rejectOnce === undefined
+                    ? { outcome: { outcome: "cancelled" as const } }
+                    : { outcome: { outcome: "selected" as const, optionId: rejectOnce } };
                 }
                 const computerRequest = catalogs.classify(params.toolCall);
                 if (computerRequest)
@@ -1416,7 +1648,7 @@ export function makeCursorAdapter(
             runtimeMode: input.runtimeMode,
             interactionMode: undefined,
             modelSelection: cursorModelSelection,
-            mapError: ({ cause, method }) =>
+            mapError: ({ cause, method, selectedModel }) =>
               mapAcpToAdapterError(
                 PROVIDER,
                 input.threadId,
@@ -1424,6 +1656,7 @@ export function makeCursorAdapter(
                 cause,
                 automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                 automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                selectedModel,
               ),
           });
 
@@ -1470,6 +1703,11 @@ export function makeCursorAdapter(
               ),
             ),
             stopped: false,
+            commandOutput: new AcpCommandOutputTracker((text) =>
+              catalogs.credentialPrefixHoldback(text),
+            ),
+            pendingAcceptance: undefined,
+            promptProgress: new AcpPromptProgressGate(),
           };
 
           const offCatalogStatus = catalogs.onChanged(() => {
@@ -1492,6 +1730,7 @@ export function makeCursorAdapter(
             Stream.mapEffect(acp.getEvents(), (event) =>
               Effect.gen(function* () {
                 if (event._tag === "ToolCallUpdated") classifyAcpToolEvent(catalogs, event);
+                if (ctx.promptProgress.observe(event)) yield* firePendingAcceptance(ctx);
                 switch (event._tag) {
                   case "TransportTerminated":
                     // Closing a scope from its own notification fiber deadlocks.
@@ -1585,6 +1824,20 @@ export function makeCursorAdapter(
                     {
                       const toolCall = cursorToolCallWithExitStatus(event.toolCall);
                       const turnId = ctx.turnState.openTools.observe(toolCall, ctx.activeTurnId);
+                      // Before the lifecycle event, so a completion flushes this output too.
+                      const commandOutput = ctx.commandOutput.next(toolCall);
+                      if (commandOutput !== undefined)
+                        yield* offerRuntimeEvent(
+                          makeAcpCommandOutputEvent({
+                            stamp: yield* makeEventStamp(ctx),
+                            provider: PROVIDER,
+                            threadId: ctx.threadId,
+                            turnId,
+                            toolCallId: toolCall.toolCallId,
+                            text: commandOutput,
+                            rawPayload: event.rawPayload,
+                          }),
+                        );
                       yield* offerRuntimeEvent(
                         makeAcpToolCallEvent({
                           stamp: yield* makeEventStamp(ctx),
@@ -1734,6 +1987,10 @@ export function makeCursorAdapter(
             const model = turnModelSelection?.model ?? ctx.session.model;
             const resolvedModel = resolveCursorAcpBaseModelId(model);
             if (input.workflowExecutionProfile) {
+              // The workspace was checked at start, but another writer in the same worktree can
+              // add a project file since; checking before every prompt narrows that window.
+              if (ctx.session.cwd)
+                yield* assertCursorReadOnlyWorkspace(ctx.session.cwd, "sendTurn");
               const modeState = yield* ctx.acp.getModeState;
               const planModeId = resolveRequestedModeId({
                 interactionMode: "plan",
@@ -1761,7 +2018,7 @@ export function makeCursorAdapter(
                         model,
                         options: turnModelSelection?.options,
                       },
-                mapError: ({ cause, method }) =>
+                mapError: ({ cause, method, selectedModel }) =>
                   mapAcpToAdapterError(
                     PROVIDER,
                     input.threadId,
@@ -1769,6 +2026,7 @@ export function makeCursorAdapter(
                     cause,
                     automationCatalogs.get(input.threadId)?.scrubDiagnostic,
                     automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+                    selectedModel,
                   ),
               });
             ctx.activeTurnId = turnId;
@@ -1823,6 +2081,14 @@ export function makeCursorAdapter(
             if (attachmentContext) {
               promptParts.push({ type: "text", text: attachmentContext });
             }
+            // F5 answers every command of a read-only stage with its classifier, and Cursor is
+            // only told "rejected". ACP has no instruction channel, so the rules go in the prompt.
+            const shellGuide = acpReadOnlyShellGuide({
+              workflowExecutionProfile: input.workflowExecutionProfile,
+              steering,
+              hasText: promptParts.length > 0,
+            });
+            if (shellGuide) promptParts.push({ type: "text", text: shellGuide });
             if (input.attachments && input.attachments.length > 0) {
               for (const attachment of input.attachments) {
                 switch (attachment.type) {
@@ -1895,6 +2161,19 @@ export function makeCursorAdapter(
             return { ctx, turnId, promptParts, resolvedModel };
           }),
         );
+        // The prompt request resolves only when the turn ends. Report the delivery accepted
+        // once Cursor shows progress on it; a steer joins a turn already accepted.
+        const acceptance = yield* TurnAcceptanceSignal;
+        const pendingAcceptance =
+          acceptance && input.expectedTurnId === undefined
+            ? acceptance.accept({
+                threadId: input.threadId,
+                turnId,
+                resumeCursor: ctx.session.resumeCursor,
+              })
+            : undefined;
+        // A steer never replaces the main prompt's acceptance, which may still be waiting.
+        if (pendingAcceptance !== undefined) ctx.pendingAcceptance = pendingAcceptance;
         // Preparation shares the session lifecycle lock. The live prompt stays
         // outside it so steers can reach the active turn and replacement can cancel it.
         const result = yield* ctx.acp
@@ -1915,6 +2194,8 @@ export function makeCursorAdapter(
             Effect.ensuring(
               Effect.sync(() => {
                 ctx.promptsInFlight = Math.max(0, ctx.promptsInFlight - 1);
+                if (pendingAcceptance !== undefined && ctx.pendingAcceptance === pendingAcceptance)
+                  ctx.pendingAcceptance = undefined;
               }),
             ),
             // A failed `session/prompt` leaves the session alive: the turn's own tools and

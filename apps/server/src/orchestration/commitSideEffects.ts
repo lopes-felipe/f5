@@ -10,18 +10,12 @@ import type { WorkspaceTransitionsShape } from "../persistence/Services/Workspac
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 import { stopThreadPullRequestWatches } from "./stopThreadPullRequestWatches.ts";
 import { usageLimitFailureKey } from "@t3tools/shared/usageLimit";
+import { makeQueueHolds } from "../nextTurnQueue/Layers/queueHolds.ts";
 import {
   bestEffortBenchmark,
   findWorkflowRun,
   materializeWorkflowBenchmark,
 } from "./workflowBenchmarkPersistence.ts";
-
-/** Queue pauses the user or environment chose, which a conversation revert must not undo. */
-const QUEUE_PAUSES_KEPT_ACROSS_REVERT: ReadonlySet<string> = new Set([
-  "manual_pause",
-  "thread_archived",
-  "worktree_missing",
-]);
 
 /** All calls run inside the engine's existing command/event transaction. */
 export function makeCommitSideEffects({
@@ -33,6 +27,7 @@ export function makeCommitSideEffects({
   readonly transitions: Option.Option<Pick<WorkspaceTransitionsShape, "cancel">>;
   readonly queueStore: Option.Option<Pick<NextTurnQueueStoreShape, "insertSubmission">>;
 }) {
+  const queueHolds = makeQueueHolds(sql);
   return (
     savedEvent: OrchestrationEvent,
     {
@@ -107,19 +102,6 @@ export function makeCommitSideEffects({
       ) {
         yield* sql`UPDATE thread_settlement_hooks SET state='canceled',updated_at=${savedEvent.occurredAt} WHERE thread_id=${savedEvent.payload.threadId} AND state='pending'`;
       }
-      if (savedEvent.type === "thread.archived") {
-        // Startup repair can precede queue subscribers. Persist the pause
-        // with the archive so a restart cannot dispatch an archived child.
-        yield* sql`INSERT INTO next_turn_queue_state
-        (thread_id, paused, pause_reason_code, pause_detail, revision, updated_at)
-        VALUES (${savedEvent.payload.threadId}, 1, 'thread_archived',
-          'Queue paused because the thread was archived.', 1, ${savedEvent.occurredAt})
-        ON CONFLICT(thread_id) DO UPDATE SET
-          paused = 1,
-          pause_reason_code = CASE WHEN paused = 1 THEN pause_reason_code ELSE 'thread_archived' END,
-          pause_detail = CASE WHEN paused = 1 THEN pause_detail ELSE 'Queue paused because the thread was archived.' END,
-          revision = revision + 1, updated_at = ${savedEvent.occurredAt}`;
-      }
       if (
         savedEvent.type === "thread.session-stop-requested" ||
         savedEvent.type === "thread.archived" ||
@@ -170,6 +152,30 @@ export function makeCommitSideEffects({
       }
       if (savedEvent.type === "thread.message-sent" && savedEvent.payload.role === "user") {
         yield* sql`DELETE FROM thread_settlement_requests WHERE thread_id=${savedEvent.payload.threadId}`;
+      }
+      if (savedEvent.type === "thread.archived") {
+        const { threadId } = savedEvent.payload;
+        const live =
+          yield* sql`SELECT 1 FROM next_turn_queue WHERE thread_id = ${threadId} AND deleted_at IS NULL LIMIT 1`;
+        if (live.length > 0) {
+          yield* queueHolds
+            .placeHold({
+              threadId,
+              kind: "archive",
+              reasonCode: "thread_archived",
+              actor: "orchestration",
+            })
+            .pipe(Effect.orDie);
+        }
+      }
+      if (savedEvent.type === "thread.unarchived") {
+        yield* queueHolds
+          .releaseHold({
+            threadId: savedEvent.payload.threadId,
+            kind: "archive",
+            actor: "orchestration",
+          })
+          .pipe(Effect.orDie);
       }
       if (savedEvent.type === "thread.message-sent") {
         yield* Effect.forEach(
@@ -298,19 +304,15 @@ export function makeCommitSideEffects({
               savedEvent.occurredAt,
             );
           yield* sql`DELETE FROM attachment_owners WHERE owner_kind = 'rewind_draft' AND owner_id = ${operationId}`;
-          const saved = (yield* sql<{
-            state: string | null;
-          }>`SELECT queue_state_json AS state FROM rewind_requests WHERE operation_id = ${operationId}`)[0];
-          const prior = saved?.state
-            ? (JSON.parse(saved.state) as {
-                paused: number;
-                pause_reason_code: string | null;
-                pause_detail: string | null;
-              })
-            : { paused: 0, pause_reason_code: null, pause_detail: null };
-          // Only the pauses this rewind set; another pause (for example a
-          // checkpoint revert) must survive the cancel.
-          yield* sql`UPDATE next_turn_queue_state SET paused = ${prior.paused}, pause_reason_code = ${prior.pause_reason_code}, pause_detail = ${prior.pause_detail}, revision = revision + 1 WHERE thread_id = ${threadId} AND pause_reason_code IN ('rewind_in_progress', 'reconciliation_required')`;
+          yield* queueHolds
+            .releaseHold({
+              threadId,
+              kind: "rewind",
+              actor: "rewind",
+              onlyIfReason: "reconciliation_required",
+              onlyIfToken: operationId,
+            })
+            .pipe(Effect.orDie);
           yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${operationId}`;
           yield* sql`DELETE FROM rewind_operations WHERE operation_id = ${operationId}`;
         } else {
@@ -325,61 +327,73 @@ export function makeCommitSideEffects({
           yield* sql`UPDATE rewind_operations SET draft_resolved_at = ${savedEvent.occurredAt} WHERE operation_id = ${operationId} AND thread_id = ${threadId} AND state = 'completed'`;
         }
       }
+      if (savedEvent.type === "thread.reverted") {
+        yield* sql`DELETE FROM checkpoint_capture_attempts AS attempt
+          WHERE attempt.thread_id = ${savedEvent.payload.threadId} AND NOT EXISTS (
+            SELECT 1 FROM projection_turns AS turn WHERE
+              turn.thread_id = attempt.thread_id AND turn.turn_id = attempt.turn_id
+          )`;
+      }
       if (savedEvent.type === "thread.reverted" && savedEvent.payload.removedTurnIds) {
         const { threadId } = savedEvent.payload;
         for (const turnId of savedEvent.payload.removedTurnIds)
           yield* sql`INSERT OR IGNORE INTO native_history_retired_turns(thread_id, turn_id, retired_at)
             VALUES (${threadId}, ${turnId}, ${savedEvent.occurredAt})`;
-        // Queued prompts were written against the abandoned branch. Keep them
-        // for review and preserve any pause the user/environment already chose.
-        yield* sql`INSERT INTO next_turn_queue_state(thread_id, paused, pause_reason_code, revision, updated_at)
-          VALUES (${threadId}, 1, 'thread_reverted', 1, ${savedEvent.occurredAt})
-          ON CONFLICT(thread_id) DO UPDATE SET paused = 1,
-            pause_reason_code = CASE WHEN paused = 1 THEN pause_reason_code ELSE 'thread_reverted' END,
-            revision = revision + 1, updated_at = ${savedEvent.occurredAt}`;
+        if (!savedEvent.payload.operationId) {
+          const removed = new Set(savedEvent.payload.removedTurnIds);
+          const turnHold = (yield* queueHolds.listHolds(threadId)).find(
+            (hold) => hold.kind === "turn",
+          );
+          if (turnHold?.turnId && removed.has(turnHold.turnId))
+            yield* queueHolds
+              .releaseHold({ threadId, kind: "turn", actor: "rewind" })
+              .pipe(Effect.orDie);
+          const queued =
+            yield* sql`SELECT 1 FROM next_turn_queue WHERE thread_id = ${threadId} AND deleted_at IS NULL LIMIT 1`;
+          if (queued.length > 0)
+            yield* queueHolds
+              .placeHold({
+                threadId,
+                kind: "lifecycle",
+                actor: "rewind",
+                reasonCode: "thread_reverted",
+              })
+              .pipe(Effect.orDie);
+        }
         yield* sql`DELETE FROM restart_turn_markers WHERE thread_id = ${threadId}`;
       }
       if (savedEvent.type === "thread.reverted" && savedEvent.payload.operationId) {
         const { operationId, threadId } = savedEvent.payload;
         yield* sql`DELETE FROM restart_turn_markers WHERE thread_id = ${threadId}`;
-        const saved = (yield* sql<{
-          state: string | null;
-        }>`SELECT queue_state_json AS state FROM rewind_requests WHERE operation_id = ${operationId}`)[0];
-        const prior = saved?.state
-          ? (JSON.parse(saved.state) as {
-              paused: number;
-              pause_reason_code: string | null;
-              pause_detail: string | null;
-            })
-          : { paused: 0, pause_reason_code: null, pause_detail: null };
         const queued =
           yield* sql`SELECT 1 FROM next_turn_queue WHERE thread_id = ${threadId} AND deleted_at IS NULL LIMIT 1`;
-        // A pause the user or the environment chose outlives the revert. Pauses
-        // about turns (failed, interrupted, ...) described turns the revert just
-        // deleted, so they go. Queued prompts were written against the discarded
-        // conversation and wait for review; with nothing queued the queue runs.
-        const next =
-          prior.paused &&
-          prior.pause_reason_code !== null &&
-          QUEUE_PAUSES_KEPT_ACROSS_REVERT.has(prior.pause_reason_code)
-            ? prior
-            : queued.length > 0
-              ? { paused: 1, pause_reason_code: "thread_reverted", pause_detail: null }
-              : { paused: 0, pause_reason_code: null, pause_detail: null };
-        // Only replaces the pause this rewind set; one set meanwhile survives.
-        yield* sql`UPDATE next_turn_queue_state SET paused = ${next.paused}, pause_reason_code = ${next.pause_reason_code}, pause_detail = ${next.pause_detail}, revision = revision + 1 WHERE thread_id = ${threadId} AND pause_reason_code IN ('rewind_in_progress', 'reconciliation_required')`;
+        yield* queueHolds
+          .releaseHold({
+            threadId,
+            kind: "rewind",
+            actor: "rewind",
+            onlyIfReason: "reconciliation_required",
+            onlyIfToken: operationId,
+          })
+          .pipe(Effect.orDie);
+        yield* queueHolds
+          .releaseHold({ threadId, kind: "turn", actor: "rewind" })
+          .pipe(Effect.orDie);
+        if (queued.length > 0)
+          yield* queueHolds
+            .placeHold({
+              threadId,
+              kind: "lifecycle",
+              actor: "rewind",
+              reasonCode: "thread_reverted",
+            })
+            .pipe(Effect.orDie);
         yield* sql`UPDATE rewind_operations SET state = 'completed', updated_at = ${savedEvent.occurredAt} WHERE operation_id = ${savedEvent.payload.operationId} AND thread_id = ${savedEvent.payload.threadId} AND state = 'files-confirmed'`;
         yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${savedEvent.payload.operationId}`;
       }
       if (savedEvent.type === "thread.conversation-revert-requested") {
-        const priorQueueState =
-          (yield* sql`SELECT paused, pause_reason_code, pause_detail FROM next_turn_queue_state WHERE thread_id = ${savedEvent.payload.threadId}`)[0] ?? {
-            paused: 0,
-            pause_reason_code: null,
-            pause_detail: null,
-          };
-        yield* sql`INSERT OR IGNORE INTO rewind_requests(operation_id, thread_id, payload_json, created_at, queue_state_json) VALUES (${savedEvent.payload.operationId}, ${savedEvent.payload.threadId}, ${JSON.stringify(savedEvent.payload)}, ${savedEvent.occurredAt}, ${JSON.stringify(priorQueueState)})`;
-        yield* sql`INSERT INTO next_turn_queue_state(thread_id, paused, pause_reason_code, revision, updated_at) VALUES (${savedEvent.payload.threadId}, 1, 'rewind_in_progress', 1, ${savedEvent.occurredAt}) ON CONFLICT(thread_id) DO UPDATE SET paused = 1, pause_reason_code = 'rewind_in_progress', revision = revision + 1`;
+        yield* sql`INSERT OR IGNORE INTO rewind_requests(operation_id, thread_id, payload_json, created_at)
+          VALUES (${savedEvent.payload.operationId}, ${savedEvent.payload.threadId}, ${JSON.stringify(savedEvent.payload)}, ${savedEvent.occurredAt})`;
       }
     });
 }

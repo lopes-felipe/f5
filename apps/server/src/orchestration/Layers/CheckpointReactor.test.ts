@@ -12,9 +12,11 @@ import path from "node:path";
 import type {
   ProviderRuntimeEvent,
   ProviderSession,
+  OrchestrationEvent,
   OrchestrationThread,
 } from "@t3tools/contracts";
 import {
+  CheckpointRef,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
@@ -24,7 +26,9 @@ import {
   TurnId,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Exit, Layer, ManagedRuntime, PubSub, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Layer, ManagedRuntime, PubSub, Scope, Stream } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { reserveCheckpointTurnCount } from "../checkpointTurnNumbers.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -48,6 +52,7 @@ import {
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { makeProjectionTurnRepository } from "../../persistence/Layers/ProjectionTurns.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import {
   OrchestrationEngineService,
@@ -59,6 +64,10 @@ import {
   type ProviderServiceShape,
 } from "../../provider/Services/ProviderService.ts";
 import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
+import {
+  restoreCheckpointRepositories,
+  scopedCheckpointRef,
+} from "../../checkpointing/checkpointRepositories.ts";
 import { ServerConfig } from "../../config.ts";
 
 const asProjectId = (value: string): ProjectId => ProjectId.makeUnsafe(value);
@@ -113,6 +122,7 @@ function createProviderServiceHarness(
     respondToRequest: () => unsupported(),
     respondToUserInput: () => unsupported(),
     respondToElicitation: () => unsupported(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: () => unsupported(),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions,
@@ -161,7 +171,7 @@ async function waitForThread(
 
 async function waitForEvent(
   engine: OrchestrationEngineShape,
-  predicate: (event: { type: string }) => boolean,
+  predicate: (event: OrchestrationEvent) => boolean,
   timeoutMs = 5000,
 ) {
   const deadline = Date.now() + timeoutMs;
@@ -184,6 +194,22 @@ async function waitForEvent(
 type WorkspaceSnapshot = ReadonlyMap<string, string>;
 
 const fakeCheckpointSnapshots = new Map<string, Map<string, WorkspaceSnapshot>>();
+const fakeCheckpointOids = new Map<string, Map<string, string>>();
+let fakeCommitCounter = 0;
+
+/** The workspace a capture records: everything but the nested repositories it excludes. */
+function snapshotCapturedWorkspace(
+  cwd: string,
+  excludePaths: ReadonlyArray<string> = [],
+): WorkspaceSnapshot {
+  const excluded = excludePaths.map((entry) => entry.replace(/\/$/, ""));
+  return new Map(
+    [...snapshotWorkspace(cwd)].filter(([file]) => {
+      const portable = file.split(path.sep).join("/");
+      return !excluded.some((entry) => portable === entry || portable.startsWith(`${entry}/`));
+    }),
+  );
+}
 
 function snapshotWorkspace(cwd: string): WorkspaceSnapshot {
   const snapshot = new Map<string, string>();
@@ -247,12 +273,20 @@ function createUnifiedDiff(before: WorkspaceSnapshot, after: WorkspaceSnapshot):
 
 const fakeCheckpointStore: CheckpointStoreShape = {
   isGitRepository: (cwd) => Effect.succeed(fs.existsSync(path.join(cwd, ".git"))),
-  captureCheckpoint: ({ cwd, checkpointRef }) =>
+  captureCheckpoint: ({ cwd, checkpointRef, excludePaths }) =>
     Effect.sync(() => {
       const snapshots = fakeCheckpointSnapshots.get(cwd) ?? new Map();
-      snapshots.set(checkpointRef, snapshotWorkspace(cwd));
+      snapshots.set(checkpointRef, snapshotCapturedWorkspace(cwd, excludePaths));
       fakeCheckpointSnapshots.set(cwd, snapshots);
+      const commitOid = (++fakeCommitCounter).toString(16).padStart(40, "0");
+      const oids = fakeCheckpointOids.get(cwd) ?? new Map();
+      oids.set(checkpointRef, commitOid);
+      fakeCheckpointOids.set(cwd, oids);
+      return { commitOid, reusable: true };
     }),
+  // Without a fingerprint every capture is a full one, as before the fast path.
+  fingerprintWorkspace: () => Effect.succeed(null),
+  reuseCheckpoint: () => Effect.succeed(false),
   hasCheckpointRef: ({ cwd, checkpointRef }) =>
     Effect.succeed(fakeCheckpointSnapshots.get(cwd)?.has(checkpointRef) ?? false),
   restoreCheckpoint: ({ cwd, checkpointRef }) =>
@@ -264,6 +298,7 @@ const fakeCheckpointStore: CheckpointStoreShape = {
       restoreWorkspace(cwd, snapshot);
       return true;
     }),
+  streamCheckpointDiff: () => Effect.die("unused"),
   diffCheckpoints: ({ cwd, fromCheckpointRef, toCheckpointRef }) =>
     Effect.gen(function* () {
       const snapshots = fakeCheckpointSnapshots.get(cwd);
@@ -283,7 +318,28 @@ const fakeCheckpointStore: CheckpointStoreShape = {
       const snapshots = fakeCheckpointSnapshots.get(cwd);
       for (const checkpointRef of checkpointRefs) {
         snapshots?.delete(checkpointRef);
+        fakeCheckpointOids.get(cwd)?.delete(checkpointRef);
       }
+    }),
+};
+
+/** Fingerprints a workspace by its captured contents and reuses commits like the live store. */
+const fingerprintingCheckpointStore: CheckpointStoreShape = {
+  ...fakeCheckpointStore,
+  // Capturing clearly outlasts listing, as in a repository with fsmonitor, so the reactor
+  // keeps fingerprinting however fast the machine is.
+  captureCheckpoint: (input) =>
+    Effect.sleep("50 millis").pipe(Effect.andThen(fakeCheckpointStore.captureCheckpoint(input))),
+  fingerprintWorkspace: ({ cwd, excludePaths }) =>
+    Effect.sync(() => JSON.stringify([...snapshotCapturedWorkspace(cwd, excludePaths)].toSorted())),
+  reuseCheckpoint: ({ cwd, sourceRef, sourceOid, targetRef }) =>
+    Effect.sync(() => {
+      const oids = fakeCheckpointOids.get(cwd);
+      const snapshot = fakeCheckpointSnapshots.get(cwd)?.get(sourceRef);
+      if (oids?.get(sourceRef) !== sourceOid || snapshot === undefined) return false;
+      fakeCheckpointSnapshots.get(cwd)!.set(targetRef, snapshot);
+      oids.set(targetRef, sourceOid);
+      return true;
     }),
 };
 
@@ -352,7 +408,7 @@ async function waitForGitRefExists(cwd: string, ref: string, timeoutMs = 5000) {
 
 describe("CheckpointReactor", () => {
   let runtime: ManagedRuntime.ManagedRuntime<
-    OrchestrationEngineService | CheckpointReactor | CheckpointStore,
+    OrchestrationEngineService | CheckpointReactor | CheckpointStore | SqlClient.SqlClient,
     unknown
   > | null = null;
   let scope: Scope.Closeable | null = null;
@@ -386,6 +442,7 @@ describe("CheckpointReactor", () => {
     readonly threadWorktreePath?: string | null;
     readonly providerSessionCwd?: string;
     readonly stallStartupQuiescence?: boolean;
+    readonly deferStart?: boolean;
     /** Records published receipts instead of using the live bus. */
     readonly receipts?: Array<OrchestrationRuntimeReceipt>;
   }) {
@@ -419,9 +476,21 @@ describe("CheckpointReactor", () => {
                         cwd: target,
                         args: ["symbolic-ref", "HEAD"],
                       })).stdout
-                    : execFileSync("git", ["symbolic-ref", "HEAD"], {
-                        cwd: target,
-                        encoding: "utf8",
+                    : yield* Effect.try({
+                        // A detached HEAD or a folder without Git has no branch.
+                        try: () =>
+                          execFileSync("git", ["symbolic-ref", "HEAD"], {
+                            cwd: target,
+                            encoding: "utf8",
+                            stdio: ["ignore", "pipe", "ignore"],
+                          }),
+                        catch: () =>
+                          new GitCommandError({
+                            cwd: target,
+                            operation: "checkpoint.verifyBranch",
+                            command: "symbolic-ref",
+                            detail: "HEAD is not on a branch",
+                          }),
                       }),
                 );
                 return { canonicalRoot: target, commonDir: path.join(target, ".git"), branch };
@@ -446,13 +515,17 @@ describe("CheckpointReactor", () => {
         Layer.succeed(CheckpointStore, options?.checkpointStore ?? fakeCheckpointStore),
       ),
       Layer.provideMerge(
-        Layer.succeed(ProjectionTurnRepository, {
-          listTerminalUnquiesced: options?.stallStartupQuiescence
-            ? Effect.never
-            : Effect.succeed([]),
-        } as never),
+        Layer.effect(
+          ProjectionTurnRepository,
+          Effect.map(makeProjectionTurnRepository, (repository) =>
+            options?.stallStartupQuiescence
+              ? { ...repository, listTerminalUnquiesced: Effect.never }
+              : repository,
+          ),
+        ).pipe(Layer.provide(SqlitePersistenceMemory)),
       ),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(SqlitePersistenceMemory),
       Layer.provideMerge(NodeServices.layer),
     );
 
@@ -462,8 +535,11 @@ describe("CheckpointReactor", () => {
     );
     const reactor = await runtime.runPromise(Effect.service(CheckpointReactor));
     const checkpointStore = await runtime.runPromise(Effect.service(CheckpointStore));
-    scope = await Effect.runPromise(Scope.make("sequential"));
-    await Effect.runPromise(reactor.start.pipe(Scope.provide(scope)));
+    const start = async () => {
+      scope = await Effect.runPromise(Scope.make("sequential"));
+      await Effect.runPromise(reactor.start.pipe(Scope.provide(scope)));
+    };
+    if (!options?.deferStart) await start();
     const drain = () => Effect.runPromise(reactor.drain);
 
     const createdAt = new Date().toISOString();
@@ -519,9 +595,12 @@ describe("CheckpointReactor", () => {
 
     return {
       engine,
+      reactor,
       provider,
       cwd,
       drain,
+      start,
+      sql: await runtime.runPromise(Effect.service(SqlClient.SqlClient)),
     };
   }
 
@@ -530,10 +609,11 @@ describe("CheckpointReactor", () => {
     { shared: false, checkout: "agent-selected", injected: true },
     // A tag that shares the branch's name must not make it read as heads/<name>.
     { shared: false, checkout: "agent-selected", tagged: true },
+    // The folder is the identity, so a thread sharing it follows it as well.
     { shared: true, checkout: "agent-selected" },
     { shared: false, checkout: "t3code/abcdef01" },
   ])(
-    "follows only an exclusive non-temporary checkout: %j",
+    "follows the folder's non-temporary branch at the end of a turn: %j",
     async ({ shared, checkout, injected, tagged }) => {
       const execute = vi.fn(() =>
         Effect.succeed({ code: 0, stdout: `refs/heads/${checkout}\n`, stderr: "" }),
@@ -621,15 +701,17 @@ describe("CheckpointReactor", () => {
         payload: { state: "completed" },
       });
       const thread = await waitForThread(harness.engine, (entry) => entry.checkpoints.length === 1);
-      expect(thread.branch).toBe(
-        !shared && checkout === "agent-selected" ? checkout : "t3code/1234abcd",
-      );
+      const followed = checkout === "agent-selected";
+      expect(thread.branch).toBe(followed ? checkout : "t3code/1234abcd");
       expect(thread.worktreePath).toBe(harness.cwd);
+      expect(
+        thread.activities
+          .filter((activity) => activity.kind === "workspace.branch-changed")
+          .map((activity) => activity.summary),
+      ).toEqual(followed ? ["Now on agent-selected (was t3code/1234abcd)"] : []);
       if (injected)
         expect(execute).toHaveBeenCalledWith(
-          expect.objectContaining({
-            operation: "checkpoint.syncBranch",
-          }),
+          expect.objectContaining({ operation: "checkpoint.verifyBranch" }),
         );
     },
   );
@@ -723,6 +805,439 @@ describe("CheckpointReactor", () => {
         "README.md",
       ),
     ).toBe("v2\n");
+  });
+
+  it("settles an overlapped checkpoint without replacing the next turn", async () => {
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const first = TurnId.makeUnsafe("first");
+    const second = TurnId.makeUnsafe("second");
+    const firstRef = checkpointRefForThreadTurn(threadId, 1);
+    const entered = Effect.runSync(Deferred.make<void>());
+    const release = Effect.runSync(Deferred.make<void>());
+    const capture = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) =>
+      Effect.gen(function* () {
+        if (input.checkpointRef === firstRef) {
+          yield* Deferred.succeed(entered, undefined);
+          yield* Deferred.await(release);
+        }
+        return yield* fakeCheckpointStore.captureCheckpoint(input);
+      }),
+    );
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: { ...fakeCheckpointStore, captureCheckpoint: capture },
+    });
+    const session = (activeTurnId: TurnId | null, seconds: number) => {
+      const createdAt = new Date(Date.UTC(2026, 3, 23, 10, 0, seconds)).toISOString();
+      return Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`session-${seconds}`),
+          threadId,
+          session: {
+            threadId,
+            status: activeTurnId ? "running" : "ready",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+    };
+    await session(first, 1);
+    await session(null, 2);
+    await Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout("3 seconds")));
+    try {
+      await session(second, 3);
+      const count = await Effect.runPromise(
+        reserveCheckpointTurnCount(harness.sql, threadId, second),
+      );
+      expect(count).toBe(2);
+      const createdAt = new Date(Date.UTC(2026, 3, 23, 10, 0, 3)).toISOString();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.makeUnsafe("late-first-diff-without-overlap-marker"),
+          threadId,
+          turnId: first,
+          checkpointTurnCount: 1,
+          checkpointRef: CheckpointRef.makeUnsafe("provider-diff:first"),
+          status: "missing",
+          completedAt: createdAt,
+          files: [],
+          createdAt,
+        }),
+      );
+      expect(
+        (await Effect.runPromise(harness.engine.getReadModel())).threads[0]?.latestTurn?.turnId,
+      ).toBe(second);
+      expect(
+        await Effect.runPromise(
+          harness.sql`SELECT latest_turn_id FROM projection_threads WHERE thread_id = ${threadId}`,
+        ),
+      ).toEqual([{ latest_turn_id: second }]);
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.makeUnsafe("second-provider-diff"),
+          threadId,
+          turnId: second,
+          checkpointTurnCount: count,
+          checkpointRef: CheckpointRef.makeUnsafe("provider-diff:second"),
+          status: "missing",
+          completedAt: createdAt,
+          files: [],
+          createdAt,
+        }),
+      );
+      expect(capture.mock.calls.map(([input]) => input.checkpointRef)).toEqual([firstRef]);
+    } finally {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+    }
+
+    await waitForEvent(
+      harness.engine,
+      (event) => event.type === "thread.turn-processing-quiesced" && event.payload.turnId === first,
+    );
+    const running = await waitForThread(
+      harness.engine,
+      (thread) => thread.latestTurn?.turnId === second && thread.checkpoints.length === 2,
+    );
+    expect(running.checkpoints[0]).toMatchObject({
+      turnId: first,
+      checkpointOverlappedAt: expect.any(String),
+    });
+    expect(running.activities.some((activity) => activity.kind === "checkpoint.overlapped")).toBe(
+      true,
+    );
+
+    await session(null, 4);
+    await waitForEvent(
+      harness.engine,
+      (event) =>
+        event.type === "thread.turn-processing-quiesced" && event.payload.turnId === second,
+    );
+    expect(capture.mock.calls.map(([input]) => input.checkpointRef)).toEqual([
+      firstRef,
+      checkpointRefForThreadTurn(threadId, 2),
+    ]);
+  });
+
+  it("reserves the older turn before the next turn's diff placeholder reserves its number", async () => {
+    const harness = await createHarness({ deferStart: true, seedFilesystemCheckpoints: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const older = asTurnId("checkpoint-waiting-for-workspace");
+    const later = asTurnId("checkpoint-diff-reserved-first");
+    for (const [index, turnId] of [older, null, later].entries()) {
+      const createdAt = new Date(Date.UTC(2026, 8, 1, 0, 0, index)).toISOString();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`checkpoint-order-session-${index}`),
+          threadId,
+          session: {
+            threadId,
+            status: turnId ? "running" : "ready",
+            activeTurnId: turnId,
+            providerName: "codex",
+            runtimeMode: "full-access",
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+    }
+    expect(await Effect.runPromise(reserveCheckpointTurnCount(harness.sql, threadId, later))).toBe(
+      2,
+    );
+    expect(await Effect.runPromise(reserveCheckpointTurnCount(harness.sql, threadId, older))).toBe(
+      1,
+    );
+  });
+
+  it("settles historical turns without capturing newer files and exposes interrupted capture retry", async () => {
+    const capture = vi.fn(fakeCheckpointStore.captureCheckpoint);
+    const harness = await createHarness({
+      deferStart: true,
+      seedFilesystemCheckpoints: false,
+      checkpointStore: { ...fakeCheckpointStore, captureCheckpoint: capture },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const old = asTurnId("checkpoint-startup-old");
+    const latest = asTurnId("checkpoint-startup-latest");
+    for (const [index, turnId] of [old, null, latest, null].entries()) {
+      const createdAt = new Date(Date.UTC(2026, 8, 1, 0, 0, index)).toISOString();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe(`checkpoint-startup-session-${index}`),
+          threadId,
+          session: {
+            threadId,
+            status: turnId ? "running" : "ready",
+            activeTurnId: turnId,
+            providerName: "codex",
+            runtimeMode: "full-access",
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+    }
+    await Effect.runPromise(harness.sql`INSERT INTO checkpoint_capture_attempts(thread_id, turn_id, attempted_at)
+      VALUES (${threadId}, ${latest}, '2026-09-01T00:00:03.000Z')`);
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "newer edits\n");
+    await harness.start();
+    const settled = await waitForThread(
+      harness.engine,
+      (thread) =>
+        thread.latestTurn?.turnId === latest && thread.latestTurn.processingQuiescedAt !== null,
+    );
+    expect(settled.activities).toContainEqual(
+      expect.objectContaining({ kind: "checkpoint.capture.failed", turnId: latest, tone: "error" }),
+    );
+    expect(
+      await Effect.runPromise(harness.sql`SELECT turn_id FROM projection_turns
+      WHERE thread_id = ${threadId} AND processing_quiesced_at IS NOT NULL ORDER BY turn_id`),
+    ).toEqual([{ turn_id: latest }, { turn_id: old }]);
+    expect(capture).not.toHaveBeenCalled();
+    const retryCapture = harness.reactor.retryCapture;
+    if (!retryCapture) throw new Error("The live checkpoint reactor must support retries.");
+    await Effect.runPromise(retryCapture({ threadId, turnId: latest }));
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
+  it("saves other repositories when a capture fails and attempts each turn only once", async () => {
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const turnId = asTurnId("partial-turn");
+    const nestedCapture = vi.fn();
+    let unavailable = true;
+    const capture = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) => {
+      if (path.basename(input.cwd) === "unavailable") {
+        nestedCapture(input.checkpointRef);
+        if (unavailable)
+          return Effect.fail(
+            new CheckpointInvariantError({
+              operation: "captureCheckpoint",
+              detail: "Repository was unavailable",
+            }),
+          );
+      }
+      return fakeCheckpointStore.captureCheckpoint(input);
+    });
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: { ...fakeCheckpointStore, captureCheckpoint: capture },
+    });
+    fs.mkdirSync(path.join(harness.cwd, "unavailable", ".git"), { recursive: true });
+    const completed = {
+      type: "turn.completed" as const,
+      turnId,
+      threadId,
+      provider: "codex" as const,
+      eventId: EventId.makeUnsafe("partial-turn-completed"),
+      createdAt: new Date().toISOString(),
+      payload: { state: "completed" },
+    };
+    harness.provider.emit(completed);
+    await waitForEvent(harness.engine, (event) => event.type === "thread.turn-processing-quiesced");
+    harness.provider.emit({ ...completed, eventId: EventId.makeUnsafe("duplicate-completion") });
+    await harness.drain();
+    const model = await Effect.runPromise(harness.engine.getReadModel());
+    const thread = model.threads.find((entry) => entry.id === threadId)!;
+    expect(thread.checkpoints).toHaveLength(1);
+    expect(
+      thread.activities.find((activity) => activity.summary === "Partial checkpoint captured"),
+    ).toMatchObject({ payload: { skippedRepos: ["unavailable"], captureMs: expect.any(Number) } });
+    expect(nestedCapture).toHaveBeenCalledTimes(1);
+    unavailable = false;
+    const later = { ...completed, turnId: asTurnId("after-partial-turn") };
+    harness.provider.emit({
+      ...later,
+      type: "turn.started",
+      eventId: EventId.makeUnsafe("after-partial-start"),
+    });
+    await harness.drain();
+    harness.provider.emit({ ...later, eventId: EventId.makeUnsafe("after-partial-done") });
+    await waitForThread(harness.engine, (entry) => entry.checkpoints.length === 2);
+    const repo = { path: path.join(harness.cwd, "unavailable"), relativePath: "unavailable" };
+    expect(nestedCapture.mock.calls.flat()).toEqual(
+      [1, 2].map((count) => scopedCheckpointRef(checkpointRefForThreadTurn(threadId, count), repo)),
+    );
+    expect(
+      await Effect.runPromise(
+        fakeCheckpointStore.hasCheckpointRef({
+          cwd: repo.path,
+          checkpointRef: scopedCheckpointRef(checkpointRefForThreadTurn(threadId, 1), repo),
+        }),
+      ),
+    ).toBe(false);
+    const restoreCheckpoint = vi.fn<CheckpointStoreShape["restoreCheckpoint"]>(() =>
+      Effect.succeed(true),
+    );
+    const rewind = await Effect.runPromise(
+      restoreCheckpointRepositories(
+        { ...fakeCheckpointStore, restoreCheckpoint },
+        [{ path: harness.cwd, relativePath: "." }, repo],
+        checkpointRefForThreadTurn(threadId, 1),
+      ),
+    );
+    expect(rewind).toEqual({ restored: true, skipped: [repo] });
+    expect(restoreCheckpoint.mock.calls.map(([input]) => input.cwd)).toEqual([harness.cwd]);
+  });
+
+  it("reuses unchanged repositories' checkpoints and diffs only the changed ones", async () => {
+    const captureCheckpoint = vi.fn(fingerprintingCheckpointStore.captureCheckpoint);
+    const reuseCheckpoint = vi.fn(fingerprintingCheckpointStore.reuseCheckpoint);
+    const diffCheckpoints = vi.fn(fingerprintingCheckpointStore.diffCheckpoints);
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: {
+        ...fingerprintingCheckpointStore,
+        captureCheckpoint,
+        reuseCheckpoint,
+        diffCheckpoints,
+      },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const repositories = {
+      root: { path: harness.cwd, relativePath: "." },
+      a: { path: path.join(harness.cwd, "a"), relativePath: "a" },
+      b: { path: path.join(harness.cwd, "b"), relativePath: "b" },
+    };
+    for (const name of ["a", "b"] as const) {
+      fs.mkdirSync(path.join(repositories[name].path, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(repositories[name].path, "file.txt"), "v1\n", "utf8");
+    }
+    const refFor = (name: keyof typeof repositories, turnCount: number) =>
+      scopedCheckpointRef(checkpointRefForThreadTurn(threadId, turnCount), repositories[name]);
+    const nameOf = (cwd: string) =>
+      (Object.keys(repositories) as Array<keyof typeof repositories>).find(
+        (name) => repositories[name].path === cwd,
+      );
+    const capturedAt = (turnCount: number) =>
+      captureCheckpoint.mock.calls
+        .map(([input]) => input)
+        .filter((input) => input.checkpointRef === refFor(nameOf(input.cwd)!, turnCount))
+        .map((input) => nameOf(input.cwd))
+        .toSorted();
+    const runTurn = async (turn: number) => {
+      const turnId = asTurnId(`turn-${turn}`);
+      harness.provider.emit({
+        type: "turn.started",
+        eventId: EventId.makeUnsafe(`evt-reuse-started-${turn}`),
+        provider: "codex",
+        createdAt: new Date().toISOString(),
+        threadId,
+        turnId,
+      });
+      await harness.drain();
+      return async () => {
+        harness.provider.emit({
+          type: "turn.completed",
+          eventId: EventId.makeUnsafe(`evt-reuse-completed-${turn}`),
+          provider: "codex",
+          createdAt: new Date().toISOString(),
+          threadId,
+          turnId,
+          payload: { state: "completed" },
+        });
+        await waitForEvent(
+          harness.engine,
+          (event) =>
+            event.type === "thread.turn-processing-quiesced" && event.payload.turnId === turnId,
+        );
+        return waitForThread(harness.engine, (entry) => entry.checkpoints.length === turn);
+      };
+    };
+
+    // The baseline has nothing to reuse: every repository gets a full capture.
+    const completeFirst = await runTurn(1);
+    expect(capturedAt(0)).toEqual(["a", "b", "root"]);
+    fs.writeFileSync(path.join(repositories.a.path, "file.txt"), "v2\n", "utf8");
+    const first = await completeFirst();
+
+    expect(capturedAt(1)).toEqual(["a"]);
+    expect(reuseCheckpoint.mock.calls.map(([input]) => nameOf(input.cwd)).toSorted()).toEqual([
+      "b",
+      "root",
+    ]);
+    expect(fakeCheckpointOids.get(repositories.b.path)?.get(refFor("b", 1))).toBe(
+      fakeCheckpointOids.get(repositories.b.path)?.get(refFor("b", 0)),
+    );
+    expect(diffCheckpoints.mock.calls.map(([input]) => nameOf(input.cwd))).toEqual(["a"]);
+    expect(first.checkpoints[0]?.files).toEqual([
+      expect.objectContaining({ path: "file.txt", repositoryPath: "a" }),
+    ]);
+
+    // An already-dirty file edited again is captured; a moved source ref is not reused.
+    fakeCheckpointOids.get(repositories.b.path)!.set(refFor("b", 1), "f".repeat(40));
+    reuseCheckpoint.mockClear();
+    const completeSecond = await runTurn(2);
+    fs.writeFileSync(path.join(repositories.a.path, "file.txt"), "v3\n", "utf8");
+    const second = await completeSecond();
+
+    expect(capturedAt(2)).toEqual(["a", "b"]);
+    expect(reuseCheckpoint.mock.calls.map(([input]) => nameOf(input.cwd)).toSorted()).toEqual([
+      "b",
+      "root",
+    ]);
+    expect(second.checkpoints.find((entry) => entry.checkpointTurnCount === 2)?.files).toEqual([
+      expect.objectContaining({ path: "file.txt", repositoryPath: "a" }),
+    ]);
+  });
+
+  it("stops fingerprinting a repository where listing costs about as much as capturing", async () => {
+    const listings: Array<string | undefined> = [];
+    const captureCheckpoint = vi.fn(fingerprintingCheckpointStore.captureCheckpoint);
+    const harness = await createHarness({
+      seedFilesystemCheckpoints: false,
+      checkpointStore: {
+        ...fingerprintingCheckpointStore,
+        captureCheckpoint,
+        fingerprintWorkspace: (input) =>
+          Effect.sync(() => void listings.push(input.commitOid)).pipe(
+            Effect.andThen(Effect.sleep("200 millis")),
+            Effect.andThen(fingerprintingCheckpointStore.fingerprintWorkspace(input)),
+          ),
+      },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const turnId = asTurnId("turn-costly");
+    harness.provider.emit({
+      type: "turn.started",
+      eventId: EventId.makeUnsafe("evt-costly-started"),
+      provider: "codex",
+      createdAt: new Date().toISOString(),
+      threadId,
+      turnId,
+    });
+    await harness.drain();
+    // The baseline measured a listing slower than its capture.
+    expect(listings).toHaveLength(2);
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v2\n", "utf8");
+    harness.provider.emit({
+      type: "turn.completed",
+      eventId: EventId.makeUnsafe("evt-costly-completed"),
+      provider: "codex",
+      createdAt: new Date().toISOString(),
+      threadId,
+      turnId,
+      payload: { state: "completed" },
+    });
+    await waitForThread(
+      harness.engine,
+      (entry) =>
+        entry.latestTurn?.turnId === turnId && entry.latestTurn.processingQuiescedAt !== null,
+    );
+    await harness.drain();
+    expect(listings).toHaveLength(2);
+    expect(captureCheckpoint).toHaveBeenCalledTimes(2);
   });
 
   it("captures and quiesces from the durable domain completion path without turn.completed", async () => {
@@ -1252,23 +1767,26 @@ describe("CheckpointReactor", () => {
   ] as const)(
     "settles the turn without a checkpoint and reports only real failures: $scenario",
     async ({ scenario, failureTones }) => {
-      const captureCheckpoint = vi.fn(({ cwd }: { readonly cwd: string }) =>
-        scenario === "unsupported"
-          ? Effect.fail(
-              new CheckpointUnsupportedError({
-                operation: "test.capture",
-                cwd,
-                detail: "The workspace directory is ignored by its Git repository.",
-              }),
-            )
-          : Effect.fail(
-              new GitCommandError({
-                operation: "test.capture",
-                command: "git add",
-                cwd,
-                detail: "capture failed",
-              }),
-            ),
+      let repair = false;
+      const captureCheckpoint = vi.fn<CheckpointStoreShape["captureCheckpoint"]>((input) =>
+        repair
+          ? fakeCheckpointStore.captureCheckpoint(input)
+          : scenario === "unsupported"
+            ? Effect.fail(
+                new CheckpointUnsupportedError({
+                  operation: "test.capture",
+                  cwd: input.cwd,
+                  detail: "The workspace directory is ignored by its Git repository.",
+                }),
+              )
+            : Effect.fail(
+                new GitCommandError({
+                  operation: "test.capture",
+                  command: "git add",
+                  cwd: input.cwd,
+                  detail: "capture failed",
+                }),
+              ),
       );
       const hasCheckpointRef = vi.fn(fakeCheckpointStore.hasCheckpointRef);
       const receipts: Array<OrchestrationRuntimeReceipt> = [];
@@ -1338,7 +1856,7 @@ describe("CheckpointReactor", () => {
           type: "turn.processing.quiesced",
           threadId,
           turnId,
-          createdAt: "2026-04-23T10:00:01.000Z",
+          createdAt: expect.any(String),
         },
       ]);
       expect(thread?.checkpoints.map((checkpoint) => checkpoint.status)).toEqual(["missing"]);
@@ -1347,6 +1865,24 @@ describe("CheckpointReactor", () => {
           .filter((activity) => activity.kind === "checkpoint.capture.failed")
           .map((activity) => activity.tone),
       ).toEqual(failureTones);
+      harness.provider.emit({
+        type: "turn.completed",
+        provider: "codex",
+        threadId,
+        turnId,
+        eventId: EventId.makeUnsafe("duplicate-terminal-notice"),
+        createdAt: "2026-04-23T10:00:02.000Z",
+        payload: { state: "completed" },
+      });
+      await harness.drain();
+      expect(captureCheckpoint).toHaveBeenCalledTimes(2);
+      repair = true;
+      await Effect.runPromise(harness.reactor.retryCapture!({ threadId, turnId }));
+      expect(captureCheckpoint).toHaveBeenCalledTimes(3);
+      const saved = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
+        (entry) => entry.id === threadId,
+      );
+      expect(saved?.checkpoints[0]?.status).toBe("ready");
     },
   );
 

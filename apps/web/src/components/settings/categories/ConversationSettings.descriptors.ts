@@ -46,11 +46,25 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["tokens", "response"],
     ],
     [
+      "follow-motion",
+      "Scroll to new messages",
+      "Glide smoothly to new content, or jump instantly.",
+      "Scroll to new messages",
+      ["follow", "smooth", "instant", "animation", "motion", "auto-scroll"],
+    ],
+    [
       "remote-images",
       "Load remote images in chat",
       "Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it.",
       "Load remote images in chat",
       ["images", "privacy", "markdown", "html", "scripts"],
+    ],
+    [
+      "interactive-html-pages",
+      "Interactive HTML pages",
+      "Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display.",
+      "Interactive HTML pages",
+      ["html", "render", "pages", "message", "state", "apps"],
     ],
     [
       "word-wrap",
@@ -83,9 +97,16 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
     [
       "work-log-category",
       "Work log category",
-      "Show all work or filter the work log to one category.",
+      "The category every chat's work log starts on; each chat can switch its own.",
       "Work log category",
       ["activity", "filter", "tools"],
+    ],
+    [
+      "work-log-earlier-turns",
+      "Keep earlier turns' work",
+      "Show reads, searches and tool calls from finished turns, not only their edits.",
+      "Keep earlier turns' work",
+      ["activity", "history", "tools", "previous", "turns"],
     ],
     [
       "workflow-expand",

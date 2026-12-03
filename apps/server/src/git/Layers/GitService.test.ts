@@ -3,7 +3,7 @@ import * as OS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, assert } from "@effect/vitest";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import * as GitProcessEnvironment from "../gitProcessEnvironment.ts";
 import {
   Deferred,
@@ -375,6 +375,40 @@ it.effect("bounds Git bursts across services without timing out queued commands"
     assert.equal(counters.peak, 8);
     assert.equal(counters.active, 0);
   }),
+);
+
+it.effect(
+  "long pooled captures survive the default deadline and queue behind eight active commands",
+  () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const starts = yield* Queue.unbounded<void>();
+      const counters = { active: 0, peak: 0 };
+      const service = yield* gitServiceWith(gatedSpawner(() => gate, starts, counters));
+      let output = "";
+      const captures = yield* Effect.all(
+        Array.from({ length: 9 }, () =>
+          service.execute({
+            operation: "review capture",
+            cwd: process.cwd(),
+            args: ["diff"],
+            timeoutMs: 300_000,
+            useProcessPool: true,
+            onStdoutChunk: (chunk) => {
+              output += new TextDecoder().decode(chunk);
+            },
+          }),
+        ),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild);
+      for (let i = 0; i < 8; i++) yield* Queue.take(starts);
+      yield* TestClock.adjust("31 seconds");
+      assert.equal(counters.active, 8);
+      yield* Deferred.succeed(gate, undefined);
+      assert.equal((yield* Fiber.join(captures)).length, 9);
+      assert.equal(counters.peak, 8);
+      assert.equal(output, "ok".repeat(9));
+    }),
 );
 
 it.effect.each([{ timeoutMs: null }, { timeoutMs: 30_001 }])(

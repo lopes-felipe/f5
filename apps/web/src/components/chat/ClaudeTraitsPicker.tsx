@@ -20,6 +20,7 @@ import { withComposerModelDefaults } from "./composerModelDefaults";
 import {
   shouldRenderTraitsControls,
   TraitsMenuContent as DescriptorTraitsMenuContent,
+  type TraitsHiddenOptions,
 } from "./TraitsPicker";
 
 const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
@@ -55,49 +56,75 @@ export function supportsClaudeTraitsControls(input: ClaudeTraitsInput): boolean 
   });
 }
 
-function ClaudeTraitsMenuContentImpl(props: {
-  threadId: ThreadId;
-  model: string | null | undefined;
-  models: ReadonlyArray<ServerProviderModel>;
-  modelOptions?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
-}) {
+/**
+ * Where the Claude traits live: a composer thread draft, or a controlled value (workflow
+ * slots) whose owner records the change itself.
+ */
+type ClaudeTraitsBinding =
+  | { threadId: ThreadId; onModelOptionsChange?: never }
+  | {
+      threadId?: undefined;
+      onModelOptionsChange: (next: ReadonlyArray<ProviderOptionSelection> | undefined) => void;
+    };
+
+type ClaudeTraitsProps = ClaudeTraitsInput &
+  ClaudeTraitsBinding & {
+    /** Traits to leave out, such as prompt-keyword efforts where no composer prompt is sent. */
+    hiddenOptions?: TraitsHiddenOptions | undefined;
+  };
+
+function ClaudeTraitsMenuContentImpl(props: ClaudeTraitsProps) {
   if (!supportsClaudeTraitsControls(props)) {
     return null;
   }
+  const modelOptions = withComposerModelDefaults(
+    getProviderModelCapabilities(props.models, props.model, CLAUDE_PROVIDER),
+    props.modelOptions,
+  );
 
-  return (
+  return props.onModelOptionsChange ? (
     <DescriptorTraitsMenuContent
       provider={CLAUDE_PROVIDER}
-      draftId={props.threadId}
+      onModelOptionsChange={props.onModelOptionsChange}
       model={props.model}
       models={props.models}
-      modelOptions={withComposerModelDefaults(
-        getProviderModelCapabilities(props.models, props.model, CLAUDE_PROVIDER),
-        props.modelOptions,
-      )}
+      modelOptions={modelOptions}
+      hiddenOptions={props.hiddenOptions}
+    />
+  ) : (
+    <DescriptorTraitsMenuContent
+      provider={CLAUDE_PROVIDER}
+      {...(props.threadId ? { draftId: props.threadId } : {})}
+      model={props.model}
+      models={props.models}
+      modelOptions={modelOptions}
+      hiddenOptions={props.hiddenOptions}
     />
   );
 }
 
 export const ClaudeTraitsMenuContent = memo(ClaudeTraitsMenuContentImpl);
 
-export const ClaudeTraitsPicker = memo(function ClaudeTraitsPicker(props: {
-  threadId: ThreadId;
-  model: string | null | undefined;
-  models: ReadonlyArray<ServerProviderModel>;
-  modelOptions?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
-}) {
+export const ClaudeTraitsPicker = memo(function ClaudeTraitsPicker(
+  props: ClaudeTraitsProps & {
+    disabled?: boolean | undefined;
+    triggerClassName?: string | undefined;
+    /** Tint the trigger with the effort level's colour (the composer chip). Defaults to true. */
+    tint?: boolean | undefined;
+  },
+) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   if (!supportsClaudeTraitsControls(props)) {
     return null;
   }
   const trigger = getClaudeTriggerPresentation(props);
+  const { disabled, triggerClassName, tint = true, ...menuProps } = props;
 
   return (
     <Menu
-      open={isMenuOpen}
+      open={isMenuOpen && !disabled}
       onOpenChange={(open) => {
-        setIsMenuOpen(open);
+        setIsMenuOpen(open && !disabled);
       }}
     >
       <MenuTrigger
@@ -107,21 +134,29 @@ export const ClaudeTraitsPicker = memo(function ClaudeTraitsPicker(props: {
           <Button
             size="sm"
             variant="ghost"
-            className={cn(COMPOSER_CHIP_CLASS_NAME, trigger.effortTint?.className)}
+            disabled={disabled}
+            className={cn(
+              COMPOSER_CHIP_CLASS_NAME,
+              tint ? trigger.effortTint?.className : undefined,
+              triggerClassName,
+            )}
           />
         }
       >
-        <span>{trigger.label}</span>
+        {/* In a width-capped trigger the label truncates; the icons and chevron stay whole. */}
+        <span className="min-w-0 truncate" title={trigger.label}>
+          {trigger.label}
+        </span>
         <TraitsTriggerIcons icons={trigger.icons} />
-        <ChevronDownIcon aria-hidden="true" className="size-3 opacity-60" />
+        {/* Pinned to the trailing edge when the trigger is wider than its content. The
+            wrapper carries the margin: Button's `[&_svg]` margin rule would override it on
+            the icon itself. */}
+        <span aria-hidden="true" className="ms-auto inline-flex shrink-0">
+          <ChevronDownIcon className="size-3 opacity-60" />
+        </span>
       </MenuTrigger>
       <MenuPopup align="start">
-        <ClaudeTraitsMenuContent
-          threadId={props.threadId}
-          model={props.model}
-          models={props.models}
-          modelOptions={props.modelOptions}
-        />
+        <ClaudeTraitsMenuContent {...menuProps} />
       </MenuPopup>
     </Menu>
   );

@@ -4,6 +4,10 @@ on:
     workflows: [CI]
     types: [requested]
     branches: [main]
+  # Older runs only become supersedable once their Linux and Windows jobs finish,
+  # which raises no event here; sweep again while macOS runners are saturated.
+  schedule:
+    - cron: "4,14,24,34,44,54 * * * *"
   workflow_dispatch:
 permissions:
   contents: read

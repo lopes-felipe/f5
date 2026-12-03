@@ -72,6 +72,45 @@ describe("parsePersistedAppSettings", () => {
     expect(parsePersistedAppSettings(JSON.stringify(parsed)).favorites).toEqual(favorites);
   });
 
+  it("defaults recent models to empty and keeps stored ones", () => {
+    expect(parsePersistedAppSettings(null).recentModels).toEqual([]);
+    expect(parsePersistedAppSettings(JSON.stringify({ themeId: "f5-black" })).recentModels).toEqual(
+      [],
+    );
+    const recentModels = [
+      { provider: "codex", model: "gpt-5.5" },
+      { provider: "claudeAgent", model: "claude-opus-5-5" },
+    ];
+    expect(parsePersistedAppSettings(JSON.stringify({ recentModels })).recentModels).toEqual(
+      recentModels,
+    );
+  });
+
+  it("defaults the browser's app icon to Lines and keeps a known choice", () => {
+    expect(parsePersistedAppSettings(null).appIcon).toBe("lines");
+    expect(parsePersistedAppSettings(JSON.stringify({ appIcon: "classic" })).appIcon).toBe(
+      "classic",
+    );
+    expect(parsePersistedAppSettings(JSON.stringify({ appIcon: "retired" })).appIcon).toBe("lines");
+  });
+
+  it("defaults timeline following to smooth and keeps an instant choice", () => {
+    expect(parsePersistedAppSettings(null).timelineFollowMotion).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ themeId: "f5-black" })).timelineFollowMotion,
+    ).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ timelineFollowMotion: "instant" }))
+        .timelineFollowMotion,
+    ).toBe("instant");
+    // An unknown value falls back on its own and keeps every other setting.
+    const unknown = parsePersistedAppSettings(
+      JSON.stringify({ timelineFollowMotion: "future", toastPosition: "bottom-right" }),
+    );
+    expect(unknown.timelineFollowMotion).toBe("smooth");
+    expect(unknown.toastPosition).toBe("bottom-right");
+  });
+
   it("defaults and preserves local palette selections and opaque invalid theme sources", () => {
     expect(parsePersistedAppSettings(null).themeId).toBe("f5-black");
     const customThemes = [{ version: 99, raw: "keep me" }];
@@ -360,6 +399,21 @@ describe("parsePersistedAppSettings", () => {
     ).toEqual([
       { providerKind: "codex", modelId: "gpt-5.3-codex" },
       { providerKind: "claudeAgent", modelId: "claude-sonnet-4-6" },
+    ]);
+  });
+
+  it("keeps favorites for every known provider kind and drops unknown ones", () => {
+    expect(
+      normalizeFavoriteModels([
+        { providerKind: "antigravity", modelId: "gemini-4-neon" },
+        { providerKind: "pi", modelId: "pi-model" },
+        { providerKind: "muse", modelId: "muse-model" },
+        { providerKind: "not-a-provider", modelId: "model" },
+      ]),
+    ).toEqual([
+      { providerKind: "antigravity", modelId: "gemini-4-neon" },
+      { providerKind: "pi", modelId: "pi-model" },
+      { providerKind: "muse", modelId: "muse-model" },
     ]);
   });
 

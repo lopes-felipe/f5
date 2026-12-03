@@ -1,16 +1,25 @@
+import { access, stat } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 
 import { syncShellEnvironment } from "./syncShellEnvironment";
 
+vi.mock("node:fs/promises", { spy: true });
+
 describe("syncShellEnvironment", () => {
   it("hydrates PATH and missing SSH_AUTH_SOCK from the login shell on macOS", async () => {
+    vi.mocked(stat).mockResolvedValueOnce({ isFile: () => true } as Awaited<
+      ReturnType<typeof stat>
+    >);
+    vi.mocked(access).mockResolvedValueOnce(undefined);
     const env: NodeJS.ProcessEnv = {
       SHELL: "/bin/zsh",
-      PATH: "/usr/bin",
+      PATH: "/tmp/fnm_multishells/inherited/bin:/usr/bin",
+      FNM_MULTISHELL_PATH: "/tmp/fnm_multishells/inherited",
     };
     const readEnvironment = vi.fn(() => ({
-      PATH: "/opt/homebrew/bin:/usr/bin",
+      PATH: "/tmp/fnm_multishells/desktop/bin:/tmp/fnm_multishells/inherited/bin:/opt/homebrew/bin:/usr/bin",
       __MISE_DIFF: "mise-diff",
+      FNM_MULTISHELL_PATH: "/tmp/fnm_multishells/desktop",
       SSH_AUTH_SOCK: "/tmp/secretive.sock",
     }));
 
@@ -24,6 +33,7 @@ describe("syncShellEnvironment", () => {
     expect(readEnvironment).toHaveBeenCalledWith("/bin/zsh", [
       "PATH",
       "__MISE_DIFF",
+      "FNM_MULTISHELL_PATH",
       "SSH_AUTH_SOCK",
       "LANG",
       "LC_ALL",
@@ -31,9 +41,27 @@ describe("syncShellEnvironment", () => {
       "SSL_CERT_FILE",
       "SSL_CERT_DIR",
       "NODE_EXTRA_CA_CERTS",
+      "DO_NOT_TRACK",
     ]);
-    expect(env.PATH).toBe("/opt/homebrew/bin:/usr/bin");
+    expect(env.PATH).toBe("/tmp/fnm_multishells/desktop/bin:/opt/homebrew/bin:/usr/bin");
+    expect(env.FNM_MULTISHELL_PATH).toBe("/tmp/fnm_multishells/desktop");
     expect(env.SSH_AUTH_SOCK).toBe("/tmp/secretive.sock");
+  });
+
+  it("imports DO_NOT_TRACK from the login shell without overriding an inherited value", async () => {
+    const fromShell: NodeJS.ProcessEnv = { SHELL: "/bin/zsh" };
+    await syncShellEnvironment(fromShell, {
+      platform: "darwin",
+      readEnvironment: () => ({ PATH: "/usr/bin", DO_NOT_TRACK: "1" }),
+    });
+    expect(fromShell.DO_NOT_TRACK).toBe("1");
+
+    const inherited: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", DO_NOT_TRACK: "0" };
+    await syncShellEnvironment(inherited, {
+      platform: "darwin",
+      readEnvironment: () => ({ PATH: "/usr/bin", DO_NOT_TRACK: "1" }),
+    });
+    expect(inherited.DO_NOT_TRACK).toBe("0");
   });
 
   it("imports missing CA trust variables while retaining inherited trust", async () => {
@@ -78,7 +106,7 @@ describe("syncShellEnvironment", () => {
     expect(env.LC_CTYPE).toBe("en_US.UTF-8");
   });
 
-  it.each([{}, { PATH: "  " }, { SSH_AUTH_SOCK: "/tmp/agent.sock" }])(
+  it.each([{}, { PATH: "  " }, { PATH: ": :" }, { SSH_AUTH_SOCK: "/tmp/agent.sock" }])(
     "leaves macOS preparation incomplete when the login shell returns no PATH (%o)",
     async (shell) => {
       const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" };
@@ -178,13 +206,37 @@ describe("syncShellEnvironment", () => {
     );
   });
 
-  it("leaves Windows preparation incomplete when the registry PATH cannot be read", async () => {
+  it.each([
+    [{}, { DO_NOT_TRACK: "1" }],
+    [{ DO_NOT_TRACK: "" }, { DO_NOT_TRACK: "1" }],
+    [{ DO_NOT_TRACK: "  " }, { DO_NOT_TRACK: "1" }],
+    [{ DO_NOT_TRACK: "0" }, { DO_NOT_TRACK: "0" }],
+    [{ do_not_track: "0" }, { do_not_track: "0" }],
+  ])(
+    "applies the saved Windows opt-out only when absent from the launcher (%o)",
+    async (initial, expected) => {
+      const env: NodeJS.ProcessEnv = { Path: "C:\\Inherited", ...initial };
+      const prepared = await syncShellEnvironment(env, {
+        platform: "win32",
+        readWindowsRegistryPaths: async () => ({ savedDoNotTrack: "1" }),
+        windowsPathExists: async () => false,
+      });
+
+      expect(prepared).toBe(true);
+      expect(env).toEqual({ PATH: "C:\\Inherited", ...expected });
+    },
+  );
+
+  it.each([
+    ["is unavailable", async () => undefined],
+    ["times out", () => Promise.reject(new Error("powershell timed out"))],
+  ])("leaves Windows preparation incomplete when the registry read %s", async (_, readRegistry) => {
     const env: NodeJS.ProcessEnv = { Path: "C:\\Inherited" };
     const warn = vi.fn();
 
     const prepared = await syncShellEnvironment(env, {
       platform: "win32",
-      readWindowsRegistryPaths: () => Promise.reject(new Error("powershell timed out")),
+      readWindowsRegistryPaths: readRegistry,
       windowsPathExists: async () => false,
       warn,
     });
@@ -194,5 +246,6 @@ describe("syncShellEnvironment", () => {
       "Unable to read the Windows registry PATH; using the inherited PATH.",
     );
     expect(env.PATH).toBe("C:\\Inherited");
+    expect(env).not.toHaveProperty("DO_NOT_TRACK");
   });
 });

@@ -50,6 +50,9 @@ describe("Antigravity discovery failure classes", () => {
     expect(antigravityDiscoveryFailureClass(transport(ANTIGRAVITY_STALE_AUTH_MESSAGE))).toBe(
       "Sign-in settings changed",
     );
+    expect(antigravityDiscoveryFailureClass(transport("Runtime changed during discovery"))).toBe(
+      "Runtime changed during discovery",
+    );
     expect(antigravityDiscoveryFailureClass(transport("Account change in progress."))).toBe(
       "Account change in progress",
     );

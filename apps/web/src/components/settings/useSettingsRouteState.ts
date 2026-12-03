@@ -92,6 +92,12 @@ function memoryScopeForType(type: ProjectMemoryType): "user" | "project" {
 export interface UseSettingsRouteStateOptions {
   /** The project selected in the settings scope picker, or null for global scope. */
   readonly projectId?: ProjectId | null;
+  /** A provider instance a link asked to open at its hooks (`instance` search param). */
+  readonly focusedProviderInstanceId?: string | null;
+  /** The project that link's inventory should list first (`instanceProject` search param). */
+  readonly focusedProviderInstanceProjectId?: string | null;
+  /** An MCP server a link asked to open in its detail panel (`server` search param). */
+  readonly focusedMcpServer?: string | null;
 }
 
 export function useSettingsRouteState(options: UseSettingsRouteStateOptions = {}) {
@@ -410,6 +416,9 @@ export function useSettingsRouteState(options: UseSettingsRouteStateOptions = {}
   );
 
   return {
+    focusedProviderInstanceId: options.focusedProviderInstanceId ?? null,
+    focusedProviderInstanceProjectId: options.focusedProviderInstanceProjectId ?? null,
+    focusedMcpServer: options.focusedMcpServer ?? null,
     theme,
     setTheme,
     resolvedTheme,

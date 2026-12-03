@@ -9,6 +9,7 @@
   "include": [
     "src",
     "tsdown.config.mts",
+    "../../scripts/lib/desktop-external-packages.ts",
     "../../scripts/lib/performance/report.ts",
     "../../scripts/lib/performance/fixtures.ts"
   ]

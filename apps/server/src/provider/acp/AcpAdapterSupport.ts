@@ -13,6 +13,25 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 
+import {
+  AntigravityReconnectRequired,
+  AntigravityAccountChangedError,
+  AntigravityCredentialReadError,
+  AntigravityAuthStateUnreadableError,
+} from "../antigravityAuthSupport.ts";
+import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
+
+export function isAntigravityStartupError(error: EffectAcpErrors.AcpError) {
+  return (
+    Schema.is(EffectAcpErrors.AcpTransportError)(error) &&
+    (error.cause instanceof AntigravityReconnectRequired ||
+      error.cause instanceof AntigravityAccountChangedError ||
+      error.cause instanceof AntigravityCredentialReadError ||
+      error.cause instanceof AntigravityAuthStateUnreadableError ||
+      error.cause instanceof AntigravityUpdateRequiredError)
+  );
+}
+
 const setupFailures = new WeakSet<EffectAcpErrors.AcpError>();
 export function rememberAcpSetupFailure(error: EffectAcpErrors.AcpError): void {
   setupFailures.add(error);
@@ -26,7 +45,26 @@ export function mapAcpToAdapterError(
   error: EffectAcpErrors.AcpError,
   scrubDiagnostic: (value: string) => string = (value) => value,
   sensitiveConfiguration = false,
+  selectedModel?: string,
 ): ProviderAdapterError {
+  if (selectedModel && error._tag === "AcpRequestError" && error.code === -32602) {
+    return new ProviderAdapterRequestError({
+      provider,
+      method,
+      detail: `The agent did not accept the model "${scrubDiagnostic(selectedModel).slice(0, 1000)}". Choose another model for this provider, then retry.`,
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: false,
+      cause: { _tag: error._tag, code: error.code },
+    });
+  }
+  if (provider === "antigravity" && isAntigravityStartupError(error))
+    return new ProviderAdapterRequestError({
+      provider,
+      method,
+      detail: scrubDiagnostic(error.message),
+      deliveryCertainty: "not_sent",
+      deliveryRetryable: error.cause instanceof AntigravityAccountChangedError,
+    });
   const setup =
     sensitiveConfiguration &&
     (["session/new", "session/load", "session/resume"].includes(method) ||

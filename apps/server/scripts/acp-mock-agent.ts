@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import * as Effect from "effect/Effect";
 
@@ -30,6 +30,15 @@ const failSetConfigOption = process.env.T3_ACP_FAIL_SET_CONFIG_OPTION === "1";
 const exitOnSetConfigOption = process.env.T3_ACP_EXIT_ON_SET_CONFIG_OPTION === "1";
 const exitDuringPrompt = process.env.T3_ACP_EXIT_DURING_PROMPT === "1";
 const promptResponseText = process.env.T3_ACP_PROMPT_RESPONSE_TEXT;
+/**
+ * Like Antigravity, end the turn without a reply when a permission request is rejected, for this
+ * many prompts. A later prompt replies without asking again.
+ */
+const silentRejectedPrompts =
+  Number.parseInt(process.env.T3_ACP_SILENT_REJECTED_PROMPTS ?? "0", 10) || 0;
+const preambleChunksBeforePermission =
+  Number.parseInt(process.env.T3_ACP_PREAMBLE_CHUNKS_BEFORE_PERMISSION ?? "0", 10) || 0;
+let toolCallPrompts = 0;
 const promptDelayMs = Math.max(
   0,
   Number.parseInt(process.env.T3_ACP_PROMPT_DELAY_MS ?? "0", 10) || 0,
@@ -152,6 +161,8 @@ const saveMode = () => {
 };
 let currentModelId = "default";
 let parameterizedModelPicker = true;
+/** MCP servers the client passed to `session/new`. */
+let sessionMcpServerNames: ReadonlyArray<string> = [];
 let currentReasoning = "medium";
 let currentContext = "272k";
 let currentFast = false;
@@ -382,6 +393,9 @@ const program = Effect.gen(function* () {
         agentCapabilities: {
           loadSession: true,
           ...(process.env.ACP_MOCK_MCP_HTTP === "1" ? { mcpCapabilities: { http: true } } : {}),
+          ...(process.env.ACP_MOCK_SYSTEM_PROMPT_APPEND === "1"
+            ? { _meta: { antigravity: { systemPrompt: { append: true } } } }
+            : {}),
         },
       };
     }),
@@ -393,8 +407,9 @@ const program = Effect.gen(function* () {
       : Effect.succeed({}),
   );
 
-  yield* agent.handleCreateSession(() =>
+  yield* agent.handleCreateSession((request) =>
     Effect.gen(function* () {
+      sessionMcpServerNames = (request.mcpServers ?? []).map((server) => server.name);
       if (process.env.ACP_MOCK_NEW_HANG === "1") return yield* Effect.never;
       if (process.env.ACP_MOCK_NEW_FAIL === "1")
         return yield* AcpError.AcpRequestError.internalError("Mock session failed");
@@ -486,7 +501,10 @@ const program = Effect.gen(function* () {
           process.exit(7);
         });
       }
-      if (failSetConfigOption) {
+      if (
+        failSetConfigOption ||
+        (request.configId === "model" && request.value === process.env.T3_ACP_REJECT_MODEL)
+      ) {
         return yield* AcpError.AcpRequestError.invalidParams(
           "Mock invalid params for session/set_config_option",
           {
@@ -548,6 +566,77 @@ const program = Effect.gen(function* () {
   yield* agent.handlePrompt((request) =>
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
+      if (
+        request.prompt.some(
+          (block) => block.type === "text" && block.text === "droid-ask-user-test",
+        )
+      ) {
+        const field = {
+          type: "string",
+          title: "Format",
+          description: "Which format?",
+          oneOf: [
+            { const: "option_1", title: "JSON" },
+            { const: "other", title: "Other" },
+          ],
+        } as const;
+        const reply = yield* agent.client.elicit({
+          mode: "form",
+          message: "Choose",
+          sessionId: requestedSessionId,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              question_1: field,
+              question_1_other: { type: "string" },
+              question_2: field,
+              question_2_other: { type: "string" },
+            },
+            required: ["question_1", "question_2"],
+          },
+        });
+        const answer = reply.action;
+        if (
+          answer.action !== "accept" ||
+          answer.content?.question_1 !== "option_1" ||
+          answer.content?.question_2 !== "other" ||
+          answer.content?.question_2_other !== "YAML"
+        )
+          return yield* AcpError.AcpRequestError.invalidParams(
+            "Droid AskUser answer did not match",
+          );
+        return { stopReason: "end_turn" };
+      }
+      if (
+        request.prompt.some(
+          (block) => block.type === "text" && block.text === "finish-background-command-test",
+        )
+      ) {
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "background-call",
+            title: "Run command",
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: "exit 2" },
+            rawOutput: { type: "BackgroundTaskStarted", task_id: "background-command" },
+          },
+        });
+        yield* agent.raw.notify("x.ai/task_completed", {
+          sessionId: requestedSessionId,
+          update: {
+            task_id: "background-command",
+            task_snapshot: { exit_code: 2, output: "command failed" },
+          },
+        });
+        yield* agent.raw.notify("_x.ai/task_completed", {
+          sessionId: requestedSessionId,
+          update: { task_id: "background-command" },
+        });
+        return { stopReason: "end_turn" };
+      }
       if (
         request.prompt.some(
           (block) => block.type === "text" && block.text === "silent-inactivity-test",
@@ -715,6 +804,8 @@ const program = Effect.gen(function* () {
 
       const promptGate = process.env.T3_ACP_PROMPT_GATE_PATH;
       while (promptGate && !existsSync(promptGate)) yield* Effect.sleep("5 millis");
+      if (process.env.T3_ACP_FAIL_PROMPT_AFTER_GATE === "1")
+        return yield* AcpError.AcpRequestError.internalError("Mock prompt failure");
       if (promptDelayMs > 0) {
         yield* Effect.sleep(`${promptDelayMs} millis`);
       }
@@ -874,6 +965,95 @@ const program = Effect.gen(function* () {
         return { stopReason: "end_turn" };
       }
 
+      if (process.env.F5_ACP_ANTIGRAVITY_ELICIT === "1") {
+        yield* agent.client.elicit({
+          mode: "form",
+          sessionId: requestedSessionId,
+          message: "Confirm the environment",
+          requestedSchema: {
+            type: "object",
+            properties: { environment: { type: "string" } },
+          },
+        });
+      }
+
+      // Antigravity asks permission for every MCP call, F5's question tool included.
+      const interactionServer = sessionMcpServerNames.find((name) =>
+        name.startsWith("f5_interaction_"),
+      );
+      if (process.env.F5_ACP_ANTIGRAVITY_INTERACTION_PERMISSION === "1" && interactionServer) {
+        const toolName = `mcp_${interactionServer}_ask_user_question`;
+        const permission = yield* agent.client.requestPermission({
+          sessionId: requestedSessionId,
+          toolCall: {
+            toolCallId: "interaction-tool-1",
+            title: `Run ${toolName}`,
+            kind: "other",
+            status: "pending",
+            rawInput: { questions: [], toolSummary: "Ask the user" },
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: `permission:${permission.outcome.outcome === "selected" ? permission.outcome.optionId : "cancelled"}`,
+            },
+          },
+        });
+      }
+
+      // Antigravity writes its plan as a brain artifact: `<root>/<sessionId>/<name>`.
+      const planArtifactRoot = process.env.F5_ACP_ANTIGRAVITY_PLAN_ARTIFACT_ROOT;
+      if (planArtifactRoot) {
+        const directory = `${planArtifactRoot}/${requestedSessionId}`;
+        const artifactPath = `${directory}/implementation_plan.md`;
+        const content = `# Plan\n\n${"- step\n".repeat(2_000)}\nEnd of plan.\n`;
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(artifactPath, content);
+        const feedback = process.env.F5_ACP_ANTIGRAVITY_PLAN_FEEDBACK !== "0";
+        const rawInput = {
+          ArtifactMetadata:
+            process.env.F5_ACP_ANTIGRAVITY_PLAN_METADATA_STRING === "1"
+              ? `{'RequestFeedback': ${feedback ? "True" : "False"}, 'Summary': 'The plan'}`
+              : { RequestFeedback: feedback, Summary: "The plan", UserFacing: true },
+          Content: content,
+          Overwrite: true,
+          Path: artifactPath,
+        };
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-artifact-1",
+            title: "File implementation_plan.md",
+            kind: "edit",
+            status: "in_progress",
+            locations: [{ path: artifactPath }],
+            rawInput,
+          },
+        });
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "plan-artifact-1",
+            title: "File implementation_plan.md",
+            kind: "edit",
+            status: "completed",
+            locations: [{ path: artifactPath }],
+            rawInput,
+            content: [{ type: "diff", path: artifactPath, oldText: null, newText: content }],
+          },
+        });
+      }
+
       if (process.env.F5_ACP_ANTIGRAVITY_QUESTION === "1") {
         yield* agent.client.requestPermission({
           sessionId: requestedSessionId,
@@ -886,6 +1066,17 @@ const program = Effect.gen(function* () {
       }
       if (emitToolCalls) {
         const toolCallId = "tool-call-1";
+        toolCallPrompts += 1;
+        if (silentRejectedPrompts > 0 && toolCallPrompts > silentRejectedPrompts) {
+          yield* agent.client.sessionUpdate({
+            sessionId: requestedSessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "finished without the refused command" },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
 
         yield* agent.client.sessionUpdate({
           sessionId: requestedSessionId,
@@ -915,9 +1106,20 @@ const program = Effect.gen(function* () {
           const command =
             index > 0
               ? (process.env.T3_ACP_SECOND_PERMISSION_COMMAND ?? "cat server/package.json")
-              : "cat server/package.json";
+              : (process.env.T3_ACP_PERMISSION_COMMAND ?? "cat server/package.json");
           const permissionKind = process.env.T3_ACP_PERMISSION_KIND;
           const antigravityShaped = process.env.T3_ACP_PERMISSION_ANTIGRAVITY_SHAPE === "1";
+          // A preamble written right before asking: these notifications are still queued in the
+          // client when the permission request arrives.
+          for (let chunk = 0; chunk < preambleChunksBeforePermission; chunk++) {
+            yield* agent.client.sessionUpdate({
+              sessionId: requestedSessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: `preamble ${chunk} ` },
+              },
+            });
+          }
           const permission = yield* agent.client.requestPermission({
             sessionId: requestedSessionId,
             toolCall: {
@@ -945,7 +1147,10 @@ const program = Effect.gen(function* () {
                   type: "content",
                   content: {
                     type: "text",
-                    text: `Not in allowlist: ${command}`,
+                    text: `Not in allowlist: ${command}${"x".repeat(
+                      Number.parseInt(process.env.T3_ACP_PERMISSION_CONTENT_PAD_CHARS ?? "0", 10) ||
+                        0,
+                    )}`,
                   },
                 },
               ],
@@ -971,6 +1176,12 @@ const program = Effect.gen(function* () {
           cancelled =
             cancelledSessions.delete(requestedSessionId) ||
             permission.outcome.outcome === "cancelled";
+          if (
+            silentRejectedPrompts > 0 &&
+            permission.outcome.outcome === "selected" &&
+            permission.outcome.optionId === "reject-once"
+          )
+            return { stopReason: "end_turn" };
         }
 
         yield* agent.client.sessionUpdate({
@@ -1186,13 +1397,49 @@ const program = Effect.gen(function* () {
         },
       });
 
-      yield* agent.client.sessionUpdate({
-        sessionId: requestedSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: promptResponseText ?? "hello from mock" },
-        },
-      });
+      // The response text, optionally streamed as two chunks split at a character offset.
+      const responseText = promptResponseText ?? "hello from mock";
+      const splitAt = Number.parseInt(process.env.F5_ACP_RESPONSE_SPLIT_AT ?? "", 10);
+      const streamBurst = process.env.F5_ACP_STREAM_BURST === "1";
+      for (const text of streamBurst
+        ? Array.from(responseText)
+        : Number.isInteger(splitAt) && splitAt > 0 && splitAt < responseText.length
+          ? [responseText.slice(0, splitAt), responseText.slice(splitAt)]
+          : [responseText])
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      if (streamBurst) {
+        yield* Effect.sleep("150 millis");
+        for (const text of [" tail", " end"])
+          yield* agent.client.sessionUpdate({
+            sessionId: requestedSessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          });
+      }
+      // Agent output after the response text, so it no longer ends the turn.
+      const trailingUpdate = process.env.F5_ACP_TRAILING_UPDATE;
+      if (trailingUpdate === "tool")
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "trailing-tool",
+            title: "Read file",
+            kind: "read",
+            status: "completed",
+            rawInput: { path: "README.md" },
+          },
+        });
+      if (trailingUpdate === "thought")
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Thinking about what to do next." },
+          },
+        });
 
       if (emitUsageFrames) {
         usageUsed += 1200;
@@ -1218,11 +1465,23 @@ const program = Effect.gen(function* () {
           .pipe(Effect.delay(`${postPromptWakeMs} millis`), Effect.ignore, Effect.forkDetach);
       }
 
-      return { stopReason: "end_turn" };
+      // Antigravity maps the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
+      return { stopReason: process.env.F5_ACP_STOP_REASON === "refusal" ? "refusal" : "end_turn" };
     }),
   );
 
   yield* agent.handleUnknownExtRequest((method, params) => {
+    // Cursor's account model catalog: a JSON response, or method-not-found like older CLIs.
+    if (method === "cursor/list_available_models") {
+      const catalog = process.env.T3_ACP_CURSOR_MODEL_CATALOG;
+      if (catalog?.startsWith("error:"))
+        return Effect.fail(
+          new AcpError.AcpRequestError({ code: -32603, errorMessage: catalog.slice(6) }),
+        );
+      return catalog && catalog !== "unsupported"
+        ? Effect.succeed(JSON.parse(catalog) as unknown)
+        : Effect.fail(AcpError.AcpRequestError.methodNotFound(method));
+    }
     if (method !== "session/mode/set" && method !== "session/set_mode") {
       return Effect.fail(AcpError.AcpRequestError.methodNotFound(method));
     }

@@ -2,6 +2,7 @@ import { resolveEmptyAppRpc } from "../test/emptyAppRpc";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_SERVER_SETTINGS, type ProjectId as SettingsProjectId } from "@t3tools/contracts";
 import { serverBootstrapFixture } from "../test/serverBootstrap";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import "../index.css";
 
 import {
@@ -524,6 +525,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({
@@ -4308,6 +4310,233 @@ describe("Thread sidebar", () => {
     }
   });
 
+  it("lists reviews waiting for a slot under Reviews and counts them", async () => {
+    const at = "2026-03-11T12:00:00.000Z";
+    const authors = {
+      a: "queued-branch-a" as ThreadId,
+      b: "queued-branch-b" as ThreadId,
+      c: "queued-branch-c" as ThreadId,
+    };
+    const reviewThreadId = (reviewed: string, slot: string, reviewer: string) =>
+      `queued-review-${reviewed}-${slot}-${reviewer}` as ThreadId;
+    const review = (
+      slot: "cross" | "self",
+      reviewerBranchId: "a" | "b" | "c",
+      reviewed: "a" | "b" | "c",
+      status: "running" | "pending",
+    ) => ({
+      slot,
+      reviewerBranchId,
+      threadId: reviewThreadId(reviewed, slot, reviewerBranchId),
+      outputFilePath: null,
+      status,
+      error: null,
+      retryCount: 0,
+      pinnedTurnId: null,
+      pinnedAssistantMessageId: null,
+      lastRetryAt: null,
+      updatedAt: at,
+    });
+    // The first four reviews hold the run's review slots; the other five have no thread yet.
+    const started = [
+      reviewThreadId("a", "cross", "b"),
+      reviewThreadId("a", "cross", "c"),
+      reviewThreadId("a", "self", "a"),
+      reviewThreadId("b", "cross", "a"),
+    ];
+    const base = createPlanningWorkflow({
+      id: "workflow-queued-reviews",
+      title: "Queued reviews workflow",
+      branchAThreadId: authors.a,
+      branchBThreadId: authors.b,
+    });
+    const workflow = {
+      ...base,
+      branchA: {
+        ...base.branchA,
+        status: "reviews_requested" as const,
+        reviews: [
+          review("cross", "b", "a", "running"),
+          review("cross", "c", "a", "running"),
+          review("self", "a", "a", "running"),
+        ],
+      },
+      branchB: {
+        ...base.branchB,
+        status: "reviews_requested" as const,
+        reviews: [
+          review("cross", "a", "b", "running"),
+          review("cross", "c", "b", "pending"),
+          review("self", "b", "b", "pending"),
+        ],
+      },
+      additionalBranches: [
+        {
+          ...base.branchA,
+          branchId: "c" as const,
+          authorThreadId: authors.c,
+          status: "reviews_requested" as const,
+          reviews: [
+            review("cross", "a", "c", "pending"),
+            review("cross", "b", "c", "pending"),
+            review("self", "c", "c", "pending"),
+          ],
+        },
+      ],
+    };
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${authors.a}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...[...Object.values(authors), ...started].map((id) =>
+              createSnapshotThread({ id, title: `Thread ${id}` }),
+            ),
+          ]),
+          planningWorkflows: [workflow],
+        };
+      },
+    });
+
+    try {
+      const reviewsPhase = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-testid="workflow-phase-row-reviews"]'),
+        "Reviews should render as a phase row.",
+      );
+      // Every review counts, started or waiting.
+      expect(reviewsPhase.textContent).toContain("Reviews9");
+      expect(reviewsPhase.getAttribute("aria-expanded")).toBe("true");
+      await waitForSidebarThreadRow("A by B");
+      const waiting = await vi.waitFor(() => {
+        const rows = [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-testid^="workflow-threadless-step-reviews-"]',
+          ),
+        ];
+        expect(rows).toHaveLength(5);
+        return rows;
+      });
+      const labels = ["B by C", "C by A", "C by B", "B Self", "C Self"];
+      waiting.forEach((row, index) => {
+        expect(row.textContent).toContain(labels[index]);
+        expect(row.textContent).toContain("Waiting");
+        // Not a tree row: there is nothing to open.
+        expect(row.closest("[data-sidebar-row]")).toBeNull();
+        expect(row.hasAttribute("data-sidebar-row")).toBe(false);
+      });
+      // Screen readers hear the waiting steps from the phase row's description.
+      const descriptionId = reviewsPhase.getAttribute("aria-describedby");
+      expect(descriptionId).toBeTruthy();
+      expect(document.getElementById(descriptionId!)?.textContent).toBe(
+        labels.map((label) => `${label}: Waiting`).join(", "),
+      );
+      // Nothing to open: clicking a waiting review leaves the route and the phase alone.
+      const pathname = mounted.router.state.location.pathname;
+      waiting[0]!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(mounted.router.state.location.pathname).toBe(pathname);
+      expect(reviewsPhase.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("groups one started code review with a waiting one, under their model", async () => {
+    const at = "2026-03-11T12:00:00.000Z";
+    const slot = { provider: "codex", model: "gpt-5-codex" } as const;
+    const ids = {
+      a: "waiting-cr-branch-a" as ThreadId,
+      b: "waiting-cr-branch-b" as ThreadId,
+      merge: "waiting-cr-merge" as ThreadId,
+      impl: "waiting-cr-impl" as ThreadId,
+      reviewA: "waiting-cr-review-a" as ThreadId,
+    };
+    const codeReview = (threadId: ThreadId, status: "running" | "pending") => ({
+      reviewerLabel: "Reviewer",
+      reviewerSlot: slot,
+      threadId,
+      status,
+      error: null,
+      retryCount: 0,
+      lastRetryAt: null,
+      updatedAt: at,
+    });
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${ids.impl}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...Object.values(ids).map((id) => createSnapshotThread({ id, title: `Thread ${id}` })),
+          ]),
+          planningWorkflows: [
+            createPlanningWorkflow({
+              id: "workflow-waiting-code-review",
+              title: "Waiting code review workflow",
+              branchAThreadId: ids.a,
+              branchBThreadId: ids.b,
+              branchA: { status: "revised" },
+              branchB: { status: "revised" },
+              merge: { status: "merged", threadId: ids.merge },
+              implementation: {
+                implementationSlot: slot,
+                threadId: ids.impl,
+                implementationTurnId: "waiting-cr-impl-turn",
+                revisionTurnId: null,
+                codeReviewEnabled: true,
+                codeReviews: [
+                  codeReview(ids.reviewA, "running"),
+                  // Reserved, but its thread hasn't been created yet.
+                  codeReview("waiting-cr-review-b" as ThreadId, "pending"),
+                ],
+                status: "code_reviews_requested",
+                error: null,
+                retryCount: 0,
+                lastRetryAt: null,
+                updatedAt: at,
+              },
+            }),
+          ],
+        };
+      },
+    });
+
+    try {
+      const phase = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-testid="workflow-phase-row-code-review"]'),
+        "Code Review should stay a phase row while a reviewer waits.",
+      );
+      expect(phase.textContent).toContain("Code Review2");
+      expect(phase.getAttribute("aria-expanded")).toBe("true");
+      await waitForSidebarThreadRow("Code Review A");
+      const waiting = await waitForElement(
+        () =>
+          document.querySelector<HTMLElement>(
+            '[data-testid^="workflow-threadless-step-code-review-"]',
+          ),
+        "The waiting reviewer should be listed.",
+      );
+      expect(waiting.textContent).toContain("Code Review B");
+      expect(waiting.textContent).toContain("Waiting");
+      expect(waiting.querySelector('[title^="Codex"]')).not.toBeNull();
+
+      // Folding the phase hides both the started and the waiting reviewer.
+      phase.click();
+      await vi.waitFor(() => {
+        expect(querySidebarThreadRowByTitle("Code Review A")).toBeNull();
+        expect(
+          document.querySelector('[data-testid^="workflow-threadless-step-code-review-"]'),
+        ).toBeNull();
+      });
+      expect(phase.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("keeps the implementation PR during code review and a folded phase's approval in view", async () => {
     const at = "2026-03-11T12:00:00.000Z";
     const slot = { provider: "codex", model: "gpt-5-codex" } as const;
@@ -4634,6 +4863,442 @@ describe("Thread sidebar", () => {
     }
   });
 
+  it("lists a collapsed finished workflow's running thread under its row", async () => {
+    seedAppSettings({ sidebarOlderThreadDays: 7 });
+    const at = "2026-03-11T12:00:00.000Z";
+    const slot = { provider: "codex", model: "gpt-5-codex" } as const;
+    const ids = (prefix: string) => ({
+      a: `${prefix}-branch-a` as ThreadId,
+      b: `${prefix}-branch-b` as ThreadId,
+      merge: `${prefix}-merge` as ThreadId,
+      impl: `${prefix}-impl` as ThreadId,
+      review: `${prefix}-review` as ThreadId,
+    });
+    const live = ids("live");
+    const idle = ids("idle");
+    const completedWorkflow = (id: string, title: string, threads: ReturnType<typeof ids>) =>
+      createPlanningWorkflow({
+        id,
+        title,
+        branchAThreadId: threads.a,
+        branchBThreadId: threads.b,
+        branchA: { status: "revised" },
+        branchB: { status: "revised" },
+        merge: { status: "merged", threadId: threads.merge },
+        implementation: {
+          implementationSlot: slot,
+          threadId: threads.impl,
+          implementationTurnId: null,
+          revisionTurnId: null,
+          codeReviewEnabled: true,
+          codeReviews: [
+            {
+              reviewerLabel: "Reviewer",
+              reviewerSlot: slot,
+              threadId: threads.review,
+              status: "completed",
+              error: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: at,
+            },
+          ],
+          status: "completed",
+          error: null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: at,
+        },
+      });
+    const snapshotThreads = (threads: ReturnType<typeof ids>, label: string, running: boolean) =>
+      Object.entries(threads).map(([role, id]) =>
+        createSnapshotThread({
+          id,
+          title: `${label} ${role} thread`,
+          branch: null,
+          ...(running && role === "impl"
+            ? {
+                session: {
+                  threadId: id,
+                  status: "running" as const,
+                  providerName: "codex",
+                  runtimeMode: "full-access" as const,
+                  activeTurnId: "follow-up-turn" as never,
+                  lastError: null,
+                  updatedAt: at,
+                },
+              }
+            : {}),
+        }),
+      );
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${THREAD_ID}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...snapshotThreads(live, "Live", true),
+            ...snapshotThreads(idle, "Idle", false),
+          ]),
+          planningWorkflows: [
+            completedWorkflow("workflow-live", "Live workflow", live),
+            completedWorkflow("workflow-idle", "Idle workflow", idle),
+          ],
+        };
+      },
+    });
+    const itemOf = (workflowTitle: string) =>
+      querySidebarThreadRowByTitle(workflowTitle)?.closest('[data-sidebar="menu-sub-item"]') ??
+      null;
+    const liveLineOf = (workflowTitle: string, threadId: ThreadId) =>
+      itemOf(workflowTitle)?.querySelector<HTMLButtonElement>(
+        `[data-testid="workflow-live-thread-${threadId}"]`,
+      ) ?? null;
+
+    try {
+      // Old and finished, the idle workflow folds; the running thread keeps the live one in view.
+      await waitForSidebarThreadRow("Live workflow");
+      expect(querySidebarThreadRowByTitle("Idle workflow")).toBeNull();
+      // Finished and collapsed, the workflow still says its implementation thread is running.
+      const line = await waitForElement(
+        () => liveLineOf("Live workflow", live.impl),
+        "A collapsed finished workflow should list its running thread.",
+      );
+      expect(line.textContent).toContain("Implementation · running");
+      expect(
+        itemOf("Live workflow")?.querySelector('[data-testid="workflow-finished-status"]'),
+      ).not.toBeNull();
+      // An idle finished workflow stays one line.
+      const older = await waitForElement(
+        () => document.querySelector<HTMLButtonElement>('[data-testid="sidebar-older-toggle"]'),
+        "The older row should render.",
+      );
+      older.click();
+      await waitForSidebarThreadRow("Idle workflow");
+      expect(
+        itemOf("Idle workflow")?.querySelector('[data-testid^="workflow-live-thread-"]'),
+      ).toBeNull();
+
+      line.click();
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${live.impl}`));
+      // Opening the thread expands the workflow, whose row shows the status instead.
+      await vi.waitFor(() => expect(liveLineOf("Live workflow", live.impl)).toBeNull());
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("folds extra live threads into +N more, which shows them all when clicked", async () => {
+    seedAppSettings({ sidebarOlderThreadDays: 7 });
+    const at = "2026-03-11T12:00:00.000Z";
+    const slot = { provider: "codex", model: "gpt-5-codex" } as const;
+    const busy = {
+      a: "busy-branch-a" as ThreadId,
+      b: "busy-branch-b" as ThreadId,
+      merge: "busy-merge" as ThreadId,
+      impl: "busy-impl" as ThreadId,
+    };
+    const reviewIds = ["a", "b", "c", "d"].map((key) => `busy-review-${key}` as ThreadId);
+    const unfinished = {
+      a: "unfinished-branch-a" as ThreadId,
+      b: "unfinished-branch-b" as ThreadId,
+    };
+    const running = (id: ThreadId) => ({
+      session: {
+        threadId: id,
+        status: "running" as const,
+        providerName: "codex",
+        runtimeMode: "full-access" as const,
+        activeTurnId: "follow-up-turn" as never,
+        lastError: null,
+        updatedAt: at,
+      },
+    });
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${THREAD_ID}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...Object.values(busy).map((id) =>
+              createSnapshotThread({ id, title: `Thread ${id}`, branch: null }),
+            ),
+            ...reviewIds.map((id) =>
+              createSnapshotThread({ id, title: `Thread ${id}`, branch: null, ...running(id) }),
+            ),
+            createSnapshotThread({
+              id: unfinished.a,
+              title: `Thread ${unfinished.a}`,
+              ...running(unfinished.a),
+            }),
+            createSnapshotThread({ id: unfinished.b, title: `Thread ${unfinished.b}` }),
+          ]),
+          planningWorkflows: [
+            createPlanningWorkflow({
+              id: "workflow-busy",
+              title: "Busy workflow",
+              branchAThreadId: busy.a,
+              branchBThreadId: busy.b,
+              branchA: { status: "revised" },
+              branchB: { status: "revised" },
+              merge: { status: "merged", threadId: busy.merge },
+              implementation: {
+                implementationSlot: slot,
+                threadId: busy.impl,
+                implementationTurnId: null,
+                revisionTurnId: null,
+                codeReviewEnabled: true,
+                codeReviews: reviewIds.map((threadId) => ({
+                  reviewerLabel: "Reviewer",
+                  reviewerSlot: slot,
+                  threadId,
+                  status: "completed" as const,
+                  error: null,
+                  retryCount: 0,
+                  lastRetryAt: null,
+                  updatedAt: at,
+                })),
+                status: "completed",
+                error: null,
+                retryCount: 0,
+                lastRetryAt: null,
+                updatedAt: at,
+              },
+            }),
+            // Authored and waiting for Merge, while Branch A takes a follow-up turn.
+            createPlanningWorkflow({
+              id: "workflow-unfinished-live",
+              title: "Unfinished live workflow",
+              branchAThreadId: unfinished.a,
+              branchBThreadId: unfinished.b,
+              branchA: { status: "revised" },
+              branchB: { status: "revised" },
+            }),
+          ],
+        };
+      },
+    });
+    const itemOf = (workflowTitle: string) =>
+      querySidebarThreadRowByTitle(workflowTitle)?.closest('[data-sidebar="menu-sub-item"]') ??
+      null;
+    const liveLinesOf = (workflowTitle: string) => [
+      ...(itemOf(workflowTitle)?.querySelectorAll<HTMLButtonElement>(
+        '[data-testid^="workflow-live-thread-busy"], [data-testid^="workflow-live-thread-unfinished"]',
+      ) ?? []),
+    ];
+
+    try {
+      // An unfinished workflow names its current step and lists the follow-up beside it.
+      await waitForSidebarThreadRow("Unfinished live workflow");
+      await vi.waitFor(() =>
+        expect(
+          itemOf("Unfinished live workflow")?.querySelector('[data-testid="workflow-current-step"]')
+            ?.textContent,
+        ).toContain("Merge · waiting"),
+      );
+      await vi.waitFor(() =>
+        expect(liveLinesOf("Unfinished live workflow").map((line) => line.textContent)).toEqual([
+          expect.stringContaining("Branch A · running"),
+        ]),
+      );
+
+      // Four running reviewers: three lines, then +1 more.
+      await waitForSidebarThreadRow("Busy workflow");
+      await vi.waitFor(() => expect(liveLinesOf("Busy workflow")).toHaveLength(3));
+      for (const line of liveLinesOf("Busy workflow")) {
+        expect(line.textContent).toMatch(/Code Review [A-D] · running/);
+      }
+      const more = itemOf("Busy workflow")!.querySelector<HTMLButtonElement>(
+        '[data-testid="workflow-live-thread-more"]',
+      )!;
+      expect(more.textContent).toBe("+1 more");
+      expect(more.getAttribute("aria-label")).toBe("Show 1 more active thread in Busy workflow");
+
+      // Expanding opens the done Code Review phase, since its reviewers are running again.
+      more.click();
+      const phase = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-testid="workflow-phase-row-code-review"]'),
+        "The expanded workflow should show its Code Review phase.",
+      );
+      expect(phase.getAttribute("aria-expanded")).toBe("true");
+      expect(phase.textContent).toContain("Working");
+      for (const label of ["Code Review A", "Code Review B", "Code Review C", "Code Review D"]) {
+        await waitForSidebarThreadRow(label);
+      }
+      expect(liveLinesOf("Busy workflow")).toHaveLength(0);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("shows a finished review's reviewed PR, never the shared folder's branch PR", async () => {
+    seedAppSettings({ sidebarOlderThreadDays: 7 });
+    const slot = { provider: "codex", model: "gpt-5-codex" } as const;
+    const ids = (prefix: string) => ({
+      a: `${prefix}-reviewer-a` as ThreadId,
+      b: `${prefix}-reviewer-b` as ThreadId,
+      merge: `${prefix}-merge` as ThreadId,
+    });
+    const linked = ids("linked");
+    const unlinked = ids("unlinked");
+    const samePr = ids("same-pr");
+    // The PR of the folder's own branch, reviewed with that branch checked out.
+    const checkoutPr = {
+      provider: "github" as const,
+      host: "github.com",
+      repository: "acme/repo",
+      number: 462,
+      title: "Pull request #462",
+      url: "https://github.com/acme/repo/pull/462",
+    };
+    const reviewedPr = {
+      provider: "github" as const,
+      host: "github.com",
+      repository: "acme/repo",
+      number: 1031,
+      title: "Pull request #1031",
+      url: "https://github.com/acme/repo/pull/1031",
+    };
+    const stage = (threadId: ThreadId) => ({
+      slot,
+      threadId,
+      status: "completed" as const,
+      pinnedTurnId: null,
+      pinnedAssistantMessageId: null,
+      error: null,
+      updatedAt: NOW_ISO,
+    });
+    const completedReview = (id: string, title: string, threads: ReturnType<typeof ids>) => ({
+      id: id as OrchestrationReadModel["codeReviewWorkflows"][number]["id"],
+      projectId: PROJECT_ID,
+      title,
+      slug: id,
+      reviewPrompt: "Review the PR",
+      branch: null,
+      reviewerA: { label: "Reviewer A", ...stage(threads.a) },
+      reviewerB: { label: "Reviewer B", ...stage(threads.b) },
+      consolidation: stage(threads.merge),
+      createdAt: NOW_ISO,
+      updatedAt: NOW_ISO,
+      archivedAt: null,
+      deletedAt: null,
+    });
+    // Every review thread runs Local in the project folder, which is on `main` (PR #462).
+    const snapshotThreads = (
+      threads: ReturnType<typeof ids>,
+      label: string,
+      merge: Partial<SnapshotThread>,
+    ) =>
+      Object.entries(threads).map(([role, id]) =>
+        createSnapshotThread({
+          id,
+          title: `${label} ${role} thread`,
+          branch: "main",
+          ...(role === "merge" ? merge : {}),
+        }),
+      );
+    const mounted = await mountApp({
+      width: 1_400,
+      initialEntries: [`/${THREAD_ID}`],
+      configureFixture: (nextFixture) => {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID }),
+            ...snapshotThreads(linked, "Linked", { pullRequests: [reviewedPr] }),
+            ...snapshotThreads(unlinked, "Unlinked", {}),
+            ...snapshotThreads(samePr, "Same PR", { pullRequests: [checkoutPr] }),
+          ]),
+          codeReviewWorkflows: [
+            completedReview("review-linked", "Linked review", linked),
+            completedReview("review-unlinked", "Unlinked review", unlinked),
+            completedReview("review-same-pr", "Same PR review", samePr),
+          ],
+        };
+        nextFixture.resolveWsRequest = (body) => {
+          if (body._tag === WS_METHODS.gitResolvePullRequest) {
+            const sameAsBranch = (body as { reference?: string }).reference === checkoutPr.url;
+            return {
+              type: "result",
+              result: {
+                pullRequest: sameAsBranch
+                  ? {
+                      number: 462,
+                      title: "Sidebar follow-ups",
+                      url: checkoutPr.url,
+                      baseBranch: "main",
+                      headBranch: "main",
+                      state: "open",
+                    }
+                  : {
+                      number: 1031,
+                      title: "Name F5 branches",
+                      url: reviewedPr.url,
+                      baseBranch: "main",
+                      headBranch: "f5/branch-names",
+                      state: "open",
+                    },
+              },
+            };
+          }
+          if (body._tag === WS_METHODS.gitStatus)
+            return {
+              type: "result",
+              result: {
+                branch: "main",
+                hasWorkingTreeChanges: false,
+                workingTree: { files: [], insertions: 0, deletions: 0 },
+                hasUpstream: true,
+                aheadCount: 0,
+                behindCount: 0,
+                pr: {
+                  number: 462,
+                  title: "Sidebar follow-ups",
+                  url: "https://github.com/acme/repo/pull/462",
+                  baseBranch: "main",
+                  headBranch: "main",
+                  state: "open",
+                },
+              },
+            };
+          return null;
+        };
+      },
+    });
+    const finishedStatusOf = (workflowTitle: string) =>
+      querySidebarThreadRowByTitle(workflowTitle)
+        ?.closest('[data-sidebar="menu-sub-item"]')
+        ?.querySelector<HTMLButtonElement>('[data-testid="workflow-finished-status"]') ?? null;
+
+    try {
+      // The merge thread's linked PR is the review's outcome, not the folder's branch PR.
+      await waitForSidebarThreadRow("Linked review");
+      await vi.waitFor(() => expect(finishedStatusOf("Linked review")?.textContent).toBe("#1031"));
+      expect(finishedStatusOf("Linked review")?.getAttribute("aria-label")).toBe(
+        "Open last thread, #1031 PR open: Name F5 branches",
+      );
+      // Reviewing the PR the folder has checked out still shows it, from the link.
+      await waitForSidebarThreadRow("Same PR review");
+      await vi.waitFor(() => expect(finishedStatusOf("Same PR review")?.textContent).toBe("#462"));
+
+      // Without a link, the review has no PR: it folds as old and shows a plain check.
+      expect(querySidebarThreadRowByTitle("Unlinked review")).toBeNull();
+      const older = await waitForElement(
+        () => document.querySelector<HTMLButtonElement>('[data-testid="sidebar-older-toggle"]'),
+        "The older row should render.",
+      );
+      older.click();
+      await waitForSidebarThreadRow("Unlinked review");
+      expect(finishedStatusOf("Unlinked review")?.getAttribute("aria-label")).toBe(
+        "Open last thread",
+      );
+      expect(finishedStatusOf("Unlinked review")?.textContent).not.toContain("#462");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("reads a snoozed last thread's PR, and waits for git status before a check or folding", async () => {
     seedAppSettings({ sidebarOlderThreadDays: 7 });
     const at = "2026-03-11T12:00:00.000Z";
@@ -4800,6 +5465,7 @@ describe("Thread sidebar", () => {
             queuedCount: 1,
             dispatchingCount: 0,
             failedCount: 0,
+            holdReasons: [],
             scheduledResumeAt: null,
             paused: false,
           },
@@ -5917,6 +6583,68 @@ describe("Thread sidebar", () => {
       expect(mounted.router.state.location.pathname).toBe(draftPath);
       expect(querySidebarThreadRowsByTitle("New thread")).toHaveLength(1);
     } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("opens a keyboard context menu on a draft and restores the discarded prompt", async () => {
+    const toast = vi.spyOn(toastManager, "add");
+    const showContextMenu = vi
+      .fn<(items: readonly { id: string; label: string }[]) => Promise<string | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("discard");
+    installDesktopBridgeMock({
+      showContextMenu: showContextMenu as DesktopBridge["showContextMenu"],
+    });
+    const mounted = await mountApp({ width: 1_400, initialEntries: [`/${THREAD_ID}`] });
+    try {
+      await page.getByTestId("new-thread-button").click();
+      const draftPath = await waitForPath(
+        mounted.router,
+        (pathname) => UUID_ROUTE_RE.test(pathname),
+        "Draft route missing",
+      );
+      const draftId = draftPath.slice(1) as ThreadId;
+      useComposerDraftStore.getState().setPrompt(draftId, "Restore this prompt");
+      useComposerDraftStore.setState({
+        imageImportsByThreadId: {
+          [draftId]: {
+            pendingCount: 1,
+            preparing: [{ id: "preparing-image", name: "image.png", previewUrl: null }],
+          },
+        },
+      });
+      const row = await waitForSidebarThreadRow("New thread");
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(showContextMenu).toHaveBeenCalledTimes(1));
+      expect(showContextMenu.mock.calls[0]?.[0]).toContainEqual(
+        expect.objectContaining({ id: "discard", disabled: true }),
+      );
+      useComposerDraftStore.setState({ imageImportsByThreadId: {} });
+      await waitForLayout();
+      (await waitForSidebarThreadRow("New thread")).focus();
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+      await vi.waitFor(() => expect(showContextMenu).toHaveBeenCalledTimes(2));
+      expect(showContextMenu.mock.calls[1]?.[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "copy-path", label: "Copy path" }),
+          expect.objectContaining({ id: "settings", label: "Project settings…" }),
+          expect.objectContaining({ id: "discard", label: "Discard draft" }),
+        ]),
+      );
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().getDraftThread(draftId)).toBeNull(),
+      );
+      const undo = toast.mock.calls.find(([options]) => options.title === "Draft discarded")?.[0]
+        .data?.actions?.[0];
+      expect(undo?.label).toBe("Undo");
+      await undo?.onClick({} as never);
+      expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt).toBe(
+        "Restore this prompt",
+      );
+      await waitForSidebarThreadRow("New thread");
+    } finally {
+      toast.mockRestore();
       await mounted.cleanup();
     }
   });

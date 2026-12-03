@@ -1,11 +1,13 @@
 import { compareCodexCliVersions, parseCodexCliVersion } from "./codexCliVersion";
 import {
   isKnownProviderKind,
+  type OrchestrationThread,
   type ProviderRuntimeCapabilities,
   type ProviderSessionAction,
   type ProviderSessionCapabilities,
 } from "@t3tools/contracts";
 import { providerMaxImages } from "./attachmentLimits";
+import { driverSupportsReadOnlyWorkflowTurns, runtimeBuildTarget } from "./workflowProviders";
 
 export function supportsCodexAsyncQuestions(version: string | null | undefined): boolean {
   const match = version?.match(/(?:^|\s)v?(\d+)\.(\d+)\.(\d+)/);
@@ -45,6 +47,9 @@ export function providerRuntimeCapabilities(
   driver: string,
   version?: string | null,
   variant?: string | null,
+  buildTarget: string | undefined = runtimeBuildTarget(),
+  /** The host's `os.release()`; a Windows sandbox certification is trusted only with it. */
+  osRelease?: string,
 ): ProviderRuntimeCapabilities {
   if (driver === "cursor" && variant === "sdk") return cursorSdkRuntimeCapabilities();
   const rollback =
@@ -86,6 +91,12 @@ export function providerRuntimeCapabilities(
       driver === "antigravity",
     instanceInventory: driver === "claudeAgent" || driver === "codex",
     nativeSessionCleanup: driver === "claudeAgent",
+    readOnlyWorkflowTurns: driverSupportsReadOnlyWorkflowTurns(
+      driver,
+      version,
+      buildTarget,
+      osRelease,
+    ),
   };
 }
 
@@ -113,6 +124,8 @@ function cursorSdkRuntimeCapabilities(): ProviderRuntimeCapabilities {
     sessionCommandCatalog: false,
     instanceInventory: false,
     nativeSessionCleanup: false,
+    // Not certified until the SDK harness passes its gates.
+    readOnlyWorkflowTurns: false,
   };
 }
 
@@ -127,4 +140,14 @@ export function isSessionActionSupported(
 ): boolean {
   const support = session?.actions.find((entry) => entry.action === action);
   return support ? support.supported : fallback;
+}
+
+/** Steering requires a live turn whose session advertises support for the current access mode. */
+export function activeSteerTurnId(thread: Pick<OrchestrationThread, "runtimeMode" | "session">) {
+  const session = thread.session;
+  return session?.status === "running" &&
+    session.runtimeMode === thread.runtimeMode &&
+    isSessionActionSupported(session.capabilities, "steer", false)
+    ? session.activeTurnId
+    : null;
 }

@@ -7,6 +7,7 @@ import * as WorktreeLocation from "./worktreeLocationValidation.ts";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vitest";
 import {
+  AntigravitySettings,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
@@ -33,6 +34,8 @@ import { SecretStoreError, ServerSecretStore } from "./auth/Services/ServerSecre
 import { acquireAccountAdmission, beginAccountChange } from "./profiles/ProviderAccountGuard.ts";
 import { isAntigravityAuthCurrent } from "./provider/antigravityAuthSupport.ts";
 import {
+  ANTIGRAVITY_CLI_LIMITS_MIGRATION,
+  migrateAntigravityCliLimits,
   ServerSettingsLiveWithSecretStore,
   ServerSettingsLive,
   ServerSettingsService,
@@ -164,6 +167,73 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.equal(reloaded.computerUseExecutionMode, "background");
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
+  it.effect("turns stored Antigravity limit reads back on once, then keeps a later off", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsService;
+      const config = yield* ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const readsOf = (settings: ServerSettings) =>
+        (settings.providerInstances[ProviderInstanceId.make("antigravity")]?.config as
+          | Record<string, unknown>
+          | undefined) ?? {};
+      yield* fs.writeFileString(
+        config.settingsPath!,
+        JSON.stringify({
+          providerInstances: {
+            antigravity: {
+              driver: "antigravity",
+              config: { enabled: true, readLimitsWithCli: false, nativeCompaction: true },
+            },
+          },
+        }),
+      );
+      const migrated = readsOf(yield* service.getSettings);
+      assert.notProperty(migrated, "readLimitsWithCli");
+      assert.equal(migrated.nativeCompaction, true);
+      assert.isTrue(Schema.decodeUnknownSync(AntigravitySettings)(migrated).readLimitsWithCli);
+      yield* service.updateSettings({ enableAssistantStreaming: false });
+      const saved = JSON.parse(yield* fs.readFileString(config.settingsPath!));
+      assert.ok(saved.clientSettingMigrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION]);
+      assert.notProperty(saved.providerInstances.antigravity.config, "readLimitsWithCli");
+      // A choice made after the migration survives a reload.
+      yield* service.updateSettings({
+        providerInstances: {
+          [ProviderInstanceId.make("antigravity")]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            config: { enabled: true, readLimitsWithCli: false },
+          },
+        },
+      });
+      const reloaded = yield* service.updateSettings({ enableAssistantStreaming: true });
+      assert.equal(readsOf(reloaded).readLimitsWithCli, false);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+  it("drops only the default Antigravity instance's limit-read off from unmarked documents", () => {
+    const document = {
+      providers: { antigravity: { readLimitsWithCli: false, nativeCompaction: true } },
+      providerInstances: {
+        antigravity: {
+          driver: "antigravity",
+          config: { readLimitsWithCli: false, enabled: false },
+        },
+        agyNamed: { driver: "antigravity", config: { readLimitsWithCli: false } },
+        other: { driver: "cursor", config: { readLimitsWithCli: false } },
+      },
+    };
+    const migrated = migrateAntigravityCliLimits(document) as typeof document;
+    assert.deepEqual(migrated.providerInstances.antigravity.config, { enabled: false } as never);
+    // A named instance and the legacy block only hold a false someone chose.
+    assert.deepEqual(migrated.providerInstances.agyNamed, document.providerInstances.agyNamed);
+    assert.deepEqual(migrated.providers, document.providers);
+    assert.deepEqual(migrated.providerInstances.other, document.providerInstances.other);
+    const marked = {
+      ...document,
+      clientSettingMigrations: { [ANTIGRAVITY_CLI_LIMITS_MIGRATION]: "2026-12-01T00:00:00.000Z" },
+    };
+    assert.strictEqual(migrateAntigravityCliLimits(marked), marked);
+    const malformed = { ...document, clientSettingMigrations: [] };
+    assert.strictEqual(migrateAntigravityCliLimits(malformed), malformed);
+  });
   it.effect("persists the new defaults marker for new profiles before an unrelated save", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsService;
@@ -428,20 +498,22 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       });
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
-  it.effect("defaults legacy password masking to fast and persists a conservative choice", () =>
-    Effect.gen(function* () {
-      const service = yield* ServerSettingsService;
-      const config = yield* ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.writeFileString(config.settingsPath!, "{}");
-      assert.equal((yield* service.getSettings).computerUsePasswordMasking, "fast");
-      yield* service.updateSettings({ computerUsePasswordMasking: "conservative" });
-      const saved = Schema.decodeUnknownSync(ServerSettings)(
-        JSON.parse(yield* fs.readFileString(config.settingsPath!)),
-      );
-      assert.equal(saved.computerUsePasswordMasking, "conservative");
-      assert.equal((yield* service.getSettings).computerUsePasswordMasking, "conservative");
-    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  it.effect(
+    "defaults legacy password masking to conservative and persists an explicit fast choice",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const config = yield* ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(config.settingsPath!, "{}");
+        assert.equal((yield* service.getSettings).computerUsePasswordMasking, "conservative");
+        yield* service.updateSettings({ computerUsePasswordMasking: "fast" });
+        const saved = Schema.decodeUnknownSync(ServerSettings)(
+          JSON.parse(yield* fs.readFileString(config.settingsPath!)),
+        );
+        assert.equal(saved.computerUsePasswordMasking, "fast");
+        assert.equal((yield* service.getSettings).computerUsePasswordMasking, "fast");
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
   it.effect(
     "keeps the old browser streaming default until a client or global edit records a choice",

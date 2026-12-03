@@ -44,6 +44,7 @@ export type AcpIncomingNotification =
     };
 
 export interface AcpPatchedProtocolOptions {
+  readonly nativeRequestErrors?: boolean;
   readonly stdio: Stdio.Stdio;
   readonly terminationError?: Effect.Effect<AcpError.AcpError>;
   readonly serverRequestMethods: ReadonlySet<string>;
@@ -116,9 +117,10 @@ export function makeAcpLineFramer() {
   };
 }
 
-function preserveZeroValuedRequestIds(
+function normalizeAcpWireMessages(
   data: string | Uint8Array,
   messages: ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded>,
+  nativeRequestErrors: boolean,
 ): ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded> {
   if (messages.length === 0) {
     return messages;
@@ -139,6 +141,23 @@ function preserveZeroValuedRequestIds(
 
   return messages.map((message, index) => {
     const rawMessage = parsed[index];
+    // Effect represents a plain JSON-RPC error as a defect. ACP methods declare
+    // that same wire object as their typed failure. Preserve Effect's own tagged envelopes.
+    if (
+      nativeRequestErrors &&
+      message._tag === "Exit" &&
+      message.exit._tag === "Failure" &&
+      rawMessage &&
+      typeof rawMessage === "object" &&
+      "error" in rawMessage &&
+      isProtocolError(rawMessage.error) &&
+      !("_tag" in rawMessage.error)
+    ) {
+      return {
+        ...message,
+        exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: rawMessage.error }] },
+      };
+    }
     if (
       message._tag !== "Request" ||
       message.id !== "" ||
@@ -531,11 +550,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             try: () => {
               const complete = frameLines(data);
               if (!complete) return [];
-              return preserveZeroValuedRequestIds(
+              return normalizeAcpWireMessages(
                 complete,
                 parser.decode(complete) as ReadonlyArray<
                   RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded
                 >,
+                options.nativeRequestErrors === true,
               );
             },
             catch: (cause) =>
@@ -574,7 +594,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         const tail = frameLines();
         let messages: ReadonlyArray<RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded>;
         try {
-          messages = preserveZeroValuedRequestIds(tail, parser.decode(tail) as typeof messages);
+          messages = normalizeAcpWireMessages(
+            tail,
+            parser.decode(tail) as typeof messages,
+            options.nativeRequestErrors === true,
+          );
         } catch (cause) {
           // A truncated final frame is better explained by the child's exit status.
           return logProtocol({

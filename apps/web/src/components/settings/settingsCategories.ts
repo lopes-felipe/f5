@@ -1,6 +1,7 @@
 export * from "./settingsRouting";
 import {
   LEGACY_SETTINGS_ITEM_ALIASES,
+  SETTINGS_CATEGORY_LABELS,
   type SettingsCategory,
   type SettingsScope,
 } from "./settingsRouting";
@@ -18,6 +19,7 @@ import { PROJECT_SETTINGS_DESCRIPTORS } from "./categories/ProjectSettings.descr
 import { PROJECTS_SETTINGS_DESCRIPTORS } from "./categories/ProjectsSettings.descriptors";
 import { PROVIDERS_SETTINGS_DESCRIPTORS } from "./categories/ProvidersSettings.descriptors";
 import { STORAGE_SETTINGS_DESCRIPTORS } from "./categories/StorageSettings.descriptors";
+import { PERFORMANCE_SETTINGS_DESCRIPTORS } from "./categories/PerformanceSettings.descriptors";
 import { THREADS_SETTINGS_DESCRIPTORS } from "./categories/ThreadsSettings.descriptors";
 import { TOOLS_SETTINGS_DESCRIPTORS } from "./categories/ToolsSettings.descriptors";
 import {
@@ -27,6 +29,22 @@ import {
 } from "./settingsSearch";
 
 export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = [
+  {
+    category: "phone",
+    id: "phone.access",
+    label: "Phone access",
+    description: "Pair an iPhone over Tailscale and manage paired devices.",
+    keywords: ["mobile", "pair", "qr", "ios", "tailscale", "revoke"],
+    targetSelector: '[data-settings-search-target="phone.access"]',
+  },
+  {
+    category: "phone",
+    id: "phone.push",
+    label: "Phone push notifications",
+    description: "Configure APNs and send a test notification.",
+    keywords: ["mobile", "apple", "apns", "push", "p8"],
+    targetSelector: '[data-settings-search-target="phone.push"]',
+  },
   ...GENERAL_SETTINGS_DESCRIPTORS,
   ...APPEARANCE_SETTINGS_DESCRIPTORS,
   ...CONVERSATION_SETTINGS_DESCRIPTORS,
@@ -40,6 +58,7 @@ export const SETTINGS_ITEM_DESCRIPTORS: ReadonlyArray<SettingsItemDescriptor> = 
   ...GIT_SETTINGS_DESCRIPTORS,
   ...ACCOUNTS_SETTINGS_DESCRIPTORS,
   ...STORAGE_SETTINGS_DESCRIPTORS,
+  ...PERFORMANCE_SETTINGS_DESCRIPTORS,
   ...ARCHIVE_SETTINGS_DESCRIPTORS,
   ...ABOUT_SETTINGS_DESCRIPTORS,
   ...PROJECT_SETTINGS_DESCRIPTORS,
@@ -67,12 +86,20 @@ export function isSettingsItemId(value: unknown): value is string {
 
 export function filterSettingsItems(
   query: string,
-  options: { readonly limit?: number; readonly scope?: SettingsScope } = {},
+  options: {
+    readonly limit?: number;
+    readonly scope?: SettingsScope;
+    readonly visible?: (item: SettingsItemDescriptor) => boolean;
+  } = {},
 ): SettingsItemDescriptor[] {
   const scope = options.scope ?? "global";
   return searchSettingsItems(
-    SETTINGS_ITEM_DESCRIPTORS.filter((descriptor) => settingsItemVisibleInScope(descriptor, scope)),
+    SETTINGS_ITEM_DESCRIPTORS.filter(
+      (descriptor) =>
+        settingsItemVisibleInScope(descriptor, scope) && (options.visible?.(descriptor) ?? true),
+    ),
     query,
     options.limit,
+    SETTINGS_CATEGORY_LABELS,
   );
 }

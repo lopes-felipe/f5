@@ -15,7 +15,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { createModelSelection } from "@t3tools/shared/model";
 import { projectProviderSnapshots } from "@t3tools/shared/serverSettings";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useSettings } from "../../hooks/useSettings";
 import { getModelPreferences } from "../../modelPreferencesStore";
@@ -48,8 +48,8 @@ import {
 } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { portLimitError } from "./upstreamPage.logic";
-import { getCustomModelOptionsByProvider, getProviderDispatchModelsByProvider } from "../ChatView.logic";
-import { makeWorkflowSlotBuilder } from "../workflow/workflowSlots";
+import { getComposerModelOptionsByInstance, getProviderDispatchModelsByProvider } from "../ChatView.logic";
+import { makeWorkflowSlotBuilder, workflowModelOptionsByProvider } from "../workflow/workflowSlots";
 import { PortReviewOptions, portReviewDefaults, portReviewOptionsError } from "./PortReviewOptions";
 import { ensureNativeApi } from "../../nativeApi";
 
@@ -256,8 +256,23 @@ export function StartPortDialog(props: {
 }) {
   const settings = useSettings(undefined, props.projectId);
   const project = useStore((s) => s.projects.find((p) => p.id === props.projectId));
-  const providers = projectProviderSnapshots(props.providers, settings, props.projectId);
-  const reviewModels = getCustomModelOptionsByProvider(settings, providers);
+  const providers = useMemo(
+    () => projectProviderSnapshots(props.providers, settings, props.projectId),
+    [props.providers, settings, props.projectId],
+  );
+  const portModelOptionsByInstance = useMemo(
+    () => getCustomModelOptionsByInstance(settings, providers),
+    [settings, providers],
+  );
+  // The review slots use the workflow slot pickers' options.
+  const reviewModelOptionsByInstance = useMemo(
+    () => getComposerModelOptionsByInstance(settings, settings, providers),
+    [settings, providers],
+  );
+  const reviewModels = useMemo(
+    () => workflowModelOptionsByProvider(reviewModelOptionsByInstance, providers),
+    [reviewModelOptionsByInstance, providers],
+  );
   const [reviewOptions, setReviewOptions] = useState(() => portReviewDefaults(props.savedReview, reviewModels, providers));
   const [lockedReview, setLockedReview] = useState<{
     review: UpstreamPortReviewRequest | null; reviewPreference: UpstreamPortReviewSettings;
@@ -472,7 +487,7 @@ export function StartPortDialog(props: {
                 model={modelSelection.model}
                 lockedInstanceId={null}
                 providers={providers}
-                modelOptionsByInstance={getCustomModelOptionsByInstance(settings, providers)}
+                modelOptionsByInstance={portModelOptionsByInstance}
                 disabled={locked}
                 onInstanceModelChange={(instanceId, pickedDriver, model) =>
                   setModelSelection(pickedModelSelection(providers, instanceId, pickedDriver, model))
@@ -500,6 +515,7 @@ export function StartPortDialog(props: {
             </div>
           </div>
           <PortReviewOptions value={reviewOptions} providers={providers} modelOptionsByProvider={reviewModels}
+            modelOptionsByInstance={reviewModelOptionsByInstance}
             locked={locked || !reviewHydrated} onChange={setReviewOptions} />
           {!reviewHydrated && <p role="status">Loading review preferences…</p>}
           {props.reviewSettingsError && <p role="status">Could not load saved review preferences. Check the review options before starting.</p>}
@@ -544,19 +560,29 @@ export function StartPortDialog(props: {
                   const slot = reviewOptions[key]!;
                   return buildSlot(slot.provider, slot.model, slot.modelOptions);
                 };
+                const extraReviewers = (reviewOptions.additionalReviewers ?? []).map((slot) =>
+                  buildSlot(slot.provider, slot.model, slot.modelOptions));
                 const admittedReview = reviewOptions.enabled ? {
-                  reviewerA: build("reviewerA"), reviewerB: build("reviewerB"), consolidation: build("consolidation"),
+                  reviewerA: build("reviewerA"), reviewerB: build("reviewerB"),
+                  ...(extraReviewers.length > 0 ? { additionalReviewers: extraReviewers } : {}),
+                  consolidation: build("consolidation"),
                 } : null;
                 const remember = ({ provider, model, modelOptions }: NonNullable<typeof admittedReview>["reviewerA"]) =>
                   ({ provider, model, ...(modelOptions ? { modelOptions } : {}) });
+                // With review off, the saved reviewers (extras included) carry forward unchanged.
+                const savedExtras = props.savedReview?.additionalReviewers;
                 review = {
                   review: admittedReview,
                   reviewPreference: admittedReview ? {
                     enabled: true, reviewerA: remember(admittedReview.reviewerA),
-                    reviewerB: remember(admittedReview.reviewerB), consolidation: remember(admittedReview.consolidation),
+                    reviewerB: remember(admittedReview.reviewerB),
+                    ...(extraReviewers.length > 0 ? { additionalReviewers: extraReviewers.map(remember) } : {}),
+                    consolidation: remember(admittedReview.consolidation),
                   } : {
                     enabled: false, reviewerA: props.savedReview?.reviewerA ?? null,
-                    reviewerB: props.savedReview?.reviewerB ?? null, consolidation: props.savedReview?.consolidation ?? null,
+                    reviewerB: props.savedReview?.reviewerB ?? null,
+                    ...(savedExtras && savedExtras.length > 0 ? { additionalReviewers: savedExtras } : {}),
+                    consolidation: props.savedReview?.consolidation ?? null,
                   },
                 };
                 setLockedReview(review);

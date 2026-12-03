@@ -438,7 +438,16 @@ it.effect("reconcile ignores the user's paused or failed items and flags lost su
     f.host.queues.set(THREAD, {
       ...emptyQueue(THREAD),
       paused: true,
-      blockedKind: "paused",
+      holds: [
+        {
+          kind: "user",
+          reasonCode: "manual_pause",
+          detail: null,
+          actor: "user",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume"],
+        },
+      ],
       items: [item("user-item", "failed"), item(run.submissionId!)],
     });
     yield* f.service.reconcile;
@@ -446,7 +455,16 @@ it.effect("reconcile ignores the user's paused or failed items and flags lost su
     f.host.queues.set(THREAD, {
       ...emptyQueue(THREAD),
       paused: true,
-      blockedKind: "paused",
+      holds: [
+        {
+          kind: "user",
+          reasonCode: "manual_pause",
+          detail: null,
+          actor: "user",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume"],
+        },
+      ],
       items: [item(run.submissionId!)],
     });
     yield* f.service.reconcile;
@@ -626,7 +644,16 @@ it.effect("a usage-limit rejection before any turn settles the bound run", () =>
     f.host.queues.set(THREAD, {
       ...emptyQueue(THREAD),
       paused: true,
-      blockedKind: "paused",
+      holds: [
+        {
+          kind: "user",
+          reasonCode: "manual_pause",
+          detail: null,
+          actor: "user",
+          since: "2026-01-01T00:00:00.000Z",
+          actions: ["resume"],
+        },
+      ],
       items: [
         {
           itemId: run.submissionId,

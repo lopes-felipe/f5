@@ -1,13 +1,10 @@
 import { startDeferredClientDiagnostics } from "./deferredClientDiagnostics";
+import { invalidatePrHubThreadLinks, refreshPrHubThreadLinks } from "../lib/prHubInvalidation";
 import {
   cleanupDeletedThread,
   cleanupDeletedThreadsFromSnapshot,
 } from "../lib/deletedThreadCleanup";
-import type { AppSettings } from "../appSettings";
-import {
-  FULL_RECONCILIATION_INTERVAL_MS,
-  startSequenceReconciliation,
-} from "./sequenceReconciliation";
+import { canResumeWelcomeByReplay, startSequenceReconciliation } from "./sequenceReconciliation";
 import { getWsConnectionState, subscribeWsConnectionState } from "../wsConnectionState";
 import { createOrchestrationEventRouter, type RouterSnapshot } from "../orchestration/eventRouter";
 import { invalidateWorkflowQueries } from "../lib/workflowQueries";
@@ -411,6 +408,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
   const applyEventToStore = (event: OrchestrationEvent) => {
     // These side effects must remain idempotent because the same event can
     // be observed both live and again during recovery after a transport gap.
+    const threadsBefore = useStore.getState().threads;
     applyDomainEvent(event);
     hydrateUnarchivedThreadPlans(queryClient, [event]);
     switch (event.type) {
@@ -428,6 +426,10 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       clearPromotedDraftThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
     }
     if (event.type === "project.deleted") {
+      if (typeof window !== "undefined")
+        void window.desktopBridge
+          ?.closeActiveHtmlFilePreviewForProject?.(event.payload.projectId)
+          .catch(() => undefined);
       useComposerMentionHistoryStore
         .getState()
         .retainThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
@@ -441,9 +443,11 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     }
     void invalidateWorkflowQueries(queryClient, [event]);
     invalidateWorkspaceQueriesForEvents([event]);
+    void invalidatePrHubThreadLinks(queryClient, [event], threadsBefore);
   };
 
   const applyBatchToStore = (batch: ReadonlyArray<OrchestrationEvent>) => {
+    const threadsBefore = useStore.getState().threads;
     applyDomainEventBatch(batch);
     hydrateUnarchivedThreadPlans(queryClient, batch);
     // Replicate the side-effects guarded by applyEventToStore, but only run
@@ -489,6 +493,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     if (batch.some(affectsWorktreeInventory))
       void queryClient.invalidateQueries({ queryKey: ["worktrees"] });
     invalidateWorkspaceQueriesForEvents(batch);
+    void invalidatePrHubThreadLinks(queryClient, batch, threadsBefore);
     if (import.meta.env.DEV && batch.length >= 64) {
       console.info("EventRouter coalesced a large batch", {
         size: batch.length,
@@ -713,6 +718,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
           });
         }
         syncStartupSnapshot(snapshot, { rewindDraftReadTicket });
+        if (!snapshotIsProvisional) void refreshPrHubThreadLinks(queryClient);
         void invalidateWorkflowQueries(queryClient);
         if (!snapshotIsProvisional) {
           authoritativeSnapshotAtMs = environment.now();
@@ -963,13 +969,16 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     router.invalidateSnapshot();
     noteWsResynchronizing();
     const previous = useStore.getState().backendIncarnation;
-    resumeIncarnation =
-      getWsConnectionState().phase === "connected" &&
-      previous === synchronizedIncarnation &&
-      previous === payload.backendIncarnation &&
-      environment.now() - authoritativeSnapshotAtMs < FULL_RECONCILIATION_INTERVAL_MS
-        ? synchronizedIncarnation
-        : undefined;
+    resumeIncarnation = canResumeWelcomeByReplay({
+      connected: getWsConnectionState().phase === "connected",
+      previousIncarnation: previous,
+      synchronizedIncarnation,
+      welcomeIncarnation: payload.backendIncarnation,
+      now: environment.now(),
+      lastAuthoritativeSnapshotAt: authoritativeSnapshotAtMs,
+    })
+      ? synchronizedIncarnation
+      : undefined;
     if (payload.backendIncarnation && previous !== payload.backendIncarnation) {
       if (previous !== undefined) {
         authoritativeSnapshotAtMs = -Infinity;
@@ -1010,6 +1019,8 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     subscribeConnection: subscribeWsConnectionState,
     scheduler: environment,
     now: environment.now,
+    visible: () => !environment.isHidden(),
+    lastAuthoritativeSnapshotAt: () => authoritativeSnapshotAtMs,
   });
   // rAF does not run while the tab is hidden, so token deltas arriving in
   // the background accumulate in `pendingEvents`. On foregrounding we

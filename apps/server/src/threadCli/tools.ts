@@ -171,7 +171,11 @@ export function makeOwnerThreadTools(
         title: z.string().trim().min(1).max(200),
         provider: id.optional(),
         model: id.optional(),
-        worktree: id.optional(),
+        worktree: id
+          .describe(
+            "Worktree base ref. For independent work, use the remote default branch (for example origin/main), or the local default if there is no remote. Honor an explicit or dependent local base.",
+          )
+          .optional(),
         branch: id.optional(),
       }),
       false,
@@ -345,7 +349,14 @@ export function makeOwnerThreadTools(
               (result.status === "queued" && status(thread) === "waiting");
             const queue =
               result.status === "blocked" ? yield* host.getQueueSnapshot(thread.id) : null;
-            const needsInput = waiting || queue?.blockedKind === "paused";
+            const needsInput =
+              waiting ||
+              queue?.holds.some(
+                (hold) =>
+                  hold.kind !== "delivery" &&
+                  hold.reasonCode !== "turn_failed" &&
+                  hold.reasonCode !== "turn_never_started",
+              );
             const active = ["queued", "running", "preparing-worktree"].includes(result.status);
             if (needsInput || !active || Date.now() >= deadline) {
               const details =

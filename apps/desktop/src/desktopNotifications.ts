@@ -34,6 +34,7 @@ export interface DesktopNotificationRegistryOptions {
     title: string;
     body?: string;
     silent?: boolean;
+    requireInteraction?: boolean;
     icon?: string;
   }): DesktopNotificationLike;
   /**
@@ -134,6 +135,7 @@ export function parseDesktopNotificationInput(raw: unknown): DesktopNotification
     ...(body ? { body } : {}),
     ...(tag ? { tag } : {}),
     ...(value.silent === true ? { silent: true } : {}),
+    ...(value.requireInteraction === true ? { requireInteraction: true } : {}),
     ...(icon ? { icon } : {}),
   };
 }
@@ -173,6 +175,7 @@ export class DesktopNotificationRegistry {
         title: input.title,
         ...(input.body ? { body: input.body } : {}),
         ...(input.silent ? { silent: true } : {}),
+        ...(input.requireInteraction ? { requireInteraction: true } : {}),
         ...(input.icon ? { icon: input.icon } : {}),
       });
     } catch (error) {

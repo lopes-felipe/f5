@@ -765,8 +765,10 @@ Certification is a one-time **evidence** run: a live harness runs outside F5 on 
 checkout of main and writes a report; the stamper validates it and stamps the record,
 which lands on main by PR. Publication (the release publisher and
 `bun run release:promote --tag vX.Y.Z`) then only requires every certifying record's
-`evidenceCommit` to be in the tag's history; it reads records at the commit the remote
-tag names and refuses a local tag that differs.
+`evidenceCommit` to be in the source's history. It reads records at the commit the remote
+tag names and refuses a local tag that differs; for a tagless draft (publishers create the
+tag only right before undrafting) it reads them at the full source SHA the draft records,
+and creates the tag there just before publishing.
 
 Per-build **acceptance** is optional and never blocks a release. To check a build by
 hand, install its DMG and run
@@ -1075,10 +1077,13 @@ access, so F5 controls the session's runtime, not single calls (`identity.admiss
   it (idle while main drains); the broker drops the report when the lease ends. Every
   Chrome holder carries `browser` (`idle`, `working`, or `unknown` for sessions that
   don't report). The banner says "An agent is using Chrome" during a call and for 3 s
-  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker), shows
-  nothing while the runtime is idle (the thread's card still says "Chrome ready · not in
-  use"), says "An agent may be using Chrome" for `unknown`, and never says "controlling
-  this computer";
+  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker). Idle in a
+  running turn, it folds into a quiet "Chrome ready" chip whose title, View, Pause and
+  Stop grow back on hover or focus. It shows nothing while the runtime is idle with no
+  turn (the thread's card still says "Chrome ready · not in use"), shows a quiet "Chrome
+  connected · activity not reported" for `unknown`, and never says "controlling this
+  computer". An `unknown` holder yields the banner to a `working` one on a shared lease;
+
 - a turn waits up to 20 s for that adoption. A runtime still not supervised then is
   stopped for the turn (and swept through main), so the model never reaches an
   unverified, unleased runtime; the next turn starts it again.

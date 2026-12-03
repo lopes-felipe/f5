@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ThreadId, WorktreesMoveThreadResult } from "@t3tools/contracts";
 import { resolveThreadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { ensureNativeApi } from "../../nativeApi";
+import { environmentForThreadId } from "../../environmentCapabilities";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -61,7 +62,11 @@ export function MoveToWorktreeDialog({
   const queryClient = useQueryClient();
   const status = useQuery({
     queryKey: ["worktrees", "move-preview", threadId, projectCwd],
-    queryFn: () => ensureNativeApi().git.status({ cwd: projectCwd }),
+    queryFn: () =>
+      ensureNativeApi().git.status({
+        cwd: projectCwd,
+        environmentId: environmentForThreadId(threadId),
+      }),
     staleTime: 0,
     refetchOnWindowFocus: false,
   });

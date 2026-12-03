@@ -5,7 +5,10 @@ on:
 permissions:
   contents: read
   actions: read
-# Every main SHA is durable. Stable builds are never cancelled by later pushes.
+# Every main SHA gets its own candidate; later pushes never cancel it through this
+# group. Beta candidates are cancelled only by scripts: supersede-queued-ci.ts when
+# the same SHA's queued CI run is superseded, and coordinate-releases.ts once a newer
+# source's CI passes. Stable builds are never cancelled.
 concurrency:
   group: candidate-${{ github.sha }}
   cancel-in-progress: false
@@ -46,9 +49,7 @@ jobs:
       arch: x64
       target: nsis
   mac-desktop:
-    # The arm64 app pins the linux-arm64 CLI archive for Linux VM profiles (see
-    # release-desktop.yml), so macOS packaging waits for that one archive, not the CLI matrix.
-    needs: [preflight, cli-linux-arm64]
+    needs: [preflight, cli-linux-arm64, cli-linux-x64]
     if: needs.preflight.outputs.profile == 'all'
     strategy:
       fail-fast: false
@@ -63,7 +64,7 @@ jobs:
       arch: ${{ matrix.arch }}
       target: dmg
   linux-desktop:
-    needs: preflight
+    needs: [preflight, cli-linux-arm64, cli-linux-x64]
     if: needs.preflight.outputs.profile == 'all'
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
@@ -81,7 +82,6 @@ jobs:
       matrix:
         include:
           - { os: macos-latest, target: darwin-arm64 }
-          - { os: ubuntu-latest, target: linux-x64 }
           - { os: windows-latest, target: win32-x64 }
           - { os: windows-11-arm, target: win32-arm64 }
     uses: ./.github/workflows/release-cli.yml
@@ -89,7 +89,7 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
-  # Its own job so macOS packaging depends only on the archive it pins.
+  # Desktop packaging pins both Linux runtime archives independently of the other CLI targets.
   cli-linux-arm64:
     needs: preflight
     uses: ./.github/workflows/release-cli.yml
@@ -97,6 +97,13 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       os: ubuntu-24.04-arm
       target: linux-arm64
+  cli-linux-x64:
+    needs: preflight
+    uses: ./.github/workflows/release-cli.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      os: ubuntu-latest
+      target: linux-x64
   windows-fixtures:
     needs: [preflight, windows-desktop]
     uses: ./.github/workflows/windows-release-checks.yml
@@ -128,6 +135,7 @@ jobs:
         linux-desktop,
         cli,
         cli-linux-arm64,
+        cli-linux-x64,
         windows-fixtures,
         windows-published-upgrade,
       ]
@@ -136,7 +144,7 @@ jobs:
       needs.preflight.result == 'success' && needs.windows-desktop.result == 'success' &&
       (needs.mac-desktop.result == 'success' || needs.mac-desktop.result == 'skipped') &&
       (needs.linux-desktop.result == 'success' || needs.linux-desktop.result == 'skipped') &&
-      needs.cli.result == 'success' && needs.cli-linux-arm64.result == 'success' &&
+      needs.cli.result == 'success' && needs.cli-linux-arm64.result == 'success' && needs.cli-linux-x64.result == 'success' &&
       needs.windows-fixtures.result == 'success' &&
       needs.windows-published-upgrade.result == 'success'
     runs-on: ubuntu-latest

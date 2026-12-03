@@ -3817,6 +3817,205 @@ describe("MessagesTimeline", () => {
     expect(markup).toContain("fromFallback = true");
   });
 
+  it("never gives one of several file changes the whole turn's files", async () => {
+    setPersistedAppSettings({ showFileChangeDiffsInline: true });
+    const { MessagesTimeline } = await import("./MessagesTimeline");
+    const threadId = ThreadId.makeUnsafe("thread-inline-several");
+    const turnId = TurnId.makeUnsafe("turn-inline-several");
+    const queryClient = makeQueryClient();
+    preloadTurnDiff({
+      queryClient,
+      threadId,
+      turnId,
+      checkpointTurnCount: 2,
+      diff: [
+        "diff --git a/AGENTS.md b/AGENTS.md",
+        "--- a/AGENTS.md",
+        "+++ b/AGENTS.md",
+        "@@ -1 +1 @@",
+        "-old",
+        "+wholeTurnDiff",
+      ].join("\n"),
+    });
+    const summary = (id: string, changedFiles: ReadonlyArray<string>) => ({
+      id: OrchestrationFileChangeId.makeUnsafe(id),
+      threadId,
+      turnId,
+      providerItemId: ProviderItemId.makeUnsafe(`provider-${id}`),
+      title: "File change",
+      detail: null,
+      status: "completed" as const,
+      changedFiles,
+      startedAt: "2026-03-17T19:12:28.000Z",
+      completedAt: "2026-03-17T19:12:29.000Z",
+      updatedAt: "2026-03-17T19:12:29.000Z",
+      startedSequence: 10,
+      lastUpdatedSequence: 11,
+      hasPatch: false,
+    });
+    const entry = (id: string, changedFiles?: ReadonlyArray<string>) => ({
+      id: `entry-${id}`,
+      kind: "work" as const,
+      createdAt: "2026-03-17T19:12:28.000Z",
+      entry: {
+        id: `work-${id}`,
+        createdAt: "2026-03-17T19:12:28.000Z",
+        turnId,
+        label: "File change",
+        tone: "tool" as const,
+        itemType: "file_change" as const,
+        status: "completed" as const,
+        fileChangeId: OrchestrationFileChangeId.makeUnsafe(id),
+        ...(changedFiles ? { changedFiles } : {}),
+      },
+    });
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <MessagesTimeline
+          hasMessages
+          isWorking={false}
+          activeTurnStartedAt={null}
+          listRef={{ current: null }}
+          onIsAtEndChange={() => {}}
+          timelineEntries={[entry("change-1"), entry("change-2", ["src/own.ts"])]}
+          completionDividerBeforeEntryId={null}
+          completionSummary={null}
+          turnDiffSummaryByAssistantMessageId={new Map()}
+          turnDiffSummaryByTurnId={
+            new Map([
+              [
+                turnId,
+                {
+                  turnId,
+                  completedAt: "2026-03-17T19:12:30.000Z",
+                  checkpointTurnCount: 2,
+                  files: [
+                    { path: "AGENTS.md", additions: 1, deletions: 1 },
+                    { path: "src/other.ts", additions: 1, deletions: 0 },
+                    { path: "src/own.ts", additions: 1, deletions: 0 },
+                  ],
+                },
+              ],
+            ])
+          }
+          expandedWorkGroups={{}}
+          onToggleWorkGroup={() => {}}
+          onOpenTurnDiff={() => {}}
+          revertTurnCountByUserMessageId={new Map()}
+          onRevertUserMessage={() => {}}
+          isRevertingCheckpoint={false}
+          onImageExpand={() => {}}
+          markdownCwd={undefined}
+          resolvedTheme="light"
+          timestampFormat="locale"
+          workspaceRoot="/repo/project"
+          expandedCommandExecutions={{}}
+          onToggleCommandExecution={() => {}}
+          allDirectoriesExpanded={true}
+          onToggleAllDirectories={() => {}}
+          chatDiffContext={{
+            ...DEFAULT_CHAT_DIFF_CONTEXT,
+            threadId,
+            expandedFileChangeDiffs: { "work-change-1": true, "work-change-2": true },
+            inferredCheckpointTurnCountByTurnId: { [turnId]: 2 },
+            fileChangeSummariesById: {
+              "change-1": summary("change-1", []),
+              "change-2": summary("change-2", []),
+            },
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    // Neither row claims the turn's other files.
+    expect(markup).not.toContain("+2 more");
+    expect(markup).not.toContain("AGENTS.md");
+    // The row with its own file counts that file, not the empty exact summary.
+    expect(markup).toContain("src/own.ts");
+    expect(markup).toContain("1 file");
+    expect(markup).not.toContain("0 files");
+  });
+
+  it("decides the turn fallback from the rows, with inline diffs off and no summaries", async () => {
+    setPersistedAppSettings({ showFileChangeDiffsInline: false });
+    const { MessagesTimeline } = await import("./MessagesTimeline");
+    const turnId = TurnId.makeUnsafe("turn-rows-only");
+    const work = (id: string, entry: Record<string, unknown>) => ({
+      id: `entry-${id}`,
+      kind: "work" as const,
+      createdAt: "2026-03-17T19:12:28.000Z",
+      entry: {
+        id: `work-${id}`,
+        createdAt: "2026-03-17T19:12:28.000Z",
+        turnId,
+        tone: "tool" as const,
+        status: "completed" as const,
+        label: "File change",
+        ...entry,
+      },
+    });
+    const render = (timelineEntries: ReadonlyArray<ReturnType<typeof work>>) =>
+      renderToStaticMarkup(
+        <MessagesTimeline
+          hasMessages
+          isWorking={false}
+          activeTurnStartedAt={null}
+          listRef={{ current: null }}
+          onIsAtEndChange={() => {}}
+          timelineEntries={timelineEntries as never}
+          completionDividerBeforeEntryId={null}
+          completionSummary={null}
+          turnDiffSummaryByAssistantMessageId={new Map()}
+          turnDiffSummaryByTurnId={
+            new Map([
+              [
+                turnId,
+                {
+                  turnId,
+                  completedAt: "2026-03-17T19:12:30.000Z",
+                  files: [
+                    { path: "AGENTS.md", additions: 1, deletions: 1 },
+                    { path: "src/other.ts", additions: 1, deletions: 0 },
+                  ],
+                },
+              ],
+            ])
+          }
+          expandedWorkGroups={{}}
+          onToggleWorkGroup={() => {}}
+          onOpenTurnDiff={() => {}}
+          revertTurnCountByUserMessageId={new Map()}
+          onRevertUserMessage={() => {}}
+          isRevertingCheckpoint={false}
+          onImageExpand={() => {}}
+          markdownCwd={undefined}
+          resolvedTheme="light"
+          timestampFormat="locale"
+          workspaceRoot="/repo/project"
+          expandedCommandExecutions={{}}
+          onToggleCommandExecution={() => {}}
+          allDirectoriesExpanded={true}
+          onToggleAllDirectories={() => {}}
+          chatDiffContext={{ ...DEFAULT_CHAT_DIFF_CONTEXT, fileChangeSummariesById: {} }}
+        />,
+      );
+
+    // Two file-change rows, no exact summaries: neither borrows the turn's files.
+    const several = render([
+      work("a", { itemType: "file_change" }),
+      work("b", { itemType: "file_change" }),
+    ]);
+    expect(several).not.toContain("AGENTS.md");
+    expect(several).not.toContain("+1 more");
+
+    // A read row never borrows the turn's changed files, even beside a sole file change.
+    const read = render([work("read", { itemType: "dynamic_tool_call", label: "Read file" })]);
+    expect(read).not.toContain("AGENTS.md");
+
+    // A turn's sole file change still does.
+    expect(render([work("only", { itemType: "file_change" })])).toContain("AGENTS.md");
+  });
+
   it("does not render inline file-change diffs for non-git projects", async () => {
     setPersistedAppSettings({ showFileChangeDiffsInline: true });
     const { MessagesTimeline } = await import("./MessagesTimeline");
@@ -4110,5 +4309,188 @@ describe("MessagesTimeline", () => {
     expect(markup).toContain("Unsupported protocol request");
     expect(markup).toContain("×3");
     expect(diagnosticSerializationCount).toBe(0);
+  });
+});
+
+describe("MessagesTimeline thought-only messages", () => {
+  const turnId = TurnId.makeUnsafe("thought-turn");
+  const startedAt = "2026-11-25T11:00:00.000Z";
+  const completedAt = "2026-11-25T11:04:12.000Z";
+  const at = (seconds: number) => new Date(Date.parse(startedAt) + seconds * 1_000).toISOString();
+  const work = (id: string, label: string, seconds: number): TimelineEntry => ({
+    id,
+    kind: "work",
+    createdAt: at(seconds),
+    entry: {
+      id: `work-${id}`,
+      createdAt: at(seconds),
+      label,
+      tone: "tool",
+      itemType: "dynamic_tool_call",
+    },
+  });
+  const assistant = (
+    id: string,
+    seconds: number,
+    fields: { text?: string; reasoningText?: string },
+  ): TimelineEntry => ({
+    id,
+    kind: "message",
+    createdAt: at(seconds),
+    message: {
+      id: MessageId.makeUnsafe(id),
+      role: "assistant",
+      text: fields.text ?? "",
+      ...(fields.reasoningText !== undefined ? { reasoningText: fields.reasoningText } : {}),
+      turnId,
+      createdAt: at(seconds),
+      completedAt: at(seconds + 1),
+      streaming: false,
+    },
+  });
+  const question: TimelineEntry = {
+    id: "thought-question",
+    kind: "message",
+    createdAt: startedAt,
+    message: {
+      id: MessageId.makeUnsafe("thought-question"),
+      role: "user",
+      text: "Why does the queue test fail?",
+      turnId,
+      createdAt: startedAt,
+      streaming: false,
+    },
+  };
+
+  async function render(timelineEntries: TimelineEntry[]): Promise<string> {
+    const { MessagesTimeline } = await import("./MessagesTimeline");
+    return renderToStaticMarkup(
+      <MessagesTimeline
+        hasMessages
+        isWorking={false}
+        activeTurnStartedAt={null}
+        listRef={{ current: null }}
+        onIsAtEndChange={() => {}}
+        timelineEntries={timelineEntries}
+        completionDividerBeforeEntryId={null}
+        completionSummary={null}
+        turnDiffSummaryByAssistantMessageId={new Map()}
+        turnDiffSummaryByTurnId={new Map([[turnId, { turnId, startedAt, completedAt, files: [] }]])}
+        expandedWorkGroups={{}}
+        onToggleWorkGroup={() => {}}
+        onOpenTurnDiff={() => {}}
+        revertTurnCountByUserMessageId={new Map()}
+        onRevertUserMessage={() => {}}
+        isRevertingCheckpoint={false}
+        onImageExpand={() => {}}
+        markdownCwd={undefined}
+        resolvedTheme="light"
+        timestampFormat="locale"
+        workspaceRoot={undefined}
+        expandedCommandExecutions={{}}
+        onToggleCommandExecution={() => {}}
+        allDirectoriesExpanded
+        onToggleAllDirectories={() => {}}
+      />,
+    );
+  }
+
+  it("renders a thought between tool calls as a bare Thought row", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: false });
+    const markup = await render([
+      question,
+      work("search-1", "Searching for nextTurnQueue", 5),
+      assistant("thought-mid", 10, { reasoningText: "Check the scroll anchor first." }),
+      work("search-2", "Searching for followNewTurn", 20),
+      assistant("final-answer", 30, { text: "The anchor re-pins after send." }),
+    ]);
+    const row = extractMessageRowMarkup(markup, "thought-mid");
+    expect(row).toContain('data-slot="assistant-thought-row"');
+    expect(row).toMatch(/data-slot="assistant-thought-row"[^>]*data-assistant-quote-exclude/);
+    expect(row).toContain("Thought");
+    expect(row).not.toContain("(empty response)");
+    expect(row).not.toContain('data-slot="assistant-message-meta"');
+    expect(row).not.toContain("Copy message");
+    expect(row).not.toContain("Check the scroll anchor first.");
+    expect(row).not.toContain("Finished without a reply");
+  });
+
+  it("opens the Thought row when reasoning auto-expands", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: true });
+    const markup = await render([
+      question,
+      work("search-1", "Searching for nextTurnQueue", 5),
+      assistant("thought-mid", 10, { reasoningText: "Check the scroll anchor first." }),
+      work("search-2", "Searching for followNewTurn", 20),
+      assistant("final-answer", 30, { text: "The anchor re-pins after send." }),
+    ]);
+    expect(extractMessageRowMarkup(markup, "thought-mid")).toContain(
+      "Check the scroll anchor first.",
+    );
+  });
+
+  it("notes a finished turn that ended on a thought, keeping its timing", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: false });
+    const markup = await render([
+      question,
+      work("search-1", "Searching for nextTurnQueue", 5),
+      assistant("thought-last", 240, { reasoningText: "Nothing else to check." }),
+    ]);
+    const row = extractMessageRowMarkup(markup, "thought-last");
+    expect(row).toContain('role="separator"');
+    expect(row).toContain("Worked for 4m 12s");
+    expect(row).toContain("Finished without a reply");
+    expect(row).toContain('data-slot="assistant-message-meta"');
+    expect(row).not.toContain("(empty response)");
+  });
+
+  it("does not call a turn reply-less when it replied before its last thought", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: false });
+    const markup = await render([
+      question,
+      assistant("early-reply", 5, { text: "The anchor re-pins after send." }),
+      work("search-1", "Searching for nextTurnQueue", 10),
+      assistant("thought-last", 240, { reasoningText: "Nothing else to check." }),
+    ]);
+    const row = extractMessageRowMarkup(markup, "thought-last");
+    expect(row).toContain('data-slot="assistant-thought-row"');
+    expect(row).toContain("Worked for 4m 12s");
+    expect(row).toContain('data-slot="assistant-message-meta"');
+    expect(markup).not.toContain("Finished without a reply");
+  });
+
+  it("keeps the Thought label on a reply-less turn that reported only tokens", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: false });
+    const tokensOnly = assistant("thought-tokens", 240, {});
+    if (tokensOnly.kind !== "message") throw new Error("expected a message entry");
+    const markup = await render([
+      question,
+      work("search-1", "Searching for nextTurnQueue", 5),
+      { ...tokensOnly, message: { ...tokensOnly.message, reasoningTokens: 320 } },
+    ]);
+    const row = extractMessageRowMarkup(markup, "thought-tokens");
+    expect(row).toContain('data-slot="reasoning-summary"');
+    expect(row).toContain("Thought");
+    expect(row).toContain("Finished without a reply");
+  });
+
+  it("keeps replies with reasoning and fully empty messages unchanged", async () => {
+    setPersistedAppSettings({ showReasoningExpanded: false });
+    const markup = await render([
+      question,
+      assistant("empty-mid", 5, {}),
+      work("search-1", "Searching for nextTurnQueue", 10),
+      assistant("final-answer", 30, {
+        text: "The anchor re-pins after send.",
+        reasoningText: "Compare scrollTop.",
+      }),
+    ]);
+    const answer = extractMessageRowMarkup(markup, "final-answer");
+    expect(answer).not.toContain('data-slot="assistant-thought-row"');
+    expect(answer).toContain("Thought");
+    expect(answer).toContain("The anchor re-pins after send.");
+    expect(answer).toContain('data-slot="assistant-message-meta"');
+    expect(answer).not.toContain("Finished without a reply");
+    expect(extractMessageRowMarkup(markup, "empty-mid")).toContain("(empty response)");
   });
 });

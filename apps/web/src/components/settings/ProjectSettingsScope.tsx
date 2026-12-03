@@ -49,8 +49,10 @@ import { useStore } from "../../store";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
 import { McpServersSettings } from "./McpServersSettings";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { BRANCH_PREFIX_HELP } from "./branchPrefixHelp";
 import {
   ClaudeSubagentControls,
+  RUNTIME_MODE_LABELS,
   THREAD_TITLE_INSTRUCTIONS_HINT,
   THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
 } from "./categories/ThreadsSettings";
@@ -264,6 +266,19 @@ export function ProjectScopeProvider({
           {error}
         </p>
       )}
+      {query.data?.ignoredCheckedIn && (
+        <ul role="status" className="rounded-lg border border-border p-3 text-sm">
+          {Object.entries(query.data.ignoredCheckedIn).map(([key, { requested, sourceFile }]) => (
+            <li key={key} className="break-all">
+              <code>{sourceFile}</code> requested <code>{JSON.stringify(requested)}</code> for{" "}
+              <code>{key}</code>.{" "}
+              {key === "defaultRuntimeMode" || key === "worktreeSubmodules"
+                ? "Ignored because it is wider than your setting."
+                : "This setting is controlled by you."}
+            </li>
+          ))}
+        </ul>
+      )}
       {(query.data?.skillScanWarnings?.length ?? 0) > 0 && (
         <div role="status" className="rounded-lg border border-border p-3 text-sm">
           <p>Some project skills could not be loaded.</p>
@@ -424,10 +439,11 @@ export function ProjectThreadsOverrides() {
                 set("defaultRuntimeMode", e.target.value as typeof settings.defaultRuntimeMode)
               }
             >
-              <option value="full-access">Full access</option>
-              <option value="approval-required">Ask for approval</option>
-              <option value="auto-accept-edits">Accept edits</option>
-              <option value="auto">Auto</option>
+              {Object.entries(RUNTIME_MODE_LABELS).map(([mode, label]) => (
+                <option key={mode} value={mode}>
+                  {label}
+                </option>
+              ))}
             </select>
           }
         />
@@ -577,14 +593,14 @@ function ProjectThreadTitleInstructionsField({
 }
 
 export function ProjectToolsOverrides() {
-  const { selectedProjectSummary, hasProjects, settings } = useSettingsRouteContext();
+  const { selectedProjectSummary, hasProjects, projects, focusedMcpServer } =
+    useSettingsRouteContext();
   return (
     <McpServersSettings
       selectedProject={selectedProjectSummary}
       hasProjects={hasProjects}
-      codexBinaryPath={settings.codexBinaryPath}
-      codexHomePath={settings.codexHomePath}
-      claudeBinaryPath={settings.claudeBinaryPath}
+      projects={projects}
+      focusServer={focusedMcpServer}
     />
   );
 }
@@ -882,7 +898,11 @@ export function ProjectGitOverrides() {
           }
         />
         {(["branchNamePrefix", "customInstructions", "prBodyTemplate"] as const).map((key) => (
-          <ProjectSettingRow key={key} title={SOURCE_CONTROL_TEXT_LABELS[key]}>
+          <ProjectSettingRow
+            key={key}
+            title={SOURCE_CONTROL_TEXT_LABELS[key]}
+            {...(key === "branchNamePrefix" ? { description: BRANCH_PREFIX_HELP } : {})}
+          >
             <textarea
               aria-label={SOURCE_CONTROL_TEXT_LABELS[key]}
               className={cn(
@@ -891,6 +911,7 @@ export function ProjectGitOverrides() {
                 key === "branchNamePrefix" ? "min-h-8" : "min-h-20",
               )}
               rows={key === "branchNamePrefix" ? 1 : 3}
+              {...(key === "branchNamePrefix" ? { placeholder: "f5" } : {})}
               key={settings.sourceControlWriting[key]}
               defaultValue={settings.sourceControlWriting[key]}
               onBlur={(e) => {

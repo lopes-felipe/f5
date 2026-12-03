@@ -5,12 +5,70 @@ import { buildAccountExecutionEnvironment } from "../../providerProcessEnv.ts";
 import { fallbackDefaultProfile } from "../../profiles/ProfileRegistryStore.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
+  antigravityAcpArgs,
   antigravityAuthorizationUrl,
+  antigravityDriverRuntimeInput,
   antigravityEnvironment,
   antigravityProfileDirectory,
   linkAntigravityUserConfigFiles,
   linkAntigravityUserSkills,
+  storedUseAiCredits,
 } from "./AntigravityAcpSupport.ts";
+
+describe("Antigravity driver runtime input", () => {
+  it("passes the adapter's read-only sandbox request through to the runtime", () => {
+    const instance = { stateDir: "/state", instanceId: "work", environment: {} };
+    const sandboxed = antigravityDriverRuntimeInput(
+      { cwd: "/repo", readOnlySandbox: true },
+      instance,
+    );
+    expect(sandboxed).toMatchObject({ readOnlySandbox: true, stateDir: "/state" });
+    expect(antigravityAcpArgs("/profile", sandboxed.readOnlySandbox)).toContain("--sandbox");
+    const ordinary: { cwd: string; readOnlySandbox?: boolean } = { cwd: "/repo" };
+    expect(antigravityDriverRuntimeInput(ordinary, instance).readOnlySandbox).toBeUndefined();
+  });
+});
+
+describe("Antigravity stored AI credits choice", () => {
+  it("reads only an explicit true and treats a missing or broken file as off", async () => {
+    const directory = await fs.mkdtemp(NodePath.join(os.tmpdir(), "f5-agy-settings-"));
+    try {
+      const file = NodePath.join(directory, "settings.json");
+      expect(await storedUseAiCredits(file)).toBe(false);
+      await fs.writeFile(
+        file,
+        JSON.stringify({ auth: { type: "oauth-personal" }, useG1Credits: true }),
+      );
+      expect(await storedUseAiCredits(file)).toBe(true);
+      await fs.writeFile(file, JSON.stringify({ useG1Credits: "true" }));
+      expect(await storedUseAiCredits(file)).toBe(false);
+      await fs.writeFile(file, "{");
+      expect(await storedUseAiCredits(file)).toBe(false);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Antigravity launch arguments", () => {
+  it("adds the sandbox only for read-only sessions and keeps the shared app-data dir", () => {
+    expect(antigravityAcpArgs("/profile", false)).toEqual([
+      "acp",
+      "--gemini-dir",
+      "/profile",
+      "--app-data-dir",
+      "antigravity-acp",
+    ]);
+    expect(antigravityAcpArgs("/profile", true)).toEqual([
+      "acp",
+      "--sandbox",
+      "--gemini-dir",
+      "/profile",
+      "--app-data-dir",
+      "antigravity-acp",
+    ]);
+  });
+});
 
 describe("Antigravity user configuration copies on Windows", () => {
   const setup = async () => {

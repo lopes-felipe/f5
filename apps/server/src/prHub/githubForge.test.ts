@@ -1,8 +1,10 @@
 import { makeGitHubHttpOperations } from "../git/githubHttpOperations.ts";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import type { SourceControlRateLimit } from "@t3tools/contracts";
+import { forgeThreadToolError } from "../mcp/forgeToolErrors.ts";
 import { makeFakeGitHubCli } from "../git/testDoubles.ts";
-import type { GitHubApiRequest } from "../git/githubApi.ts";
+import { requestEndpoint, type GitHubApiRequest } from "../git/githubApi.ts";
 import { makeGitHubForge } from "./githubForge.ts";
 
 const ref = {
@@ -42,7 +44,10 @@ function fixture(
       Effect.succeed({ host: ref.host, viewerId: 42, login: "reader", generation: "a" }),
     request: (input: GitHubApiRequest) => {
       calls.push(input);
-      const next = (responses.shift() ?? pr) as { httpStatus?: number };
+      const next = (responses.shift() ?? pr) as {
+        httpStatus?: number;
+        rateLimit?: SourceControlRateLimit;
+      };
       return Effect.succeed({
         // A response that names its status is an error answer from GitHub.
         status: typeof next.httpStatus === "number" ? next.httpStatus : 200,
@@ -51,7 +56,7 @@ function fixture(
         links: {},
         etag: null,
         lastModified: null,
-        rateLimit: {},
+        rateLimit: next.rateLimit ?? {},
         rateLimitResource: null,
       });
     },
@@ -97,6 +102,115 @@ function fixture(
   };
 }
 describe("typed GitHub forge", () => {
+  it.each([
+    [
+      { httpStatus: 504 },
+      "network",
+      "The forge could not be reached or returned a server error. Retry shortly.",
+    ],
+    [
+      { httpStatus: 429, rateLimit: { retryAfterSeconds: 60 } },
+      "rate_limited",
+      "The forge is rate limiting or recovering from errors, so F5 paused requests. Retry in about 60 seconds.",
+    ],
+    [
+      { httpStatus: 403, rateLimit: { remaining: 0, retryAfterSeconds: 90 } },
+      "rate_limited",
+      "The forge is rate limiting or recovering from errors, so F5 paused requests. Retry in about 90 seconds.",
+    ],
+    [
+      { httpStatus: 403 },
+      "forbidden",
+      "The forge refused this request for the connected account. It may lack permission for this action.",
+    ],
+    [
+      { httpStatus: 401 },
+      "unauthenticated",
+      "The forge account for this repository needs to be reconnected in F5 settings.",
+    ],
+  ] as const)(
+    "classifies a refused PR read (%o) so agents learn the failure and retry time",
+    async (response, kind, message) => {
+      const { provider } = fixture([response]);
+      const error = await Effect.runPromise(provider.getDetail(ref).pipe(Effect.flip));
+      expect(error.kind).toBe(kind);
+      expect(forgeThreadToolError(error)?.message).toBe(message);
+    },
+  );
+  it("reads repository files and directories through the contents API with GET only", async () => {
+    const { provider, calls } = fixture([
+      {
+        type: "file",
+        encoding: "base64",
+        content: Buffer.from("export {};\n").toString("base64"),
+        size: 11,
+      },
+      [
+        { name: "src", type: "dir", size: 0 },
+        { name: "README.md", type: "file", size: 42 },
+      ],
+      { type: "file", encoding: "base64", content: Buffer.from([0, 1, 2]).toString("base64") },
+      { type: "file", encoding: "none", content: "", size: 5_000_000 },
+    ]);
+    const read = (path: string, revision?: string) =>
+      Effect.runPromise(provider.readRepositoryContent!({ ref, path, revision }));
+    await expect(read("src/a b.ts", "head-sha")).resolves.toEqual({
+      kind: "file",
+      path: "src/a b.ts",
+      size: 11,
+      text: "export {};\n",
+      binary: false,
+    });
+    await expect(read("")).resolves.toEqual({
+      kind: "directory",
+      path: "",
+      entries: [
+        { name: "src", type: "dir", size: 0 },
+        { name: "README.md", type: "file", size: 42 },
+      ],
+    });
+    await expect(read("logo.png")).resolves.toMatchObject({ text: null, binary: true });
+    await expect(read("huge.json")).resolves.toMatchObject({
+      text: null,
+      binary: false,
+      size: 5_000_000,
+    });
+    expect(calls.map(({ endpoint, method, query }) => ({ endpoint, method, query }))).toEqual([
+      {
+        endpoint: "repos/team/repo/contents/src/a%20b.ts",
+        method: "GET",
+        query: { ref: "head-sha" },
+      },
+      { endpoint: "repos/team/repo/contents", method: "GET", query: undefined },
+      { endpoint: "repos/team/repo/contents/logo.png", method: "GET", query: undefined },
+      { endpoint: "repos/team/repo/contents/huge.json", method: "GET", query: undefined },
+    ]);
+  });
+
+  it("builds content endpoints the real request layer accepts for unusual file names", async () => {
+    const names = [
+      "docs/my file.md",
+      "a#b.txt",
+      "c:d.txt",
+      "notes (1).md",
+      "it's!*~.txt",
+      "100%.txt",
+    ];
+    const { provider, calls } = fixture(
+      names.map(() => ({ type: "file", encoding: "base64", content: "", size: 0 })),
+    );
+    for (const path of names)
+      await Effect.runPromise(provider.readRepositoryContent!({ ref, path, revision: "main" }));
+    for (const call of calls) expect(() => requestEndpoint(call), call.endpoint).not.toThrow();
+    // Traversal is still refused, encoded or not.
+    for (const endpoint of [
+      "repos/team/repo/contents/../secrets",
+      "repos/team/repo/contents/%2e%2e/secrets",
+      "repos/team/repo/contents/%252e%252e/secrets",
+    ])
+      expect(() => requestEndpoint({ endpoint }), endpoint).toThrow();
+  });
+
   it("sends inline comments with the verdict in one GitHub review write", async () => {
     const { provider, calls } = fixture();
     await Effect.runPromise(

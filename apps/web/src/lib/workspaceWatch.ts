@@ -7,6 +7,7 @@ import { useEffect } from "react";
 
 import { readNativeApi } from "../nativeApi";
 import { getWsConnectionState, subscribeWsConnectionState } from "../wsConnectionState";
+import { chatAssetQueryKeys, invalidateChatAssetQueries } from "./chatAssetQueryKeys";
 import { projectQueryKeys } from "./projectQueryKeys";
 import { providerQueryKeys } from "./providerQueryKeys";
 
@@ -87,7 +88,12 @@ function syncWorkspace(cwd: string): void {
   // A synchronous transport failure is handled like a rejected request.
   Promise.resolve()
     .then(() =>
-      api.projects.setWatchedPaths({ cwd, files: sentFiles, directories: sentDirectories }),
+      api.projects.setWatchedPaths({
+        cwd,
+        files: sentFiles,
+        directories: sentDirectories,
+        environmentId: "local",
+      }),
     )
     .then((result) => {
       const latest = current();
@@ -156,6 +162,10 @@ export function applyWatchedPathsChanged(
   if (state) state.degraded = payload.degraded;
   for (const change of payload.changes) {
     if (change.kind === "file") {
+      void invalidateChatAssetQueries(
+        queryClient,
+        chatAssetQueryKeys.file(payload.cwd, change.relativePath),
+      );
       void queryClient.invalidateQueries({
         queryKey: providerQueryKeys.fileContent({
           cwd: payload.cwd,
@@ -200,6 +210,7 @@ export function startWorkspaceWatchSync(queryClient: QueryClient): () => void {
           queryKey: [...providerQueryKeys.fileContentAll, cwd],
         });
         void queryClient.invalidateQueries({ queryKey: projectQueryKeys.listDirectories(cwd) });
+        void invalidateChatAssetQueries(queryClient, chatAssetQueryKeys.workspace(cwd));
       }
     }
     wasConnected = connected;

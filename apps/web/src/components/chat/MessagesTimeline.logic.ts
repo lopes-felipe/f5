@@ -3,6 +3,7 @@ import type {
   CodexCollaborationTool,
   CompactSubagentState,
   RuntimeItemStatus,
+  TurnId,
 } from "@t3tools/contracts";
 
 import { classifyCompactCommand } from "@t3tools/shared/commandSummary";
@@ -10,6 +11,132 @@ import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 
 /** A small pixel band prevents a large viewport from rearming while the reader is in history. */
 export const TIMELINE_AT_END_PX = 40;
+/** Time constant of the tail-follow glide: about 95% of the way after three of these. */
+export const FOLLOW_GLIDE_TAU_MS = 80;
+/**
+ * Beyond this many viewports from the end, following first jumps to half a viewport
+ * short of it and glides the rest, rather than crossing the whole distance.
+ */
+export const FOLLOW_FAR_VIEWPORTS = 1.5;
+
+/**
+ * One frame of the tail-follow glide: the distance to move toward the end, given the
+ * remaining `delta`, the frame's elapsed time and the viewport height.
+ */
+export function followGlideStep(delta: number, elapsedMs: number, viewportPx: number): number {
+  if (delta <= 0.5) return 0;
+  if (delta > viewportPx * FOLLOW_FAR_VIEWPORTS) return delta - viewportPx * 0.5;
+  // Time-based, so slow frames converge in the same wall time; the cap only
+  // bounds the first frame after a paused (background) tab.
+  const dt = Math.min(200, Math.max(1, elapsedMs));
+  return Math.min(delta, Math.max(1, delta * (1 - Math.exp(-dt / FOLLOW_GLIDE_TAU_MS))));
+}
+
+const NO_LIVE_ROWS: ReadonlySet<string> = new Set();
+
+/**
+ * Ids of the rows that belong to the running turn, so their growth glides while
+ * other rows pin. The running turn is matched by id when it is known (`null`:
+ * none is running yet), since automation and continuation turns have no user
+ * message and a steering message can land inside the turn. Only when it is
+ * unknown do rows after the newest user message count, and with no user message
+ * loaded nothing does: the whole list is never live. The working row always is.
+ */
+export function collectLiveTurnRowIds<Row extends { readonly id: string; readonly kind: string }>(
+  rows: ReadonlyArray<Row>,
+  input: {
+    readonly isWorking: boolean;
+    readonly activeTurnId: string | null | undefined;
+    readonly turnIdOf: (row: Row) => string | null | undefined;
+    readonly isUserMessage: (row: Row) => boolean;
+  },
+): ReadonlySet<string> {
+  if (!input.isWorking) return NO_LIVE_ROWS;
+  const live = new Set<string>();
+  const working = new Set<string>();
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    if (row.kind === "working") {
+      live.add(row.id);
+      working.add(row.id);
+      continue;
+    }
+    if (input.activeTurnId !== undefined) {
+      const turnId = input.turnIdOf(row);
+      if (turnId == null) continue;
+      // Rows sit in turn order, so the first row of another turn ends the scan.
+      if (turnId !== input.activeTurnId) return live;
+      live.add(row.id);
+      continue;
+    }
+    if (input.isUserMessage(row)) return live;
+    live.add(row.id);
+  }
+  return input.activeTurnId !== undefined ? live : working;
+}
+
+/** How long an appended row's size changes count as new content that glides. */
+export const FRESH_ROW_LIVE_MS = 1000;
+
+export interface FreshTailRowState {
+  readonly ids: ReadonlyArray<string>;
+  readonly known: ReadonlySet<string>;
+  /** Rows appended at the tail that are still laying out, with their expiry. */
+  readonly fresh: ReadonlyMap<string, number>;
+}
+
+/**
+ * Tracks rows appended at the tail after the first rows. Prepended history and
+ * rows inserted above the last known content row (regrouping) are not new
+ * content; the trailing working row may sit below appended rows. Rows that
+ * expire or leave the list drop out. Unchanged ids return `previous`.
+ */
+export function advanceFreshTailRows(
+  previous: FreshTailRowState | null,
+  rows: ReadonlyArray<{ readonly id: string; readonly kind: string }>,
+  now: number,
+): FreshTailRowState {
+  const sameIds =
+    previous !== null &&
+    previous.ids.length === rows.length &&
+    rows.every((row, index) => row.id === previous.ids[index]);
+  if (sameIds) {
+    if ([...previous.fresh.values()].every((expiresAt) => expiresAt > now)) return previous;
+    return {
+      ...previous,
+      fresh: new Map([...previous.fresh].filter(([, expiresAt]) => expiresAt > now)),
+    };
+  }
+  const ids = rows.map((row) => row.id);
+  const known = new Set(ids);
+  const fresh = new Map<string, number>();
+  for (const [id, expiresAt] of previous?.fresh ?? []) {
+    if (expiresAt > now && known.has(id)) fresh.set(id, expiresAt);
+  }
+  if (previous && previous.known.size > 0) {
+    const lastKnownContentIndex = rows.findLastIndex(
+      (row) => row.kind !== "working" && previous.known.has(row.id),
+    );
+    if (lastKnownContentIndex !== -1) {
+      for (const row of rows.slice(lastKnownContentIndex + 1)) {
+        if (row.kind !== "working" && !previous.known.has(row.id)) {
+          fresh.set(row.id, now + FRESH_ROW_LIVE_MS);
+        }
+      }
+    }
+  }
+  return { ids, known, fresh };
+}
+
+export function hasFreshTailRow(state: FreshTailRowState | null, now: number): boolean {
+  if (!state) return false;
+  for (const expiresAt of state.fresh.values()) if (expiresAt > now) return true;
+  return false;
+}
+
+export function isFreshTailRow(state: FreshTailRowState | null, id: string, now: number): boolean {
+  return (state?.fresh.get(id) ?? 0) > now;
+}
 
 export function timelineIsAtEnd(state: {
   contentLength: number;
@@ -20,7 +147,8 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import type { WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
 export interface TimelineDurationMessage {
@@ -343,7 +471,56 @@ export function isFileChangeWorkEntry(
   return normalizedLabel === "file change" || normalizedLabel === "write file";
 }
 
-type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool" | "error";
+/**
+ * How many file-change rows each turn has, from the timeline itself so it holds whether or
+ * not exact file-change summaries are loaded or shown. Returns `previous` when nothing
+ * changed, so streaming does not invalidate every row.
+ */
+export function countFileChangeEntriesByTurn(
+  entries: ReadonlyArray<
+    Pick<
+      WorkLogEntry,
+      "id" | "fileChangeId" | "itemType" | "label" | "requestKind" | "toolTitle" | "turnId"
+    >
+  >,
+  previous?: Readonly<Record<TurnId, number>>,
+): Readonly<Record<TurnId, number>> {
+  const idsByTurn = new Map<TurnId, Set<string>>();
+  for (const entry of entries) {
+    if (!entry.turnId || !isFileChangeWorkEntry(entry)) continue;
+    const ids = idsByTurn.get(entry.turnId) ?? new Set<string>();
+    ids.add(entry.fileChangeId ?? entry.id);
+    idsByTurn.set(entry.turnId, ids);
+  }
+  const counts: Record<TurnId, number> = {};
+  for (const [turnId, ids] of idsByTurn) counts[turnId] = ids.size;
+  const keys = Object.keys(counts) as TurnId[];
+  if (
+    previous &&
+    keys.length === Object.keys(previous).length &&
+    keys.every((turnId) => previous[turnId] === counts[turnId])
+  )
+    return previous;
+  return counts;
+}
+
+/**
+ * Whether a row without its own file list may borrow the turn's checkpoint files. Only a
+ * turn's sole file-change row may: other rows changed nothing, and with several file
+ * changes each would claim every file of the turn.
+ */
+export function allowsTurnFileFallback(
+  entry: Pick<
+    WorkLogEntry,
+    "fileChangeId" | "itemType" | "label" | "requestKind" | "toolTitle" | "turnId"
+  >,
+  fileChangeCountByTurnId: Readonly<Record<TurnId, number>> | undefined,
+): boolean {
+  if (!isFileChangeWorkEntry(entry)) return false;
+  return !entry.turnId || (fileChangeCountByTurnId?.[entry.turnId] ?? 0) <= 1;
+}
+
+type WorkSummaryBucket = "edit" | "read" | "search" | "command" | "agent" | "tool";
 
 const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "edit",
@@ -352,7 +529,6 @@ const WORK_SUMMARY_BUCKET_ORDER: ReadonlyArray<WorkSummaryBucket> = [
   "command",
   "agent",
   "tool",
-  "error",
 ];
 
 export const WORK_SUMMARY_MAX_BUCKETS = 4;
@@ -368,54 +544,325 @@ const WORK_SUMMARY_BUCKET_LABEL: Record<WorkSummaryBucket, (count: number) => st
   command: (count) => `Ran ${plural(count, "command")}`,
   agent: (count) => plural(count, "agent"),
   tool: (count) => plural(count, "tool call"),
-  error: (count) => plural(count, "error"),
 };
 
 function classifyWorkEntryForSummary(entry: WorkEntryClassificationSource): {
   bucket: WorkSummaryBucket;
-  weight: number;
+  paths?: ReadonlyArray<string> | undefined;
 } | null {
-  if (entry.tone === "error") return { bucket: "error", weight: 1 };
-  if (isFileChangeWorkEntry(entry)) {
-    return { bucket: "edit", weight: Math.max(1, entry.changedFiles?.length ?? 0) };
-  }
-  if (isSearchWorkEntry(entry)) return { bucket: "search", weight: 1 };
+  // Errors are counted apart (`summarizeWorkGroupIssues`), so they never fold into "N more".
+  if (entry.tone === "error") return null;
+  if (isFileChangeWorkEntry(entry)) return { bucket: "edit", paths: entry.changedFiles };
+  if (isSearchWorkEntry(entry)) return { bucket: "search" };
   if (isFileReadWorkEntry(entry)) {
-    return { bucket: "read", weight: Math.max(1, entry.readPaths?.length ?? 0) };
+    // Reads detected from shell commands carry their paths in `changedFiles`.
+    return {
+      bucket: "read",
+      paths: entry.readPaths?.length ? entry.readPaths : entry.changedFiles,
+    };
   }
-  if (entry.subagentType) return { bucket: "agent", weight: 1 };
+  if (entry.subagentType) return { bucket: "agent" };
   if (entry.command || entry.itemType === "command_execution" || entry.requestKind === "command") {
-    return { bucket: "command", weight: 1 };
+    return { bucket: "command" };
   }
-  if (entry.tone === "tool") return { bucket: "tool", weight: 1 };
+  if (entry.tone === "tool") return { bucket: "tool" };
   return null;
 }
 
 /**
  * One-line summary of a collapsed work group, e.g. "Edited 2 files · Read 5
  * files · Ran 3 commands · 1 more". At most four buckets are named; the rest
- * are counted as "N more". Thinking and info entries are not counted.
+ * are counted as "N more". Edits and reads count distinct paths, so a file
+ * edited three times is one file; an entry without paths counts once.
+ * Thinking, info and error entries are not counted.
  */
 export function summarizeWorkGroup(entries: ReadonlyArray<WorkEntryClassificationSource>): string {
-  const totals = new Map<WorkSummaryBucket, number>();
+  const pathsByBucket = new Map<WorkSummaryBucket, Set<string>>();
+  const pathlessCounts = new Map<WorkSummaryBucket, number>();
   const entryCounts = new Map<WorkSummaryBucket, number>();
   for (const entry of entries) {
     const classified = classifyWorkEntryForSummary(entry);
     if (!classified) continue;
-    totals.set(classified.bucket, (totals.get(classified.bucket) ?? 0) + classified.weight);
-    entryCounts.set(classified.bucket, (entryCounts.get(classified.bucket) ?? 0) + 1);
+    const { bucket, paths } = classified;
+    entryCounts.set(bucket, (entryCounts.get(bucket) ?? 0) + 1);
+    if (paths && paths.length > 0) {
+      const known = pathsByBucket.get(bucket) ?? new Set<string>();
+      for (const path of paths) known.add(path);
+      pathsByBucket.set(bucket, known);
+    } else {
+      pathlessCounts.set(bucket, (pathlessCounts.get(bucket) ?? 0) + 1);
+    }
   }
-  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => totals.has(bucket));
+  const present = WORK_SUMMARY_BUCKET_ORDER.filter((bucket) => entryCounts.has(bucket));
   if (present.length === 0) {
     return plural(entries.length, "step");
   }
   const named = present.slice(0, WORK_SUMMARY_MAX_BUCKETS);
-  const parts = named.map((bucket) => WORK_SUMMARY_BUCKET_LABEL[bucket](totals.get(bucket) ?? 0));
+  const parts = named.map((bucket) =>
+    WORK_SUMMARY_BUCKET_LABEL[bucket](
+      (pathsByBucket.get(bucket)?.size ?? 0) + (pathlessCounts.get(bucket) ?? 0),
+    ),
+  );
   const remaining = present
     .slice(WORK_SUMMARY_MAX_BUCKETS)
     .reduce((sum, bucket) => sum + (entryCounts.get(bucket) ?? 0), 0);
   if (remaining > 0) parts.push(`${remaining} more`);
   return parts.join(" · ");
+}
+
+export interface WorkGroupIssues {
+  readonly errorCount: number;
+  readonly warningCount: number;
+}
+
+const NO_WORK_GROUP_ISSUES: WorkGroupIssues = { errorCount: 0, warningCount: 0 };
+
+/**
+ * Whether a work entry failed outright, as opposed to a softer issue such as a warning.
+ * A declined call is the user's choice, so it counts as a warning like a denied review.
+ */
+export function isWorkEntryError(entry: Pick<WorkLogEntry, "tone" | "status">): boolean {
+  return entry.tone === "error" || entry.status === "failed";
+}
+
+type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "warningCount"> & {
+  /** Hook and review results shown under the row they belong to. */
+  readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
+};
+
+/** Whether a work entry, or a hook or review nested under it, is an error or other issue. */
+export function workEntryHasIssue(entry: WorkGroupIssueSource): boolean {
+  return (
+    isWorkEntryError(entry) ||
+    entry.isIssue === true ||
+    (entry.nestedDiagnostics?.some(workEntryHasIssue) ?? false)
+  );
+}
+
+/**
+ * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
+ * nested under a call count too, and a merged warning counts each time it occurred.
+ */
+export function summarizeWorkGroupIssues(
+  entries: ReadonlyArray<WorkGroupIssueSource>,
+): WorkGroupIssues {
+  let errorCount = 0;
+  let warningCount = 0;
+  const count = (entry: WorkGroupIssueSource) => {
+    if (isWorkEntryError(entry)) errorCount += 1;
+    else if (entry.isIssue) warningCount += entry.warningCount ?? 1;
+    for (const diagnostic of entry.nestedDiagnostics ?? []) count(diagnostic);
+  };
+  for (const entry of entries) count(entry);
+  return errorCount === 0 && warningCount === 0
+    ? NO_WORK_GROUP_ISSUES
+    : { errorCount, warningCount };
+}
+
+export function formatWorkGroupIssueCount(count: number, kind: "error" | "warning"): string {
+  return plural(count, kind);
+}
+
+type WorkEntryTiming = Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt" | "status">;
+
+function isTerminalWorkStatus(status: WorkLogEntry["status"]): boolean {
+  return status === "completed" || status === "failed" || status === "declined";
+}
+
+/**
+ * How long a finished call ran. A call folded from several snapshots keeps its first
+ * snapshot's `createdAt` and records the finish in `completedAt`; a single completion
+ * snapshot carries its start in `startedAt`. Unknown while running or without a start.
+ */
+export function workEntryDurationMs(entry: WorkEntryTiming): number | undefined {
+  if (!isTerminalWorkStatus(entry.status)) return undefined;
+  const end = Date.parse(entry.completedAt ?? entry.createdAt);
+  const startIso = entry.startedAt ?? (entry.completedAt ? entry.createdAt : undefined);
+  if (!startIso) return undefined;
+  const start = Date.parse(startIso);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return undefined;
+  return end - start;
+}
+
+/** A row shows its duration once it took at least this long, or whenever it failed. */
+export const WORK_ENTRY_DURATION_MIN_MS = 1_000;
+
+export function shouldShowWorkEntryDuration(
+  entry: Pick<WorkLogEntry, "status">,
+  durationMs: number | undefined,
+): durationMs is number {
+  return (
+    durationMs !== undefined &&
+    (durationMs >= WORK_ENTRY_DURATION_MIN_MS || entry.status === "failed")
+  );
+}
+
+/** From the group's first start to its last finish; unknown when that is negative. */
+export function workGroupDurationMs(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "createdAt" | "startedAt" | "completedAt">>,
+): number | undefined {
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const entryStart = Date.parse(entry.startedAt ?? entry.createdAt);
+    const entryEnd = Date.parse(entry.completedAt ?? entry.createdAt);
+    if (!Number.isNaN(entryStart)) start = Math.min(start, entryStart);
+    if (!Number.isNaN(entryEnd)) end = Math.max(end, entryEnd);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
+export type WorkGroupMarkdownEntry = Pick<
+  WorkLogEntry,
+  | "label"
+  | "toolTitle"
+  | "tone"
+  | "status"
+  | "isIssue"
+  | "command"
+  | "changedFiles"
+  | "readPaths"
+  | "searchSummary"
+  | "detail"
+> & {
+  /** Hook and review results shown under the row; the issues among them are listed too. */
+  readonly nestedDiagnostics?:
+    | ReadonlyArray<Pick<WorkLogEntry, "label" | "toolTitle" | "tone" | "status" | "isIssue">>
+    | undefined;
+};
+
+const MARKDOWN_PATHS_MAX = 5;
+const MARKDOWN_DETAIL_MAX_CHARS = 160;
+
+/** Text on one line, so it cannot break out of its list item. */
+function singleLine(value: string): string {
+  return value.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * Inline code that survives backticks and newlines in the value: the fence is one backtick
+ * longer than the longest run inside, padded when the value starts or ends with one.
+ */
+function markdownCode(value: string): string {
+  const text = singleLine(value);
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = longestRun > 0 ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Whether a group has anything to copy; thinking rows are left out of the export. */
+export function hasWorkGroupMarkdownContent(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "tone">>,
+): boolean {
+  return entries.some((entry) => entry.tone !== "thinking");
+}
+
+function sameText(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string): string | null {
+  if (entry.command) return markdownCode(entry.command);
+  const paths = entry.changedFiles?.length ? entry.changedFiles : entry.readPaths;
+  if (paths && paths.length > 0) {
+    const shown = paths.slice(0, MARKDOWN_PATHS_MAX).map(markdownCode).join(", ");
+    const more = paths.length - MARKDOWN_PATHS_MAX;
+    return more > 0 ? `${shown} +${more} more` : shown;
+  }
+  const search = entry.searchSummary ? singleLine(entry.searchSummary) : "";
+  if (search) return search;
+  const detail = entry.detail?.trim().split("\n")[0]?.trim();
+  if (!detail || sameText(detail, heading)) return null;
+  return detail.length > MARKDOWN_DETAIL_MAX_CHARS
+    ? `${detail.slice(0, MARKDOWN_DETAIL_MAX_CHARS - 1)}…`
+    : detail;
+}
+
+/**
+ * A work group as a Markdown list for pasting into an issue or a chat: one line per step
+ * with its command or paths in code spans, failed and declined steps marked. Thinking rows
+ * are left out; `issuesOnly` keeps only errors and other issues.
+ */
+export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
+  entries: ReadonlyArray<Entry>,
+  options: {
+    readonly issuesOnly?: boolean;
+    readonly durationMs?: number | undefined;
+    /** The row's display heading; defaults to its tool title or label. */
+    readonly headingOf?: (entry: Entry) => string;
+  } = {},
+): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (entry.tone === "thinking") continue;
+    if (options.issuesOnly && !workEntryHasIssue(entry)) continue;
+    const heading = singleLine(options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry));
+    const preview = workEntryMarkdownPreview(entry, heading);
+    const outcome =
+      entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
+    // A command row's heading is often the command itself; say it once, as code.
+    const text =
+      entry.command && sameText(entry.command, heading)
+        ? markdownCode(entry.command)
+        : `${heading}${preview ? ` - ${preview}` : ""}`;
+    lines.push(`- ${text}${outcome}`);
+    for (const diagnostic of entry.nestedDiagnostics ?? []) {
+      if (!workEntryHasIssue(diagnostic)) continue;
+      lines.push(`  - ${singleLine(normalizedWorkEntryHeading(diagnostic))}`);
+    }
+  }
+  const title =
+    options.durationMs !== undefined && options.durationMs >= WORK_ENTRY_DURATION_MIN_MS
+      ? `## Work log (${formatDuration(options.durationMs)})`
+      : "## Work log";
+  return [title, "", ...lines].join("\n");
+}
+
+/**
+ * The row an issue jump lands on. After a jump whose row is still in view, the next or
+ * previous issue row past it. Otherwise the first issue in view or below it going down, and
+ * the last one in view or above it going up, so an issue already on screen is reached first.
+ * `undefined` at either end.
+ */
+export function resolveIssueJumpTarget(input: {
+  readonly issueRowIndices: ReadonlyArray<number>;
+  readonly direction: 1 | -1;
+  readonly firstVisibleIndex: number;
+  readonly lastVisibleIndex: number;
+  readonly lastJumpIndex: number;
+}): number | undefined {
+  const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
+  if (
+    lastJumpIndex >= 0 &&
+    lastJumpIndex >= firstVisibleIndex &&
+    lastJumpIndex <= lastVisibleIndex
+  ) {
+    return direction > 0
+      ? issueRowIndices.find((index) => index > lastJumpIndex)
+      : issueRowIndices.findLast((index) => index < lastJumpIndex);
+  }
+  return direction > 0
+    ? issueRowIndices.find((index) => index >= firstVisibleIndex)
+    : issueRowIndices.findLast((index) => index <= lastVisibleIndex);
+}
+
+/** Details longer than this, or spanning lines, expand under their row instead of truncating. */
+export const WORK_ENTRY_DETAIL_INLINE_MAX_CHARS = 120;
+
+/** Whether a plain row offers its full detail (output, error text, an aside's answer). */
+export function isWorkEntryDetailExpandable(
+  entry: Pick<WorkLogEntry, "detail" | "tone" | "status" | "activityKind">,
+): boolean {
+  const detail = entry.detail?.trim();
+  if (!detail) return false;
+  return (
+    entry.activityKind === "native.aside" ||
+    isWorkEntryError(entry) ||
+    detail.includes("\n") ||
+    detail.length > WORK_ENTRY_DETAIL_INLINE_MAX_CHARS
+  );
 }
 
 /**
@@ -588,11 +1035,29 @@ export interface TimelineTurnRailRowSource {
   readonly kind: string;
   readonly createdAt?: string | null;
   readonly showCompletionDivider?: boolean;
-  readonly message?: {
-    readonly role: "user" | "assistant" | "system";
-    readonly text: string;
+  readonly message?: ThoughtOnlyMessageSource & {
     readonly attachments?: ReadonlyArray<{ readonly name: string }>;
   };
+}
+
+export interface ThoughtOnlyMessageSource {
+  readonly role: "user" | "assistant" | "system";
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly reasoningText?: string;
+  readonly reasoningTokens?: number;
+}
+
+/** Shown where a finished turn ended on reasoning without any reply text. */
+export const FINISHED_WITHOUT_REPLY_LABEL = "Finished without a reply";
+
+/**
+ * A finished assistant message that carries only reasoning, such as an ACP
+ * agent's thought between two tool calls. It renders as a compact Thought row.
+ */
+export function isThoughtOnlyAssistantMessage(message: ThoughtOnlyMessageSource): boolean {
+  if (message.role !== "assistant" || message.streaming || /\S/.test(message.text)) return false;
+  return /\S/.test(message.reasoningText ?? "") || (message.reasoningTokens ?? 0) > 0;
 }
 
 export interface TimelineTurnRailItem {
@@ -620,6 +1085,16 @@ function compactTurnRailPreview(value: string | null | undefined): string | null
 // Previews per message object: a message is immutable, and streaming replaces it.
 const userPreviewCache = new WeakMap<object, string | null>();
 const assistantPreviewCache = new WeakMap<object, string | null>();
+const thoughtOnlyCache = new WeakMap<object, boolean>();
+
+function cachedIsThoughtOnly(message: ThoughtOnlyMessageSource): boolean {
+  let thoughtOnly = thoughtOnlyCache.get(message);
+  if (thoughtOnly === undefined) {
+    thoughtOnly = isThoughtOnlyAssistantMessage(message);
+    thoughtOnlyCache.set(message, thoughtOnly);
+  }
+  return thoughtOnly;
+}
 
 function cachedPreview(
   cache: WeakMap<object, string | null>,
@@ -686,7 +1161,7 @@ export function deriveTimelineTurnRailItems(
         ),
         assistantText: null,
       };
-    } else if (message.role === "assistant" && current) {
+    } else if (message.role === "assistant" && current && !cachedIsThoughtOnly(message)) {
       current.assistantText = cachedPreview(assistantPreviewCache, message, () =>
         compactTurnRailPreview(message.text),
       );
@@ -702,24 +1177,40 @@ export function deriveTimelineAssistantRailItems(
 ): TimelineTurnRailItem[] {
   const items: TimelineTurnRailItem[] = [];
   let userText: string | null = null;
+  // The newest reply since the last prompt or answer: the destination of a turn that
+  // replied and then ended on a thought.
+  let lastReply: { row: TimelineTurnRailRowSource; rowIndex: number; preview: string } | null =
+    null;
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex]!;
-    if (row.kind !== "message" || !row.message) continue;
-    if (row.message.role === "user") {
-      userText = cachedPreview(userPreviewCache, row.message, () =>
-        resolveTurnRailUserPreview(row.message!),
+    const message = row.kind === "message" ? row.message : undefined;
+    if (!message) continue;
+    if (message.role === "user") {
+      userText = cachedPreview(userPreviewCache, message, () =>
+        resolveTurnRailUserPreview(message),
       );
-    } else if (row.message.role === "assistant" && row.showCompletionDivider) {
-      items.push({
-        id: row.id,
-        rowIndex,
-        createdAt: row.createdAt ?? null,
-        userText,
-        assistantText: cachedPreview(assistantPreviewCache, row.message, () =>
-          compactTurnRailPreview(row.message!.text),
-        ),
-      });
+      lastReply = null;
+      continue;
     }
+    if (message.role !== "assistant") continue;
+    const thoughtOnly = cachedIsThoughtOnly(message);
+    const preview = thoughtOnly
+      ? null
+      : cachedPreview(assistantPreviewCache, message, () => compactTurnRailPreview(message.text));
+    if (preview !== null) lastReply = { row, rowIndex, preview };
+    if (!row.showCompletionDivider) continue;
+    const target =
+      thoughtOnly && lastReply
+        ? lastReply
+        : { row, rowIndex, preview: thoughtOnly ? FINISHED_WITHOUT_REPLY_LABEL : preview };
+    items.push({
+      id: target.row.id,
+      rowIndex: target.rowIndex,
+      createdAt: target.row.createdAt ?? null,
+      userText,
+      assistantText: target.preview,
+    });
+    lastReply = null;
   }
   return items;
 }
@@ -910,6 +1401,63 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Inline diffs start open; a row's entry records only the reader's choice. */
+export function isInlineFileChangeDiffExpanded(
+  workEntryId: string,
+  expandedFileChangeDiffs: Record<string, boolean>,
+): boolean {
+  return expandedFileChangeDiffs[workEntryId] ?? true;
+}
+
+export function formatInlineDiffFileCountLabel(fileCount: number): string {
+  return fileCount === 1 ? "1 file" : `${fileCount} files`;
+}
+
+/** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */
+const filteredWorkEntries = new WeakMap<WorkLogEntry, Map<WorkLogFilter, WorkLogEntry | null>>();
+
+/**
+ * A plain work group's row under the thread's work log filter. A row shows when it or any
+ * hook or review result attached to it matches, and only the matching results stay attached.
+ * A pending approval always shows: the agent is waiting on it.
+ */
+export function applyWorkLogFilterToEntry<T extends WorkLogEntry>(
+  entry: T,
+  filter: WorkLogFilter,
+): T | null {
+  if (filter === "all" || entry.pendingApproval) return entry;
+  let byFilter = filteredWorkEntries.get(entry);
+  if (byFilter?.has(filter)) return byFilter.get(filter) as T | null;
+  const nested = entry.nestedDiagnostics ?? [];
+  const matchingNested = nested.filter((diagnostic) => matchesWorkLogFilter(diagnostic, filter));
+  let result: T | null;
+  if (!matchesWorkLogFilter(entry, filter) && matchingNested.length === 0) {
+    result = null;
+  } else if (matchingNested.length === nested.length) {
+    result = entry;
+  } else {
+    const { nestedDiagnostics: _all, ...rest } = entry;
+    result = (
+      matchingNested.length > 0 ? { ...rest, nestedDiagnostics: matchingNested } : rest
+    ) as T;
+  }
+  if (!byFilter) {
+    byFilter = new Map();
+    filteredWorkEntries.set(entry, byFilter);
+  }
+  byFilter.set(filter, result);
+  return result;
+}
+
+/** Whether the "Hooks" filter can match anything: a hook row or a hook attached to a call. */
+export function workEntryHasHook(entry: WorkLogEntry): boolean {
+  return (
+    entry.category === "hook" ||
+    entry.hookApproval !== undefined ||
+    (entry.nestedDiagnostics ?? []).some((diagnostic) => diagnostic.category === "hook")
+  );
 }
 
 export function deriveCodexCollaborationResponseRows(

@@ -3,6 +3,26 @@ import { supersedeQueuedCi } from "./supersede-queued-ci.ts";
 import type { Gh } from "./lib/github-cli.ts";
 import type { WorkflowRun } from "./release/release-github.ts";
 
+interface Job {
+  name?: string;
+  status: string;
+  conclusion?: string;
+  started_at: string | null;
+  runner_id: number | null;
+}
+const finished = (conclusion = "success", name?: string): Job => ({
+  ...(name ? { name } : {}),
+  status: "completed",
+  conclusion,
+  started_at: "2026-11-02T10:00:00Z",
+  runner_id: 12,
+});
+const waiting = (name?: string): Job => ({
+  ...(name ? { name } : {}),
+  status: "queued",
+  started_at: null,
+  runner_id: 0,
+});
 const repository = "lopes-felipe/f5";
 const root = "repos/" + repository + "/";
 const run = (id: number): WorkflowRun => ({
@@ -22,6 +42,14 @@ const run = (id: number): WorkflowRun => ({
   updated_at: "2026-11-02T10:00:00Z",
   run_started_at: "",
 });
+/** The release candidate that a main push starts alongside CI run `source`. */
+const candidate = (id: number, source: WorkflowRun, changes: Partial<WorkflowRun> = {}) => ({
+  ...run(id),
+  head_sha: source.head_sha,
+  path: ".github/workflows/release.yml",
+  status: "in_progress",
+  ...changes,
+});
 
 function harness() {
   const state = {
@@ -38,21 +66,35 @@ function harness() {
     parentsBySha: new Map<string, { sha: string }[]>(),
     comparison: "ahead",
     current: new Map<number, WorkflowRun>(),
-    jobs: [[{ status: "queued", started_at: null, runner_id: 0 }]] as {
-      status: string;
-      started_at: string | null;
-      runner_id: number | null;
-    }[][],
+    jobs: [[{ status: "queued", started_at: null, runner_id: 0 }]] as Job[][],
+    // Per-run job pages; runs not listed here use `jobs`.
+    jobsByRun: new Map<number, Job[][]>(),
     fileError: false,
     cancelError: false,
     afterCancel: "queued",
+    candidates: [] as WorkflowRun[],
+    // How many candidate cancel requests (to `candidateCancelErrorIds`, or to any
+    // candidate when null) and candidate listings fail before they start succeeding.
+    candidateCancelErrors: 0,
+    candidateCancelErrorIds: null as Set<number> | null,
+    candidateAfterCancel: "in_progress",
+    candidateListErrors: 0,
   };
   const gh = vi.fn<Gh>(async (args) => {
     const path = args.at(-1)!.slice(root.length);
     let response: unknown;
     if (path.includes("status=queued"))
       response = state.queued.map((workflow_runs) => ({ total_count: state.total, workflow_runs }));
-    else if (path.startsWith("actions/workflows/"))
+    else if (path.startsWith("actions/workflows/release.yml/")) {
+      if (state.candidateListErrors-- > 0) throw new Error("candidate list API unavailable");
+      // GitHub filters by head_sha; keep one mismatched row to prove the script rechecks it.
+      const sha = /head_sha=([a-f0-9]+)/.exec(path)![1]!;
+      response = {
+        workflow_runs: state.candidates.filter(
+          (item) => item.head_sha === sha || item.head_sha === "f".repeat(40),
+        ),
+      };
+    } else if (path.startsWith("actions/workflows/"))
       response = {
         workflow_runs: state.newestRuns ?? (state.newest ? [state.newest] : []),
       };
@@ -66,15 +108,29 @@ function harness() {
       }));
     } else if (path.startsWith("compare/")) response = { status: state.comparison };
     else if (path.endsWith("/cancel")) {
+      const id = Number(path.split("/").at(-2));
+      const target = state.candidates.find((item) => item.id === id);
+      if (target) {
+        if (
+          (state.candidateCancelErrorIds && !state.candidateCancelErrorIds.has(id)) ||
+          state.candidateCancelErrors-- <= 0
+        )
+          return "";
+        state.current.set(id, { ...target, status: state.candidateAfterCancel });
+        throw new Error("candidate cancel API unavailable");
+      }
       if (state.cancelError) {
         state.current.set(1, { ...run(1), status: state.afterCancel });
         throw new Error("cancel API unavailable");
       }
       return "";
-    } else if (path.includes("/jobs?")) response = state.jobs.map((jobs) => ({ jobs }));
-    else if (/^actions\/runs\/\d+$/.test(path)) {
+    } else if (path.includes("/jobs?")) {
+      const id = Number(path.split("/")[2]);
+      response = (state.jobsByRun.get(id) ?? state.jobs).map((jobs) => ({ jobs }));
+    } else if (/^actions\/runs\/\d+$/.test(path)) {
       const id = Number(path.split("/").at(-1));
-      response = state.current.get(id) ?? run(id);
+      response =
+        state.current.get(id) ?? state.candidates.find((item) => item.id === id) ?? run(id);
     } else throw new Error("Unexpected gh request: " + args.join(" "));
     return JSON.stringify(response);
   });
@@ -252,14 +308,109 @@ describe("supersedeQueuedCi", () => {
 
   it.each([
     { status: "in_progress", started_at: null, runner_id: 12 },
-    { status: "completed", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
     { status: "queued", started_at: "2026-11-02T10:00:00Z", runner_id: 12 },
     { status: "queued", started_at: null, runner_id: null },
-  ])("preserves runs whose jobs have started (%j)", async (job) => {
+  ])("preserves runs whose unfinished jobs have started (%j)", async (job) => {
     const { state, gh, cancellations } = harness();
     state.jobs.push([job]);
     await supersedeQueuedCi(repository, gh);
     expect(cancellations()).toEqual([]);
+  });
+
+  it.each(["success", "failure"])(
+    "cancels a run whose finished jobs ended in %s while the rest await a runner",
+    async (conclusion) => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.jobsByRun.set(1, [[finished(conclusion), waiting()], [waiting()]]);
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(cancellations()).toHaveLength(1);
+    },
+  );
+
+  it("preserves a run whose jobs have all finished", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobsByRun.set(1, [[finished()]]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("preserves a run whose tests all finished while only CI result awaits a runner", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobsByRun.set(1, [[finished(), finished(), waiting("CI result")]]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("still supersedes a run waiting on CI result and a test job", async () => {
+    const { state, gh } = harness();
+    state.queued = [[run(1)]];
+    state.jobsByRun.set(1, [[finished(), waiting("macos-desktop"), waiting("CI result")]]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+  });
+
+  it("preserves a partly started run while any unfinished job is running", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobsByRun.set(1, [
+      [
+        finished(),
+        { status: "in_progress", started_at: "2026-11-02T10:00:00Z", runner_id: 13 },
+        waiting(),
+      ],
+    ]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("keeps a healthy older run when the unfinished replacement already failed a job", async () => {
+    const { state, gh, cancellations } = harness();
+    state.queued = [[run(1)]];
+    state.jobsByRun.set(1, [[finished(), waiting()]]);
+    state.jobsByRun.set(3, [
+      [finished(), finished("failure", "windows-server-unit (2)"), waiting()],
+    ]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it.each(["skipped", "neutral"])(
+    "accepts an unfinished replacement whose finished jobs were %s",
+    async (conclusion) => {
+      const { state, gh } = harness();
+      state.queued = [[run(1)]];
+      state.jobsByRun.set(3, [[finished(conclusion), waiting()]]);
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+    },
+  );
+
+  it.each([
+    { triggering_actor: { login: "lopes-felipe", type: "User" } },
+    { triggering_actor: null },
+    {},
+  ])("never supersedes a rerun a person started (%j)", async (actor) => {
+    const { state, gh, cancellations } = harness();
+    const rerun = { ...run(1), run_attempt: 2, ...actor };
+    state.queued = [[rerun]];
+    state.current.set(1, rerun);
+    state.jobsByRun.set(1, [[finished(), waiting()]]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+    expect(cancellations()).toEqual([]);
+  });
+
+  it("supersedes an automatic retry like a first attempt", async () => {
+    const { state, gh } = harness();
+    const retry = {
+      ...run(1),
+      run_attempt: 2,
+      triggering_actor: { login: "github-actions[bot]", type: "Bot" },
+    };
+    state.queued = [[retry]];
+    state.current.set(1, retry);
+    state.jobsByRun.set(1, [[finished(), waiting()]]);
+    expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
   });
 
   it("cancels a queued job with started_at set and runner_id zero", async () => {
@@ -318,5 +469,200 @@ describe("supersedeQueuedCi", () => {
     const { state, gh } = harness();
     state.cancelError = true;
     await expect(supersedeQueuedCi(repository, gh)).rejects.toThrow("cancel API unavailable");
+  });
+
+  describe("release candidates of superseded sources", () => {
+    const posts = (cancellations: ReturnType<typeof harness>["cancellations"]) =>
+      cancellations().map(([args]) => args.at(-1)!.slice(root.length));
+
+    it("cancels each superseded source's unfinished candidate after its CI run", async () => {
+      const { state, gh, cancellations } = harness();
+      state.candidates = [
+        candidate(101, run(1)),
+        candidate(102, run(2), { status: "queued" }),
+        // The replacement's own candidate is the one that may publish.
+        candidate(103, run(3)),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1, 2]);
+      expect(posts(cancellations)).toEqual([
+        "actions/runs/1/cancel",
+        "actions/runs/101/cancel",
+        "actions/runs/2/cancel",
+        "actions/runs/102/cancel",
+      ]);
+      expect(gh).toHaveBeenCalledWith([
+        "api",
+        root +
+          "actions/workflows/release.yml/runs?branch=main&event=push&head_sha=" +
+          run(1).head_sha +
+          "&per_page=100",
+      ]);
+    });
+
+    it("cancels the candidate of a partly started run it supersedes", async () => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.jobsByRun.set(1, [[finished(), waiting()]]);
+      state.candidates = [candidate(101, run(1))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
+    });
+
+    it.each([
+      { status: "completed", conclusion: "success" },
+      { status: "completed", conclusion: "failure" },
+      { event: "workflow_dispatch" },
+      { head_branch: "feature" },
+      { path: ".github/workflows/release-upgrade.yml" },
+      { repository: { full_name: "another/repo" } },
+      { head_repository: { full_name: "another/repo" } },
+      { head_sha: "f".repeat(40) },
+    ])("leaves candidate %j alone", async (changes) => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [candidate(101, run(1), changes)];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel"]);
+    });
+
+    it("never looks for candidates of a release-intent source", async () => {
+      const { state, gh, cancellations } = harness();
+      state.files = [[{ filename: "release-intent.json", status: "modified" }]];
+      state.candidates = [candidate(101, run(1)), candidate(102, run(2))];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+      expect(cancellations()).toEqual([]);
+      expect(gh.mock.calls.some(([args]) => args.at(-1)!.includes("release.yml"))).toBe(false);
+    });
+
+    it.each(["in_progress", "completed"])(
+      "keeps the candidate when the CI run became %s instead of being cancelled",
+      async (status) => {
+        const { state, gh, cancellations } = harness();
+        state.queued = [[run(1)]];
+        state.candidates = [candidate(101, run(1))];
+        state.cancelError = true;
+        state.afterCancel = status;
+        expect(await supersedeQueuedCi(repository, gh)).toEqual([]);
+        expect(posts(cancellations)).toEqual(["actions/runs/1/cancel"]);
+        expect(gh.mock.calls.some(([args]) => args.at(-1)!.includes("release.yml"))).toBe(false);
+      },
+    );
+
+    it("treats a candidate that completed during cancellation as done", async () => {
+      const { state, gh, cancellations } = harness();
+      state.candidates = [candidate(101, run(1)), candidate(102, run(2))];
+      state.candidateCancelErrors = Infinity;
+      state.candidateAfterCancel = "completed";
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1, 2]);
+      expect(posts(cancellations)).toHaveLength(4);
+    });
+
+    it.each(["queued", "in_progress", "waiting", "pending", "requested"])(
+      "cancels a candidate that is %s",
+      async (status) => {
+        const { state, gh, cancellations } = harness();
+        state.queued = [[run(1)]];
+        state.candidates = [candidate(101, run(1), { status })];
+        expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+        expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
+      },
+    );
+
+    it("cancels every unfinished candidate run of one source", async () => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [
+        candidate(101, run(1)),
+        candidate(111, run(1), { status: "queued", run_attempt: 2 }),
+        candidate(121, run(1), { status: "completed", conclusion: "cancelled" }),
+      ];
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual([
+        "actions/runs/1/cancel",
+        "actions/runs/101/cancel",
+        "actions/runs/111/cancel",
+      ]);
+    });
+
+    it.each([
+      { status: "completed", conclusion: "success" },
+      { run_attempt: 2 },
+      { head_sha: run(2).head_sha },
+      { id: 999 },
+      { path: ".github/workflows/release-upgrade.yml" },
+      { head_repository: { full_name: "another/repo" } },
+    ])("rechecks candidate identity before cancelling (%j)", async (changes) => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [candidate(101, run(1))];
+      state.current.set(101, candidate(101, run(1), changes));
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel"]);
+    });
+
+    it("retries a failed candidate cancellation once without repeating accepted ones", async () => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [candidate(101, run(1)), candidate(111, run(1))];
+      state.candidateCancelErrorIds = new Set([111]);
+      state.candidateCancelErrors = 1;
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual([
+        "actions/runs/1/cancel",
+        "actions/runs/101/cancel",
+        "actions/runs/111/cancel",
+        "actions/runs/111/cancel",
+      ]);
+    });
+
+    it("retries a failed candidate listing once", async () => {
+      const { state, gh, cancellations } = harness();
+      state.queued = [[run(1)]];
+      state.candidates = [candidate(101, run(1))];
+      state.candidateListErrors = 1;
+      expect(await supersedeQueuedCi(repository, gh)).toEqual([1]);
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/101/cancel"]);
+    });
+
+    it("keeps superseding the queue when one source's candidate cannot be cancelled", async () => {
+      const { state, gh, cancellations } = harness();
+      state.candidates = [candidate(101, run(1)), candidate(102, run(2))];
+      state.candidateCancelErrorIds = new Set([101]);
+      state.candidateCancelErrors = Infinity;
+      const failure = await supersedeQueuedCi(repository, gh).then(
+        () => undefined,
+        (error: unknown) => error as AggregateError,
+      );
+      // Both queued CI runs and the healthy candidate were still handled.
+      expect(posts(cancellations)).toEqual([
+        "actions/runs/1/cancel",
+        "actions/runs/101/cancel",
+        "actions/runs/101/cancel",
+        "actions/runs/2/cancel",
+        "actions/runs/102/cancel",
+      ]);
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure!.errors).toHaveLength(1);
+      expect(failure!.message).toContain("Superseded main CI runs 1, 2");
+      expect(failure!.message).toContain(run(1).head_sha);
+      expect(failure!.message).not.toContain(run(2).head_sha);
+      expect(failure!.message).toContain("candidate cancel API unavailable");
+    });
+
+    it("keeps superseding the queue when candidate listings keep failing", async () => {
+      const { state, gh, cancellations } = harness();
+      state.candidates = [candidate(101, run(1)), candidate(102, run(2))];
+      state.candidateListErrors = Infinity;
+      const failure = await supersedeQueuedCi(repository, gh).then(
+        () => undefined,
+        (error: unknown) => error as AggregateError,
+      );
+      expect(posts(cancellations)).toEqual(["actions/runs/1/cancel", "actions/runs/2/cancel"]);
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure!.errors).toHaveLength(2);
+      expect(failure!.message).toContain(run(1).head_sha);
+      expect(failure!.message).toContain(run(2).head_sha);
+      expect(failure!.message).toContain("candidate list API unavailable");
+    });
   });
 });

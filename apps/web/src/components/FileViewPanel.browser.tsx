@@ -54,17 +54,24 @@ vi.mock("@tanstack/react-router", () => ({
   useParams: ({ select }: { select: (v: unknown) => unknown }) => select({ threadId: "thread-1" }),
   useSearch: ({ select }: { select: (v: unknown) => unknown }) => select(route),
 }));
-vi.mock("../store", () => ({
-  useStore: (select: (v: unknown) => unknown) =>
-    select({
-      threads: [{ id: "thread-1", projectId: project.id, worktreePath: "/repo" }],
-      projects: [{ id: "project-1", cwd: "/repo" }],
+vi.mock("../store", async (importOriginal) => {
+  const getState = () => ({
+    threads: [{ id: "thread-1", projectId: project.id, worktreePath: "/repo" }],
+    projects: [{ id: "project-1", cwd: "/repo" }],
+  });
+  return {
+    ...(await importOriginal<typeof import("../store")>()),
+    useStore: Object.assign((select: (v: unknown) => unknown) => select(getState()), { getState }),
+  };
+});
+vi.mock("../composerDraftStore", () => {
+  const getState = () => ({ draftThreadsByThreadId: {} });
+  return {
+    useComposerDraftStore: Object.assign((select: (v: unknown) => unknown) => select(getState()), {
+      getState,
     }),
-}));
-vi.mock("../composerDraftStore", () => ({
-  useComposerDraftStore: (select: (v: unknown) => unknown) =>
-    select({ draftThreadsByThreadId: {} }),
-}));
+  };
+});
 vi.mock("../hooks/useTheme", () => ({ useTheme: () => ({ resolvedTheme: "light" }) }));
 vi.mock("./DiffPanel", () => ({ DIFF_PANEL_UNSAFE_CSS: "" }));
 vi.mock("./DiffPanelShell", () => ({
@@ -631,6 +638,7 @@ it("watches the open file and turns an external edit into a conflict for a dirty
     await vi.waitFor(() =>
       expect(api.setWatchedPaths).toHaveBeenCalledWith({
         cwd: "/repo",
+        environmentId: "local",
         files: ["app.ts"],
         directories: [],
       }),
@@ -682,7 +690,7 @@ it.each([
         expect(text).toContain(`Attempted path ${relativePath} ${folder}`);
         if (file.startsWith("/")) expect(text).not.toContain("in workspace folder /repo");
       });
-      expect(api.readFile).toHaveBeenCalledWith({ cwd, relativePath });
+      expect(api.readFile).toHaveBeenCalledWith({ cwd, relativePath, environmentId: "local" });
     } finally {
       await screen.unmount();
       client.clear();
