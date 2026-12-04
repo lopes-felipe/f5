@@ -412,9 +412,11 @@ merge push still triggers main workflows (a merge made with `GITHUB_TOKEN` would
 `.github/workflows/review-gate.yml` runs `scripts/review-gate.ts` from the default branch
 and publishes the `Review gate` check on the PR's head commit through the Checks API. It
 reruns when the PR is opened, pushed, labeled or marked ready, when a review is submitted
-or dismissed, when a review thread is resolved or reopened, and when CodeRabbit's check run
-completes. That last event runs on the default branch, which is why the verdict is a Checks
-API check rather than the job's own. The job is named `Evaluate review gate` so each
+or dismissed, and when CodeRabbit's check run completes. That last event runs on the
+default branch, which is why the verdict is a Checks API check rather than the job's own.
+Resolving a thread raises no workflow event; CodeRabbit approves once its threads are
+resolved, which reruns the gate. Otherwise rerun the latest `Review gate` run
+(`gh run rerun <id>`) or push. The job is named `Evaluate review gate` so each
 commit carries a single `Review gate` check. The gate passes, in this order of rules, when:
 
 1. the PR is not a draft, and
