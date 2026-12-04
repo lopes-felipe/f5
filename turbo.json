@@ -82,6 +82,7 @@
     },
     "typecheck": {
       "dependsOn": ["^typecheck"],
+      "passThroughEnv": ["NODE_OPTIONS"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/tsconfig.base.json",
@@ -91,6 +92,7 @@
     },
     "@t3tools/scripts#typecheck": {
       "dependsOn": ["^typecheck"],
+      "passThroughEnv": ["NODE_OPTIONS"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/tsconfig.base.json",

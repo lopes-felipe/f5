@@ -51,12 +51,22 @@ export type ChangelogVerdict =
   | { ok: true; reason: string; warning?: string }
   | { ok: false; reason: string };
 
+/**
+ * Scripts that build, sign, stage or update what users install. Everything else under scripts/
+ * is development or CI tooling.
+ */
+const SHIPPED_SCRIPT =
+  /^scripts\/(?:assets\/|build-|sign-|notarize-|linux-after-pack|stage-|desktop-|verify-(?:claude-runtime|computer-helper)|install-browser|merge-[\w-]*manifests|[\w-]*update-manifest|lib\/(?:desktop-|cli-external-packages|app-update-config|codex-signing|mac-webauthn-signing|signing-environment))/;
+
 /** Paths that never ship to users, so they need no changelog entry. */
 export function exemptPath(path: string): boolean {
   if (path === CHANGELOG) return false;
   return (
-    /^(docs|\.github|upstream|apps\/server\/integration)\//.test(path) ||
+    /^(docs|\.github|upstream|apps\/[^/]+\/integration)\//.test(path) ||
+    (path.startsWith("scripts/") && !SHIPPED_SCRIPT.test(path)) ||
+    /(^|\/)testUtils\//.test(path) ||
     /\.test\.[cm]?[jt]sx?$/.test(path) ||
+    /\.testkit\.[cm]?[jt]sx?$/.test(path) ||
     path.endsWith(".browser.tsx") ||
     path.endsWith(".md")
   );

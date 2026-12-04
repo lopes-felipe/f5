@@ -42,6 +42,7 @@
     "repair:stuck-turns": "bun apps/server/scripts/repair-stuck-turns.ts",
     "repair:claude-command-output": "bun apps/server/scripts/repair-claude-command-output.ts",
     "typecheck": "node node_modules/turbo/bin/turbo run typecheck",
+    "check:changed": "node scripts/check-changed.ts",
     "lint": "node node_modules/oxlint/bin/oxlint --report-unused-disable-directives && bun scripts/check-protocol-compat.ts",
     "protocol:compat:write": "bun scripts/check-protocol-compat.ts --write",
     "test": "node node_modules/turbo/bin/turbo run test --concurrency=2 --continue=always",
