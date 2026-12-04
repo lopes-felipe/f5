@@ -263,11 +263,11 @@ describe("review-gate workflow", () => {
   const job = workflow.jobs.evaluate;
 
   it("reruns on every event that can change the verdict", () => {
+    // pull_request_review_thread is a webhook, not a workflow trigger (actionlint rejects it).
     expect(Object.keys(workflow.on).sort()).toEqual([
       "check_run",
       "pull_request",
       "pull_request_review",
-      "pull_request_review_thread",
     ]);
     expect(workflow.on.pull_request.types).toEqual(
       expect.arrayContaining(["synchronize", "labeled", "unlabeled", "ready_for_review"]),

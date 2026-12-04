@@ -86,7 +86,7 @@ Exception to the merge prohibition: after opening a PR, enable auto-merge on it 
 
 After opening a PR and enabling auto-merge, call `watch_pull_request` and end your turn; do not poll or sleep. The PR merges itself once `CI result`, `Changelog` and `Review gate` pass. When it wakes you:
 
-- Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved.
+- Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved. Resolving raises no workflow event, so if neither CodeRabbit's approval nor a push follows, rerun the latest `Review gate` workflow run for the PR (`gh run list --workflow review-gate.yml --branch <branch>`, then `gh run rerun <id>`).
 - If `Review gate` reports that CodeRabbit is rate-limited, comment `@coderabbitai review` once the limit it states has reset. A PR of 500+ effective lines (`size:XL`) or a release PR waits for the maintainer's `review:human` label; tell the user instead of waiting.
 - Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests").
 - Stay quiet when nothing is new. Stop when the PR has merged or every check is green on the head commit.
