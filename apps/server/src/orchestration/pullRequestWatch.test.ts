@@ -341,3 +341,88 @@ describe("pullRequestWatchMessage", () => {
     assert.include(message.text, outsider.url);
   });
 });
+
+describe("own comments and ship policy", () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  it("wakes for the user's and F5 review's comments on the same account, between turns", () => {
+    const comments = [
+      remark("agent-user", "2026-10-02T12:05:00Z", "Reply written by the agent"),
+      remark("agent-user", "2026-10-02T12:30:00Z", "Merged review posted by F5"),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail(), comments, {
+      ownTurns: [{ start: at("2026-10-02T12:01:00Z"), end: at("2026-10-02T12:06:00Z") }],
+    });
+    const remarks = report.changes.find((change) => change.kind === "remarks");
+    assert.deepEqual(
+      remarks?.kind === "remarks" ? remarks.remarks.map((entry) => entry.body) : [],
+      ["Merged review posted by F5"],
+    );
+  });
+
+  it("treats comments during a running turn, or just after it ends, as the agent's own", () => {
+    const comments = [
+      remark("agent-user", "2026-10-02T12:06:30Z", "Late-stamped reply"),
+      remark("agent-user", "2026-10-02T12:20:00Z", "Reply in the running turn"),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail(), comments, {
+      ownTurns: [
+        { start: at("2026-10-02T12:01:00Z"), end: at("2026-10-02T12:06:00Z") },
+        { start: at("2026-10-02T12:15:00Z"), end: null },
+      ],
+    });
+    assert.isFalse(report.changes.some((change) => change.kind === "remarks"));
+  });
+
+  it("keeps skipping every own-login comment when turn facts are unavailable", () => {
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      remark("agent-user", "2026-10-02T12:30:00Z"),
+    ]);
+    assert.isFalse(report.changes.some((change) => change.kind === "remarks"));
+  });
+
+  it("stops after the policy's review rounds instead of the fixed limit", () => {
+    const comments = [remark("reviewer", "2026-10-02T12:10:00Z")];
+    const tired = watch({ headSha: "aaaaaaaaaa", wakes: 2 });
+    assert.isTrue(evaluatePullRequestWatch(tired, detail(), comments, { wakeLimit: 3 }).exhausted);
+    assert.isFalse(evaluatePullRequestWatch(tired, detail(), comments).exhausted);
+  });
+
+  it("spells out what to do for each change under a ship policy", () => {
+    const report = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa" }),
+      detail({ checks: [check("lint", "failure")], mergeability: "conflicting" }),
+      [remark("reviewer", "2026-10-02T12:10:00Z")],
+    );
+    const text = pullRequestWatchMessage({
+      number: 12,
+      url: "https://github.com/o/r/pull/12",
+      baseBranch: "main",
+      headSha: report.next.headSha,
+      report,
+      policy: { mode: "pr-review-merge", maxSweepRounds: 3 },
+    }).text;
+    assert.include(text, "review round 1 of 3");
+    assert.include(text, "reply to every comment");
+    assert.include(text, "read the logs with ci_logs");
+    assert.include(text, "merge origin/main into the branch (never rebase");
+    assert.notInclude(text, "unwatch_pull_request");
+
+    const passed = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa" }),
+      detail({ checks: [check("lint", "success")] }),
+      noRemarks,
+    );
+    const message = (mode: "pr" | "pr-review-merge") =>
+      pullRequestWatchMessage({
+        number: 12,
+        url: "https://github.com/o/r/pull/12",
+        baseBranch: "main",
+        headSha: passed.next.headSha,
+        report: passed,
+        policy: { mode, maxSweepRounds: 3 },
+      }).text;
+    assert.include(message("pr-review-merge"), "call pull_request_ready");
+    assert.include(message("pr"), "ready for the user to merge");
+  });
+});

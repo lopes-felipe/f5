@@ -24,6 +24,7 @@ import type { PrHubFederationShape } from "../prHub/Layers/PrHubFederation";
 import type { PrHubExtensions } from "../prHub/PrHubExtensions";
 import type { PullRequestMcpRequest } from "./pullRequestMcpTools";
 import { ThreadToolError } from "./threadMcpTools";
+import { PULL_REQUEST_CREATED_COMMAND_PREFIX } from "../orchestration/pullRequestCreatedLink.ts";
 
 type Extensions = Pick<
   PrHubExtensions["Service"],
@@ -355,7 +356,10 @@ export function makePullRequestMcpHandler(deps: {
         if (link)
           yield* deps.engine.dispatch({
             type: "thread.meta.update",
-            commandId: CommandId.makeUnsafe(randomUUID()),
+            // The prefix tells the ship policy this thread opened the PR (watch, auto-review).
+            commandId: CommandId.makeUnsafe(
+              `${PULL_REQUEST_CREATED_COMMAND_PREFIX}${randomUUID()}`,
+            ),
             threadId: thread.id,
             pullRequest: link,
           });

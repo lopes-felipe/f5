@@ -1,4 +1,9 @@
-import type { PrHubActor, PrHubCheck, ThreadPullRequestWatch } from "@t3tools/contracts";
+import type {
+  PrHubActor,
+  PrHubCheck,
+  ShipPolicyMode,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts";
 
 export interface PullRequestCheck extends Omit<PrHubCheck, "status"> {
   readonly status: PrHubCheck["status"] | "action-required";
@@ -54,10 +59,32 @@ export interface PullRequestWatchReport {
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
 
+/** When the watching thread had a turn running; `end` is null while one still runs. */
+export interface PullRequestWatchTurnWindow {
+  readonly start: number;
+  readonly end: number | null;
+}
+
+/** GitHub can stamp a comment a little after the turn that wrote it is recorded as done. */
+const OWN_TURN_GRACE_MS = 60_000;
+
+export interface PullRequestWatchEvaluationOptions {
+  /**
+   * The watching thread's turns. With them, a comment by the watch's own login counts as the
+   * agent's own only when written during one of these turns, so the user's comments and F5's
+   * posted reviews (same account, written between turns) still wake the thread. Without them,
+   * every comment by that login is skipped.
+   */
+  readonly ownTurns?: ReadonlyArray<PullRequestWatchTurnWindow> | undefined;
+  /** Comment-only wakes in a row before the watch stops; defaults to the fixed limit. */
+  readonly wakeLimit?: number | undefined;
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<PullRequestDetail, "headSha" | "checks" | "mergeability" | "viewer" | "author">,
   remarks: ReadonlyArray<PullRequestComment> | null,
+  options: PullRequestWatchEvaluationOptions = {},
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
   const headSha = detail.headSha ?? watch.headSha;
@@ -92,11 +119,17 @@ export function evaluatePullRequestWatch(
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // GitHub times are per second, so remarks at the boundary time are told apart by ID.
+  const ownTurns = options.ownTurns;
+  const writtenByThread = (at: number) =>
+    ownTurns === undefined ||
+    ownTurns.some(
+      (turn) => at >= turn.start && (turn.end === null || at <= turn.end + OWN_TURN_GRACE_MS),
+    );
   const fresh = (remarks ?? []).filter((remark) => {
     const at = Date.parse(activeAt(remark));
     return (
       (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
-      remark.author?.login.toLowerCase() !== own
+      !(remark.author?.login.toLowerCase() === own && writtenByThread(at))
     );
   });
   if (fresh.length > 0) changes.push({ kind: "remarks", remarks: fresh });
@@ -132,7 +165,7 @@ export function evaluatePullRequestWatch(
       conflicting,
       wakes,
     },
-    exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
+    exhausted: commentsOnly && wakes >= (options.wakeLimit ?? PULL_REQUEST_WATCH_WAKE_LIMIT),
   };
 }
 
@@ -194,25 +227,72 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   conflicting: "merge conflict",
 };
 
+/** The project's ship policy, as it shapes a watch's wake messages. */
+export interface PullRequestWatchPolicy {
+  readonly mode: Exclude<ShipPolicyMode, "off">;
+  readonly maxSweepRounds: number;
+}
+
+/** What the agent should do about each change, under a ship policy. */
+function policyInstructions(
+  changes: ReadonlyArray<PullRequestWatchChange>,
+  policy: PullRequestWatchPolicy,
+  context: { readonly baseBranch: string; readonly round: number },
+): Array<string> {
+  const kinds = new Set(changes.map((change) => change.kind));
+  const lines: Array<string> = [];
+  if (kinds.has("remarks"))
+    lines.push(
+      `- Comments (review round ${context.round} of ${policy.maxSweepRounds}): apply what you agree with, push, then reply to every comment (say why when you decline) and resolve its thread.`,
+    );
+  if (kinds.has("checks-failed"))
+    lines.push(
+      "- Failed checks: read the logs with ci_logs. Fix failures your change caused. Rerun failed jobs once (ci_rerun) only for a known flake (docs/agents/ci.md); otherwise investigate.",
+    );
+  if (kinds.has("conflicting"))
+    lines.push(
+      `- Conflict: merge origin/${context.baseBranch} into the branch (never rebase or force-push), resolve, push. If a PR below this one in a stack merged, follow docs/agents/stacked-prs.md.`,
+    );
+  if (kinds.has("checks-passed"))
+    lines.push(
+      policy.mode === "pr-review-merge"
+        ? "- Checks passed: call pull_request_ready. If it reports ready, merge with pull_request_merge; otherwise address its blockers."
+        : "- Checks passed: if every comment is answered, report the PR as ready for the user to merge.",
+    );
+  return lines;
+}
+
 export function pullRequestWatchMessage(input: {
   readonly number: number;
   readonly url: string;
   readonly baseBranch: string;
   readonly headSha: string | null;
   readonly report: PullRequestWatchReport;
+  readonly policy?: PullRequestWatchPolicy | undefined;
 }): { readonly text: string; readonly notification: PullRequestWatchNotification } {
   const { changes, exhausted } = input.report;
   const context = {
     baseBranch: input.baseBranch,
     commit: input.headSha === null ? "" : ` on ${input.headSha.slice(0, 7)}`,
   };
+  const policy = input.policy;
+  const guidance = policy
+    ? [
+        "What to do:",
+        ...policyInstructions(changes, policy, {
+          baseBranch: input.baseBranch,
+          round: Math.max(1, input.report.next.wakes),
+        }),
+        "F5 keeps watching and wakes you on the next change, so end your turn when you are done; do not poll. Stop only when the PR is merged or handed back.",
+      ].join("\n")
+    : "Look into each item and act on it as your task requires. F5 keeps watching and wakes you on the next change, so end your turn when you are done. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";
   const text = [
     `Update on pull request #${input.number} (${input.url}), which F5 is watching for you:`,
     ...changes.flatMap((change) => changeLines(change, context)),
     "",
     exhausted
-      ? `F5 stopped watching after ${PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again.`
-      : "Look into each item and act on it as your task requires. F5 keeps watching and wakes you on the next change, so end your turn when you are done. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.",
+      ? `F5 stopped watching after ${policy?.maxSweepRounds ?? PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again.`
+      : guidance,
   ].join("\n");
   const failed = changes.some(
     (change) => change.kind === "checks-failed" || change.kind === "conflicting",

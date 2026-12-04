@@ -269,12 +269,14 @@ function run<A, E>(
   test: (
     f: Effect.Success<typeof fixture>,
   ) => Effect.Effect<A, E, SqlClient.SqlClient | Scope.Scope | ServerConfig>,
+  // Most cases cover the watch without a ship policy; policy cases opt in.
+  settings: Parameters<typeof ServerSettingsService.layerTest>[0] = { shipPolicy: { mode: "off" } },
 ) {
   return Effect.scoped(fixture.pipe(Effect.flatMap(test))).pipe(
     Effect.provide(
       Layer.mergeAll(
         SqlitePersistenceMemory,
-        ServerSettingsService.layerTest(),
+        ServerSettingsService.layerTest(settings),
         ServerConfig.layerTest(process.cwd(), { prefix: "f5-pr-watches-" }),
       ).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
@@ -451,6 +453,26 @@ it.effect("stops a merged PR or inactive thread and retains the stop across serv
       assert.lengthOf(yield* restarted.list(threadId), 0);
       assert.isTrue((yield* restarted.startWatch(f.input).pipe(Effect.result))._tag === "Failure");
     }),
+  ),
+);
+it.effect("hands the PR back after the ship policy's review rounds instead of waking", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        yield* f.service.startWatch(f.input);
+        for (let i = 0; i < 2; i++) {
+          yield* TestClock.adjust("2 minutes");
+          f.state.comments.push(
+            f.comment(`comment-${i}`, new Date(yield* Clock.currentTimeMillis).toISOString()),
+          );
+          yield* f.service.sweep;
+        }
+        assert.lengthOf(yield* f.service.list(threadId), 0);
+        assert.match(f.state.notices[0]!, /needs you: 2 review rounds/);
+        // Only the first round woke the agent; the second handed the PR back.
+        assert.lengthOf(yield* f.items(), 1);
+      }),
+    { shipPolicy: { mode: "pr", maxSweepRounds: 2 } },
   ),
 );
 it.effect("stops after ten consecutive comment-only wakes even when the last enqueue fails", () =>

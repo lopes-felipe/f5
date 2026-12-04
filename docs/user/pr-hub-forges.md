@@ -346,10 +346,29 @@ without a target stops every watch in the current thread.
 
 Watches run on the server every two minutes and queue an automatic follow-up when
 checks, conflicts or review activity change. They share reads for the same account
-and PR. Nothing starts watching by default. Stop, archive and PR closure end a watch.
+and PR. Stop, archive and PR closure end a watch.
 Rate limits pause it; eight consecutive read failures end it with a thread notice.
 Ten consecutive comment-only updates also end it to prevent bot loops. Forge
 capabilities determine which check and review facts are available.
+
+Comments by the account F5 uses wake the thread too, unless the thread wrote them
+during one of its own turns. Your own review comments and F5's posted code reviews
+therefore reach the agent, while its replies do not wake it again.
+
+When the project's **Agent delivery** (Settings → Git → Shipping) is on, a thread that
+opens a PR, through `pull_request_create` or a `gh pr create` it runs, starts watching
+it automatically:
+
+- Each follow-up says what to do: sweep the comments, fix or rerun failed checks, or
+  merge the base branch on a conflict. Under **Open, review and merge PRs**, a passing
+  PR also gets a readiness check and a merge.
+- With review in the mode and an auto-review preset set, F5 also starts a Code Review
+  with those models and posts it to the PR. Drafts, release branches, PRs labelled
+  `no-automerge` and PRs already reviewed are skipped.
+- After **Review rounds before handing back** comment-only updates in a row, the watch
+  stops with a "needs you" notice instead of waking the agent.
+- When a PR merges, threads watching PRs stacked on its branch are told to record the
+  merge and retarget to `main`.
 
 For watched GitHub.com PRs, start the server with `F5_GITHUB_PR_EVENTS=1` to opt in
 to GitHub's preview event stream. Events trigger a fresh PR read; the two-minute sweep
