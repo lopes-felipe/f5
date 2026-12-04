@@ -802,6 +802,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     /**
      * How a read-only workflow stage on this instance is kept read-only, or a validation error
      * when it can't be. Grok and Muse never can; Antigravity can only on a certified runtime.
+     *
+     * Unattended stages resolve exactly like attended ones. F5's command policy fails closed
+     * (a command it can't prove read-only is refused, never escalated to a person), so it
+     * protects a stage nobody watches as well as one somebody does. Requiring an OS sandbox
+     * instead refused every Claude, Cursor, OpenCode and Pi stage, and every stage in the
+     * macOS desktop app, where provider sandboxes can't start inside the backend's.
      */
     const resolveStageReadOnlyEnforcement = (
       operation: string,
@@ -817,42 +823,34 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           osRelease: NodeOs.release(),
           nestedSandbox: (options?.nestedSandboxAvailable ?? nestedSandboxAvailable)(),
         });
-        if (
-          profile === "unattended-readonly" &&
-          enforcement !== "sandbox" &&
-          enforcement !== "f5-sandbox"
-        )
-          return yield* toValidationError(
-            operation,
-            "Unattended read-only workflows require verified sandbox isolation.",
-          );
         if (enforcement !== undefined) return enforcement;
         return yield* toValidationError(
           operation,
           `${PROVIDER_DISPLAY_NAMES[provider]} cannot enforce read-only workflow turns.`,
         );
       });
-    const readOnlyWorkflowRejection = (
-      operation: string,
-      provider: ProviderKind,
-      instanceId: ProviderInstanceId,
-      profile: string | undefined,
-    ) =>
-      resolveStageReadOnlyEnforcement(operation, provider, instanceId, profile).pipe(Effect.asVoid);
+    const isSandboxEnforcement = (enforcement: ReadOnlyEnforcement | undefined) =>
+      enforcement === "sandbox" || enforcement === "f5-sandbox";
 
-    const verifyUnattendedIsolation = (
+    /**
+     * Refuses an unattended read-only session that came up weaker than F5 requested: a sandbox
+     * was resolved but the provider reports policy. An adapter that reports nothing runs the
+     * stage as requested, and one that ends up stricter is fine.
+     */
+    const verifyReadOnlyEnforcement = (
       operation: string,
       profile: string | undefined,
+      requested: ReadOnlyEnforcement | undefined,
       session: ProviderSession | undefined,
     ): Effect.Effect<void, ProviderValidationError> =>
       profile !== "unattended-readonly" ||
-      session?.readOnlyEnforcement === "sandbox" ||
-      session?.readOnlyEnforcement === "f5-sandbox"
+      !isSandboxEnforcement(requested) ||
+      isSandboxEnforcement(session?.readOnlyEnforcement ?? requested)
         ? Effect.void
         : Effect.fail(
             toValidationError(
               operation,
-              "The provider did not establish sandbox isolation for this unattended workflow.",
+              "The provider did not establish the read-only sandbox F5 requested for this unattended workflow.",
             ),
           );
 
@@ -1593,7 +1591,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             (session) => session.threadId === input.binding.threadId,
           );
           if (existing) {
-            yield* verifyUnattendedIsolation(input.operation, unattendedProfile, existing);
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              existing,
+            );
             yield* upsertSessionBinding(
               { ...existing, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -1707,7 +1710,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 `Adapter/provider mismatch while recovering thread '${input.binding.threadId}'. Expected '${adapter.provider}', received '${resumed.provider}'.`,
               );
             }
-            yield* verifyUnattendedIsolation(input.operation, unattendedProfile, resumed).pipe(
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              resumed,
+            ).pipe(
               Effect.tapError(() =>
                 adapter.stopSession(input.binding.threadId).pipe(Effect.ignore),
               ),
@@ -2144,9 +2152,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   `Adapter/provider mismatch: requested '${adapter.provider}', received '${session.provider}'.`,
                 );
               }
-              yield* verifyUnattendedIsolation(
+              yield* verifyReadOnlyEnforcement(
                 "ProviderService.startSession",
                 parsed.workflowExecutionProfile,
+                readOnlyEnforcement,
                 session,
               ).pipe(Effect.tapError(() => adapter.stopSession(threadId).pipe(Effect.ignore)));
               yield* upsertSessionBinding(
@@ -2587,7 +2596,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         )
           return yield* toValidationError(
             "ProviderService.sendTurn",
-            "Start an isolated unattended workflow session before sending this turn.",
+            "Start an unattended workflow session before sending this turn.",
           );
         if (Option.isSome(binding)) yield* requireProjectProvider(binding.value);
         const instanceId = Option.isSome(binding) ? resolveBindingInstanceId(binding.value) : "";
@@ -2612,7 +2621,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   ),
                 );
                 metricProvider = routed.adapter.provider;
-                yield* readOnlyWorkflowRejection(
+                const requestedEnforcement = yield* resolveStageReadOnlyEnforcement(
                   "ProviderService.sendTurn",
                   routed.adapter.provider,
                   routed.instanceId,
@@ -2622,9 +2631,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   const live = (yield* routed.adapter.listSessions()).find(
                     (session) => session.threadId === input.threadId,
                   );
-                  yield* verifyUnattendedIsolation(
+                  yield* verifyReadOnlyEnforcement(
                     "ProviderService.sendTurn",
                     input.workflowExecutionProfile,
+                    requestedEnforcement,
                     live,
                   );
                 }
