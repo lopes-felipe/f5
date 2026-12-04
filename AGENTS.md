@@ -80,13 +80,16 @@ Agents must never run destructive Git or GitHub commands. If a destructive opera
 
 For commands with safe and destructive variants, use the safe variant rather than refusing the entire command family. For example, normal `git push` is allowed while force-push and ref deletion are prohibited; branch checkout is allowed while path checkout that discards changes is prohibited. Use targeted read-only checks to resolve uncertainty. Ask the user only when there is a concrete, unresolved risk that the operation would have a prohibited effect; generalized caution about mutation is not a reason to stop.
 
+Exception to the merge prohibition: after opening a PR, enable auto-merge on it with `gh pr merge --auto --squash <number>`. Run it from your own shell so the merge is attributed to the user and main workflows still run. Never enable auto-merge on a release preparation PR (a `release/prepare-` branch, or any PR that changes `release-intent.json`), never add or remove the `review:human` label, and never merge directly.
+
 ## Pull Request Babysitting
 
-After opening a PR, call `watch_pull_request` and end your turn; do not poll or sleep. When it wakes you:
+After opening a PR and enabling auto-merge, call `watch_pull_request` and end your turn; do not poll or sleep. The PR merges itself once `CI result`, `Changelog` and `Review gate` pass. When it wakes you:
 
-- Verify each review-bot finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way.
+- Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved.
+- If `Review gate` reports that CodeRabbit is rate-limited, comment `@coderabbitai review` once the limit it states has reset. A PR of 500+ effective lines (`size:XL`) or a release PR waits for the maintainer's `review:human` label; tell the user instead of waiting.
 - Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests").
-- Stay quiet when nothing is new. Stop when every check is green on the head commit.
+- Stay quiet when nothing is new. Stop when the PR has merged or every check is green on the head commit.
 
 ## Project Snapshot
 

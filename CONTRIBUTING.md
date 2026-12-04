@@ -15,7 +15,8 @@ fix go in their own PRs.
 
 Feature work lands as a stack of PRs of about 400 effective changed lines or fewer (tests
 excluded). Each PR is mergeable and green on its own, and unfinished user-facing surfaces
-stay unreachable until the last PR wires them in.
+stay unreachable until the last PR wires them in. The `size:*` label on every PR shows
+where it stands; a `size:XL` or `size:XXL` PR needs a human review before it can merge.
 
 ## Show that it works
 
@@ -39,6 +40,16 @@ change with `bun run --cwd <package> test:file <files>` or `vitest run <files>`.
 CI owns the full suite (`test:full`, browser, Windows and macOS). Run
 `bun run test:server:git:extended` locally only when you change Git code
 (`apps/server/src/git/`, `apps/server/src/checkpointing/` or `packages/shared/src/git*`).
+
+## Review and merge
+
+CodeRabbit reviews every ready PR to `main` (`.coderabbit.yaml`). The `Review gate` check
+passes once CodeRabbit has reviewed the head commit and every thread it opened is resolved.
+Answer each finding: fix it, or reply with the reason it does not apply, then resolve the
+thread. Release PRs, PRs from forks and PRs of 500 or more effective changed lines pass only
+with the `review:human` label, added by the maintainer after reading the diff; a push after
+that removes the label again. PRs merge by auto-merge once `CI result`, `Changelog` and
+`Review gate` pass. See [docs/ci.md](docs/ci.md#review-gate).
 
 ## Changelog entries
 

@@ -403,6 +403,43 @@ produce a cleanup warning without changing the smoke verdict.
 Only these explicit files are uploaded. Profile directories, databases, provider
 homes, auth files and cookies must never be uploaded.
 
+## Review gate
+
+Pull requests merge by auto-merge once three checks pass: `CI result`, `Changelog` and
+`Review gate`. Agents enable auto-merge from the user's identity after opening a PR, so the
+merge push still triggers main workflows (a merge made with `GITHUB_TOKEN` would not).
+
+`.github/workflows/review-gate.yml` runs `scripts/review-gate.ts` from the default branch
+and publishes the `Review gate` check on the PR's head commit through the Checks API. It
+reruns when the PR is opened, pushed, labeled or marked ready, when a review is submitted
+or dismissed, when a review thread is resolved or reopened, and when CodeRabbit's check run
+completes. That last event runs on the default branch, which is why the verdict is a Checks
+API check rather than the job's own. The job is named `Evaluate review gate` so each
+commit carries a single `Review gate` check. The gate passes, in this order of rules, when:
+
+1. the PR is not a draft, and
+2. the `review:human` label is present and was last added by a maintainer (the repository
+   owner, or a login in `REVIEW_GATE_MAINTAINERS`). This passes any PR. Otherwise:
+3. it is not a release preparation PR (`release/prepare-` branch, release automation
+   author, or a change to `release-intent.json`), not from a fork, and under 500 effective
+   changed lines (`size:XL` and up). Effective lines exclude lockfiles, generated files,
+   `changes/`, `upstream/`, `CHANGELOG.md` and, in PRs that also change code, tests
+   (`scripts/lib/pr-size.ts`);
+4. CodeRabbit reviewed the head commit (a review on it, or a successful `CodeRabbit` check
+   run); and
+5. no unresolved review thread started by CodeRabbit remains.
+
+A push to the PR removes `review:human`, like a dismissed approval. The failure message
+says what is missing. When CodeRabbit's free plan is rate-limited, the gate says so; comment
+`@coderabbitai review` after the reset time CodeRabbit reports, or have the maintainer add
+the label. `.github/workflows/pr-size.yml` labels every PR `size:XS` (under 10 lines),
+`size:S` (10), `size:M` (30), `size:L` (100), `size:XL` (500) or `size:XXL` (1,000+) with
+the same counting, under `pull_request_target` without checking out PR code.
+
+Making the gate required is a ruleset change only the maintainer can make: add
+`Review gate` and `Changelog` (source: GitHub Actions) to the `main: require CI result`
+ruleset once the gate has run on a few PRs.
+
 ## Flaky tests
 
 CI retries a failed Vitest test once (`retry: 1`, set by `ciTestReports()` whenever
