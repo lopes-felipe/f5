@@ -7,7 +7,7 @@
 //   bun run check:changed --skip-tests     formatting, lint and typecheck only
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   readWorkspaceGraph,
@@ -170,7 +170,8 @@ export function planChecks(
             "related",
             "--run",
             "--passWithNoTests",
-            ...group.map((path) => relative(workspace.dir, path)),
+            // Repository paths are POSIX; node:path.relative would emit backslashes on Windows.
+            ...group.map((path) => posix.relative(workspace.dir, path)),
           ],
           cwd: workspace.dir,
         });
