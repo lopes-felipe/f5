@@ -10,13 +10,17 @@ the remote user's own logins.
 1. Start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1` on macOS or Linux.
 2. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
    later, a non-interactive login, and permission to forward Unix sockets.
-3. Open **Settings → Environments** and add the alias. This route supports
-   Linux ARM64 and x64 with glibc 2.28 or later.
+3. Open **Settings → Environments** and choose **Add remote**. The host field
+   suggests the aliases in `~/.ssh/config`. **Test connection** checks OpenSSH,
+   the host key, sign-in, platform, glibc, disk space and the installed runtime
+   without installing anything. This route supports Linux ARM64 and x64 with
+   glibc 2.28 or later.
 4. Open **Add project** and choose the host under **Location**. Enter a path on
    that host or browse its directories.
 
 F5 uses known host keys by default. An alias configured to skip verification
-needs explicit consent for that route. F5 pins the environment identity on the
+needs explicit consent for that route; the dialog shows that switch only when the
+connection check finds such an alias. F5 pins the environment identity on the
 first connection. A remote runtime keeps working across F5 updates while its
 protocol stays inside the [compatibility window](protocol-compatibility.md).
 

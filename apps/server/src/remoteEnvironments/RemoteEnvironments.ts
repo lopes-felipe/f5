@@ -7,9 +7,12 @@ import {
   RemoteEnvironmentRecords,
   RemoteEnvironmentView,
   type RemoteEnvironmentRecord,
+  type RemoteEnvironmentTestResult,
 } from "@t3tools/contracts";
 import { atomicJson } from "../distribution/files";
+import { testRemoteHost } from "./hostTest";
 import { readRemoteIndex } from "./remoteIndex";
+import { suggestSshHosts } from "./sshConfigHosts";
 import {
   connectSshRoute,
   RemoteNothingInstalledError,
@@ -104,6 +107,10 @@ export class RemoteEnvironments {
   private wakeTimer: ReturnType<typeof setInterval> | undefined;
   private writeTail: Promise<unknown> = Promise.resolve();
   private closed = false;
+  /** Ends connection checks on shutdown. */
+  private readonly shutdown = new AbortController();
+  /** One connection check per host and consent at a time; repeated clicks share it. */
+  private readonly tests = new Map<string, Promise<RemoteEnvironmentTestResult>>();
   private readonly file: string;
 
   constructor(
@@ -120,6 +127,7 @@ export class RemoteEnvironments {
       now?: () => number;
       wakeIntervalMs?: number;
       wakeDriftMs?: number;
+      suggestHosts?: () => Promise<string[]>;
     },
   ) {
     this.file = path.join(options.stateDir, "remote-environments.json");
@@ -370,6 +378,28 @@ export class RemoteEnvironments {
     return next;
   }
 
+  /** Check an alias before it is saved. Never installs a runtime or starts a server. */
+  test(input: { readonly host: string; readonly allowUnverifiedHostKey?: boolean }) {
+    if (this.closed) return Promise.reject(new Error("Remote environments are shutting down."));
+    const key = `${input.host}\n${input.allowUnverifiedHostKey === true}`;
+    const running = this.tests.get(key);
+    if (running) return running;
+    const started = testRemoteHost({
+      ...input,
+      installationRoot: this.options.installationRoot,
+      cacheRoot: path.join(this.options.stateDir, "remote", "runtimes"),
+      profileId: this.options.profileId,
+      signal: this.shutdown.signal,
+      ...(this.options.connector ? { connector: this.options.connector } : {}),
+    }).finally(() => this.tests.delete(key));
+    this.tests.set(key, started);
+    return started;
+  }
+
+  async suggestHosts() {
+    return { hosts: await (this.options.suggestHosts ?? suggestSshHosts)() };
+  }
+
   async add(settings: Settings) {
     const id = randomBytes(16).toString("hex");
     await this.change((records) => [...records, { ...settings, id }]);
@@ -454,7 +484,8 @@ export class RemoteEnvironments {
   }
 
   connect(id: string, action: Action = "connect") {
-    if (action === "update" && this.active.has(id)) return Promise.resolve();
+    // An update replaces a live connection: the restart ends its streams anyway, and the user
+    // already confirmed any active turns.
     if (action !== "connect") this.cancel(id);
     else {
       clearTimeout(this.retry.get(id));
@@ -486,7 +517,7 @@ export class RemoteEnvironments {
   ): Promise<void> {
     if (this.closed || generation !== this.generation(id)) return;
     const record = this.get(id);
-    if ((action === "connect" || action === "update") && this.active.has(id)) return;
+    if (action === "connect" && this.active.has(id)) return;
     await this.closeConnection(id);
     if (this.closed || generation !== this.generation(id)) return;
     const controller = new AbortController();
@@ -717,6 +748,8 @@ export class RemoteEnvironments {
 
   async close() {
     this.closed = true;
+    this.shutdown.abort();
+    await Promise.allSettled(this.tests.values());
     clearInterval(this.wakeTimer);
     this.wakeTimer = undefined;
     for (const { id } of this.records) this.cancel(id);

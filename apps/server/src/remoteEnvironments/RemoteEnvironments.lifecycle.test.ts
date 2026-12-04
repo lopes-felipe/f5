@@ -177,9 +177,16 @@ it("disconnects after the idle period unless the remote stays connected", async 
   });
   await service.connect(a.id);
   await service.connect(b.id);
-  await vi.waitFor(() => expect(idle.connection.close).toHaveBeenCalled());
+  // The idle close waits for the in-flight index refresh (a disk write) before the status
+  // changes, so wait for the status instead of sleeping a fixed time a loaded runner outlasts.
+  await vi.waitFor(
+    () => expect(service.list().map((row) => row.status)).toEqual(["disconnected", "connected"]),
+    { timeout: 5_000 },
+  );
+  expect(idle.connection.close).toHaveBeenCalled();
+  // Several more idle periods pass, and the pinned remote stays connected.
   await new Promise((resolve) => setTimeout(resolve, 60));
-  expect(service.list().map((row) => row.status)).toEqual(["disconnected", "connected"]);
+  expect(service.list()[1]?.status).toBe("connected");
   expect(pinned.connection.close).not.toHaveBeenCalled();
 });
 
@@ -488,4 +495,44 @@ it("marks only retry attempts as reconnects, so they never restart the remote fo
   first.lose();
   await vi.waitFor(() => expect(connector).toHaveBeenCalledTimes(2));
   expect(connector.mock.calls[1]?.[0].reconnect).toBe(true);
+});
+
+it("updates a connected remote by replacing its connection", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.connect(id, "update");
+  expect(connector).toHaveBeenCalledTimes(2);
+  expect(connector.mock.calls[1]?.[0].action).toBe("update");
+  expect(first.connection.close).toHaveBeenCalled();
+  expect(service.list()[0]).toMatchObject({ status: "connected" });
+});
+
+it("shares one connection check per host and ends checks on shutdown", async () => {
+  let started = 0;
+  const connector = vi.fn(
+    (input: ConnectInput) =>
+      new Promise<RemoteConnection | undefined>((_, reject) => {
+        if (input.action === "test") started++;
+        input.signal.addEventListener("abort", () => reject(input.signal.reason));
+      }),
+  );
+  const { service } = await setup({ connector });
+  const first = service.test({ host: "devbox" });
+  const again = service.test({ host: "devbox" });
+  expect(again).toBe(first);
+  // Consent changes what the check may do, so it runs separately.
+  const consented = service.test({ host: "devbox", allowUnverifiedHostKey: true });
+  expect(consented).not.toBe(first);
+  await vi.waitFor(() => expect(started).toBe(2));
+  await service.close();
+  await expect(first).rejects.toBeDefined();
+  await expect(consented).rejects.toBeDefined();
+  await expect(service.test({ host: "devbox" })).rejects.toThrow("shutting down");
 });

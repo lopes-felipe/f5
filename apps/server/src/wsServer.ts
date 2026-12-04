@@ -4575,6 +4575,12 @@ export const createServer = Effect.fn(function* (
     switch (request.body._tag) {
       case WS_METHODS.environmentsList:
         return remoteEnvironments?.list() ?? [];
+      case WS_METHODS.environmentsTest: {
+        const { _tag, ...input } = request.body;
+        return yield* remoteCall((service) => service.test(input));
+      }
+      case WS_METHODS.environmentsSuggestHosts:
+        return yield* remoteCall((service) => service.suggestHosts());
       case WS_METHODS.environmentsAdd: {
         const { _tag, ...settings } = request.body;
         return yield* remoteCall((service) => service.add(settings));

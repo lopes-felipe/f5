@@ -333,6 +333,30 @@ describe("WebSocket Server", () => {
     expect(listed.result).toEqual({ profiles: [] });
   });
 
+  it("routes the connection-check RPCs and refuses them while remote environments are off", async () => {
+    vi.stubEnv("F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS", "0");
+    try {
+      h.server = await createTestServer({ cwd: "/test/project" });
+      const addr = h.server.address();
+      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+      const [ws] = await connectAndAwaitWelcome(port);
+      connections.push(ws);
+
+      const listed = await sendRequest(ws, WS_METHODS.environmentsList, {});
+      expect(listed.result).toEqual([]);
+      const suggested = await sendRequest(ws, WS_METHODS.environmentsSuggestHosts, {});
+      expect(suggested.error?.message).toContain("Remote environments are disabled.");
+      const tested = await sendRequest(ws, WS_METHODS.environmentsTest, { host: "devbox" });
+      expect(tested.error?.message).toContain("Remote environments are disabled.");
+      // An alias F5 cannot pass to ssh fails the contract before reaching any service.
+      const malformed = await sendRequest(ws, WS_METHODS.environmentsTest, { host: "a; id" });
+      expect(malformed.error).toBeDefined();
+      expect(malformed.error?.message).not.toContain("Remote environments are disabled.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("answers a method that lives in a route table rather than the switch", async () => {
     h.server = await createTestServer({ cwd: "/test/project" });
     const addr = h.server.address();

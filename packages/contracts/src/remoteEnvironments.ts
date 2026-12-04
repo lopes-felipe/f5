@@ -39,6 +39,41 @@ export const RemoteEnvironmentUpdate = Schema.Struct({
   settings: RemoteEnvironmentSettings,
   forgetIdentity: Schema.optionalKey(Schema.Boolean),
 });
+/** Checks an SSH alias without saving it or installing anything. */
+/** An OpenSSH alias or `user@host` that F5 passes to ssh as one argument. */
+export const SSH_HOST_PATTERN =
+  /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u;
+export const RemoteEnvironmentTestInput = Schema.Struct({
+  host: Schema.String.check(Schema.isPattern(SSH_HOST_PATTERN)),
+  allowUnverifiedHostKey: Schema.optionalKey(Schema.Boolean),
+});
+export const RemoteEnvironmentTestCheckId = Schema.Literals([
+  "openssh",
+  "host-key",
+  "sign-in",
+  "platform",
+  "glibc",
+  "disk",
+  "runtime",
+]);
+export const RemoteEnvironmentTestCheck = Schema.Struct({
+  id: RemoteEnvironmentTestCheckId,
+  status: Schema.Literals(["ok", "warn", "fail", "skipped"]),
+  detail: Schema.optionalKey(Schema.String),
+});
+export const RemoteEnvironmentTestResult = Schema.Struct({
+  checks: Schema.Array(RemoteEnvironmentTestCheck),
+  /** The alias disables host-key checking; saving it needs explicit consent. */
+  hostKeyConsentRequired: Schema.Boolean,
+  /** A command the user can run in a terminal to fix the failing check. */
+  command: Schema.optionalKey(Schema.String),
+});
+export type RemoteEnvironmentTestResult = typeof RemoteEnvironmentTestResult.Type;
+/** Non-wildcard `Host` aliases from the local OpenSSH configuration. */
+export const RemoteEnvironmentHostSuggestions = Schema.Struct({
+  hosts: Schema.Array(Schema.String),
+});
+
 /** Why the last connection attempt ended; never contains host output or secrets. */
 export const RemoteEnvironmentOutcomeClass = Schema.Literals([
   "host-key",
