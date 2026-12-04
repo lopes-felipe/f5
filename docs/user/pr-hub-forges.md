@@ -370,6 +370,22 @@ it automatically:
 - When a PR merges, threads watching PRs stacked on its branch are told to record the
   merge and retarget to `main`.
 
+### Merge gate
+
+Agents check a PR with `pull_request_ready` before merging. It lists every blocker:
+
+- failed or running required checks;
+- conflicts, or mergeability the forge is still computing;
+- unresolved review threads;
+- a missing, running or failed auto-review;
+- drafts and exclusions;
+- an Agent delivery mode that doesn't include merging.
+
+`pull_request_merge` always refuses release branches and PRs labelled `no-automerge`.
+Under **Open, review and merge PRs**, it also refuses until `pull_request_ready` passes on
+the same head. GitHub auto-merge (`auto`) may still wait for checks that are running.
+Outside that mode, agents merge only when you ask.
+
 For watched GitHub.com PRs, start the server with `F5_GITHUB_PR_EVENTS=1` to opt in
 to GitHub's preview event stream. Events trigger a fresh PR read; the two-minute sweep
 continues as a fallback when a stream disconnects or the account cannot subscribe.

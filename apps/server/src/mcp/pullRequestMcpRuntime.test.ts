@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { ShipPolicy } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 import {
   type OrchestrationCommand,
@@ -52,6 +53,14 @@ function fixture(
     pullRequests?: readonly Record<string, unknown>[];
     knownStates?: readonly { key: PullRequestKey | string; state: PrPullRequestState }[];
     failDispatchNumber?: number;
+    /** Wires the ship-policy merge gate with this policy and PR state. */
+    gate?: {
+      readonly policy: ShipPolicy;
+      readonly headRefName?: string;
+      readonly labels?: readonly string[];
+      readonly unresolved?: number;
+      readonly checkStatus?: "success" | "pending" | "failure";
+    };
     /** False for a thread whose workspace has no recognized forge repository. */
     home?: boolean;
     /** The forge identity lookup fails with this error. */
@@ -82,6 +91,32 @@ function fixture(
         pullRequests: options.knownStates ?? [],
         recentlyResolved: [],
       }),
+      getDetail: () =>
+        Effect.succeed({
+          detail: {
+            url: detail.url,
+            state: "open",
+            isDraft: false,
+            labels: (options.gate?.labels ?? []).map((name) => ({ name, color: null })),
+            headRefName: options.gate?.headRefName ?? detail.headRefName,
+            mergeable: "mergeable",
+            checks: [
+              {
+                name: "CI result",
+                status: options.gate?.checkStatus ?? "success",
+                required: true,
+                description: null,
+                url: null,
+              },
+            ],
+            providerDetails: { headRefOid: detail.headRefOid },
+          },
+        }),
+      getUnresolvedThreads: () =>
+        Effect.succeed({
+          threads: Array.from({ length: options.gate?.unresolved ?? 0 }, () => ({})),
+          omittedCount: 0,
+        }),
     },
     provider: {
       getDetail: () => Effect.succeed({ ...detail, raw: { labels, reviewers: [] } }),
@@ -197,6 +232,14 @@ function fixture(
           return { ...operation, status: "succeeded" };
         }),
     },
+    ...(options.gate
+      ? {
+          readiness: {
+            policyFor: () => Effect.succeed(options.gate!.policy),
+            reviewFor: () => Effect.succeed({ status: "completed" as const }),
+          },
+        }
+      : {}),
   });
   const call = (
     request: Parameters<typeof handler>[3],
@@ -335,6 +378,40 @@ describe("pull request MCP routing", () => {
       expectedHeadOid: "current-head",
       payload: { kind: "stack", action: "merge", method: "squash", fingerprint: "stack-version" },
     });
+  });
+
+  it("gates agent merges on the ship policy and never merges excluded PRs", async () => {
+    const decode = Schema.decodeUnknownSync(ShipPolicy);
+    const merging = decode({ mode: "pr-review-merge" });
+    const plainMerge = {
+      name: "pull_request_merge" as const,
+      input: { expectedHeadSha: "current-head" },
+    };
+
+    const unready = fixture({ gate: { policy: merging, unresolved: 1 } });
+    await expect(unready.call(plainMerge)).rejects.toThrow(/Not ready to merge: 1 review thread/u);
+    expect(unready.prepared).toEqual([]);
+
+    const pending = fixture({ gate: { policy: merging, checkStatus: "pending" } });
+    await expect(pending.call(plainMerge)).rejects.toThrow(/Checks still running/u);
+    await expect(
+      pending.call({ ...plainMerge, input: { ...plainMerge.input, auto: true } }),
+    ).resolves.toMatchObject({ number: 12 });
+
+    const release = fixture({
+      gate: { policy: decode({ mode: "pr" }), headRefName: "release/prepare-0.1.16" },
+    });
+    await expect(release.call(plainMerge)).rejects.toThrow(/Agents never merge this PR/u);
+    expect(release.prepared).toEqual([]);
+
+    // Outside a merging policy, a merge the user asked for still goes through.
+    const asked = fixture({ gate: { policy: decode({ mode: "pr" }), unresolved: 3 } });
+    await expect(asked.call(plainMerge)).resolves.toMatchObject({ number: 12 });
+
+    const readyCheck = fixture({ gate: { policy: merging } });
+    await expect(readyCheck.call({ name: "pull_request_ready", input: {} })).resolves.toMatchObject(
+      { ready: true, blockers: [], headSha: "current-head" },
+    );
   });
 
   it("refuses a stale merge revision before preparing any write", async () => {

@@ -25,6 +25,12 @@ import type { PrHubExtensions } from "../prHub/PrHubExtensions";
 import type { PullRequestMcpRequest } from "./pullRequestMcpTools";
 import { ThreadToolError } from "./threadMcpTools";
 import { PULL_REQUEST_CREATED_COMMAND_PREFIX } from "../orchestration/pullRequestCreatedLink.ts";
+import {
+  evaluatePullRequestReadiness,
+  HARD_MERGE_BLOCKERS,
+  type PullRequestReviewStatus,
+} from "./pullRequestReadiness.ts";
+import type { ShipPolicy } from "@t3tools/contracts";
 
 type Extensions = Pick<
   PrHubExtensions["Service"],
@@ -133,6 +139,11 @@ export function makePullRequestMcpHandler(deps: {
   readonly extensions: Extensions;
   readonly git: Pick<GitManagerShape, "sourceControlIdentity" | "branchPullRequest">;
   readonly engine: Pick<OrchestrationEngineShape, "dispatch">;
+  /** Ship-policy facts for `pull_request_ready` and the merge guard. */
+  readonly readiness?: {
+    readonly policyFor: (thread: OrchestrationThread) => Effect.Effect<ShipPolicy | null>;
+    readonly reviewFor: (url: string) => Effect.Effect<PullRequestReviewStatus | null>;
+  };
 }) {
   return (
     thread: OrchestrationThread,
@@ -461,7 +472,8 @@ export function makePullRequestMcpHandler(deps: {
         if (branchPr) ref = yield* deps.federation.parseUrl(branchPr.url);
       }
       if (!ref) return yield* failure("Specify a pull request URL or number.");
-      const readOnly = name === "pull_request_read" || name === "ci_logs";
+      const readOnly =
+        name === "pull_request_read" || name === "ci_logs" || name === "pull_request_ready";
       const home = readOnly ? yield* optionalHomeRepository : yield* repositoryRef();
       if (home) {
         const sameRepository =
@@ -481,6 +493,39 @@ export function makePullRequestMcpHandler(deps: {
       const runtime = yield* resolve(ref);
       const provider = runtime.provider;
       const target = { key, accountGeneration: runtime.account.generation };
+      /** Readiness of the PR's current head under the thread's ship policy. */
+      const readiness = (allowPendingChecks: boolean) =>
+        Effect.gen(function* () {
+          const [{ detail }, unresolved] = yield* Effect.all(
+            [
+              runtime.hub.getDetail({ ...target, mode: "force", omitBranchPermission: true }),
+              runtime.hub.getUnresolvedThreads(target),
+            ],
+            { concurrency: 2 },
+          );
+          const policy = deps.readiness ? yield* deps.readiness.policyFor(thread) : null;
+          const review = deps.readiness ? yield* deps.readiness.reviewFor(detail.url) : null;
+          const result = evaluatePullRequestReadiness({
+            policy,
+            state: detail.state === "merged" || detail.state === "closed" ? detail.state : "open",
+            isDraft: detail.isDraft,
+            labels: detail.labels.map((label) => label.name),
+            headRefName: detail.headRefName,
+            mergeable: detail.mergeable,
+            checks: detail.checks,
+            checksTruncated: detail.truncatedSections?.includes("checks") ?? false,
+            unresolvedThreads: unresolved.threads.length + unresolved.omittedCount,
+            review,
+            allowPendingChecks,
+          });
+          return {
+            ...result,
+            url: detail.url,
+            headSha: detail.providerDetails.headRefOid ?? null,
+            policy: policy?.mode ?? null,
+          };
+        });
+      if (name === "pull_request_ready") return yield* readiness(false);
       if (name === "pull_request_read") {
         const conversationPaging =
           input.cursor || input.commentCursor || input.reviewThreadId || input.replyCursor;
@@ -717,6 +762,20 @@ export function makePullRequestMcpHandler(deps: {
           return yield* failure(
             "The pull request head changed. Review the current revision before merging.",
           );
+        // The merge gate: exclusions always apply; a merging ship policy also needs readiness.
+        if (deps.readiness) {
+          const gate = yield* readiness(input.auto === true);
+          if (gate.headSha !== null && gate.headSha !== headSha)
+            return yield* failure(
+              "The pull request head changed. Review the current revision before merging.",
+            );
+          const hard = gate.blockers.filter((blocker) => HARD_MERGE_BLOCKERS.has(blocker.kind));
+          if (hard.length > 0) return yield* failure(hard.map((entry) => entry.detail).join(" "));
+          if (gate.policy === "pr-review-merge" && !gate.ready)
+            return yield* failure(
+              "Not ready to merge: " + gate.blockers.map((entry) => entry.detail).join(" "),
+            );
+        }
         if (input.stack) {
           if (input.auto) return yield* failure("Automatic merging is unavailable for a stack.");
           yield* run(() =>
