@@ -15,8 +15,21 @@ the remote user's own logins.
    the host key, sign-in, platform, glibc, disk space and the installed runtime
    without installing anything. This route supports Linux ARM64 and x64 with
    glibc 2.28 or later.
-4. Open **Add project** and choose the host under **Location**. Enter a path on
+4. Open **Add project** and choose the host under **Location**, which shows each
+   remote's status. **Add remote…** opens the same dialog in place. Enter a path on
    that host or browse its directories.
+
+Projects and threads on a remote carry an "on <remote>" chip with a status dot.
+Hover it for the status, the last reason and **Connect** or **Disconnect**. An
+offline thread shows when F5 last synced it and a **Connect** button. The command
+palette lists **Connect to** and **Disconnect from** each remote, **Add remote** and
+**Open Environments settings**.
+
+Remote projects support the terminal, files, Git and provider CLIs. Preview,
+workflows, provider sign-in and computer use stay local for now, and their
+controls are hidden on remote projects. Remote projects are listed but cannot be
+chosen when creating a scheduled task; a task already on one cannot be saved, and
+the dialog says why.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route; the dialog shows that switch only when the

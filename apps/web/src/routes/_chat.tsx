@@ -9,6 +9,7 @@ import { useSnapShotRouting } from "../hooks/useSnapShotRouting";
 import { useDesktopLinkRouting } from "../hooks/useDesktopLinkRouting";
 import { QuitHoldOverlay } from "../components/QuitHoldOverlay";
 import { ProjectCloneController } from "../components/ProjectCloneController";
+import { RemoteEnvironmentDialogHost } from "../components/RemoteEnvironmentDialogHost";
 import { ProjectCreateNewController } from "../components/ProjectCreateNewController";
 import { DesktopPromptLinkController } from "../components/promptLinks/DesktopPromptLinkController";
 import { NotificationActivationRouter } from "../notificationCenter/NotificationActivationRouter";
@@ -165,6 +166,7 @@ function ChatRouteLayout() {
         {isElectron && isMacPlatform(navigator.platform) ? <HistorySwipeNavigation /> : null}
         <WorkspaceFocusController />
         <ProjectCloneController />
+        <RemoteEnvironmentDialogHost />
         <ProjectCreateNewController />
         <DesktopPromptLinkController />
         <NotificationActivationRouter />
