@@ -440,6 +440,13 @@ Making the gate required is a ruleset change only the maintainer can make: add
 `Review gate` and `Changelog` (source: GitHub Actions) to the `main: require CI result`
 ruleset once the gate has run on a few PRs.
 
+`bun scripts/pr-throughput.ts` (read-only) reports how PRs flow: merges per day, effective
+lines, changed files, hours from opening to merge and the share that needed `review:human`.
+`--ci` adds CI wall time (first GitHub Actions check run starting to the last completing on
+the head commit, reruns included) and the review gate pass rate. It takes `--since`,
+`--until` (UTC days, default the last 28) and `--repo`, and prints JSON with `--json`.
+Quote its output in a PR that changes CI or review flow rather than committing it.
+
 ## Flaky tests
 
 CI retries a failed Vitest test once (`retry: 1`, set by `ciTestReports()` whenever
