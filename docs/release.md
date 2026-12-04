@@ -147,6 +147,31 @@ Stable releases become **Latest**. Betas are prereleases and never become Latest
 Global version ordering is enforced across both channels; stable clients retain
 stable preferences, beta clients retain beta preferences, and no path downgrades.
 
+### Is anything stuck?
+
+`bun run release:status` prints a read-only health report from the GitHub API (it needs an
+authenticated `gh`). It covers:
+
+- the latest beta and stable, and the main commits since the newest release;
+- publisher runs in the last 24 hours;
+- the main CI red streak and long-queued jobs (runner saturation);
+- drafts older than 24 hours, odd `v*` releases, and bare `v*` tags newer than the latest
+  release (these capture beta update checks);
+- open release PRs, flagging any with auto-merge on.
+
+`--json` prints the same data. The exit code is 0 when healthy, 1 when something needs
+attention, and 2 when stalled (no release for 6 hours while main has new commits).
+
+For a periodic check, create a scheduled task (**Scheduled → New task**) on this project with
+the schedule `0 */3 * * *` and this prompt:
+
+```text
+Run `bun run release:status`. If it exits 0, settle this thread without comment. Otherwise
+diagnose each problem it lists using docs/release.md, fix what is safe to fix (cancel
+superseded CI runs, rerun failed jobs once), and report what still needs a maintainer. Never
+merge or enable auto-merge on a release PR.
+```
+
 ## Pipeline and evidence
 
 - `release.yml` plans the version and builds four desktops (macOS arm64/x64, Linux
