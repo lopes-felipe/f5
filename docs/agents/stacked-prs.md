@@ -3,6 +3,12 @@
 Feature work lands as a stack (`AGENTS.md`, "One Problem per PR"). Each PR targets the branch of
 the PR below it. Force-pushes are not allowed, so stacks move forward with merges, never rebases.
 
+## Auto-merge
+
+Enable auto-merge only on PRs whose base is `main`. A PR based on another branch has no required
+checks, so GitHub would merge it into that branch at once. Enable it on a stacked PR after it is
+retargeted to `main`.
+
 ## Before pushing to a stacked branch
 
 Check the base is still open: `gh pr view <base> --json state`. The user merges stack bases without
