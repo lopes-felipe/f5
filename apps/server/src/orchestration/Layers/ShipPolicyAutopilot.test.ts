@@ -12,7 +12,7 @@ const policy = (overrides: Record<string, unknown> = {}) =>
     ...overrides,
   });
 const url = "https://github.com/o/r/pull/7";
-const facts = { draft: false, headRefName: "f5/feat/x", labels: [] };
+const facts = { draft: false, headRefName: "f5/feat/x", labels: [] as string[] };
 
 describe("isThreadCreatedPullRequestLink", () => {
   it("recognizes links from pull_request_create and from a shell gh pr create", () => {
@@ -39,8 +39,13 @@ describe("autoReviewSkipReason", () => {
   });
 
   it("skips drafts, release branches, the no-automerge label and PRs already reviewed", () => {
-    const skip = (overrides: Partial<typeof facts>, workflows = []) =>
-      autoReviewSkipReason({ policy: policy(), url, facts: { ...facts, ...overrides }, workflows });
+    const skip = (overrides: Partial<{ draft: boolean; headRefName: string; labels: string[] }>) =>
+      autoReviewSkipReason({
+        policy: policy(),
+        url,
+        facts: { ...facts, ...overrides },
+        workflows: [],
+      });
     expect(skip({ draft: true })).toMatch(/draft/);
     expect(skip({ headRefName: "release/prepare-0.1.16" })).toMatch(/excluded/);
     expect(skip({ labels: ["no-automerge"] })).toMatch(/excluded/);
