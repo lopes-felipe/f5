@@ -1,6 +1,5 @@
 import {
   ActivityIcon,
-  ArchiveIcon,
   FolderPlusIcon,
   KeyboardIcon,
   type LucideIcon,
@@ -1603,7 +1602,6 @@ export default function Sidebar() {
                   </TooltipPopup>
                 </Tooltip>
                 <SidebarFooterPageButton path="/system" label="System status" icon={ActivityIcon} />
-                <SidebarFooterPageButton path="/archive" label="Archive" icon={ArchiveIcon} />
                 <div className="shrink-0">
                   <Tooltip>
                     <TooltipTrigger
@@ -1636,9 +1634,9 @@ export default function Sidebar() {
   );
 }
 
-/** A footer icon button for a page that left Settings (System status, Archive). */
+/** A footer icon button for a page that left Settings (System status). */
 function SidebarFooterPageButton(props: {
-  readonly path: Extract<PreloadablePath, "/system" | "/archive">;
+  readonly path: Extract<PreloadablePath, "/system">;
   readonly label: string;
   readonly icon: LucideIcon;
 }) {
