@@ -12,9 +12,13 @@ import { WorktreeDisposablePathsEditor } from "./WorktreeDisposablePathsEditor";
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   isKnownProviderKind,
+  SHIP_POLICY_MAX_SWEEP_ROUNDS,
+  SHIP_POLICY_MODES,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
   type ProjectSettingsResult,
   type ProviderKind,
+  type ShipPolicyMode,
+  type ShipPolicyReviewPreset,
 } from "@t3tools/contracts";
 import {
   Combobox,
@@ -954,8 +958,90 @@ export function ProjectGitOverrides() {
           }
         />
       </SettingsCard>
+      <SettingsCard title="Shipping">
+        <ProjectSettingRow
+          title="Agent delivery"
+          description="How far agents take approved work without asking. Review and merge never apply to excluded PRs (release branches, the no-automerge label)."
+          source={badge("shipPolicy")}
+          control={
+            <select
+              className={cn(NATIVE_CONTROL_CLASS, "w-56")}
+              aria-label="Agent delivery"
+              value={settings.shipPolicy.mode}
+              onChange={(e) =>
+                set("shipPolicy", {
+                  ...settings.shipPolicy,
+                  mode: e.target.value as ShipPolicyMode,
+                })
+              }
+            >
+              {SHIP_POLICY_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {SHIP_POLICY_MODE_LABELS[mode]}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <ProjectSettingRow
+          title="Auto-review preset"
+          description={
+            settings.shipPolicy.reviewPreset
+              ? describeReviewPreset(settings.shipPolicy.reviewPreset)
+              : "Not set. In the New Workflow dialog, set up a Code Review and choose Use as auto-review preset."
+          }
+          control={
+            settings.shipPolicy.reviewPreset ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => set("shipPolicy", { ...settings.shipPolicy, reviewPreset: null })}
+              >
+                Clear
+              </Button>
+            ) : null
+          }
+        />
+        <ProjectSettingRow
+          title="Review rounds before handing back"
+          description="Comment-only PR updates an agent answers before F5 stops waking it and asks you."
+          control={
+            <select
+              className={cn(NATIVE_CONTROL_CLASS, "w-24")}
+              aria-label="Review rounds before handing back"
+              value={settings.shipPolicy.maxSweepRounds}
+              onChange={(e) =>
+                set("shipPolicy", {
+                  ...settings.shipPolicy,
+                  maxSweepRounds: Number(e.target.value),
+                })
+              }
+            >
+              {Array.from({ length: SHIP_POLICY_MAX_SWEEP_ROUNDS }, (_, index) => index + 1).map(
+                (rounds) => (
+                  <option key={rounds} value={rounds}>
+                    {rounds}
+                  </option>
+                ),
+              )}
+            </select>
+          }
+        />
+      </SettingsCard>
     </fieldset>
   );
+}
+
+const SHIP_POLICY_MODE_LABELS: Record<ShipPolicyMode, string> = {
+  off: "Off (ask before PRs)",
+  pr: "Open PRs",
+  "pr-review": "Open and review PRs",
+  "pr-review-merge": "Open, review and merge PRs",
+};
+
+function describeReviewPreset(preset: ShipPolicyReviewPreset): string {
+  const reviewers = [preset.reviewerA, preset.reviewerB, ...(preset.additionalReviewers ?? [])];
+  return `Reviewers: ${reviewers.map((slot) => slot.model).join(", ")}. Merge: ${preset.consolidation.model}.`;
 }
 
 const SOURCE_CONTROL_TOGGLE_LABELS = {

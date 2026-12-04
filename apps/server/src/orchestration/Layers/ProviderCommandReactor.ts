@@ -1077,9 +1077,12 @@ const make = Effect.gen(function* () {
       projectWorkspaceRoot: project?.workspaceRoot ?? null,
       effectiveCwd: effectiveCwd ?? null,
     });
-    const branchNamePrefix = yield* settingsForThread(thread).pipe(
-      Effect.map((settings) => settings.sourceControlWriting.branchNamePrefix),
-      Effect.orElseSucceed(() => ""),
+    const { branchNamePrefix, shipPolicyMode } = yield* settingsForThread(thread).pipe(
+      Effect.map((settings) => ({
+        branchNamePrefix: settings.sourceControlWriting.branchNamePrefix,
+        shipPolicyMode: settings.shipPolicy.mode,
+      })),
+      Effect.orElseSucceed(() => ({ branchNamePrefix: "", shipPolicyMode: undefined })),
     );
     const instructionContext = buildThreadInstructionContext({
       thread,
@@ -1087,6 +1090,7 @@ const make = Effect.gen(function* () {
       cwd: effectiveCwd,
       workflowExecutionProfile,
       branchNamePrefix,
+      shipPolicyMode,
     });
     return {
       thread,

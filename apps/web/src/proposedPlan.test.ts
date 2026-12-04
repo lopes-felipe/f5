@@ -1,3 +1,4 @@
+import { PLAN_DELIVERY_FOOTER } from "@t3tools/shared/threadReferences";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -33,19 +34,19 @@ describe("buildPlanImplementationPrompt", () => {
         "- Read [Other project](f5://thread/secret-thread) first\n- Keep [PR](https://x.test/1)",
       ),
     ).toBe(
-      "PLEASE IMPLEMENT THIS PLAN:\n- Read Other project first\n- Keep [PR](https://x.test/1)",
+      `PLEASE IMPLEMENT THIS PLAN:\n- Read Other project first\n- Keep [PR](https://x.test/1)\n\n${PLAN_DELIVERY_FOOTER}`,
     );
     expect(
       resolvePlanFollowUpSubmission({
         draftText: "",
         planMarkdown: "[Other](f5://thread/secret-thread)",
       }).text,
-    ).toBe("PLEASE IMPLEMENT THIS PLAN:\nOther");
+    ).toBe(`PLEASE IMPLEMENT THIS PLAN:\nOther\n\n${PLAN_DELIVERY_FOOTER}`);
   });
 
-  it("formats the plan exactly like the Codex follow-up handoff prompt", () => {
+  it("formats the plan like the Codex follow-up handoff prompt, then chains delivery", () => {
     expect(buildPlanImplementationPrompt("## Ship it\n\n- step 1\n")).toBe(
-      "PLEASE IMPLEMENT THIS PLAN:\n## Ship it\n\n- step 1",
+      `PLEASE IMPLEMENT THIS PLAN:\n## Ship it\n\n- step 1\n\n${PLAN_DELIVERY_FOOTER}`,
     );
   });
 });
@@ -93,7 +94,7 @@ describe("resolvePlanFollowUpSubmission", () => {
         planMarkdown: "## Ship it\n\n- step 1\n",
       }),
     ).toEqual({
-      text: "PLEASE IMPLEMENT THIS PLAN:\n## Ship it\n\n- step 1",
+      text: `PLEASE IMPLEMENT THIS PLAN:\n## Ship it\n\n- step 1\n\n${PLAN_DELIVERY_FOOTER}`,
       interactionMode: "default",
     });
   });
