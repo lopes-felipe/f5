@@ -205,6 +205,7 @@ it.effect(
             "thread_read",
             "thread_settle",
             "thread_status",
+            "build_info",
             "pull_request_review_guide_read",
             "pull_request_review_guide_write",
             "watch_pull_request",
@@ -262,6 +263,7 @@ const READ_ONLY_CATALOG = [
   "ci_logs",
   "repository_file_read",
   "thread_read",
+  "build_info",
   "pull_request_review_guide_read",
 ];
 it("lists only the reading tools in the read-only catalog", () => {

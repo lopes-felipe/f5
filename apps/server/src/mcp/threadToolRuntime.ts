@@ -9,6 +9,7 @@ import {
   formatSourceControlPullRequestKey,
   parseSourceControlPullRequestKey,
 } from "@t3tools/shared/sourceControl";
+import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { PrHubFederationShape } from "../prHub/Layers/PrHubFederation.ts";
 import type { PrHubReviewGuideService } from "../prHub/Layers/PrHubReviewGuideService.ts";
@@ -26,6 +27,7 @@ import {
   keepThreadToolError,
   THREAD_READ_RESULT_MAX_BYTES,
   ThreadToolError,
+  type BuildInfoInput,
   type ThreadReadInput,
   type ThreadToolRequest,
   type ThreadToolHandler,
@@ -51,6 +53,11 @@ export function makeThreadToolHandler(input: {
   readonly publishImage?: (
     threadId: ThreadId,
     path: string,
+  ) => Effect.Effect<unknown, ThreadToolError>;
+  /** Reads the running build and checks changes against the thread's repository at `cwd`. */
+  readonly buildInfo?: (
+    cwd: string | undefined,
+    input: BuildInfoInput,
   ) => Effect.Effect<unknown, ThreadToolError>;
 }): ThreadToolHandler {
   return (threadId, request) =>
@@ -122,6 +129,12 @@ export function makeThreadToolHandler(input: {
         if (!input.publishImage)
           return yield* new ThreadToolError({ message: "Image publication is unavailable." });
         return yield* input.publishImage(threadId, request.path);
+      }
+      if (request.name === "build_info") {
+        if (!input.buildInfo)
+          return yield* new ThreadToolError({ message: "Build info is unavailable." });
+        const project = model.projects.find((value) => value.id === thread.projectId);
+        return yield* input.buildInfo(threadWorkspaceCwd(thread, project), request.input);
       }
       if (request.name === "thread_settle")
         return yield* input.settlement.settleFromAgent(threadId);

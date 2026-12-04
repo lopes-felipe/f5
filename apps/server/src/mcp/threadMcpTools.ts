@@ -49,6 +49,11 @@ export const keepThreadToolError =
 const GuideTarget = Schema.Struct({
   pr: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
 });
+const BuildInfoInput = Schema.Struct({
+  pr: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
+  commit: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+export type BuildInfoInput = typeof BuildInfoInput.Type;
 const THREAD_READ_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ThreadReadInput = Schema.Struct({
   threadId: Schema.String.check(Schema.isPattern(THREAD_READ_ID_PATTERN)),
@@ -97,6 +102,7 @@ export type ThreadToolRequest =
   | { readonly name: "thread_settle" }
   | { readonly name: "html_render"; readonly input: HtmlRenderInput }
   | { readonly name: "html_preview"; readonly input: HtmlPreviewInput }
+  | { readonly name: "build_info"; readonly input: BuildInfoInput }
   | {
       readonly name:
         | "pull_request_review_guide_read"
@@ -293,6 +299,28 @@ export const THREAD_TOOL_DEFINITIONS = [
     alwaysLoad: true,
   },
   {
+    name: "build_info",
+    title: "Read F5 build info",
+    description:
+      "Read the version and commit of the F5 instance running this thread. Pass `pr` (number or URL) or `commit` to check whether that change is in the running build, using this thread's repository; fetch first if it reports missing objects.",
+    shape: {
+      pr: z
+        .string()
+        .min(1)
+        .max(2048)
+        .optional()
+        .describe("Pull request number or URL to look for in the running build."),
+      commit: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Commit SHA or ref name to look for in the running build."),
+    },
+    annotations: { ...annotations(true), openWorldHint: false },
+    alwaysLoad: false,
+  },
+  {
     name: "pull_request_review_guide_read",
     title: "Read PR review guide",
     description:
@@ -414,6 +442,7 @@ export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
   "ci_logs",
   "repository_file_read",
   "pull_request_review_guide_read",
+  "build_info",
 ]);
 export type ThreadToolDefinition = (typeof THREAD_TOOL_DEFINITIONS)[number];
 export function threadToolDefinitions(
@@ -479,6 +508,12 @@ export async function callThreadTool(
           name,
           input: Schema.decodeUnknownSync(EnvironmentThemeSetInput)(arguments_ ?? {}),
         };
+      if (name === "build_info") {
+        const input = Schema.decodeUnknownSync(BuildInfoInput)(arguments_ ?? {});
+        if (input.pr !== undefined && input.commit !== undefined)
+          throw new ThreadToolError({ message: "Pass either pr or commit, not both." });
+        return { name, input };
+      }
       if (name === "thread_status" || name === "thread_settle" || name === "theme_read") {
         Schema.decodeUnknownSync(Schema.Struct({}))(arguments_ ?? {});
         return { name };

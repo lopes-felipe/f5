@@ -53,6 +53,12 @@ with a cursor for older ones. It can read a thread only when you sent the refere
 or when you put it in the request of a planning or document workflow. Read-only workflow
 stages on Claude and Codex get a catalog that contains only `thread_read`.
 
+`build_info` reports the running F5 version, the commit it was built from and whether it is a
+dev build. Pass a PR number or URL, or a commit, and it checks whether that change is in the
+running build using the thread's repository: a commit must be an ancestor of the build, and a
+PR must have a squash or merge commit that names it. If the build's commit is missing locally,
+fetch and ask again.
+
 Computer control defaults to enabled with background execution on macOS and Windows x64.
 Each app still requires approval. Saved settings are preserved. See **Settings → Browser & Computer → Agent support**
 for each enabled provider and a readable readiness reason.
