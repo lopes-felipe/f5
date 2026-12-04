@@ -11,11 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import * as Path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { SERVER_READ_BY_WEB } from "./ci-changes.ts";
 
-// Pull requests skip jobs whose checks cannot read the changed app (see
-// .github/actions/changes). That is only sound while the code those jobs execute
-// reads nothing from the skipped app, which these tests hold.
+// Pull requests skip jobs whose checks cannot read the changed packages (see
+// scripts/ci-changes.ts). That is only sound while the code those jobs execute reads
+// nothing from the skipped apps, which these tests hold.
 
 const repoRoot = Path.resolve(import.meta.dirname, "..");
 const sourceExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -153,14 +153,6 @@ function scanner(root: string, self?: string) {
 
 const repo = scanner(repoRoot, import.meta.filename);
 
-const filters = parse(
-  (
-    parse(readFileSync(Path.join(repoRoot, ".github/actions/changes/action.yml"), "utf8")) as {
-      runs: { steps: { with?: { filters?: string } }[] };
-    }
-  ).runs.steps[0]!.with!.filters!,
-) as Record<string, string[]>;
-
 /** A throwaway checkout layout: repo-relative path to file content. */
 function withFixture<T>(files: Record<string, string>, use: (root: string) => T): T {
   const root = mkdtempSync(Path.join(tmpdir(), "f5-ci-change-scopes-"));
@@ -217,6 +209,41 @@ describe("CI change scopes", () => {
     for (const allowed of allowedWebReferences) expect(allowed.reason).not.toBe("");
   });
 
+  // Server-gated suites (server-unit, windows-server-unit, and the test job's server suites,
+  // which also run for web changes because integration drives a web test client) skip pull
+  // requests that change only the desktop, mobile or marketing apps. Follow everything the
+  // server's sources and suites reach, through scripts/lib helpers.
+  it("keeps everything the server suites reach free of desktop, mobile and marketing sources", () => {
+    const read = repo.reachable([
+      ...repo.sourceFiles("apps/server"),
+      ...repo.sourceFiles("vitest.config.ts"),
+    ]);
+    expect(
+      [...read].filter((path) => /^apps\/(desktop|mobile|marketing)\//.test(path)).toSorted(),
+    ).toEqual([]);
+  });
+
+  // The browser job (web gate) skips pull requests that change only the server (beyond
+  // SERVER_READ_BY_WEB), desktop, mobile or marketing apps.
+  it("keeps the browser suite free of desktop, mobile and marketing references", () => {
+    const read = repo.reachable([...repo.sourceFiles("apps/web"), ...repo.sourceFiles("packages")]);
+    expect(
+      [...read].filter((path) => /^apps\/(desktop|mobile|marketing)\//.test(path)).toSorted(),
+    ).toEqual([]);
+  });
+
+  // The desktop job skips pull requests that change only the mobile app.
+  it("keeps the desktop job free of mobile references", () => {
+    const desktopJobFiles = [
+      ...repo.sourceFiles("apps/desktop"),
+      ...repo.sourceFiles("apps/server"),
+      ...repo.sourceFiles("apps/web"),
+      ...repo.sourceFiles("apps/marketing"),
+      ...repo.sourceFiles("packages"),
+    ];
+    expect(repo.crossings(desktopJobFiles, ["apps/mobile"])).toEqual([]);
+  });
+
   it("still sees the server's always-on integration reference into the web app", () => {
     // Proof that the scan matches the `new URL(…, import.meta.url)` idiom on real code:
     // this crossing exists today and is excluded above only by its directory.
@@ -228,10 +255,10 @@ describe("CI change scopes", () => {
     });
   });
 
-  it("lists every server source the browser suite reads in server_read_by_web", () => {
-    const declared = filters.server_read_by_web!;
+  it("lists every server source the browser suite reads in SERVER_READ_BY_WEB", () => {
+    const declared = [...SERVER_READ_BY_WEB];
     for (const path of declared) {
-      expect(path, "server_read_by_web holds literal files").not.toMatch(/[*?!{}[\]]/);
+      expect(path, "SERVER_READ_BY_WEB holds literal files").not.toMatch(/[*?!{}[\]]/);
       expect(existsSync(Path.join(repoRoot, path)), path).toBe(true);
     }
     // Follow local references from the web app and the shared packages it imports by

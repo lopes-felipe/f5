@@ -1,0 +1,20 @@
+{
+  "$comment": "Paths whose pull requests also run the Windows or macOS CI jobs (scripts/ci-changes.ts). Main, nightly and manual runs always run them, and the ci:platforms label forces them on a pull request. Root files, .github/ and scripts/ already run everything.",
+  "windows": [
+    "apps/desktop/**",
+    "apps/server/src/{git,checkpointing,terminal,spawn,computer,distribution,profiles,storage,remoteEnvironments}/**",
+    "apps/server/src/launcherPipes*",
+    "apps/server/src/atomicWrite*",
+    "apps/server/src/open*",
+    "packages/shared/src/{path,windowsPath,windowsProcessProbe,shell,processTree,processResources,symlink,appStatePaths,backendPaths,profilePaths,git,editorLinks}*",
+    "packages/shared/src/ssh/**"
+  ],
+  "macos": [
+    "apps/desktop/**",
+    "apps/server/scripts/generate-claude-chrome-descriptor.ts",
+    "apps/server/src/{computer,profiles,distribution}/**",
+    "apps/server/src/provider/Drivers/{ClaudeHome,CodexHomeLayout}*",
+    "packages/shared/src/{computer,profile,providerIntegrationCertification,macWebAuthn,appStatePaths,backendPaths,certification}*",
+    "packages/shared/src/certification/**"
+  ]
+}

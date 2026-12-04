@@ -15,13 +15,16 @@ import { annotation } from "./lib/workflow-commands.ts";
 
 export const UNIT_REPEATS = 10;
 export const BROWSER_REPEATS = 10;
-/** Test time for the browser job, inside its watchdog; the workflow reads the plan's output. */
-export const BROWSER_BUDGET_MINUTES = 18;
+/**
+ * Test time for the browser job, inside its watchdog; the workflow reads the plan's output.
+ * With setup and the image pull the job stays near 10 minutes.
+ */
+export const BROWSER_BUDGET_MINUTES = 5;
 /** Process-heavy integration and Git fixture files repeat fewer times. */
 export const INTEGRATION_REPEATS = 3;
 export const MAX_FILES_PER_JOB = 15;
-/** Test time for the unit job, inside its 30-minute timeout. */
-export const UNIT_BUDGET_MINUTES = 20;
+/** Test time for the unit job; with setup the job stays near 6 minutes. */
+export const UNIT_BUDGET_MINUTES = 3;
 
 export interface ChangedFile {
   file: string;

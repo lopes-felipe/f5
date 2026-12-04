@@ -1,6 +1,7 @@
 name: Windows server unit (on demand)
-# CI runs the Windows server-unit shards on pull requests (except docs-only and
-# web-only ones), main pushes, nightly and dispatch. Dispatch this workflow on a branch
+# CI runs the Windows server-unit shards on main pushes, nightly, dispatch and pull
+# requests that change Windows-sensitive server code (.github/ci-platform-paths.json) or
+# carry the ci:platforms label. Dispatch this workflow on a branch
 # to run only those shards, for example to retry them without the rest of CI:
 #
 #   gh workflow run windows-server-unit.yml --ref <branch>
@@ -40,8 +41,7 @@ jobs:
       - uses: ./.github/actions/changes
         id: changes
         with:
-          # Server unit sources never import the web or marketing apps.
-          unaffected_by: web
+          gate: windows_server
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'

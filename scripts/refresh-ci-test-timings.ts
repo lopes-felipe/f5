@@ -76,7 +76,8 @@ for (const runId of runIds) {
     for (const platform of ["linux", "win32"]) {
       const reports: unknown[] = [];
       const timings: unknown[] = [];
-      const count = platform === "linux" ? 2 : 3;
+      // Must match the server-unit and windows-server-unit matrices in ci.yml.
+      const count = platform === "linux" ? 4 : 3;
       for (let index = 1; index <= count; index++) {
         const name =
           (platform === "linux" ? "server-unit" : "windows-server-unit") + " (" + index + ")";
