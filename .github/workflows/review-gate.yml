@@ -1,0 +1,51 @@
+name: Review gate
+# Publishes the `Review gate` check (scripts/review-gate.ts) on the pull request's head commit
+# through the Checks API, so events that run on the default branch (CodeRabbit finishing a
+# review) can update it too. The job itself is named differently to keep one `Review gate`
+# check per commit. Runs the default branch's script and reads only API data.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_thread:
+    types: [resolved, unresolved]
+  check_run:
+    types: [completed]
+permissions:
+  contents: read
+# Queue instead of cancelling: every run reads live state, and a cancelled run would leave
+# no verdict for its event.
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number || github.event.check_run.head_sha }}
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    name: Evaluate review gate
+    # check_run fires for every app's checks; only CodeRabbit finishing a review matters.
+    if: ${{ github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .node-version
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Publish the review gate verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBERS: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.check_run.head_sha }}
+          DISMISS_HUMAN_LABEL: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && '1' || '' }}
+        run: node scripts/review-gate.ts
