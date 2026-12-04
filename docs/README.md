@@ -67,6 +67,7 @@ to override it. The inherited `T3CODE_*` variables still work; see [`NOTICE.md`]
 | [Linux VM profiles](vm-profiles.md)               | VM execution design status and its feasibility gate     |
 | [Scripts](scripts.md)                             | Repository scripts, including screenshot capture        |
 | [CI quality gates](ci.md)                         | What CI checks                                          |
+| [Agent playbooks](agents/README.md)               | Runbooks agents follow for pushes, CI, stacks, releases |
 | [Flake burn-down](flake-burndown.md)              | Runbook for fixing one flaky test per scheduled run     |
 | [Prerelease dependency pins](dependency-pins.md)  | What is pinned to a prerelease and the plan to move     |
 | [Releasing F5](release.md)                        | Release process and CLI archives                        |

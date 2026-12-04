@@ -1,5 +1,25 @@
 # AGENTS.md
 
+## Delivery Contract
+
+- Implementing an approved plan, or fixing a bug the user asked you to fix, means shipping it:
+  commit, push with `git push --no-verify`, open the PR (`pull_request_create`), enable auto-merge
+  and watch it (see "Pull Request Babysitting"), and keep going until CI is green and every review
+  comment is answered. Never ask whether to commit, push or open the PR; the request already
+  authorizes it.
+- Run every phase of a phased or multi-PR plan in one go, stacking branches when phases depend on
+  each other ([stacked PRs](docs/agents/stacked-prs.md)). Do not stop between phases to ask whether
+  to continue.
+- Ask only for: a destructive Git operation, a secret, a product choice the plan left open, or a
+  step that must run outside F5 ([host commands](docs/agents/host-commands.md)). Otherwise make the
+  reasonable call, say what you chose, and continue.
+- End every turn that created or changed a PR with the PR links.
+- Before starting, and again before opening a PR, check open PRs for overlap
+  ([parallel work](docs/agents/parallel-work.md)). UI changes ship with screenshots
+  ([UI changes](docs/agents/ui-changes.md)).
+- Runbooks for pushes, CI failures, stacks, releases and host-only commands live in
+  [`docs/agents/`](docs/agents/README.md). Use them instead of asking the user.
+
 ## Task Completion Requirements
 
 - A task is done when `bun run check:changed` passes and the change has targeted tests that you ran (`vitest run <files>` from the owning package, or `bun run --cwd <package> test:file <files>`). `check:changed` formats, lints, typechecks and runs related tests for what your branch changed; see `docs/ci.md`.
@@ -64,7 +84,7 @@ Do not treat a command as destructive merely because it changes the working tree
 - Creating new commits with `git commit`, plus additive history operations such as merge, cherry-pick, and revert when requested.
 - Creating, renaming, and switching/checking out branches when doing so will not overwrite local changes.
 - Creating and applying stashes without dropping them.
-- Fetching without pruning, pulling with `--ff-only`, and pushing normally to non-protected branches without force options or deletion refspecs.
+- Fetching without pruning, pulling with `--ff-only`, and pushing normally to non-protected branches without force options or deletion refspecs. Always push with `--no-verify`; if a push fails or hangs, follow [push and sign](docs/agents/push-and-sign.md).
 - Adding worktrees or remotes and making explicitly requested repository-local configuration changes.
 - Creating or editing pull requests and issues, and posting pull request, review, or issue comments.
 
@@ -88,7 +108,9 @@ After opening a PR and enabling auto-merge, call `watch_pull_request` and end yo
 
 - Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved.
 - If `Review gate` reports that CodeRabbit is rate-limited, comment `@coderabbitai review` once the limit it states has reset. A PR of 500+ effective lines (`size:XL`) or a release PR waits for the maintainer's `review:human` label; tell the user instead of waiting.
-- Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests").
+- Address every other review comment too, including F5's posted code reviews and the user's own comments: apply what you agree with, reply with the reason when you don't, and resolve the thread.
+- Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests"); see [CI failures](docs/agents/ci.md).
+- On a merge conflict, merge `origin/main` (never rebase); after a base PR of a stack merges, follow [stacked PRs](docs/agents/stacked-prs.md).
 - Stay quiet when nothing is new. Stop when the PR has merged or every check is green on the head commit.
 
 ## Project Snapshot
