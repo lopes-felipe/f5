@@ -10,7 +10,6 @@ import {
   parseNameStatus,
   planChecks,
   runPlan,
-  typecheckNodeOptions,
   type ChangedFile,
   type Plan,
 } from "./check-changed.ts";
@@ -38,6 +37,12 @@ describe("changed-file discovery", () => {
       changed("apps/web/a.ts", "-apps/web/old.ts", "b c.ts", "new.ts"),
     );
     expect(mergeChanges([], "")).toEqual([]);
+  });
+
+  it("treats a file recreated after `git rm --cached` as present", () => {
+    expect(mergeChanges(changed("-apps/web/a.ts"), "apps/web/a.ts\0")).toEqual(
+      changed("apps/web/a.ts"),
+    );
   });
 
   it("lists committed, staged, unstaged, renamed, deleted and untracked files against the merge-base", () => {
@@ -89,7 +94,14 @@ describe("planChecks", () => {
   it("formats every present file, lints scripts, and skips deleted files", () => {
     const plan = planChecks(sampleGraph, changed("docs/a.md", "-apps/web/gone.ts"));
     expect(argvOf(plan, "format")).toEqual([
-      [".", "node", "node_modules/oxfmt/bin/oxfmt", "--check", "docs/a.md"],
+      [
+        ".",
+        "node",
+        "node_modules/oxfmt/bin/oxfmt",
+        "--check",
+        "--no-error-on-unmatched-pattern",
+        "./docs/a.md",
+      ],
     ]);
     expect(argvOf(plan, "lint")).toBeUndefined();
     // The deleted file still typechecks its package.
@@ -99,7 +111,7 @@ describe("planChecks", () => {
     expect(argvOf(plan, "related tests")).toBeUndefined();
   });
 
-  it("typechecks changed packages with their dependents and tests only the touched packages", () => {
+  it("typechecks and tests changed packages with their dependents", () => {
     const plan = planChecks(sampleGraph, changed("packages/shared/src/a.ts", "apps/web/src/b.tsx"));
     expect(argvOf(plan, "typecheck")).toEqual([
       [
@@ -114,25 +126,18 @@ describe("planChecks", () => {
         "--filter=web",
       ],
     ]);
+    const related = [
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "related",
+      "--run",
+      "--passWithNoTests",
+    ];
     expect(argvOf(plan, "related tests")).toEqual([
-      [
-        "packages/shared",
-        "node",
-        "node_modules/vitest/vitest.mjs",
-        "related",
-        "--run",
-        "--passWithNoTests",
-        "src/a.ts",
-      ],
-      [
-        "apps/web",
-        "node",
-        "node_modules/vitest/vitest.mjs",
-        "related",
-        "--run",
-        "--passWithNoTests",
-        "src/b.tsx",
-      ],
+      ["packages/shared", ...related, "./src/a.ts"],
+      ["apps/web", ...related, "../../packages/shared/src/a.ts", "./src/b.tsx"],
+      ["apps/server", ...related, "--dir", "src", "../../packages/shared/src/a.ts"],
+      ["scripts", ...related, "../packages/shared/src/a.ts"],
     ]);
   });
 
@@ -140,7 +145,39 @@ describe("planChecks", () => {
     const plan = planChecks(sampleGraph, changed("scripts/lib/x.ts"));
     expect(argvOf(plan, "related tests")?.map(([cwd, ...argv]) => [cwd, argv.at(-1)])).toEqual([
       ["apps/server", "../../scripts/lib/x.ts"],
-      ["scripts", "lib/x.ts"],
+      ["scripts", "./lib/x.ts"],
+    ]);
+  });
+
+  it("keeps server related runs out of the integration and extended Git suites", () => {
+    const plan = planChecks(sampleGraph, changed("apps/server/src/git/Layers/GitCore.ts"));
+    expect(argvOf(plan, "related tests")).toContainEqual([
+      "apps/server",
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "related",
+      "--run",
+      "--passWithNoTests",
+      "--dir",
+      "src",
+      "./src/git/Layers/GitCore.ts",
+    ]);
+  });
+
+  it("never passes a path that a tool could read as an option", () => {
+    const plan = planChecks(sampleGraph, changed("apps/web/-x.ts"));
+    const paths = plan.steps.flatMap((step) =>
+      step.commands.flatMap((command) => command.argv.filter((arg) => arg.includes("-x.ts"))),
+    );
+    expect(paths).toEqual(["./apps/web/-x.ts", "./apps/web/-x.ts", "./-x.ts"]);
+  });
+
+  it("notes Vitest configuration changes, which related tests miss", () => {
+    expect(planChecks(sampleGraph, changed("vitest.config.ts")).notes).toEqual([
+      expect.stringContaining("run `bun run test`"),
+    ]);
+    expect(planChecks(sampleGraph, changed("apps/web/vitest.browser.config.ts")).notes).toEqual([
+      expect.stringContaining("`bun run --cwd apps/web test`"),
     ]);
   });
 
@@ -172,20 +209,6 @@ describe("planChecks", () => {
   });
 });
 
-describe("typecheck heap", () => {
-  it("raises the heap limit unless the caller set one", () => {
-    expect(typecheckNodeOptions()).toBe("--max-old-space-size=8192");
-    expect(typecheckNodeOptions("--enable-source-maps")).toBe(
-      "--enable-source-maps --max-old-space-size=8192",
-    );
-    expect(typecheckNodeOptions("--max-old-space-size=4096")).toBe("--max-old-space-size=4096");
-    const plan = planChecks(sampleGraph, changed("apps/web/a.ts"), { nodeOptions: "--trace-gc" });
-    expect(plan.steps.find((step) => step.name.startsWith("typecheck"))?.commands[0]?.env).toEqual({
-      NODE_OPTIONS: "--trace-gc --max-old-space-size=8192",
-    });
-  });
-});
-
 describe("cli", () => {
   it("parses flags and rejects unknown arguments", () => {
     expect(parseArgs(["--base", "origin/dev", "--dry-run", "--skip-tests"])).toEqual({
@@ -195,6 +218,8 @@ describe("cli", () => {
     });
     expect(parseArgs(["--base=main"]).base).toBe("main");
     expect(() => parseArgs(["--all"])).toThrow("Unknown argument: --all");
+    expect(() => parseArgs(["--base"])).toThrow("--base needs a ref");
+    expect(() => parseArgs(["--base", "--dry-run"])).toThrow("--base needs a ref");
   });
 
   it("exits 1 when any step fails, after running every step", () => {
@@ -209,5 +234,10 @@ describe("cli", () => {
     expect(runPlan(process.cwd(), plan, false)).toBe(1);
     expect(runPlan(process.cwd(), { ...plan, steps: plan.steps.slice(1) }, false)).toBe(0);
     expect(runPlan(process.cwd(), plan, true)).toBe(0);
+    const missing: Plan = {
+      steps: [{ name: "missing", commands: [{ argv: ["f5-no-such-binary"], cwd: "." }] }],
+      notes: [],
+    };
+    expect(runPlan(process.cwd(), missing, false)).toBe(1);
   });
 });
