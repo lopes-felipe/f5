@@ -115,9 +115,26 @@ export function onProfilesUpdated(listener: (payload: typeof ProfileListResult.T
     profilesListeners.delete(listener);
   };
 }
+/**
+ * Account sign-in events. With a remote `environmentId` they come from that host. The
+ * subscription also holds the remote connection open, and a sign-in belongs to the socket
+ * that started it, so subscribe before starting one.
+ *
+ * `onOwnerLost` runs when that remote socket is replaced. The host then cancels the sign-ins
+ * the old socket owned, and their exit events went to it, so callers end those sign-ins here.
+ */
 export function onProviderAccountEvent(
   listener: (payload: typeof ProviderAccountEvent.Type) => void,
+  environmentId?: string,
+  onOwnerLost?: () => void,
 ) {
+  if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+    return subscribeRemotePush(
+      environmentId,
+      WS_CHANNELS.providerAccountEvent,
+      listener,
+      onOwnerLost,
+    );
   accountListeners.add(listener);
   return () => {
     accountListeners.delete(listener);
@@ -227,7 +244,11 @@ export function onDatabaseDamaged(listener: (payload: DatabaseDamage) => void): 
  */
 export function onServerConfigUpdated(
   listener: (payload: ServerConfigUpdatedPayload) => void,
+  /** A remote environment's updates instead; the subscription holds its connection open. */
+  environmentId?: string,
 ): () => void {
+  if (environmentId && environmentId !== LOCAL_ENVIRONMENT_ID)
+    return subscribeRemotePush(environmentId, WS_CHANNELS.serverConfigUpdated, listener);
   serverConfigUpdatedListeners.add(listener);
 
   const latestConfig =
@@ -319,25 +340,33 @@ export function retainRemoteEnvironment(id: string) {
   return retainEnvironment(id, phoneAccessTransport());
 }
 
+/**
+ * Subscribes to a push channel on a remote. `onReconnect` runs when the remote's socket is
+ * replaced after the subscription started: each socket opens with a welcome, and the one that
+ * was open when the subscription began had already sent its own.
+ */
 function subscribeRemotePush<C extends WsPushChannel>(
   environmentId: string,
   channel: C,
   listener: (data: WsPushData<C>) => void,
+  onReconnect?: () => void,
 ) {
   const connection = retainRemoteEnvironment(environmentId);
   let live = true;
-  let unsubscribe: (() => void) | undefined;
+  const unsubscribes: Array<() => void> = [];
   void connection.ready
     .then((transport) => {
-      if (live)
-        unsubscribe = transport.subscribe(channel, (message) =>
-          listener(message.data as WsPushData<C>),
-        );
+      if (!live) return;
+      unsubscribes.push(
+        transport.subscribe(channel, (message) => listener(message.data as WsPushData<C>)),
+      );
+      if (onReconnect)
+        unsubscribes.push(transport.subscribe(WS_CHANNELS.serverWelcome, () => onReconnect()));
     })
     .catch(() => undefined);
   return () => {
     live = false;
-    unsubscribe?.();
+    for (const unsubscribe of unsubscribes) unsubscribe();
     connection.release();
   };
 }
@@ -356,7 +385,10 @@ function canRouteRemotely(method: string, command: Record<string, unknown> | und
     return typeof command?.type === "string" && /^(thread|project)\./u.test(command.type);
   if (!remoteFamilies.test(method))
     return (
-      method === WS_METHODS.mcpGetThreadServers || method === WS_METHODS.mcpSetThreadServerEnabled
+      method === WS_METHODS.mcpGetThreadServers ||
+      method === WS_METHODS.mcpSetThreadServerEnabled ||
+      // Provider sign-in on a remote runs that host's CLI login under the remote user.
+      method.startsWith("providerAccount.")
     );
   return !/Workflow|Scratch|Import|AgentSession|Preview|findByRepository|PullRequest/u.test(method);
 }
@@ -373,6 +405,9 @@ function routeEnvironmentRequest<T>(
   if (method.startsWith("preview.") && method !== WS_METHODS.previewListLocalServers)
     return undefined;
   const { environmentId: explicit, ...body } = params as Record<string, unknown>;
+  // An account command changes credentials, so it reaches a remote only when the caller names
+  // it; a thread or path in the input never moves it off this computer.
+  if (method.startsWith("providerAccount.") && typeof explicit !== "string") return undefined;
   const state = useStore.getState();
   if (typeof explicit !== "string" && !state.environmentSequences) return undefined;
   const command =
@@ -1102,8 +1137,12 @@ export function createWsNativeApi(): NativeApi {
         transport.request(WS_METHODS.serverRepairClaudeTranscript, input),
       undoClaudeTranscriptRepair: (input) =>
         transport.request(WS_METHODS.serverUndoClaudeTranscriptRepair, input),
-      getConfig: async () =>
-        decodeServerConfig(await transport.request(WS_METHODS.serverGetConfig)),
+      getConfig: async (environmentId) =>
+        decodeServerConfig(
+          environmentId && environmentId !== LOCAL_ENVIRONMENT_ID
+            ? await transport.request(WS_METHODS.serverGetConfig, { environmentId })
+            : await transport.request(WS_METHODS.serverGetConfig),
+        ),
       getHealth: async () =>
         decodeServerHealth(await transport.request(WS_METHODS.serverGetHealth)),
       getResourceUsage: async (input, context) =>

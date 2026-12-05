@@ -14,6 +14,7 @@ const REMOTE_MATRIX: Record<EnvironmentSurface, boolean> = {
   workflows: false,
   computer: false,
   providers: true,
+  providerSignIn: true,
   terminal: true,
   files: true,
   git: true,

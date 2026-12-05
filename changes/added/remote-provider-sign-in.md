@@ -1,0 +1,1 @@
+- Settings → Environments lists the providers on a connected SSH host and signs Codex, Claude, Cursor and Antigravity in or out there with their own CLIs. A sign-in failure in a remote thread signs in on that host. Codex browser sign-in forwards its callback port to the host while the login runs.
