@@ -1,5 +1,5 @@
 // Effective size of a pull request: the changed lines a reviewer has to read. Shared by the
-// size labeler and the review gate.
+// size labeler, the review gate and the throughput report (scripts/pr-throughput.ts).
 
 export interface SizedFile {
   path: string;

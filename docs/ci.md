@@ -463,6 +463,17 @@ Making the gate required is a ruleset change only the maintainer can make: add
 run on a few PRs. Pick "any source" for `Review gate`, since it is a commit status. Agents
 enable auto-merge only after both are required.
 
+`bun scripts/pr-throughput.ts` (read-only) reports how PRs flow into the default branch
+(PRs merged into stack branches are left out, since their lines land again with the
+parent): merges per day, effective lines, changed files, hours from opening to merge and the
+share merged with `review:human`. `--ci` adds CI wall time (the `CI` workflow's pull request
+runs on the head commit, from the first attempt's start to the last completion, reruns
+included; other workflows rerun on review and label events) and, from the `Review gate`
+status, the pass rate and the share a maintainer's label passed. It takes `--since`,
+`--until` (UTC days, default the last 28), `--repo`, `--base` and `--workflow`, and prints
+JSON with `--json`. Quote its output in a PR that changes CI or review flow rather than
+committing it.
+
 ## Flaky tests
 
 CI retries a failed Vitest test once (`retry: 1`, set by `ciTestReports()` whenever
