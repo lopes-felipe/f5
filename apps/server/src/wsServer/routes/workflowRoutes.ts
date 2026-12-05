@@ -1,5 +1,7 @@
 import {
   ORCHESTRATION_WS_METHODS,
+  type WorkflowBenchmarkInput,
+  type WorkflowBenchmarkResult,
   type WorkflowPlatformCreateRunInput,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -10,6 +12,7 @@ import type { InvestigationWorkflowServiceShape } from "../../orchestration/Serv
 import type { OrchestrationEngineShape } from "../../orchestration/Services/OrchestrationEngine.ts";
 import type { WorkflowServiceShape } from "../../orchestration/Services/WorkflowService.ts";
 import { RouteRequestError } from "../../turnSubmissionErrors.ts";
+import type { getWorkflowBenchmark } from "../../workflowBenchmark.ts";
 import {
   BUILTIN_WORKFLOW_TEMPLATES,
   createWorkflowPlatformRun,
@@ -38,9 +41,14 @@ type WorkflowMethod =
   | typeof ORCHESTRATION_WS_METHODS.startImplementation
   | typeof WS_METHODS.workflowPlatformListTemplates
   | typeof WS_METHODS.workflowPlatformCreateRun
-  | typeof WS_METHODS.workflowPlatformInspectRun;
+  | typeof WS_METHODS.workflowPlatformInspectRun
+  | typeof WS_METHODS.workflowPlatformGetBenchmark;
 
 export interface WorkflowRouteDependencies {
+  readonly getBenchmark: (
+    input: WorkflowBenchmarkInput,
+    run: Parameters<typeof getWorkflowBenchmark>[2],
+  ) => Effect.Effect<WorkflowBenchmarkResult, RouteRequestError>;
   readonly runtime: Effect.Effect<
     {
       readonly orchestrationEngine: Pick<OrchestrationEngineShape, "getReadModel">;
@@ -61,7 +69,24 @@ const withoutTag = <Body extends { readonly _tag: string }>(body: Body) =>
  */
 export const workflowRoutes = ({
   runtime,
+  getBenchmark,
 }: WorkflowRouteDependencies): RouteTable<WorkflowMethod, never, RouteRequestError> => ({
+  [WS_METHODS.workflowPlatformGetBenchmark]: (request) =>
+    Effect.gen(function* () {
+      const input = withoutTag(request);
+      const { orchestrationEngine } = yield* runtime;
+      const snapshot = yield* orchestrationEngine.getReadModel();
+      const runs =
+        input.runKind === "planning"
+          ? snapshot.planningWorkflows
+          : input.runKind === "codeReview"
+            ? snapshot.codeReviewWorkflows
+            : snapshot.investigationWorkflows;
+      const run = runs.find((entry) => entry.id === input.workflowId && !entry.deletedAt);
+      if (!run) return yield* new RouteRequestError({ message: "Workflow run was not found." });
+      return yield* getBenchmark(input, run);
+    }),
+
   [ORCHESTRATION_WS_METHODS.createWorkflow]: (request) =>
     Effect.gen(function* () {
       const { workflowService } = yield* runtime;

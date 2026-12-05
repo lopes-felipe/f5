@@ -648,6 +648,10 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
             if (input.scheduledSourceTurnId)
               input = {
                 ...input,
+                command: {
+                  ...input.command,
+                  workflowContinuationTurnId: TurnId.make(input.scheduledSourceTurnId),
+                },
                 scheduledRun: yield* scheduledContinuationFor(
                   input.command.threadId,
                   input.scheduledSourceTurnId,

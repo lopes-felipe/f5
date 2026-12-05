@@ -7,6 +7,7 @@ import {
 
 import { truncateMiddleByCharacters } from "./outputTruncation.ts";
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
+import { parseWorkflowFindingOutput } from "./workflowFindingProtocol.ts";
 
 export const WORKFLOW_AUTHORITATIVE_ARTIFACT_TOKEN_SHARE = 0.5;
 export const WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT = 116_000;
@@ -307,6 +308,84 @@ export function isLatestTurnFinishedAndConsumable(
   return getFinishedConsumableLatestTurn(thread) !== null;
 }
 
+export const workflowReportArtifacts = Symbol("workflowReportArtifacts");
+export type WithWorkflowReportArtifacts = {
+  readonly [workflowReportArtifacts]?: ReadonlyMap<string, number>;
+};
+const STRUCTURED_REVIEW_TEXT = "See the structured findings recorded for this review.";
+
+export function workflowReportRank(
+  report?: {
+    readonly coverage: string;
+    readonly metadata: readonly unknown[] | string | null;
+  } | null,
+) {
+  if (report?.coverage !== "structured") return 0;
+  const { metadata } = report;
+  return (typeof metadata === "string" ? metadata !== "[]" : Boolean(metadata?.length)) ? 2 : 1;
+}
+
+export function getFinishedWorkflowReport(
+  thread:
+    | (WorkflowConsumableThread &
+        Pick<OrchestrationThread, "proposedPlans"> &
+        WithWorkflowReportArtifacts)
+    | undefined,
+) {
+  if (
+    !thread?.latestTurn ||
+    thread.latestTurn.state !== "completed" ||
+    (thread.session?.status === "running" &&
+      thread.session.activeTurnId === thread.latestTurn.turnId)
+  )
+    return null;
+  const report = getFinishedConsumableLatestTurn(thread);
+  const turnId = thread.latestTurn.turnId;
+  const plan = thread.proposedPlans.find((entry) => entry.turnId === turnId);
+  const message =
+    thread.messages.find((entry) => entry.id === report?.assistantMessageId) ??
+    thread.messages.findLast(
+      (entry) => entry.turnId === turnId && entry.role === "assistant" && !entry.streaming,
+    );
+  const messageReport = message && parseWorkflowFindingOutput(message.text, "findings");
+  const planReport = plan && parseWorkflowFindingOutput(plan.planMarkdown, "findings");
+  const messageStructured =
+    thread[workflowReportArtifacts]?.get(`message:${message?.id}`) ??
+    workflowReportRank(messageReport);
+  const planStructured =
+    thread[workflowReportArtifacts]?.get(`plan:${plan?.id}`) ?? workflowReportRank(planReport);
+  const selected = selectWorkflowReport(
+    messageReport?.markdown,
+    planReport?.markdown,
+    messageStructured,
+    planStructured,
+  );
+  if (selected === "plan" && plan)
+    return {
+      turnId,
+      assistantMessageId: null,
+      assistantText: planReport?.markdown.trim() || STRUCTURED_REVIEW_TEXT,
+    };
+  if (messageStructured && message)
+    return {
+      turnId,
+      assistantMessageId: message.id,
+      assistantText: messageReport?.markdown.trim() || STRUCTURED_REVIEW_TEXT,
+    };
+  return report;
+}
+
+export function selectWorkflowReport(
+  message?: string | null,
+  plan?: string | null,
+  messageStructured = 0,
+  planStructured = 0,
+) {
+  if (messageStructured || planStructured)
+    return messageStructured >= planStructured ? "message" : "plan";
+  return (plan?.trim().length ?? 0) > (message?.trim().length ?? 0) ? "plan" : "message";
+}
+
 export function getThreadAssistantText(
   thread: {
     readonly messages: ReadonlyArray<{
@@ -432,19 +511,22 @@ export function latestAssistantFeedback(
 }
 
 export function reviewFeedbackForPinnedTurn(
-  thread: Omit<Parameters<typeof latestAssistantFeedback>[0], "messages"> & {
-    readonly messages: ReadonlyArray<
-      Parameters<typeof latestAssistantFeedback>[0]["messages"][number] & {
-        readonly turnId?: string | null;
-      }
-    >;
-    readonly proposedPlans?: ReadonlyArray<{
-      readonly turnId: string | null;
-      readonly planMarkdown: string;
-    }>;
-  },
+  thread: Omit<Parameters<typeof latestAssistantFeedback>[0], "messages"> &
+    WithWorkflowReportArtifacts & {
+      readonly messages: ReadonlyArray<
+        Parameters<typeof latestAssistantFeedback>[0]["messages"][number] & {
+          readonly turnId?: string | null;
+        }
+      >;
+      readonly proposedPlans?: ReadonlyArray<{
+        readonly id?: string;
+        readonly turnId: string | null;
+        readonly planMarkdown: string;
+      }>;
+    },
   turnId: string | null,
   messageId: string | null,
+  options?: { readonly combinedReasoningHeading?: string; readonly preserveWhitespace?: boolean },
 ) {
   const pinnedMessageId =
     messageId ??
@@ -453,23 +535,43 @@ export function reviewFeedbackForPinnedTurn(
           (message) => message.turnId === turnId && message.role === "assistant",
         )?.id
       : null);
-  const feedback =
-    turnId && !pinnedMessageId ? null : latestAssistantFeedback(thread, pinnedMessageId);
   const plan = turnId ? thread.proposedPlans?.find((entry) => entry.turnId === turnId) : null;
-  const pinnedMessage = thread.messages.find((message) => message.id === pinnedMessageId);
-  // Compare the plan with the reply alone. Reasoning is attached to whichever
-  // side wins, so counting it here would let a short summary with long
-  // reasoning displace a full report submitted as a plan.
-  const replyLength =
-    pinnedMessage?.role === "assistant"
-      ? pinnedMessage.text.trim().length
-      : (feedback?.text.length ?? 0);
-  return plan && plan.planMarkdown.length > replyLength
-    ? formatAssistantFeedback({
-        text: plan.planMarkdown,
-        reasoningText: pinnedMessage?.reasoningText,
-      })
-    : feedback;
+  if (!turnId && !pinnedMessageId) return latestAssistantFeedback(thread, null, options);
+  const pinnedMessage = thread.messages.find(
+    (message) =>
+      message.id === pinnedMessageId &&
+      message.role === "assistant" &&
+      !message.streaming &&
+      (!turnId || message.turnId == null || message.turnId === turnId),
+  );
+  const messageReport = pinnedMessage && parseWorkflowFindingOutput(pinnedMessage.text, "findings");
+  const planReport = plan && parseWorkflowFindingOutput(plan.planMarkdown, "findings");
+  const messageText = messageReport?.markdown ?? "";
+  const planText = planReport?.markdown ?? "";
+  const messageStructured =
+    thread[workflowReportArtifacts]?.get(`message:${pinnedMessage?.id}`) ??
+    workflowReportRank(messageReport);
+  const planStructured =
+    thread[workflowReportArtifacts]?.get(`plan:${plan?.id}`) ?? workflowReportRank(planReport);
+  const usePlan =
+    selectWorkflowReport(
+      messageId || !planText.trim() ? messageText : null,
+      planText,
+      messageStructured,
+      planStructured,
+    ) === "plan";
+  const selectedText = usePlan ? planText : messageText;
+  return formatAssistantFeedback(
+    {
+      text:
+        !selectedText.trim() && (usePlan ? planStructured : messageStructured)
+          ? STRUCTURED_REVIEW_TEXT
+          : selectedText,
+      reasoningText: pinnedMessage?.reasoningText,
+    },
+    options?.combinedReasoningHeading,
+    options?.preserveWhitespace,
+  );
 }
 
 /**

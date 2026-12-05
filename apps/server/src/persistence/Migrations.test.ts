@@ -90,6 +90,79 @@ effectIt.effect("upgrades a version 173 database for managed workspace groups", 
   }).pipe(Effect.provide(SqliteClient.layerMemory()), Effect.scoped),
 );
 
+for (const previewStart of [168, 175]) {
+  effectIt.effect(
+    `upgrades the benchmark preview at migration ${previewStart} and preserves its captured data`,
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const preceding = Object.fromEntries(
+          Object.entries(MIGRATIONS).filter(([key]) => Number.parseInt(key, 10) < previewStart),
+        );
+        yield* Migrator.make({})({ loader: Migrator.fromRecord(preceding) });
+        yield* MIGRATIONS["190_WorkflowBenchmark"];
+        yield* sql`
+      INSERT INTO effect_sql_migrations(migration_id, name) VALUES
+        (${previewStart}, 'WorkflowBenchmark'),
+        (${previewStart + 1}, 'WorkflowBenchmarkSubagents'),
+        (${previewStart + 2}, 'RepairDuplicateWorkflowCosts')
+    `;
+        yield* sql`
+      INSERT INTO workflow_benchmark_turn_models(thread_id, turn_id, model, rerouted, reported_at)
+      VALUES ('thread', 'turn', 'preview-model', 0, '2026-11-23T00:00:00.000Z')
+    `;
+        yield* sql`UPDATE workflow_benchmark_cutover SET started_at = '2026-11-23T00:00:00.000Z'`;
+
+        yield* runMigrations;
+        yield* runMigrations;
+
+        expect(
+          yield* sql`
+        SELECT name FROM effect_sql_migrations WHERE migration_id BETWEEN 168 AND 170
+        ORDER BY migration_id
+      `,
+        ).toEqual([
+          { name: "ProviderExtensionStatuses" },
+          { name: "ThreadContextBoundaries" },
+          { name: "ProjectPinArchive" },
+        ]);
+        expect(
+          yield* sql`
+        SELECT name FROM effect_sql_migrations WHERE migration_id BETWEEN 175 AND 177
+        ORDER BY migration_id
+      `,
+        ).toEqual([
+          { name: "UsageSpeedAndExternalIdentity" },
+          { name: "McpHubGovernance" },
+          { name: "McpRepositoryTrust" },
+        ]);
+        expect(
+          yield* sql`
+        SELECT name FROM pragma_table_info('projection_thread_sessions')
+        WHERE name = 'extension_statuses_json'
+      `,
+        ).toEqual([{ name: "extension_statuses_json" }]);
+        expect(
+          yield* sql`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_context_boundaries'
+      `,
+        ).toEqual([{ name: "thread_context_boundaries" }]);
+        expect(
+          yield* sql`
+        SELECT name FROM pragma_table_info('projection_projects')
+        WHERE name IN ('pinned', 'archived') ORDER BY name
+      `,
+        ).toEqual([{ name: "archived" }, { name: "pinned" }]);
+        expect(yield* sql`SELECT model FROM workflow_benchmark_turn_models`).toEqual([
+          { model: "preview-model" },
+        ]);
+        expect(yield* sql`SELECT started_at FROM workflow_benchmark_cutover`).toEqual([
+          { started_at: "2026-11-23T00:00:00.000Z" },
+        ]);
+      }).pipe(Effect.provide(SqliteClient.layerMemory()), Effect.scoped),
+  );
+}
+
 type PrecedingVersion =
   | "main126"
   | "main127"
@@ -231,6 +304,9 @@ const assertUpgrade = (version: PrecedingVersion) =>
       { migration_id: 187, name: "CheckpointCaptureAttempts" },
       { migration_id: 188, name: "QueueSendConditions" },
       { migration_id: 189, name: "QueueSessionFailureAcknowledgement" },
+      { migration_id: 190, name: "WorkflowBenchmark" },
+      { migration_id: 191, name: "WorkflowBenchmarkSubagents" },
+      { migration_id: 192, name: "RepairDuplicateWorkflowCosts" },
     ]);
     // The queue reads linked threads by pull request; the lookup uses its own index.
     const linkLookup = yield* sql<{

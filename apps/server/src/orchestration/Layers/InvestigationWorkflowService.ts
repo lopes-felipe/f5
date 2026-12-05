@@ -1,5 +1,10 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { makeShutdownSourceScope, registerShutdown } from "../../shutdown.ts";
+import { dispatchWorkflowTurn, structuredReviewPrompt } from "../workflowBenchmarkDispatch.ts";
+import {
+  benchmarkInvestigationCrossReviewTaskId,
+  benchmarkTasks,
+} from "../workflowBenchmarkTasks.ts";
 import { userFacingCauseMessage } from "../../causeMessage.ts";
 import {
   CommandId,
@@ -58,9 +63,10 @@ import {
 } from "../Services/OrchestrationEngine.ts";
 import {
   getFinishedConsumableLatestTurn,
+  getFinishedWorkflowReport,
+  reviewFeedbackForPinnedTurn,
   hasPriorThreadWork,
   isLatestTurnFinishedAndConsumable,
-  latestAssistantFeedback,
   nextWorkflowSlug,
   WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS,
   WORKFLOW_MAX_ACTIVE_REVIEW_TURNS,
@@ -68,7 +74,11 @@ import {
 } from "../workflowSharedUtils.ts";
 import type { WorkflowRetryContext } from "../workflowPromptFragments.ts";
 import { OrchestrationCommandInvariantError } from "../Errors.ts";
-import { applyWorkflowTurnCost, workflowBudgetError } from "../workflowBudget.ts";
+import {
+  applyWorkflowTurnCost,
+  workflowBudgetError,
+  workflowSessionTurnCost,
+} from "../workflowBudget.ts";
 import {
   resolveAvailableWorkflowModelSlot,
   workflowTurnProviderFields,
@@ -96,8 +106,11 @@ import {
 import { ProviderTurnDeliveryRepository } from "../Services/ProviderTurnDeliveryRepository.ts";
 import {
   makeWorkflowStageDispatchResolver,
+  makeWorkflowStageThreadResolver,
+  makeWorkflowPinnedOutputHydrator,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
   stageDispatchAllowsTurn,
+  makeWorkflowDeliveryOriginResolver,
 } from "../workflowStageDispatch.ts";
 import {
   isStageAlreadyCompletedWith,
@@ -664,6 +677,7 @@ function startInvestigationTurn(input: {
   readonly commandId: CommandId;
   readonly workflow: InvestigationWorkflow;
   readonly investigator: InvestigationInvestigator;
+  readonly investigatorId: WorkflowParticipantId;
   readonly lensBranch: "a" | "b";
   readonly retry: WorkflowRetryContext;
   readonly createdAt: string;
@@ -688,27 +702,33 @@ function startInvestigationTurn(input: {
   });
   const promptError = investigationPromptInvariant(prompt, "Investigation");
   if (promptError) return Effect.fail(promptError);
-  return input.orchestrationEngine.dispatch({
-    type: "thread.turn.start",
-    commandId: input.commandId,
-    threadId: input.investigator.investigationThreadId,
-    message: {
-      messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-      role: "user",
-      text: prompt,
-      attachments: [],
+  return dispatchWorkflowTurn(
+    input.orchestrationEngine,
+    "investigation",
+    input.workflow.id,
+    `investigator-${input.investigatorId}`,
+    {
+      type: "thread.turn.start",
+      commandId: input.commandId,
+      threadId: input.investigator.investigationThreadId,
+      message: {
+        messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+        role: "user",
+        text: prompt,
+        attachments: [],
+      },
+      ...workflowTurnProviderFields(input.investigator.slot),
+      titleSourceText: input.workflow.title,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      ...workflowTurnBehaviorFields({
+        runKind: "investigation",
+        templateId: input.workflow.templateId,
+        templateVersion: input.workflow.templateVersion,
+        stage: "investigation",
+      }),
+      createdAt: input.createdAt,
     },
-    ...workflowTurnProviderFields(input.investigator.slot),
-    titleSourceText: input.workflow.title,
-    runtimeMode: DEFAULT_RUNTIME_MODE,
-    ...workflowTurnBehaviorFields({
-      runKind: "investigation",
-      templateId: input.workflow.templateId,
-      templateVersion: input.workflow.templateVersion,
-      stage: "investigation",
-    }),
-    createdAt: input.createdAt,
-  });
+  );
 }
 
 function startCrossReviewTurn(input: {
@@ -717,6 +737,8 @@ function startCrossReviewTurn(input: {
   readonly workflow: InvestigationWorkflow;
   /** The reviewing investigator, whose model runs the cross-review. */
   readonly investigator: InvestigationInvestigator;
+  readonly reviewerId: WorkflowParticipantId;
+  readonly revieweeId: WorkflowParticipantId;
   readonly threadId: ThreadId;
   readonly peerLabel: string;
   readonly peerReport: string;
@@ -725,37 +747,51 @@ function startCrossReviewTurn(input: {
 }) {
   const budgetError = workflowBudgetError(input.workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const prompt = buildInvestigationCrossReviewPrompt({
-    workflowId: input.workflow.id,
-    problemPrompt: input.workflow.problemPrompt,
-    peerLabel: input.peerLabel,
-    peerReport: input.peerReport,
-    targetSlot: input.investigator.slot,
-    retry: input.retry,
-  });
+  const peer = requireInvestigator(input.workflow, input.revieweeId);
+  const prompt = structuredReviewPrompt(
+    buildInvestigationCrossReviewPrompt({
+      workflowId: input.workflow.id,
+      problemPrompt: input.workflow.problemPrompt,
+      peerLabel: input.peerLabel,
+      peerReport: input.peerReport,
+      targetSlot: input.investigator.slot,
+      retry: input.retry,
+    }),
+  );
   const promptError = investigationPromptInvariant(prompt, "Investigation cross-review");
   if (promptError) return Effect.fail(promptError);
-  return input.orchestrationEngine.dispatch({
-    type: "thread.turn.start",
-    commandId: input.commandId,
-    threadId: input.threadId,
-    message: {
-      messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-      role: "user",
-      text: prompt,
-      attachments: [],
+  return dispatchWorkflowTurn(
+    input.orchestrationEngine,
+    "investigation",
+    input.workflow.id,
+    benchmarkInvestigationCrossReviewTaskId(input.workflow, input.reviewerId, input.revieweeId),
+    {
+      type: "thread.turn.start",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      message: {
+        messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+        role: "user",
+        text: prompt,
+        attachments: [],
+      },
+      ...workflowTurnProviderFields(input.investigator.slot),
+      titleSourceText: input.workflow.title,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      ...workflowTurnBehaviorFields({
+        runKind: "investigation",
+        templateId: input.workflow.templateId,
+        templateVersion: input.workflow.templateVersion,
+        stage: "investigation-review",
+      }),
+      createdAt: input.createdAt,
     },
-    ...workflowTurnProviderFields(input.investigator.slot),
-    titleSourceText: input.workflow.title,
-    runtimeMode: DEFAULT_RUNTIME_MODE,
-    ...workflowTurnBehaviorFields({
-      runKind: "investigation",
-      templateId: input.workflow.templateId,
-      templateVersion: input.workflow.templateVersion,
-      stage: "investigation-review",
-    }),
-    createdAt: input.createdAt,
-  });
+    {
+      label: peer.label,
+      threadId: peer.investigationThreadId,
+      ...(peer.investigationTurnId ? { turnId: peer.investigationTurnId } : {}),
+    },
+  );
 }
 
 function startSelfReviewTurn(input: {
@@ -763,45 +799,61 @@ function startSelfReviewTurn(input: {
   readonly commandId: CommandId;
   readonly workflow: InvestigationWorkflow;
   readonly investigator: InvestigationInvestigator;
+  readonly investigatorId: WorkflowParticipantId;
   readonly investigationReport: string;
   readonly retry: WorkflowRetryContext;
   readonly createdAt: string;
 }) {
   const budgetError = workflowBudgetError(input.workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const prompt = buildInvestigationSelfReviewPrompt({
-    workflowId: input.workflow.id,
-    problemPrompt: input.workflow.problemPrompt,
-    investigatorLabel: input.investigator.label,
-    investigationReport: input.investigationReport,
-    investigationTurnId: input.investigator.investigationTurnId ?? undefined,
-    investigationMessageId: input.investigator.investigationMessageId ?? undefined,
-    targetSlot: input.investigator.slot,
-    retry: input.retry,
-  });
+  const prompt = structuredReviewPrompt(
+    buildInvestigationSelfReviewPrompt({
+      workflowId: input.workflow.id,
+      problemPrompt: input.workflow.problemPrompt,
+      investigatorLabel: input.investigator.label,
+      investigationReport: input.investigationReport,
+      investigationTurnId: input.investigator.investigationTurnId ?? undefined,
+      investigationMessageId: input.investigator.investigationMessageId ?? undefined,
+      targetSlot: input.investigator.slot,
+      retry: input.retry,
+    }),
+  );
   const promptError = investigationPromptInvariant(prompt, "Investigation self-review");
   if (promptError) return Effect.fail(promptError);
-  return input.orchestrationEngine.dispatch({
-    type: "thread.turn.start",
-    commandId: input.commandId,
-    threadId: input.investigator.selfReviewThreadId!,
-    message: {
-      messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-      role: "user",
-      text: prompt,
-      attachments: [],
+  return dispatchWorkflowTurn(
+    input.orchestrationEngine,
+    "investigation",
+    input.workflow.id,
+    `self-review-${input.investigatorId}`,
+    {
+      type: "thread.turn.start",
+      commandId: input.commandId,
+      threadId: input.investigator.selfReviewThreadId!,
+      message: {
+        messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+        role: "user",
+        text: prompt,
+        attachments: [],
+      },
+      ...workflowTurnProviderFields(input.investigator.slot),
+      titleSourceText: input.workflow.title,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      ...workflowTurnBehaviorFields({
+        runKind: "investigation",
+        templateId: input.workflow.templateId,
+        templateVersion: input.workflow.templateVersion,
+        stage: "investigation-review",
+      }),
+      createdAt: input.createdAt,
     },
-    ...workflowTurnProviderFields(input.investigator.slot),
-    titleSourceText: input.workflow.title,
-    runtimeMode: DEFAULT_RUNTIME_MODE,
-    ...workflowTurnBehaviorFields({
-      runKind: "investigation",
-      templateId: input.workflow.templateId,
-      templateVersion: input.workflow.templateVersion,
-      stage: "investigation-review",
-    }),
-    createdAt: input.createdAt,
-  });
+    {
+      label: input.investigator.label,
+      threadId: input.investigator.investigationThreadId,
+      ...(input.investigator.investigationTurnId
+        ? { turnId: input.investigator.investigationTurnId }
+        : {}),
+    },
+  );
 }
 
 function createSynthesisThread(input: {
@@ -872,27 +924,33 @@ function startSynthesisTurn(input: {
   readonly prompt: string;
   readonly createdAt: string;
 }) {
-  return input.orchestrationEngine.dispatch({
-    type: "thread.turn.start",
-    commandId: input.commandId,
-    threadId: input.workflow.synthesis.threadId!,
-    message: {
-      messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-      role: "user",
-      text: input.prompt,
-      attachments: [],
+  return dispatchWorkflowTurn(
+    input.orchestrationEngine,
+    "investigation",
+    input.workflow.id,
+    "synthesis",
+    {
+      type: "thread.turn.start",
+      commandId: input.commandId,
+      threadId: input.workflow.synthesis.threadId!,
+      message: {
+        messageId: MessageId.makeUnsafe(crypto.randomUUID()),
+        role: "user",
+        text: input.prompt,
+        attachments: [],
+      },
+      ...workflowTurnProviderFields(input.workflow.synthesis.slot),
+      titleSourceText: input.workflow.title,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      ...workflowTurnBehaviorFields({
+        runKind: "investigation",
+        templateId: input.workflow.templateId,
+        templateVersion: input.workflow.templateVersion,
+        stage: "synthesis",
+      }),
+      createdAt: input.createdAt,
     },
-    ...workflowTurnProviderFields(input.workflow.synthesis.slot),
-    titleSourceText: input.workflow.title,
-    runtimeMode: DEFAULT_RUNTIME_MODE,
-    ...workflowTurnBehaviorFields({
-      runKind: "investigation",
-      templateId: input.workflow.templateId,
-      templateVersion: input.workflow.templateVersion,
-      stage: "synthesis",
-    }),
-    createdAt: input.createdAt,
-  });
+  );
 }
 
 function investigationReport(
@@ -901,9 +959,14 @@ function investigationReport(
 ): string | null {
   const thread = snapshot.threads.find((entry) => entry.id === investigator.investigationThreadId);
   return thread
-    ? (latestAssistantFeedback(thread, investigator.investigationMessageId, {
-        combinedReasoningHeading: "Investigation reasoning",
-      })?.text ?? null)
+    ? (reviewFeedbackForPinnedTurn(
+        thread,
+        investigator.investigationTurnId,
+        investigator.investigationMessageId,
+        {
+          combinedReasoningHeading: "Investigation reasoning",
+        },
+      )?.text ?? null)
     : null;
 }
 
@@ -916,7 +979,7 @@ function crossReviewReport(
   }
   const thread = snapshot.threads.find((entry) => entry.id === view.threadId);
   return thread
-    ? (latestAssistantFeedback(thread, view.messageId, {
+    ? (reviewFeedbackForPinnedTurn(thread, view.turnId, view.messageId, {
         combinedReasoningHeading: "Cross-review reasoning",
       })?.text ?? null)
     : null;
@@ -931,9 +994,14 @@ function selfReviewReport(
   }
   const thread = snapshot.threads.find((entry) => entry.id === investigator.selfReviewThreadId);
   return thread
-    ? (latestAssistantFeedback(thread, investigator.selfReviewMessageId, {
-        combinedReasoningHeading: "Own-model review reasoning",
-      })?.text ?? null)
+    ? (reviewFeedbackForPinnedTurn(
+        thread,
+        investigator.selfReviewTurnId,
+        investigator.selfReviewMessageId,
+        {
+          combinedReasoningHeading: "Own-model review reasoning",
+        },
+      )?.text ?? null)
     : null;
 }
 
@@ -998,6 +1066,9 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
   const workflowWriteLock = yield* Semaphore.make(1);
   const withWorkflowWriteLock = workflowWriteLock.withPermits(1);
   const resolveStageDispatch = yield* makeWorkflowStageDispatchResolver;
+  const resolveDeliveryOrigin = yield* makeWorkflowDeliveryOriginResolver;
+  const resolveStageThread = yield* makeWorkflowStageThreadResolver;
+  const hydratePinnedOutputs = yield* makeWorkflowPinnedOutputHydrator;
 
   const titleGenerationWorker = yield* makeBackgroundWorker(
     (item: InvestigationWorkflowTitleGenerationWorkItem) =>
@@ -1107,6 +1178,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
             commandId: dispatchCommandId,
             workflow: nextWorkflow,
             investigator,
+            investigatorId,
             lensBranch: index % 2 === 0 ? "a" : "b",
             retry: hasPriorThreadWork(investigationThread)
               ? { kind: "retry", reusedThread: true }
@@ -1141,8 +1213,15 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
     updatedAt: string,
   ) =>
     Effect.gen(function* () {
-      const thread = snapshot.threads.find((entry) => entry.id === threadId);
-      const completedTurn = getFinishedConsumableLatestTurn(thread);
+      const stage = benchmarkTasks(workflow).find((entry) => entry.threadId === threadId);
+      if (!stage) return workflow;
+      const rawThread = snapshot.threads.find((entry) => entry.id === threadId);
+      const dispatch = yield* resolveStageDispatch(
+        stage.commandId ? CommandId.make(stage.commandId) : null,
+        threadId,
+      );
+      const thread = yield* resolveStageThread(rawThread, dispatch);
+      const completedTurn = getFinishedWorkflowReport(thread);
       if (!completedTurn) {
         return workflow;
       }
@@ -1150,13 +1229,11 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
       // Running stages only complete with the turn their own dispatch started.
       const runningDispatchAllows = (
         status: string,
-        dispatchCommandId: CommandId | null | undefined,
+        _dispatchCommandId: CommandId | null | undefined,
       ) =>
-        status === "running"
-          ? resolveStageDispatch(dispatchCommandId).pipe(
-              Effect.map((dispatch) => stageDispatchAllowsTurn(dispatch, completedTurn.turnId)),
-            )
-          : Effect.succeed(false);
+        Effect.succeed(
+          status === "running" && stageDispatchAllowsTurn(dispatch, completedTurn.turnId),
+        );
 
       const investigation = investigationMatch(workflow, threadId);
       if (
@@ -1167,7 +1244,9 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         )) ||
           (investigation.investigator.investigationStatus === "completed" &&
             (investigation.investigator.investigationTurnId === null ||
-              investigation.investigator.investigationMessageId === null)))
+              (investigation.investigator.investigationTurnId === completedTurn.turnId &&
+                investigation.investigator.investigationMessageId === null &&
+                completedTurn.assistantMessageId !== null))))
       ) {
         const nextWorkflow = withInvestigationCompleted({
           workflow,
@@ -1280,7 +1359,10 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           return current;
         }
 
-        const snapshot = snapshotForPass ?? (yield* orchestrationEngine.getReadModel());
+        const snapshot = yield* hydratePinnedOutputs(
+          current,
+          snapshotForPass ?? (yield* orchestrationEngine.getReadModel()),
+        );
         snapshotForPass = null;
         const reports = new Map<WorkflowParticipantId, string | null>();
         const reportOf = (id: WorkflowParticipantId) => {
@@ -1388,6 +1470,8 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
                   commandId: dispatchCommandId,
                   workflow: runningWorkflow,
                   investigator: requireInvestigator(runningWorkflow, task.reviewerId),
+                  reviewerId: task.reviewerId,
+                  revieweeId: task.revieweeId,
                   threadId,
                   peerLabel: investigatorLabel(runningWorkflow, task.revieweeId),
                   peerReport: report,
@@ -1399,6 +1483,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
                   commandId: dispatchCommandId,
                   workflow: runningWorkflow,
                   investigator: requireInvestigator(runningWorkflow, task.investigatorId),
+                  investigatorId: task.investigatorId,
                   investigationReport: report,
                   retry,
                   createdAt: updatedAt,
@@ -1450,7 +1535,10 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         yield* upsertWorkflow(orchestrationEngine, pendingWorkflow, updatedAt);
       }
 
-      const snapshot = snapshotAtCall ?? (yield* orchestrationEngine.getReadModel());
+      const snapshot = yield* hydratePinnedOutputs(
+        pendingWorkflow,
+        snapshotAtCall ?? (yield* orchestrationEngine.getReadModel()),
+      );
       const contributions = collectSynthesisContributions(pendingWorkflow, snapshot);
       if (synthesisContributionsMissing(pendingWorkflow, contributions)) {
         const errorWorkflow = withSynthesisError(
@@ -1565,6 +1653,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       let nextWorkflow = workflow;
+      let hydratedSnapshot: OrchestrationReadModel | undefined;
       for (const task of investigationReviewTasks(workflow)) {
         const state = reviewTaskState(nextWorkflow, task);
         const sentinel =
@@ -1572,8 +1661,9 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
         if (state.status !== "error" || state.error !== sentinel) {
           continue;
         }
+        hydratedSnapshot ??= yield* hydratePinnedOutputs(workflow, snapshot);
         const sourceReport = investigationReport(
-          snapshot,
+          hydratedSnapshot,
           requireInvestigator(
             nextWorkflow,
             task.kind === "cross" ? task.revieweeId : task.investigatorId,
@@ -1607,9 +1697,11 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
       ) {
         return workflow;
       }
-      if (
-        synthesisContributionsMissing(workflow, collectSynthesisContributions(workflow, snapshot))
-      ) {
+      const contributions = collectSynthesisContributions(
+        workflow,
+        yield* hydratePinnedOutputs(workflow, snapshot),
+      );
+      if (synthesisContributionsMissing(workflow, contributions)) {
         return workflow;
       }
       const nextWorkflow = {
@@ -1841,8 +1933,13 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           return;
         }
 
-        case "thread.message-sent": {
-          if (event.payload.role !== "assistant" || event.payload.streaming) {
+        case "thread.message-sent":
+        case "thread.proposed-plan-upserted":
+        case "thread.turn-processing-quiesced": {
+          if (
+            event.type === "thread.message-sent" &&
+            (event.payload.role !== "assistant" || event.payload.streaming)
+          ) {
             return;
           }
 
@@ -1875,7 +1972,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           }
           const workflow = applyWorkflowTurnCost(
             matchedWorkflow,
-            event.payload.session.turnCostUsd,
+            workflowSessionTurnCost(event),
             event.occurredAt,
           );
           if (workflow !== matchedWorkflow) {
@@ -2087,13 +2184,18 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
       const workflow = readModel.investigationWorkflows.find(
         (entry) =>
           !isDeletedWorkflow(entry) &&
-          runningStageDispatches(entry).some(
-            (stage) => stage.dispatchCommandId === outcome.commandId,
-          ),
+          runningStageDispatches(entry).some((stage) => stage.threadId === outcome.threadId),
       );
       if (!workflow) {
         return;
       }
+      const origin = yield* resolveDeliveryOrigin(outcome);
+      if (
+        !runningStageDispatches(workflow).some(
+          (stage) => stage.threadId === outcome.threadId && stage.dispatchCommandId === origin,
+        )
+      )
+        return;
       const updatedAt = new Date().toISOString();
       let nextWorkflow = yield* maybeAdvanceWorkflowFromCompletedThread(
         workflow,
