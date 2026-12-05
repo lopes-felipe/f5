@@ -19,6 +19,7 @@ import { OrchestrationCommandInvariantError } from "../orchestration/Errors";
 import { SourceControlProviderError } from "../sourceControl/SourceControlProvider";
 import { makePullRequestMcpHandler, REPOSITORY_FILE_BYTE_LIMIT } from "./pullRequestMcpRuntime";
 import { decodePullRequestMcpRequest } from "./pullRequestMcpTools";
+import { isThreadCreatedPullRequestLink } from "../orchestration/pullRequestCreatedLink";
 
 const ref: SourceControlPullRequestRef = {
   provider: "github",
@@ -30,6 +31,7 @@ const thread = {
   id: ThreadId.makeUnsafe("pr-thread"),
   archivedAt: null,
   worktreePath: "/repo",
+  branch: "work",
 } as OrchestrationThread;
 const detail = {
   number: 12,
@@ -89,6 +91,7 @@ function fixture(
       getComments: () => Effect.succeed(options.comments ?? []),
       getReviewThreads: () => Effect.succeed(options.reviewThreads ?? []),
       listPullRequests: () => Effect.succeed(options.pullRequests ?? []),
+      openChangeRequest: () => Effect.succeed(detail),
       forgeCapabilities: { review: { reply: true, resolve: true } },
       getDiff: () => Effect.succeed(options.diff ?? ""),
       ...(options.content
@@ -225,6 +228,14 @@ function fixture(
 }
 
 describe("pull request MCP routing", () => {
+  it("links a PR it opens with the command prefix that starts the ship policy", async () => {
+    const { call, dispatched } = fixture();
+    await call({ name: "pull_request_create", input: { title: "Change", body: "Body" } });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.commandId).toMatch(/^pr-created:/);
+    expect(isThreadCreatedPullRequestLink(dispatched[0]!.commandId)).toBe(true);
+  });
+
   it("bounds the batch size and each URL at the tool boundary", () => {
     const decode = (urls: string[]) => decodePullRequestMcpRequest("link_pull_requests", { urls });
     expect(decode(Array(100).fill(detail.url))).toBeDefined();

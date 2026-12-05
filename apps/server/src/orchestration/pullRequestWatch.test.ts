@@ -5,7 +5,9 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch,
+  pullRequestCommentOrigin,
   pullRequestWatchMessage,
+  stackedBaseMergedMessage,
 } from "./pullRequestWatch.ts";
 
 const STARTED = "2026-10-02T12:00:00.000Z";
@@ -339,5 +341,137 @@ describe("pullRequestWatchMessage", () => {
     assert.notInclude(message.text, "curl");
     assert.include(message.text, "  - drive-by on src/index.ts: commented (not a repository");
     assert.include(message.text, outsider.url);
+  });
+});
+
+describe("own comments and ship policy", () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  it("wakes for the user's and F5 review's comments on the same account, between turns", () => {
+    const comments = [
+      remark("agent-user", "2026-10-02T12:05:00Z", "Reply written by the agent"),
+      remark("agent-user", "2026-10-02T12:30:00Z", "Merged review posted by F5"),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail(), comments, {
+      ownTurns: [{ start: at("2026-10-02T12:01:00Z"), end: at("2026-10-02T12:06:00Z") }],
+    });
+    const remarks = report.changes.find((change) => change.kind === "remarks");
+    assert.deepEqual(
+      remarks?.kind === "remarks" ? remarks.remarks.map((entry) => entry.body) : [],
+      ["Merged review posted by F5"],
+    );
+  });
+
+  it("treats comments during a running turn, or just after it ends, as the agent's own", () => {
+    const comments = [
+      remark("agent-user", "2026-10-02T12:06:30Z", "Late-stamped reply"),
+      remark("agent-user", "2026-10-02T12:20:00Z", "Reply in the running turn"),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail(), comments, {
+      ownTurns: [
+        { start: at("2026-10-02T12:01:00Z"), end: at("2026-10-02T12:06:00Z") },
+        { start: at("2026-10-02T12:15:00Z"), end: null },
+      ],
+    });
+    assert.isFalse(report.changes.some((change) => change.kind === "remarks"));
+  });
+
+  it("keeps skipping every own-login comment when turn facts are unavailable", () => {
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      remark("agent-user", "2026-10-02T12:30:00Z"),
+    ]);
+    assert.isFalse(report.changes.some((change) => change.kind === "remarks"));
+  });
+
+  it("stops after the policy's review rounds instead of the fixed limit", () => {
+    const comments = [remark("reviewer", "2026-10-02T12:10:00Z")];
+    const tired = watch({ headSha: "aaaaaaaaaa", wakes: 2 });
+    assert.isTrue(evaluatePullRequestWatch(tired, detail(), comments, { wakeLimit: 3 }).exhausted);
+    assert.isFalse(evaluatePullRequestWatch(tired, detail(), comments).exhausted);
+  });
+
+  it("spells out what to do for each change under a ship policy", () => {
+    const report = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa" }),
+      detail({ checks: [check("lint", "failure")], mergeability: "conflicting" }),
+      [remark("reviewer", "2026-10-02T12:10:00Z")],
+    );
+    const text = pullRequestWatchMessage({
+      number: 12,
+      url: "https://github.com/o/r/pull/12",
+      baseBranch: "main",
+      headSha: report.next.headSha,
+      report,
+      policy: { mode: "pr-review-merge", maxSweepRounds: 3 },
+    }).text;
+    assert.include(text, "review round 1 of 3");
+    assert.include(text, "reply to every comment");
+    assert.include(text, "read the logs with ci_logs");
+    assert.include(text, "merge origin/main into the branch (never rebase");
+    assert.notInclude(text, "unwatch_pull_request");
+
+    const passed = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa" }),
+      detail({ checks: [check("lint", "success")] }),
+      noRemarks,
+    );
+    const message = (mode: "pr" | "pr-review-merge") =>
+      pullRequestWatchMessage({
+        number: 12,
+        url: "https://github.com/o/r/pull/12",
+        baseBranch: "main",
+        headSha: passed.next.headSha,
+        report: passed,
+        policy: { mode, maxSweepRounds: 3 },
+      }).text;
+    assert.include(message("pr-review-merge"), "ready for the user to merge");
+    assert.include(message("pr"), "ready for the user to merge");
+    assert.notInclude(message("pr-review-merge"), "docs/agents");
+  });
+
+  it("wakes for F5's posted review even during a running turn, and never for agent tool writes", () => {
+    const review = {
+      ...remark("agent-user", "2026-10-02T12:20:00Z", "Consolidated review"),
+      origin: pullRequestCommentOrigin("Review\n\n<!-- F5 comment abc -->"),
+    };
+    const agentReply = {
+      ...remark("agent-user", "2026-10-02T12:40:00Z", "Agent reply"),
+      origin: pullRequestCommentOrigin("Done\n\n<!-- f5-forge-operation:0123 -->"),
+    };
+    // Another account's agent posting through F5's tools is skipped too: agents never ping-pong.
+    const otherAgent = {
+      ...remark("someone-else", "2026-10-02T12:41:00Z", "Other agent"),
+      origin: "agent" as const,
+    };
+    const report = evaluatePullRequestWatch(watch(), detail(), [review, agentReply, otherAgent], {
+      ownTurns: [{ start: at("2026-10-02T12:15:00Z"), end: null }],
+    });
+    const remarks = report.changes.find((change) => change.kind === "remarks");
+    assert.deepEqual(
+      remarks?.kind === "remarks" ? remarks.remarks.map((entry) => entry.body) : [],
+      ["Consolidated review"],
+    );
+    assert.strictEqual(pullRequestCommentOrigin("plain"), null);
+    assert.strictEqual(pullRequestCommentOrigin(undefined), null);
+  });
+
+  it("keeps the authored flag across evaluations", () => {
+    const report = evaluatePullRequestWatch(watch({ authored: true }), detail(), noRemarks);
+    assert.isTrue(report.next.authored);
+    assert.isUndefined(evaluatePullRequestWatch(watch(), detail(), noRemarks).next.authored);
+  });
+
+  it("retargets a stacked PR onto the merged PR's own base", () => {
+    const text = stackedBaseMergedMessage({
+      merged: { number: 5, url: "https://github.com/o/r/pull/5" },
+      oldBase: "f5/feat/middle",
+      newBase: "f5/feat/bottom",
+      number: 6,
+    });
+    assert.include(text, "has merged into f5/feat/bottom");
+    assert.include(text, "retarget #6 to f5/feat/bottom");
+    assert.include(text, "Merge origin/f5/feat/middle");
+    assert.notInclude(text, "main");
+    assert.notInclude(text, "docs/agents");
   });
 });

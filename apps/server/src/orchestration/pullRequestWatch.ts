@@ -1,4 +1,9 @@
-import type { PrHubActor, PrHubCheck, ThreadPullRequestWatch } from "@t3tools/contracts";
+import type {
+  PrHubActor,
+  PrHubCheck,
+  ShipPolicyMode,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts";
 
 export interface PullRequestCheck extends Omit<PrHubCheck, "status"> {
   readonly status: PrHubCheck["status"] | "action-required";
@@ -16,6 +21,22 @@ export interface PullRequestComment {
   readonly url: string;
   readonly path: string | null;
   readonly reviewState: string | null;
+  /**
+   * Who wrote it through F5, read from the marker F5 appends: `agent` for an agent's
+   * `pull_request_*` tool write, `f5` for a comment from F5's UI or a posted code review.
+   */
+  readonly origin?: PullRequestCommentOrigin | null | undefined;
+}
+export type PullRequestCommentOrigin = "agent" | "f5";
+
+/** The F5 origin of a comment body, from the marker F5 appends to what it posts. */
+export function pullRequestCommentOrigin(
+  body: string | undefined,
+): PullRequestCommentOrigin | null {
+  if (!body) return null;
+  if (body.includes("<!-- f5-forge-operation:")) return "agent";
+  if (body.includes("<!-- F5 comment ")) return "f5";
+  return null;
 }
 export interface PullRequestDetail {
   readonly headSha?: string | null | undefined;
@@ -54,10 +75,34 @@ export interface PullRequestWatchReport {
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
 
+/** When the watching thread had a turn running; `end` is null while one still runs. */
+export interface PullRequestWatchTurnWindow {
+  readonly start: number;
+  readonly end: number | null;
+}
+
+/** GitHub can stamp a comment a little after the turn that wrote it is recorded as done. */
+export const OWN_TURN_GRACE_MS = 60_000;
+
+export interface PullRequestWatchEvaluationOptions {
+  /**
+   * The watching thread's turns, for comments F5 did not mark (such as a shell `gh` reply). With
+   * them, an unmarked comment by the watch's own login counts as the agent's own only when
+   * written during one of these turns, so the user's comments between turns still wake the
+   * thread. Without them, every unmarked comment by that login is skipped. Marked comments never
+   * need them: an agent's tool writes are always skipped, and F5's posted reviews and comments
+   * from F5's UI always wake.
+   */
+  readonly ownTurns?: ReadonlyArray<PullRequestWatchTurnWindow> | undefined;
+  /** Comment-only wakes in a row before the watch stops; defaults to the fixed limit. */
+  readonly wakeLimit?: number | undefined;
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<PullRequestDetail, "headSha" | "checks" | "mergeability" | "viewer" | "author">,
   remarks: ReadonlyArray<PullRequestComment> | null,
+  options: PullRequestWatchEvaluationOptions = {},
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
   const headSha = detail.headSha ?? watch.headSha;
@@ -92,11 +137,21 @@ export function evaluatePullRequestWatch(
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // GitHub times are per second, so remarks at the boundary time are told apart by ID.
+  const ownTurns = options.ownTurns;
+  const writtenByThread = (at: number) =>
+    ownTurns === undefined ||
+    ownTurns.some(
+      (turn) => at >= turn.start && (turn.end === null || at <= turn.end + OWN_TURN_GRACE_MS),
+    );
+  // Agents' tool writes are skipped whoever posted them, so two agents never wake each other.
+  const ownRemark = (remark: PullRequestComment, at: number) =>
+    remark.origin === "agent" ||
+    (remark.origin !== "f5" && remark.author?.login.toLowerCase() === own && writtenByThread(at));
   const fresh = (remarks ?? []).filter((remark) => {
     const at = Date.parse(activeAt(remark));
     return (
       (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
-      remark.author?.login.toLowerCase() !== own
+      !ownRemark(remark, at)
     );
   });
   if (fresh.length > 0) changes.push({ kind: "remarks", remarks: fresh });
@@ -131,8 +186,9 @@ export function evaluatePullRequestWatch(
       remarkIds,
       conflicting,
       wakes,
+      ...(watch.authored ? { authored: true } : {}),
     },
-    exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
+    exhausted: commentsOnly && wakes >= (options.wakeLimit ?? PULL_REQUEST_WATCH_WAKE_LIMIT),
   };
 }
 
@@ -194,25 +250,71 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   conflicting: "merge conflict",
 };
 
+/** The project's ship policy, as it shapes a watch's wake messages. */
+export interface PullRequestWatchPolicy {
+  readonly mode: Exclude<ShipPolicyMode, "off">;
+  readonly maxSweepRounds: number;
+}
+
+/** What the agent should do about each change, under a ship policy. */
+function policyInstructions(
+  changes: ReadonlyArray<PullRequestWatchChange>,
+  policy: PullRequestWatchPolicy,
+  context: { readonly baseBranch: string; readonly round: number },
+): Array<string> {
+  const kinds = new Set(changes.map((change) => change.kind));
+  const lines: Array<string> = [];
+  if (kinds.has("remarks"))
+    lines.push(
+      `- Comments (review round ${context.round} of ${policy.maxSweepRounds}): apply what you agree with, push, then reply to every comment (say why when you decline) and resolve its thread.`,
+    );
+  if (kinds.has("checks-failed"))
+    lines.push(
+      "- Failed checks: read the logs with ci_logs and fix failures your change caused. Rerun failed jobs once (ci_rerun) only when the log shows a flake unrelated to your change, such as a runner timeout; otherwise investigate. Follow the repository's own CI notes if it has them.",
+    );
+  if (kinds.has("conflicting"))
+    lines.push(
+      `- Conflict: merge origin/${context.baseBranch} into the branch (never rebase or force-push), resolve, push.`,
+    );
+  if (kinds.has("checks-passed"))
+    lines.push(
+      "- Checks passed: if every comment is answered, report the PR as ready for the user to merge.",
+    );
+  return lines;
+}
+
 export function pullRequestWatchMessage(input: {
   readonly number: number;
   readonly url: string;
   readonly baseBranch: string;
   readonly headSha: string | null;
   readonly report: PullRequestWatchReport;
+  readonly policy?: PullRequestWatchPolicy | undefined;
 }): { readonly text: string; readonly notification: PullRequestWatchNotification } {
   const { changes, exhausted } = input.report;
   const context = {
     baseBranch: input.baseBranch,
     commit: input.headSha === null ? "" : ` on ${input.headSha.slice(0, 7)}`,
   };
+  const policy = input.policy;
+  const guidance = policy
+    ? [
+        "What to do:",
+        ...policyInstructions(changes, policy, {
+          baseBranch: input.baseBranch,
+          round: Math.max(1, input.report.next.wakes),
+        }),
+        "F5 keeps watching and wakes you on the next change, so end your turn when you are done; do not poll. Stop only when the PR is merged or handed back.",
+      ].join("\n")
+    : "Look into each item and act on it as your task requires. F5 keeps watching and wakes you on the next change, so end your turn when you are done. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";
   const text = [
     `Update on pull request #${input.number} (${input.url}), which F5 is watching for you:`,
     ...changes.flatMap((change) => changeLines(change, context)),
     "",
+    // Under a policy an exhausted watch hands the PR back instead of sending this.
     exhausted
       ? `F5 stopped watching after ${PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again.`
-      : "Look into each item and act on it as your task requires. F5 keeps watching and wakes you on the next change, so end your turn when you are done. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.",
+      : guidance,
   ].join("\n");
   const failed = changes.some(
     (change) => change.kind === "checks-failed" || change.kind === "conflicting",
@@ -231,4 +333,26 @@ export function pullRequestWatchMessage(input: {
       summary: `#${input.number}: ${summary.join(", ")}`,
     },
   };
+}
+
+/**
+ * The wake for a thread whose watched PR sat on a PR that just merged. It retargets onto the
+ * merged PR's own base, which in a deeper stack is the next PR down, not the default branch.
+ */
+export function stackedBaseMergedMessage(input: {
+  readonly merged: { readonly number: number; readonly url: string };
+  readonly oldBase: string;
+  readonly newBase: string;
+  readonly number: number | undefined;
+}): string {
+  const pr = input.number === undefined ? "your PR" : `#${input.number}`;
+  return [
+    `Pull request #${input.merged.number} (${input.merged.url}), the base of ${pr} that F5 is watching for you, has merged into ${input.newBase}.`,
+    "What to do:",
+    `- Merge origin/${input.oldBase} into your branch if it has commits you lack, then fetch origin/${input.newBase}.`,
+    `- If #${input.merged.number} was squash-merged, record the squash commit with \`git merge -s ours <squash commit>\` first, so its changes are not replayed as conflicts. Check that a trial merge (\`git merge-tree -X ours\`) leaves your diff unchanged before you do.`,
+    `- Merge origin/${input.newBase}, check that the PR diff holds only your changes, retarget ${pr} to ${input.newBase} (for example \`gh pr edit <number> --base ${input.newBase}\`), and push.`,
+    "- Never rebase or force-push. Follow the repository's own notes on stacked PRs if it has them.",
+    "F5 keeps watching and wakes you on the next change, so end your turn when you are done.",
+  ].join("\n");
 }
