@@ -50,6 +50,8 @@ import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
 import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
 import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
+import { reviewStatusFor } from "./mcp/pullRequestReadiness.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { makeThreadImagePublisher } from "./mcp/publishThreadImage.ts";
 import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
 import { ProjectionThreadProposedPlanRepositoryLive } from "./persistence/Layers/ProjectionThreadProposedPlans.ts";
@@ -3126,6 +3128,22 @@ export const createServer = Effect.fn(function* (
                 extensions: prHubExtensions.value,
                 git: gitManager,
                 engine: orchestrationEngine,
+                readiness: {
+                  // Ship policy is user-only, so the checked-in project file never matters.
+                  policyFor: (thread) =>
+                    serverSettings.getSettings.pipe(
+                      Effect.map(
+                        (global) =>
+                          resolveProjectSettings({ global, projectId: thread.projectId }).settings
+                            .shipPolicy,
+                      ),
+                      Effect.orElseSucceed(() => null),
+                    ),
+                  reviewFor: (url) =>
+                    orchestrationEngine
+                      .getReadModel()
+                      .pipe(Effect.map((model) => reviewStatusFor(model.codeReviewWorkflows, url))),
+                },
               }),
               html,
               publishImage,

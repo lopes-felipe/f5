@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { ShipPolicy } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 import {
   type OrchestrationCommand,
@@ -54,6 +55,20 @@ function fixture(
     pullRequests?: readonly Record<string, unknown>[];
     knownStates?: readonly { key: PullRequestKey | string; state: PrPullRequestState }[];
     failDispatchNumber?: number;
+    /** Wires the ship-policy merge gate with this policy and PR state. */
+    gate?: {
+      /** Null when the settings cannot be read. */
+      readonly policy: ShipPolicy | null;
+      readonly headRefName?: string;
+      readonly labels?: readonly string[];
+      readonly labelsTruncated?: boolean;
+      readonly unresolved?: number;
+      readonly checkStatus?: "success" | "pending" | "failure" | "none";
+      /** PR Hub served a cached read after a forge error. */
+      readonly stale?: boolean;
+      /** PR Hub does not track the PR, so its reads fail. */
+      readonly untracked?: boolean;
+    };
     /** False for a thread whose workspace has no recognized forge repository. */
     home?: boolean;
     /** The forge identity lookup fails with this error. */
@@ -84,9 +99,52 @@ function fixture(
         pullRequests: options.knownStates ?? [],
         recentlyResolved: [],
       }),
+      getDetail: () =>
+        options.gate?.untracked
+          ? Effect.die("Pull request is not tracked by PR Hub")
+          : Effect.succeed({
+              stale: options.gate?.stale ?? false,
+              detail: {
+                url: detail.url,
+                state: "open",
+                isDraft: false,
+                labels: (options.gate?.labels ?? []).map((name) => ({ name, color: null })),
+                headRefName: options.gate?.headRefName ?? detail.headRefName,
+                mergeable: "mergeable",
+                checks:
+                  options.gate?.checkStatus === "none"
+                    ? []
+                    : [
+                        {
+                          name: "CI result",
+                          status: options.gate?.checkStatus ?? "success",
+                          required: true,
+                          description: null,
+                          url: null,
+                        },
+                      ],
+                truncatedSections: options.gate?.labelsTruncated ? ["labels"] : [],
+                providerDetails: { headRefOid: detail.headRefOid },
+              },
+            }),
+      getUnresolvedThreads: (input: { mode?: string }) =>
+        options.gate?.untracked
+          ? Effect.die("Pull request is not tracked by PR Hub")
+          : Effect.succeed({
+              threads: Array.from({ length: options.gate?.unresolved ?? 0 }, () => ({})),
+              omittedCount: 0,
+              truncated: false,
+              // Only a forced read is fresh; the 30-second cache can miss new threads.
+              stale: input.mode !== "force",
+            }),
     },
     provider: {
-      getDetail: () => Effect.succeed({ ...detail, raw: { labels, reviewers: [] } }),
+      getDetail: () =>
+        Effect.succeed({
+          ...detail,
+          headRefName: options.gate?.headRefName ?? detail.headRefName,
+          raw: { labels: options.gate?.labels ?? labels, reviewers: [] },
+        }),
       listReviewerCandidates: () => Effect.succeed(options.candidates),
       getComments: () => Effect.succeed(options.comments ?? []),
       getReviewThreads: () => Effect.succeed(options.reviewThreads ?? []),
@@ -200,6 +258,14 @@ function fixture(
           return { ...operation, status: "succeeded" };
         }),
     },
+    ...(options.gate
+      ? {
+          readiness: {
+            policyFor: () => Effect.succeed(options.gate!.policy),
+            reviewFor: () => Effect.succeed({ status: "completed" as const }),
+          },
+        }
+      : {}),
   });
   const call = (
     request: Parameters<typeof handler>[3],
@@ -226,6 +292,11 @@ function fixture(
     identityLookups: () => identityLookups,
   };
 }
+
+const plainMergeRequest = {
+  name: "pull_request_merge" as const,
+  input: { expectedHeadSha: "current-head" },
+};
 
 describe("pull request MCP routing", () => {
   it("links a PR it opens with the command prefix that starts the ship policy", async () => {
@@ -346,6 +417,97 @@ describe("pull request MCP routing", () => {
       expectedHeadOid: "current-head",
       payload: { kind: "stack", action: "merge", method: "squash", fingerprint: "stack-version" },
     });
+  });
+
+  it("gates agent merges on the ship policy and never merges excluded PRs", async () => {
+    const decode = Schema.decodeUnknownSync(ShipPolicy);
+    const merging = decode({ mode: "pr-review-merge" });
+    const plainMerge = {
+      name: "pull_request_merge" as const,
+      input: { expectedHeadSha: "current-head" },
+    };
+
+    const unready = fixture({ gate: { policy: merging, unresolved: 1 } });
+    await expect(unready.call(plainMerge)).rejects.toThrow(/Not ready to merge: 1 review thread/u);
+    expect(unready.prepared).toEqual([]);
+
+    const pending = fixture({ gate: { policy: merging, checkStatus: "pending" } });
+    await expect(pending.call(plainMerge)).rejects.toThrow(/Checks still running/u);
+    await expect(
+      pending.call({ ...plainMerge, input: { ...plainMerge.input, auto: true } }),
+    ).resolves.toMatchObject({ number: 12 });
+
+    const release = fixture({
+      gate: { policy: decode({ mode: "pr" }), headRefName: "release/prepare-0.1.16" },
+    });
+    await expect(release.call(plainMerge)).rejects.toThrow(/Agents never merge this PR/u);
+    expect(release.prepared).toEqual([]);
+
+    // Outside a merging policy, a merge the user asked for still goes through.
+    const asked = fixture({ gate: { policy: decode({ mode: "pr" }), unresolved: 3 } });
+    await expect(asked.call(plainMerge)).resolves.toMatchObject({ number: 12 });
+
+    const readyCheck = fixture({ gate: { policy: merging } });
+    await expect(readyCheck.call({ name: "pull_request_ready", input: {} })).resolves.toMatchObject(
+      { ready: true, blockers: [], headSha: "current-head" },
+    );
+  });
+
+  it("refuses merges on data it cannot verify, stacks and auto-merge without checks", async () => {
+    const merging = Schema.decodeUnknownSync(ShipPolicy)({ mode: "pr-review-merge" });
+    const plainMerge = {
+      name: "pull_request_merge" as const,
+      input: { expectedHeadSha: "current-head" },
+    };
+    const stale = fixture({ gate: { policy: merging, stale: true } });
+    await expect(stale.call(plainMerge)).rejects.toThrow(/could not verify the PR details/u);
+    expect(stale.prepared).toEqual([]);
+
+    const stack = fixture({ gate: { policy: merging } });
+    await expect(stack.merge("current-head")).rejects.toThrow(/one PR at a time/u);
+    expect(stack.prepared).toEqual([]);
+
+    const noChecks = fixture({ gate: { policy: merging, checkStatus: "none" } });
+    await expect(
+      noChecks.call({ ...plainMerge, input: { ...plainMerge.input, auto: true } }),
+    ).rejects.toThrow(/No checks have reported/u);
+
+    const truncated = fixture({ gate: { policy: merging, labelsTruncated: true } });
+    await expect(truncated.call(plainMerge)).rejects.toThrow(/could not read every label/u);
+  });
+
+  it("keeps the built-in exclusions when the policy cannot be read", async () => {
+    const release = fixture({ gate: { policy: null, headRefName: "release/prepare-0.1.16" } });
+    await expect(release.call(plainMergeRequest)).rejects.toThrow(/Agents never merge this PR/u);
+    // The user's list cannot lift them either.
+    const lifted = fixture({
+      gate: {
+        policy: Schema.decodeUnknownSync(ShipPolicy)({
+          mode: "pr",
+          excludeLabels: [],
+          excludeBranchPrefixes: [],
+        }),
+        labels: ["no-automerge"],
+      },
+    });
+    await expect(lifted.call(plainMergeRequest)).rejects.toThrow(/labelled no-automerge/u);
+  });
+
+  it("merges a PR PR Hub does not track when the user asks outside a merging policy", async () => {
+    const asked = fixture({
+      gate: { policy: Schema.decodeUnknownSync(ShipPolicy)({ mode: "pr" }), untracked: true },
+    });
+    await expect(asked.call(plainMergeRequest)).resolves.toMatchObject({ number: 12 });
+    expect(asked.prepared).toHaveLength(1);
+  });
+
+  it("reports PRs outside the thread's repository as not mergeable by agents", async () => {
+    const other = fixture({
+      gate: { policy: Schema.decodeUnknownSync(ShipPolicy)({ mode: "pr-review-merge" }) },
+    });
+    await expect(
+      other.call({ name: "pull_request_ready", input: {} }, { ...ref, repository: "team/other" }),
+    ).resolves.toMatchObject({ ready: false, blockers: [{ kind: "policy-off" }] });
   });
 
   it("refuses a stale merge revision before preparing any write", async () => {

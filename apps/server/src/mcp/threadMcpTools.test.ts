@@ -195,6 +195,7 @@ it.effect(
             "pull_request_update",
             "pull_request_respond",
             "pull_request_review",
+            "pull_request_ready",
             "pull_request_merge",
             "ci_logs",
             "repository_file_read",

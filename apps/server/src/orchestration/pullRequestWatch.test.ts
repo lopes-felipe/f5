@@ -424,9 +424,35 @@ describe("own comments and ship policy", () => {
         report: passed,
         policy: { mode, maxSweepRounds: 3 },
       }).text;
-    assert.include(message("pr-review-merge"), "ready for the user to merge");
+    assert.include(message("pr-review-merge"), "call pull_request_ready");
     assert.include(message("pr"), "ready for the user to merge");
     assert.notInclude(message("pr-review-merge"), "docs/agents");
+    const blocked = pullRequestWatchMessage({
+      number: 12,
+      url: "https://github.com/o/r/pull/12",
+      baseBranch: "main",
+      headSha: passed.next.headSha,
+      report: passed,
+      policy: { mode: "pr-review-merge", maxSweepRounds: 3, mergeBlocked: "labelled no-automerge" },
+    }).text;
+    assert.notInclude(blocked, "pull_request_merge");
+    assert.include(blocked, "agents do not merge this PR (labelled no-automerge)");
+
+    // Comments after CI went green remind the agent to check readiness again.
+    const later = evaluatePullRequestWatch(
+      passed.next,
+      detail({ checks: [check("lint", "success")] }),
+      [remark("reviewer", "2026-10-02T12:10:00Z")],
+    );
+    const reminder = pullRequestWatchMessage({
+      number: 12,
+      url: "https://github.com/o/r/pull/12",
+      baseBranch: "main",
+      headSha: later.next.headSha,
+      report: later,
+      policy: { mode: "pr-review-merge", maxSweepRounds: 3 },
+    }).text;
+    assert.include(reminder, "call pull_request_ready again");
   });
 
   it("wakes for F5's posted review even during a running turn, and never for agent tool writes", () => {
