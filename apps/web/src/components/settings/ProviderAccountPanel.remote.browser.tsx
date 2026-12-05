@@ -14,7 +14,11 @@ const mocks = vi.hoisted(() => ({
   refreshProfiles: vi.fn(async () => {}),
   forward: vi.fn(),
   close: vi.fn(async (_environmentId: string, _port: number) => {}),
-  listeners: new Set<{ environmentId: string | undefined; listener: (event: never) => void }>(),
+  listeners: new Set<{
+    environmentId: string | undefined;
+    listener: (event: never) => void;
+    onOwnerLost?: (() => void) | undefined;
+  }>(),
 }));
 function emit(event: AccountEvent) {
   // A copy: a listener may unsubscribe itself while handling the event.
@@ -41,8 +45,12 @@ vi.mock("../../profileState", async (importOriginal) => ({
 }));
 vi.mock("../../wsNativeApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../wsNativeApi")>()),
-  onProviderAccountEvent: (listener: (event: never) => void, environmentId?: string) => {
-    const entry = { environmentId, listener };
+  onProviderAccountEvent: (
+    listener: (event: never) => void,
+    environmentId?: string,
+    onOwnerLost?: () => void,
+  ) => {
+    const entry = { environmentId, listener, onOwnerLost };
     mocks.listeners.add(entry);
     return () => mocks.listeners.delete(entry);
   },
@@ -92,6 +100,27 @@ it("signs in on the remote and holds the callback forward until the login exits"
   await vi.waitFor(() => expect(mocks.forward).toHaveBeenCalledWith(REMOTE, 1455));
   expect(mocks.close).not.toHaveBeenCalled();
   emit({ handle: "login-1", instanceId, type: "exited", data: "0" });
+  await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith(REMOTE, 1455));
+});
+
+it("ends the sign-in and frees the forward when the host's socket is replaced", async () => {
+  const onLoginFinished = vi.fn();
+  await render(
+    <ProviderAccountPanel
+      instanceId={instanceId}
+      environmentId={REMOTE}
+      driver="codex"
+      onLoginFinished={onLoginFinished}
+    />,
+  );
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await vi.waitFor(() => expect(mocks.forward).toHaveBeenCalledWith(REMOTE, 1455));
+  await expect.element(page.getByText("Signing in")).toBeVisible();
+  // The host cancels the login with the old socket; its exit never reaches this computer.
+  for (const { onOwnerLost } of Array.from(mocks.listeners)) onOwnerLost?.();
+  await expect.element(page.getByText(/connection to this host dropped/)).toBeVisible();
+  await expect.element(page.getByText("Signing in")).not.toBeInTheDocument();
+  expect(onLoginFinished).toHaveBeenCalledWith(false);
   await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith(REMOTE, 1455));
 });
 
@@ -179,6 +208,39 @@ it("refuses Codex browser sign-in on a runtime that does not report the callback
   await expect.element(page.getByText(/needs a newer F5 runtime there/)).toBeVisible();
   expect(mocks.cancel).toHaveBeenCalledWith({ handle: "login-1", environmentId: REMOTE });
   expect(mocks.forward).not.toHaveBeenCalled();
+});
+
+it("refuses Antigravity's Google sign-in on a remote but keeps API-key Connect", async () => {
+  const antigravity = ProviderInstanceId.makeUnsafe("antigravity");
+  const screen = await render(
+    <ProviderAccountPanel
+      instanceId={antigravity}
+      environmentId={REMOTE}
+      driver="antigravity"
+      authType="google"
+    />,
+  );
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect.element(page.getByText(/Use a Gemini API key for Antigravity/)).toBeVisible();
+  // Refused before the login starts, so nothing hangs on the host.
+  expect(mocks.loginStart).not.toHaveBeenCalled();
+  await screen.rerender(
+    <ProviderAccountPanel
+      instanceId={antigravity}
+      environmentId={REMOTE}
+      driver="antigravity"
+      authType="gemini-api-key"
+    />,
+  );
+  mocks.loginStart.mockResolvedValue({ handle: "login-1" });
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(mocks.loginStart).toHaveBeenCalledWith({
+      instanceId: antigravity,
+      environmentId: REMOTE,
+    }),
+  );
+  emit({ handle: "login-1", instanceId: antigravity, type: "exited", data: "0" });
 });
 
 it("keeps device-code sign-in on such a runtime", async () => {

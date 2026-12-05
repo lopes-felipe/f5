@@ -849,10 +849,19 @@ export class RemoteEnvironments {
     });
   }
 
-  closeCallbackForward(id: string, port: number): Promise<void> {
+  /**
+   * `expired` is the expiry timer that asked for this close. A reopen queued ahead of it arms
+   * a new timer, so the close then belongs to a login that ended and is skipped.
+   */
+  closeCallbackForward(
+    id: string,
+    port: number,
+    expired?: ReturnType<typeof setTimeout>,
+  ): Promise<void> {
     return this.queue(id, async () => {
       const active = this.active.get(id);
       if (!active?.callbacks.has(port)) return;
+      if (expired !== undefined && active.callbacks.get(port) !== expired) return;
       clearTimeout(active.callbacks.get(port));
       try {
         await active.connection.cancelForward(port, port);
@@ -871,7 +880,7 @@ export class RemoteEnvironments {
     clearTimeout(active.callbacks.get(port));
     const timer = setTimeout(() => {
       if (active.callbacks.get(port) === timer)
-        void this.closeCallbackForward(id, port).catch(() => undefined);
+        void this.closeCallbackForward(id, port, timer).catch(() => undefined);
     }, ms);
     timer.unref();
     active.callbacks.set(port, timer);

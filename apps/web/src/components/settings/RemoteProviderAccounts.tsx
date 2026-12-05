@@ -4,7 +4,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { RotateCwIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { readNativeApi } from "../../nativeApi";
 import { onServerConfigUpdated } from "../../wsNativeApi";
@@ -41,18 +41,24 @@ export function RemoteProviderAccounts({
   const [providers, setProviders] = useState<readonly ServerProvider[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  // Bumped by every load and every pushed update. A load applies its answer only while it is
+  // the latest, so an older snapshot never overwrites a newer push or a later load.
+  const generation = useRef(0);
   const load = useCallback(async () => {
     const api = readNativeApi();
     if (!api) return;
+    const current = ++generation.current;
     setLoading(true);
     setError("");
     try {
       const config = await api.server.getConfig(environmentId);
-      setProviders(config.providers.filter((provider) => provider.enabled));
+      if (current === generation.current)
+        setProviders(config.providers.filter((provider) => provider.enabled));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : `Could not read providers on ${name}.`);
+      if (current === generation.current)
+        setError(cause instanceof Error ? cause.message : `Could not read providers on ${name}.`);
     } finally {
-      setLoading(false);
+      if (current === generation.current) setLoading(false);
     }
   }, [environmentId, name]);
   useEffect(() => {
@@ -62,10 +68,12 @@ export function RemoteProviderAccounts({
   // the exit event, so follow its updates instead of trusting the reload on exit alone.
   useEffect(
     () =>
-      onServerConfigUpdated(
-        (payload) => setProviders(payload.providers.filter((provider) => provider.enabled)),
-        environmentId,
-      ),
+      onServerConfigUpdated((payload) => {
+        generation.current++;
+        setLoading(false);
+        setError("");
+        setProviders(payload.providers.filter((provider) => provider.enabled));
+      }, environmentId),
     [environmentId],
   );
 

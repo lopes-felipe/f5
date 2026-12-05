@@ -170,6 +170,20 @@ describe("environment routing", () => {
     }
   });
 
+  it("keeps an account call local when it names no environment, even with a remote thread", async () => {
+    const { api } = await setup({
+      threads: [{ id: "remote-thread", projectId: "remote-project", environmentId: REMOTE }],
+    });
+    // A caller passing a wider object: the thread must not move the sign-out to the remote.
+    await api.profiles!.logout({ instanceId: "codex", threadId: "remote-thread" } as never);
+    expect(remoteRequest).not.toHaveBeenCalled();
+    expect(localRequest).toHaveBeenCalledWith(
+      WS_METHODS.providerAccountLogout,
+      expect.objectContaining({ instanceId: "codex" }),
+      undefined,
+    );
+  });
+
   it("subscribes to sign-in events and config updates on the remote", async () => {
     await setup();
     const { onProviderAccountEvent, onServerConfigUpdated } = await import("./wsNativeApi");
@@ -186,6 +200,23 @@ describe("environment routing", () => {
     stopEvents();
     stopConfig();
     expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a replaced remote socket to sign-in subscribers", async () => {
+    await setup();
+    const { onProviderAccountEvent } = await import("./wsNativeApi");
+    const ownerLost = vi.fn();
+    const stop = onProviderAccountEvent(vi.fn(), REMOTE, ownerLost);
+    await vi.waitFor(() => expect(remoteSubscribe).toHaveBeenCalledTimes(2));
+    expect(remoteSubscribe.mock.calls.map(([channel]) => channel)).toEqual([
+      WS_CHANNELS.providerAccountEvent,
+      WS_CHANNELS.serverWelcome,
+    ]);
+    expect(ownerLost).not.toHaveBeenCalled();
+    // A new socket opens with its own welcome.
+    remoteSubscribe.mock.calls[1]![1]({ data: {} });
+    expect(ownerLost).toHaveBeenCalledOnce();
+    stop();
   });
 
   it("reads a remote's server config there and the local one without a body", async () => {

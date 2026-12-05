@@ -649,6 +649,37 @@ it("closes a callback forward on its own after the login timeout, then idles out
   await vi.waitFor(() => expect(service.list()[0]?.status).toBe("disconnected"));
 });
 
+it("keeps a callback forward reopened while its expiry close waited in the queue", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector, callbackForwardMs: 100 });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.forwardPort(id, 5173);
+  await service.openCallbackForward(id, 1455);
+  // A slow operation holds the queue.
+  let release!: () => void;
+  vi.mocked(connection.cancelForward).mockImplementationOnce(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const slow = service.closeForward(id, 5173);
+  // A new login reopens the forward and waits behind it; then the old expiry fires and queues
+  // its close behind the reopen.
+  const reopened = service.openCallbackForward(id, 1455);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  release();
+  await slow;
+  await reopened;
+  // Queued after the expiry close, so the close has run once this settles.
+  await service.closeForward(id, 5173);
+  // The expiry belonged to the earlier login, so the reopened forward stays bound.
+  expect(connection.cancelForward).not.toHaveBeenCalledWith(1455, 1455);
+  // Its own expiry still closes it.
+  await vi.waitFor(() => expect(connection.cancelForward).toHaveBeenCalledWith(1455, 1455));
+});
+
 it("retries a callback forward whose cancel failed instead of dropping it", async () => {
   const { connection } = fakeConnection();
   const connector = vi

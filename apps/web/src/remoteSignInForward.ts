@@ -19,10 +19,15 @@ export async function holdSignInCallback(
   handle: string,
   port: number,
 ): Promise<void> {
-  // Listen first, so an exit that arrives while the forward opens still releases it.
-  const stop = onProviderAccountEvent((event) => {
-    if (event.handle === handle && event.type !== "output") releaseSignInCallback(handle);
-  }, environmentId);
+  // Listen first, so an exit that arrives while the forward opens still releases it. A replaced
+  // socket ends the login too: the host cancels it and its exit went to the old socket.
+  const stop = onProviderAccountEvent(
+    (event) => {
+      if (event.handle === handle && event.type !== "output") releaseSignInCallback(handle);
+    },
+    environmentId,
+    () => releaseSignInCallback(handle),
+  );
   const request = forwardCallbackPort(environmentId, port);
   const entry: Held = {
     environmentId,

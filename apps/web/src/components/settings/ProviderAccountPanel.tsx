@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   LOCAL_ENVIRONMENT_ID,
   type ProfileSummary,
+  type ProviderAccountEvent,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import { holdSignInCallback } from "../../remoteSignInForward";
@@ -21,6 +22,9 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
 type AccountStatus = ProfileSummary["providerAccounts"][number]["status"];
+type ProviderAccountEventPayload = typeof ProviderAccountEvent.Type;
+/** Exit data for a remote sign-in that ended because its socket closed; never "0". */
+const CONNECTION_LOST = "connection lost";
 
 export function ProviderAccountPanel({
   instanceId,
@@ -95,32 +99,41 @@ export function ProviderAccountPanel({
   const signInLabel =
     driver === "antigravity" && authType === "gemini-api-key" ? "Connect" : "Sign in";
 
-  useEffect(
-    () =>
-      onProviderAccountEvent((event) => {
-        if (event.instanceId !== instanceId) return;
-        if (event.type === "output") setOutput((value) => (value + event.data).slice(-100000));
-        else {
-          if (event.type === "exited") {
-            finishedHandles.current.add(event.handle);
-            exitCodes.current.set(event.handle, event.data);
-            if (ownLoginHandles.current.delete(event.handle)) {
-              onLoginFinishedRef.current?.(event.data === "0");
-              onAccountChangedRef.current?.();
-            }
-            if (ownLogoutHandles.current.delete(event.handle)) onAccountChangedRef.current?.();
+  useEffect(() => {
+    const handleEvent = (event: ProviderAccountEventPayload) => {
+      if (event.instanceId !== instanceId) return;
+      if (event.type === "output") setOutput((value) => (value + event.data).slice(-100000));
+      else {
+        if (event.type === "exited") {
+          finishedHandles.current.add(event.handle);
+          exitCodes.current.set(event.handle, event.data);
+          if (ownLoginHandles.current.delete(event.handle)) {
+            onLoginFinishedRef.current?.(event.data === "0");
+            onAccountChangedRef.current?.();
           }
-          if (finishedHandles.current.size > 32)
-            finishedHandles.current.delete(finishedHandles.current.values().next().value!);
-          if (exitCodes.current.size > 32)
-            exitCodes.current.delete(exitCodes.current.keys().next().value!);
-          setHandle((current) => (current === event.handle ? null : current));
-          if (event.type === "error") setError(event.data);
-          else setOutput((value) => value + `\nAccount setup exited: ${event.data}`);
+          if (ownLogoutHandles.current.delete(event.handle)) onAccountChangedRef.current?.();
         }
-      }, remoteId),
-    [instanceId, remoteId],
-  );
+        if (finishedHandles.current.size > 32)
+          finishedHandles.current.delete(finishedHandles.current.values().next().value!);
+        if (exitCodes.current.size > 32)
+          exitCodes.current.delete(exitCodes.current.keys().next().value!);
+        setHandle((current) => (current === event.handle ? null : current));
+        if (event.type === "error") setError(event.data);
+        else if (event.data !== CONNECTION_LOST)
+          setOutput((value) => value + `\nAccount setup exited: ${event.data}`);
+      }
+    };
+    // The host cancels a sign-in when the socket that started it closes, and the exit goes to
+    // that socket, so end this panel's own sign-ins and sign-outs here as failed.
+    const ownerLost = () => {
+      const running = [...ownLoginHandles.current, ...ownLogoutHandles.current];
+      for (const handle of running)
+        handleEvent({ handle, instanceId, type: "exited", data: CONNECTION_LOST });
+      if (running.length)
+        setError("The connection to this host dropped, which stopped the sign-in. Try again.");
+    };
+    return onProviderAccountEvent(handleEvent, remoteId, remoteId ? ownerLost : undefined);
+  }, [instanceId, remoteId]);
 
   // The setup log is the main event while a login is running, and irrelevant
   // once it finishes — but never force it closed if the user opened it.
@@ -185,6 +198,12 @@ export function ProviderAccountPanel({
 
   const startLogin = (method?: "device-code") =>
     run(async () => {
+      if (remoteId && driver === "antigravity" && authType !== "gemini-api-key")
+        // Its Google sign-in redirects to a random localhost port, which F5 cannot forward,
+        // and Antigravity offers no device code. Refuse instead of leaving the login hanging.
+        throw new Error(
+          "Antigravity's Google sign-in returns to a random port on this computer, which F5 cannot forward to this host. Use a Gemini API key for Antigravity on this host instead.",
+        );
       if (method && handle) await api.cancel(withEnvironment({ handle }));
       if (method) setHandle(null);
       setOutput("");

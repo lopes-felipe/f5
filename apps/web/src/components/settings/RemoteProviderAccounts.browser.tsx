@@ -124,6 +124,37 @@ it("reloads after an account change and follows the host's provider updates", as
   await expect.element(page.getByText("Signed out")).toBeVisible();
 });
 
+it("ignores a snapshot that a newer push or a later load superseded", async () => {
+  const answers: Array<(value: unknown) => void> = [];
+  mocks.getConfig.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  await render(<RemoteProviderAccounts environmentId={REMOTE} name="build box" />);
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  // The host pushes a sign-out while the mount's load is still in flight.
+  mocks.configListener?.({
+    issues: [],
+    providers: [
+      provider({ driver: "codex" as never, auth: { status: "unauthenticated" } as never }),
+    ],
+  } satisfies Partial<ServerConfigUpdatedPayload> as never);
+  await expect.element(page.getByText("Signed out")).toBeVisible();
+  // The older snapshot arrives late and must not bring "Signed in" back.
+  answers[0]!({ providers: [provider({ driver: "codex" as never })] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByText("Signed out")).toBeVisible();
+  // Of two overlapping loads, only the later one's answer is shown.
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await page.getByRole("button", { name: "Account actions for codex" }).click();
+  await vi.waitFor(() => expect(answers).toHaveLength(3));
+  answers[2]!({
+    providers: [
+      provider({ driver: "codex" as never, auth: { status: "unauthenticated" } as never }),
+    ],
+  });
+  answers[1]!({ providers: [provider({ driver: "codex" as never })] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByText("Signed out")).toBeVisible();
+});
+
 it("shows the error and the empty state", async () => {
   mocks.getConfig.mockRejectedValueOnce(new Error("The remote disconnected."));
   await render(<RemoteProviderAccounts environmentId={REMOTE} name="build box" />);
