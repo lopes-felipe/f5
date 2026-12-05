@@ -1,0 +1,40 @@
+name: PR size
+# Labels each pull request size:XS ... size:XXL by effective changed lines (scripts/lib/pr-size.ts).
+# pull_request_target so fork PRs can be labeled too: it runs the default branch's script and
+# reads only the files API, never the pull request's code.
+on:
+  pull_request_target:
+    # edited: retargeting a stacked PR changes its diff without a push.
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+permissions:
+  contents: read
+# Run-level group: a newer push supersedes an older run so labels never come from a stale diff.
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  label:
+    name: Label PR size
+    if: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .node-version
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Label by effective changed lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/pr-size.ts

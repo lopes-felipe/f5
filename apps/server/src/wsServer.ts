@@ -4626,12 +4626,20 @@ export const createServer = Effect.fn(function* (
       case WS_METHODS.environmentsSuggestHosts:
         return yield* remoteCall((service) => service.suggestHosts());
       case WS_METHODS.environmentsForwardPort: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.forwardPort(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.openCallbackForward(id, remotePort)
+            : service.forwardPort(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsCloseForward: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.closeForward(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.closeCallbackForward(id, remotePort)
+            : service.closeForward(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsAdd: {
         const { _tag, ...settings } = request.body;
