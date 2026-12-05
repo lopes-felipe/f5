@@ -77,4 +77,10 @@ jobs:
           PR_NUMBERS: ${{ github.event.pull_request.number || inputs.pr }}
           HEAD_SHA: ${{ github.event.check_run.head_sha }}
           REVIEW_GATE_MAINTAINERS: ${{ vars.REVIEW_GATE_MAINTAINERS }}
-        run: node scripts/review-gate.ts
+        # The default branch has no gate until the PR that adds it merges; publish nothing then.
+        run: |
+          if [ ! -f scripts/review-gate.ts ]; then
+            echo "scripts/review-gate.ts is not on the default branch yet; nothing to evaluate."
+            exit 0
+          fi
+          node scripts/review-gate.ts
