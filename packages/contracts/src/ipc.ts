@@ -1191,17 +1191,21 @@ export interface NativeApi {
     readSettingsTransfer: (input: {
       profileId: ProfileId;
     }) => Promise<import("./settingsTransfer").ProfileSettingsTransfer>;
+    // A remote `environmentId` runs the account command on that host.
     loginStart: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
       method?: "browser" | "device-code" | "install";
-    }) => Promise<{ handle: string }>;
-    input: (input: { handle: string; data: string }) => Promise<void>;
-    cancel: (input: { handle: string }) => Promise<void>;
+      environmentId?: string;
+    }) => Promise<{ handle: string; callbackPort?: number }>;
+    input: (input: { handle: string; data: string; environmentId?: string }) => Promise<void>;
+    cancel: (input: { handle: string; environmentId?: string }) => Promise<void>;
     logout: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<{ handle: string }>;
     accountStatus: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<unknown>;
   };
   dialogs: {
@@ -1368,7 +1372,8 @@ export interface NativeApi {
       status: "validated" | "repaired";
     }>;
     undoClaudeTranscriptRepair: (input: { threadId: ThreadId; backupId: string }) => Promise<void>;
-    getConfig: () => Promise<ServerConfig>;
+    /** With a remote `environmentId`, that host's configuration (providers, versions). */
+    getConfig: (environmentId?: string) => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
     getResourceUsage?: (

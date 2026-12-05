@@ -8410,6 +8410,7 @@ export default memo(function ChatView({
       ) : activeAuthFailure && activeThread.session ? (
         <AuthFailureNotice
           threadId={activeThread.id}
+          environmentId={activeThread.environmentId}
           failure={activeAuthFailure}
           providerLabel={PROVIDER_DISPLAY_NAMES[activeThread.session.provider]}
           driver={activeThread.session.provider}

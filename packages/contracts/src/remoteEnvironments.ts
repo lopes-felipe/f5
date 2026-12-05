@@ -108,6 +108,12 @@ export type RemoteEnvironmentForward = typeof RemoteEnvironmentForward.Type;
 export const RemoteEnvironmentForwardInput = Schema.Struct({
   id: RemoteEnvironmentId,
   remotePort: ForwardPort,
+  /**
+   * A sign-in callback forward: it binds the same port on this computer, is kept apart from
+   * preview forwards, is not listed in `forwards` and closes itself after the login's timeout.
+   * Close it with the same flag.
+   */
+  callback: Schema.optionalKey(Schema.Boolean),
 });
 export type RemoteEnvironmentForwardInput = typeof RemoteEnvironmentForwardInput.Type;
 
