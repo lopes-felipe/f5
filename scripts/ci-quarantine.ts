@@ -1,4 +1,4 @@
-// Validates `.github/ci-quarantine.json` in the static CI job:
+// Validates `.github/ci-quarantine.json` in the lint CI job:
 //
 //   node scripts/ci-quarantine.ts --check
 //
