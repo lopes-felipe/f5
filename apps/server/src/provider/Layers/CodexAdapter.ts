@@ -683,6 +683,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           ...(input.branchNamePrefix !== undefined
             ? { branchNamePrefix: input.branchNamePrefix }
             : {}),
+          ...(input.shipPolicyMode !== undefined ? { shipPolicyMode: input.shipPolicyMode } : {}),
           ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
           ...(input.projectMemories !== undefined
             ? { projectMemories: input.projectMemories }

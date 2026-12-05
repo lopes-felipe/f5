@@ -28,6 +28,8 @@ import { getThreadErrorBannerMessage } from "./ThreadErrorBanner";
  */
 export function AuthFailureNotice(props: {
   readonly threadId: ThreadId;
+  /** The thread's environment; on a remote, sign-in runs that host's provider CLI. */
+  readonly environmentId?: string | undefined;
   readonly failure: OrchestrationAuthFailure;
   readonly providerLabel: string;
   readonly driver: string;
@@ -137,6 +139,7 @@ export function AuthFailureNotice(props: {
             {open ? (
               <ProviderAccountPanel
                 instanceId={props.failure.providerInstanceId}
+                environmentId={props.environmentId}
                 driver={props.driver}
                 authType={props.authType}
                 status="unauthenticated"

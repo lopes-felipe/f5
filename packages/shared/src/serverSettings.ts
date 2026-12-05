@@ -304,6 +304,10 @@ export function applyServerSettingsPatch(
     ...(patch.usageModelAliases !== undefined
       ? { usageModelAliases: patch.usageModelAliases }
       : {}),
+    // Ship policy fields replace: exclusion lists and the review preset must not merge by index.
+    ...(patch.shipPolicy !== undefined
+      ? { shipPolicy: { ...current.shipPolicy, ...patch.shipPolicy } }
+      : {}),
   };
   // Upstream schedule, budget and auto-port fields merge; nullable model
   // selections and the area policy map replace, not merge.

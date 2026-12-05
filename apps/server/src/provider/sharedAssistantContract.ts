@@ -1,6 +1,8 @@
 import { BRANCH_TYPES, normalizeBranchPrefix } from "@t3tools/shared/branchNaming";
+import { buildDeliveryPolicyLine } from "@t3tools/shared/shipPolicy";
 import {
   type ProjectMemory,
+  type ShipPolicyMode,
   type ProviderInteractionMode,
   type ReadOnlyEnforcement,
   type RuntimeMode,
@@ -11,7 +13,7 @@ import { runtimeModeGloss } from "@t3tools/shared/runtimeMode";
 
 import { READ_ONLY_SHELL_GUIDE, READ_ONLY_SHELL_GUIDE_WITH_REASONS } from "./readOnlyShellGuide.ts";
 
-export const SHARED_ASSISTANT_CONTRACT_VERSION = "v8";
+export const SHARED_ASSISTANT_CONTRACT_VERSION = "v9";
 export const CODEX_SUPPLEMENT_VERSION = "v4";
 export const CLAUDE_SUPPLEMENT_VERSION = "v15";
 export const INSTRUCTION_PROFILE_CONFIG_KEY = "instructionProfile";
@@ -43,6 +45,8 @@ export type SharedInstructionInput = {
   readonly threadTitle?: string;
   /** The effective Branch prefix; empty or absent means `f5`. */
   readonly branchNamePrefix?: string;
+  /** The project's ship policy mode; drives the Delivery policy line. */
+  readonly shipPolicyMode?: ShipPolicyMode;
   readonly turnCount?: number;
   readonly priorWorkSummary?: string;
   readonly preservedTranscriptBefore?: string;
@@ -458,6 +462,10 @@ function buildRuntimeContextSection(input: SharedInstructionInput): string | und
       : null,
     input.cwd ? `- Working directory: ${formatClaudeRuntimeString(input.cwd)}` : null,
     input.cwd ? buildBranchNamingLine(input.branchNamePrefix) : null,
+    // Workflow stages (reviews, plans, merges) have their own contracts and never ship PRs.
+    input.cwd && !input.workflowExecutionProfile
+      ? buildDeliveryPolicyLine(input.shipPolicyMode)
+      : null,
     input.runtimeMode
       ? `- Runtime mode: ${input.runtimeMode} (${runtimeModeGloss(input.runtimeMode)})`
       : null,

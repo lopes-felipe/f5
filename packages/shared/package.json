@@ -214,6 +214,10 @@
       "types": "./src/usageLimit.ts",
       "import": "./src/usageLimit.ts"
     },
+    "./shipPolicy": {
+      "types": "./src/shipPolicy.ts",
+      "import": "./src/shipPolicy.ts"
+    },
     "./providerOptions": {
       "types": "./src/providerOptions.ts",
       "import": "./src/providerOptions.ts"

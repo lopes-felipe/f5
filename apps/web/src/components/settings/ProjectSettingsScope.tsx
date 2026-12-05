@@ -12,10 +12,22 @@ import { WorktreeDisposablePathsEditor } from "./WorktreeDisposablePathsEditor";
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   isKnownProviderKind,
+  SHIP_POLICY_MAX_SWEEP_ROUNDS,
+  SHIP_POLICY_MODES,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
   type ProjectSettingsResult,
   type ProviderKind,
+  type ShipPolicy,
+  type ShipPolicyMode,
+  type ShipPolicyPatch,
+  type ShipPolicyReviewPreset,
 } from "@t3tools/contracts";
+import {
+  SHIP_POLICY_MODE_LABELS,
+  withShipPolicyOverride,
+  withoutShipPolicyField,
+} from "@t3tools/shared/shipPolicy";
+import { codeReviewReviewers } from "@t3tools/shared/workflowParticipants";
 import {
   Combobox,
   ComboboxInput,
@@ -954,8 +966,106 @@ export function ProjectGitOverrides() {
           }
         />
       </SettingsCard>
+      <ProjectShippingCard />
     </fieldset>
   );
+}
+
+/**
+ * Each shipping field is its own project override: a field the project does not set keeps
+ * following the global policy, and resetting one field leaves the others alone.
+ */
+function ProjectShippingCard() {
+  const { settings, overrides, sources, saving, save } = useProjectScope();
+  // An older server returns project settings without a ship policy.
+  const policy = (settings as { shipPolicy?: ShipPolicy }).shipPolicy;
+  if (!policy) {
+    return (
+      <SettingsCard title="Shipping">
+        <p className="text-sm text-muted-foreground">
+          This server does not support shipping settings yet. Update F5 on the server to use them.
+        </p>
+      </SettingsCard>
+    );
+  }
+  const setField = (fields: ShipPolicyPatch) =>
+    void save(withShipPolicyOverride(overrides, fields));
+  const fieldBadge = (field: keyof ShipPolicyPatch) =>
+    overrides.shipPolicy?.[field] !== undefined ? (
+      <OverrideBadge
+        disabled={saving}
+        onReset={() => void save(withoutShipPolicyField(overrides, field))}
+      />
+    ) : (
+      <SourceBadge>
+        {`From ${sources.shipPolicy === "project" ? "global" : sources.shipPolicy}`}
+      </SourceBadge>
+    );
+  return (
+    <SettingsCard title="Shipping">
+      <ProjectSettingRow
+        title="Agent delivery"
+        description="How far agents take approved work without asking. Review and merge never apply to excluded PRs (release branches, the no-automerge label)."
+        source={fieldBadge("mode")}
+        control={
+          <select
+            className={cn(NATIVE_CONTROL_CLASS, "w-56")}
+            aria-label="Agent delivery"
+            value={policy.mode}
+            onChange={(e) => setField({ mode: e.target.value as ShipPolicyMode })}
+          >
+            {SHIP_POLICY_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {SHIP_POLICY_MODE_LABELS[mode]}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <ProjectSettingRow
+        title="Auto-review preset"
+        description={
+          policy.reviewPreset
+            ? describeReviewPreset(policy.reviewPreset)
+            : "Not set. In the New Workflow dialog, set up a Code Review and choose Use as auto-review preset."
+        }
+        source={fieldBadge("reviewPreset")}
+        control={
+          policy.reviewPreset ? (
+            <Button size="sm" variant="outline" onClick={() => setField({ reviewPreset: null })}>
+              Clear
+            </Button>
+          ) : null
+        }
+      />
+      <ProjectSettingRow
+        title="Review rounds before handing back"
+        description="Comment-only PR updates an agent answers before F5 stops waking it and asks you."
+        source={fieldBadge("maxSweepRounds")}
+        control={
+          <select
+            className={cn(NATIVE_CONTROL_CLASS, "w-24")}
+            aria-label="Review rounds before handing back"
+            value={policy.maxSweepRounds}
+            onChange={(e) => setField({ maxSweepRounds: Number(e.target.value) })}
+          >
+            {Array.from({ length: SHIP_POLICY_MAX_SWEEP_ROUNDS }, (_, index) => index + 1).map(
+              (rounds) => (
+                <option key={rounds} value={rounds}>
+                  {rounds}
+                </option>
+              ),
+            )}
+          </select>
+        }
+      />
+    </SettingsCard>
+  );
+}
+
+function describeReviewPreset(preset: ShipPolicyReviewPreset): string {
+  const reviewers = codeReviewReviewers(preset).map(({ reviewer }) => reviewer.model);
+  return `Reviewers: ${reviewers.join(", ")}. Merge: ${preset.consolidation.model}.`;
 }
 
 const SOURCE_CONTROL_TOGGLE_LABELS = {

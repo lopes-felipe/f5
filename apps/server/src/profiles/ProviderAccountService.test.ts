@@ -138,12 +138,15 @@ describe("profile account terminals", () => {
         });
         let handle: string;
         try {
-          ({ handle } = await service.start(
+          const started = await service.start(
             ProviderInstanceId.make("codex"),
             false,
             service,
             "device-code",
-          ));
+          );
+          ({ handle } = started);
+          // Only a browser login has a callback for a remote client to forward.
+          expect(started).not.toHaveProperty("callbackPort");
           expect(spawn).toHaveBeenCalledWith(
             expect.objectContaining({
               shell: resolveCodexCommand(binaryPath),
@@ -174,6 +177,7 @@ describe("profile account terminals", () => {
         (await acquireInstanceLock(lockPath)).release();
         expect(refresh).toHaveBeenCalled();
         const logout = await service.start(ProviderInstanceId.make("codex"), true);
+        expect(logout).not.toHaveProperty("callbackPort");
         service.input(logout.handle, "confirm-sign-out\r");
         expect(process.write).toHaveBeenCalledWith("confirm-sign-out\r");
         onExit({ exitCode: 0, signal: null });
@@ -548,7 +552,10 @@ it("holds account admission through pending auth and releases it after cancellat
     async () => false,
   );
   try {
-    const { handle } = await service.start(instanceId);
+    const started = await service.start(instanceId);
+    const { handle } = started;
+    // Antigravity has no fixed callback port, so a remote client has nothing to forward.
+    expect(started).not.toHaveProperty("callbackPort");
     const failure = await Effect.runPromise(
       Effect.void.pipe(withAccountAdmission(root, instanceId, "sendTurn"), Effect.flip),
     );

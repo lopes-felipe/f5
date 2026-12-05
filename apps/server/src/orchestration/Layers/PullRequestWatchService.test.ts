@@ -121,10 +121,18 @@ const fixture = Effect.gen(function* () {
     generation: "gen-1",
     notices: [] as string[],
     notified: [] as ThreadId[],
+    /** Extra open PRs the hub snapshot lists, such as PRs stacked on the watched one. */
+    stacked: [] as Array<{ key: string; state: string; baseRefName: string | null }>,
   };
   const hub = {
     ...nativeHub,
-    getDetail: () =>
+    getSnapshot: nativeHub.getSnapshot.pipe(
+      Effect.map((snapshot) => ({
+        ...snapshot,
+        pullRequests: [...snapshot.pullRequests, ...(state.stacked as never[])],
+      })),
+    ),
+    getDetail: (input?: { readonly key?: string }) =>
       Effect.gen(function* () {
         state.calls++;
         yield* Deferred.succeed(entered, undefined);
@@ -147,7 +155,9 @@ const fixture = Effect.gen(function* () {
           ...detail,
           detail: {
             ...detail.detail,
-            state: state.closed ? ("merged" as const) : ("open" as const),
+            // Only the main fixture PR merges; stacked PRs stay open.
+            state:
+              state.closed && (input?.key ?? key) === key ? ("merged" as const) : ("open" as const),
             checks: state.checks,
             truncatedSections: state.partialChecks ? ["checks" as const] : [],
             mergeable: state.quiet ? ("mergeable" as const) : ("unknown" as const),
@@ -269,12 +279,14 @@ function run<A, E>(
   test: (
     f: Effect.Success<typeof fixture>,
   ) => Effect.Effect<A, E, SqlClient.SqlClient | Scope.Scope | ServerConfig>,
+  // Most cases cover the watch without a ship policy; policy cases opt in.
+  settings: Parameters<typeof ServerSettingsService.layerTest>[0] = { shipPolicy: { mode: "off" } },
 ) {
   return Effect.scoped(fixture.pipe(Effect.flatMap(test))).pipe(
     Effect.provide(
       Layer.mergeAll(
         SqlitePersistenceMemory,
-        ServerSettingsService.layerTest(),
+        ServerSettingsService.layerTest(settings),
         ServerConfig.layerTest(process.cwd(), { prefix: "f5-pr-watches-" }),
       ).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
@@ -453,6 +465,115 @@ it.effect("stops a merged PR or inactive thread and retains the stop across serv
     }),
   ),
 );
+it.effect("hands the PR back after the ship policy's review rounds instead of waking", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        yield* f.service.startWatch(f.input, { authored: true });
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust("2 minutes");
+          f.state.comments.push(
+            f.comment(`comment-${i}`, new Date(yield* Clock.currentTimeMillis).toISOString()),
+          );
+          yield* f.service.sweep;
+        }
+        assert.lengthOf(yield* f.service.list(threadId), 0);
+        assert.match(f.state.notices[0]!, /needs you: comments kept coming after 2 review rounds/);
+        // Both rounds woke the agent; the batch after them handed the PR back.
+        const texts = (yield* f.items()).map((item) =>
+          item.command.type === "thread.turn.start" ? item.command.message.text : "",
+        );
+        assert.lengthOf(texts, 2);
+        assert.include(texts[1]!, "review round 2 of 2");
+      }),
+    { shipPolicy: { mode: "pr", maxSweepRounds: 2 } },
+  ),
+);
+it.effect("keeps the plain wake text and limit for a watch the policy did not start", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        yield* f.service.startWatch(f.input);
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust("2 minutes");
+          f.state.comments.push(
+            f.comment(`comment-${i}`, new Date(yield* Clock.currentTimeMillis).toISOString()),
+          );
+          yield* f.service.sweep;
+        }
+        assert.lengthOf(yield* f.service.list(threadId), 1);
+        const items = yield* f.items();
+        assert.lengthOf(items, 3);
+        const text =
+          items[2]!.command.type === "thread.turn.start" ? items[2]!.command.message.text : "";
+        assert.include(text, "unwatch_pull_request");
+        assert.notInclude(text, "review round");
+      }),
+    { shipPolicy: { mode: "pr", maxSweepRounds: 2 } },
+  ),
+);
+it.effect("upgrades an agent's watch when the policy claims the PR the thread opened", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        const started = yield* f.service.startWatch(f.input);
+        assert.isUndefined(started.watch.authored);
+        const upgraded = yield* f.service.startWatch(f.input, { authored: true });
+        assert.isTrue(upgraded.watch.authored);
+        assert.isTrue((yield* f.watches.get(threadId, key))?.watch.authored);
+      }),
+    { shipPolicy: { mode: "pr" } },
+  ),
+);
+it.effect("wakes the thread of an authored stacked PR to retarget onto the merged base", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        const stacked = PullRequestKey.makeUnsafe("gitlab:gitlab.example/team/repo#8");
+        const elsewhere = PullRequestKey.makeUnsafe("gitlab:gitlab.example/other/repo#9");
+        f.state.stacked = [
+          { key: stacked, state: "open", baseRefName: "topic" },
+          { key: elsewhere, state: "open", baseRefName: "topic" },
+        ];
+        yield* f.service.startWatch(f.input);
+        yield* f.service.startWatch({ threadId: otherId, pr: stacked }, { authored: true });
+        f.state.closed = true;
+        yield* f.service.sweep;
+        const wakes = (yield* f.store.listByThread(otherId)).items.filter((item) =>
+          item.command.commandId.startsWith("watch-base:"),
+        );
+        assert.lengthOf(wakes, 1);
+        const text =
+          wakes[0]!.command.type === "thread.turn.start" ? wakes[0]!.command.message.text : "";
+        assert.include(text, "retarget #8 to main");
+        // Unwatching cancels the queued stacked wake too.
+        yield* f.service.stopWatch({ threadId: otherId });
+        const left = (yield* f.store.listByThread(otherId)).items.filter((item) =>
+          item.command.commandId.startsWith("watch-base:"),
+        );
+        assert.lengthOf(left, 0);
+      }),
+    { shipPolicy: { mode: "pr" } },
+  ),
+);
+it.effect("does not wake a stacked PR's thread when its watch was not authored", () =>
+  run(
+    (f) =>
+      Effect.gen(function* () {
+        const stacked = PullRequestKey.makeUnsafe("gitlab:gitlab.example/team/repo#8");
+        f.state.stacked = [{ key: stacked, state: "open", baseRefName: "topic" }];
+        yield* f.service.startWatch(f.input);
+        yield* f.service.startWatch({ threadId: otherId, pr: stacked });
+        f.state.closed = true;
+        yield* f.service.sweep;
+        const wakes = (yield* f.store.listByThread(otherId)).items.filter((item) =>
+          item.command.commandId.startsWith("watch-base:"),
+        );
+        assert.lengthOf(wakes, 0);
+      }),
+    { shipPolicy: { mode: "pr" } },
+  ),
+);
 it.effect("stops after ten consecutive comment-only wakes even when the last enqueue fails", () =>
   run((f) =>
     Effect.gen(function* () {
@@ -466,7 +587,7 @@ it.effect("stops after ten consecutive comment-only wakes even when the last enq
         yield* f.service.sweep;
       }
       assert.lengthOf(yield* f.service.list(threadId), 0);
-      assert.match(f.state.notices[0]!, /ten comment-only/);
+      assert.match(f.state.notices[0]!, /10 comment-only/);
       assert.lengthOf(yield* f.items(), 0);
     }),
   ),

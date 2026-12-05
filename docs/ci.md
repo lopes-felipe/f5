@@ -434,6 +434,74 @@ produce a cleanup warning without changing the smoke verdict.
 Only these explicit files are uploaded. Profile directories, databases, provider
 homes, auth files and cookies must never be uploaded.
 
+## Review gate
+
+Once the maintainer makes them required (see the end of this section), pull requests merge
+by auto-merge after three checks pass: `CI result`, `Changelog` and `Review gate`. Agents
+enable auto-merge from the user's identity only after that, so the merge push still
+triggers main workflows (a merge made with `GITHUB_TOKEN` would not).
+
+`.github/workflows/review-gate.yml` runs `scripts/review-gate.ts` from the default branch
+and publishes the `Review gate` commit status on the PR's head commit. It reruns when the
+PR is opened, pushed, labeled, retargeted or marked ready, when a review is submitted or
+dismissed, when CodeRabbit's check run completes, and on demand
+(`gh workflow run review-gate.yml -f pr=<number>`). The check-run event runs on the default
+branch, which is why the verdict is a status the script publishes rather than the job's own
+result. It is a commit status, not a check run: check runs created with `GITHUB_TOKEN` can
+attach to an older check suite and leave a required check "Expected". Each run publishes
+`pending` first and `error` if it fails, so a crash never leaves an earlier success
+standing. Resolving a thread raises no workflow event; CodeRabbit approves once its threads
+are resolved, which reruns the gate, or run it on demand. The job is named
+`Evaluate review gate` so each commit carries a single `Review gate` result. The gate
+passes, in this order of rules, when:
+
+1. the PR is not a draft, and
+2. the `review:human` label was last added by a maintainer (the repository owner, or a
+   login in the `REVIEW_GATE_MAINTAINERS` repository variable) after the head commit was
+   pushed. This passes any PR. Otherwise:
+3. it is not a release preparation PR (`release/prepare-` branch, release automation
+   author, or a change to `release-intent.json`), not from a fork, and under 500 effective
+   changed lines (`size:XL` and up). Effective lines exclude lockfiles, generated files,
+   `changes/`, `upstream/`, `CHANGELOG.md` and, in PRs that also change code, tests
+   (`scripts/lib/pr-size.ts`). A PR that changes only such files passes without a review,
+   since CodeRabbit filters them out, unless it changes a lockfile;
+4. CodeRabbit reviewed the head commit (a review on it, or a successful `CodeRabbit` check
+   run), and its latest approving or blocking review does not request changes; and
+5. no unresolved review thread started by CodeRabbit remains.
+
+A label added before the head commit was pushed no longer counts, like a dismissed approval,
+and the gate removes it. The push time is the first workflow run GitHub created for the head
+commit, or a later force push to it, so reruns and dropped runs agree. The failure message
+says what is missing. When CodeRabbit is rate-limited, the gate says so; comment
+`@coderabbitai review` after the reset time CodeRabbit reports, or have the maintainer add
+the label. CodeRabbit reviews only PRs to `main`, so a stacked PR waits until it is
+retargeted. Two PRs with the same head commit share one status. `.github/workflows/pr-size.yml`
+labels every PR `size:XS` (under 10 lines), `size:S` (10), `size:M` (30), `size:L` (100),
+`size:XL` (500) or `size:XXL` (1,000+) with the same counting, under `pull_request_target`
+without checking out PR code.
+
+The gate guards against agent mistakes; it is not a security boundary. A same-repository
+PR can edit the workflow that publishes the status, and agents run `gh` as the repository
+owner, so only the agent instructions keep them from adding `review:human` themselves.
+CodeRabbit is told to flag changes to the gate's files. Fork PR events get a read-only token
+that cannot publish a status, so the maintainer reviews and merges fork PRs by hand.
+
+Making the gate required is a ruleset change only the maintainer can make: add
+`Review gate` and `Changelog` to the `main: require CI result` ruleset once the gate has
+run on a few PRs. Pick "any source" for `Review gate`, since it is a commit status. Agents
+enable auto-merge only after both are required.
+
+`bun scripts/pr-throughput.ts` (read-only) reports how PRs flow into the default branch
+(PRs merged into stack branches are left out, since their lines land again with the
+parent): merges per day, effective lines, changed files, hours from opening to merge and the
+share merged with `review:human`. `--ci` adds CI wall time (the `CI` workflow's pull request
+runs on the head commit, from the first attempt's start to the last completion, reruns
+included; other workflows rerun on review and label events) and, from the `Review gate`
+status, the pass rate and the share a maintainer's label passed. It takes `--since`,
+`--until` (UTC days, default the last 28), `--repo`, `--base` and `--workflow`, and prints
+JSON with `--json`. Quote its output in a PR that changes CI or review flow rather than
+committing it.
+
 ## Flaky tests
 
 CI retries a failed Vitest test once (`retry: 1`, set by `ciTestReports()` whenever

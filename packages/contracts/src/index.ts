@@ -40,6 +40,7 @@ export * from "./mcp";
 export * from "./mcpServer";
 export * from "./workflowParticipants";
 export * from "./planningWorkflow";
+export * from "./shipPolicy";
 export * from "./codeReviewWorkflow";
 export * from "./investigationWorkflow";
 export * from "./editor";

@@ -384,6 +384,7 @@ function toInstructionContextFromSessionStartInput(
     ...(input.projectTitle !== undefined ? { projectTitle: input.projectTitle } : {}),
     ...(input.threadTitle !== undefined ? { threadTitle: input.threadTitle } : {}),
     ...(input.branchNamePrefix !== undefined ? { branchNamePrefix: input.branchNamePrefix } : {}),
+    ...(input.shipPolicyMode !== undefined ? { shipPolicyMode: input.shipPolicyMode } : {}),
     ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
     ...(input.priorWorkSummary !== undefined ? { priorWorkSummary: input.priorWorkSummary } : {}),
     ...(input.preservedTranscriptBefore !== undefined

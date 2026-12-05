@@ -43,6 +43,7 @@ import { ThreadSettlementService } from "./orchestration/Layers/ThreadSettlement
 import { makeTurnGitStatusRefresh } from "./wsServer/turnGitStatusRefresh";
 import { THREAD_SETTLEMENT_WS_METHODS } from "@t3tools/contracts";
 import { PullRequestWatchService } from "./orchestration/Layers/PullRequestWatchService.ts";
+import { isThreadCreatedPullRequestLink } from "./orchestration/pullRequestCreatedLink.ts";
 import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
@@ -4607,12 +4608,20 @@ export const createServer = Effect.fn(function* (
       case WS_METHODS.environmentsSuggestHosts:
         return yield* remoteCall((service) => service.suggestHosts());
       case WS_METHODS.environmentsForwardPort: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.forwardPort(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.openCallbackForward(id, remotePort)
+            : service.forwardPort(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsCloseForward: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.closeForward(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.closeCallbackForward(id, remotePort)
+            : service.closeForward(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsAdd: {
         const { _tag, ...settings } = request.body;
@@ -5322,6 +5331,11 @@ export const createServer = Effect.fn(function* (
         const { orchestrationEngine, projectSetupScriptRunner, workspaceTransition } =
           yield* awaitOrchestrationRuntimeForRoute;
         const rawCommand = request.body.command;
+        // These IDs mark a PR the thread opened itself, which starts a watch and an auto-review.
+        if (isThreadCreatedPullRequestLink(rawCommand.commandId))
+          return yield* new RouteRequestError({
+            message: "This command ID is reserved for F5's own pull request links.",
+          });
         const command =
           rawCommand.type === "thread.meta.update"
             ? { ...rawCommand, titleOrigin: "host" as const }

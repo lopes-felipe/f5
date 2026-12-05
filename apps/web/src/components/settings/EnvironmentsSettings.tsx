@@ -24,6 +24,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { RemoteProviderAccounts } from "./RemoteProviderAccounts";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
@@ -287,6 +288,9 @@ function EnvironmentRow({
             Settings → General → System health check (Doctor) lists OpenSSH, the SSH agent and every
             remote's recent outcome.
           </p>
+          {details && row.status === "connected" ? (
+            <RemoteProviderAccounts environmentId={row.id} name={row.name} />
+          ) : null}
         </CollapsiblePanel>
       </Collapsible>
     </li>

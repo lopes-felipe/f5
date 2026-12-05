@@ -8,7 +8,7 @@ import { makeAdapterRegistryMock } from "../../provider/testUtils/providerAdapte
 import { CursorSettings } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { waitForAgentExit, writeAcpWrapper } from "../../testUtils/cli";
-import { type ServerSettings } from "@t3tools/contracts";
+import { type ServerSettings, type ServerSettingsPatch } from "@t3tools/contracts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -981,6 +981,12 @@ describe("ProviderCommandReactor", () => {
     return {
       flushTrace: () => Effect.runPromise(flushTrace),
       waitForDeliveries: () => Promise.all(pendingDeliveries),
+      updateSettings: (patch: ServerSettingsPatch) =>
+        runtime.runPromise(
+          Effect.flatMap(Effect.service(ServerSettingsService), (settings) =>
+            settings.updateSettings(patch),
+          ),
+        ),
       actualProvider: await runtime.runPromise(Effect.service(ProviderService)),
       engine,
       reactor,
@@ -2438,6 +2444,47 @@ describe("ProviderCommandReactor", () => {
     expect(harness.startSession.mock.calls.length).toBe(1);
     expect(harness.stopSession.mock.calls.length).toBe(0);
   });
+
+  it.each([
+    ["pr", "off"],
+    ["off", "pr"],
+  ] as const)(
+    "restarts a live session with its conversation when the delivery policy goes %s → %s",
+    async (from, to) => {
+      const harness = await createHarness();
+      await harness.updateSettings({ shipPolicy: { mode: from } });
+      const now = new Date().toISOString();
+      const turn = (n: number) =>
+        Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe(`cmd-ship-policy-${from}-${n}`),
+            threadId: ThreadId.makeUnsafe("thread-1"),
+            message: {
+              messageId: asMessageId(`user-ship-policy-${from}-${n}`),
+              role: "user",
+              text: `turn ${n}`,
+              attachments: [],
+            },
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            runtimeMode: "approval-required",
+            createdAt: now,
+          }),
+        );
+
+      await turn(1);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ shipPolicyMode: from });
+
+      await harness.updateSettings({ shipPolicy: { mode: to } });
+      await turn(2);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      expect(harness.startSession.mock.calls.length).toBe(2);
+      const restarted = harness.startSession.mock.calls[1]?.[1] as Record<string, unknown>;
+      expect(restarted.shipPolicyMode).toBe(to);
+      expect(restarted.resumeCursor).toBeDefined();
+    },
+  );
 
   it("preserves stable error identity when re-ensuring the same provider failure", async () => {
     const harness = await createHarness();

@@ -459,6 +459,27 @@ describe("sharedAssistantContract", () => {
     );
   });
 
+  it("renders the delivery policy for Claude and Codex, and omits it when off or in workflows", () => {
+    const base = { interactionMode: "default" as const, cwd: "/tmp/project" };
+    for (const build of [buildClaudeAssistantInstructions, codexInstructionsText]) {
+      expect(build({ ...base, shipPolicyMode: "pr" })).toContain(
+        "- Delivery policy (pr): when you finish an approved plan",
+      );
+      const merging = build({ ...base, shipPolicyMode: "pr-review-merge" });
+      expect(merging).toContain("call pull_request_ready");
+      expect(merging).toContain("this overrides any default to commit only when asked");
+      expect(build({ ...base, shipPolicyMode: "off" })).not.toContain("Delivery policy");
+      expect(build(base)).not.toContain("Delivery policy");
+      expect(
+        build({
+          ...base,
+          shipPolicyMode: "pr-review",
+          workflowExecutionProfile: "unattended-readonly",
+        }),
+      ).not.toContain("Delivery policy");
+    }
+  });
+
   it("renders attended and unattended workflow host contracts", () => {
     const attended = buildClaudeAssistantInstructions({
       interactionMode: "plan",
@@ -607,16 +628,16 @@ describe("sharedAssistantContract", () => {
   });
 
   it("exposes stable version metadata", () => {
-    expect(SHARED_ASSISTANT_CONTRACT_VERSION).toBe("v8");
+    expect(SHARED_ASSISTANT_CONTRACT_VERSION).toBe("v9");
     expect(CODEX_SUPPLEMENT_VERSION).toBe("v4");
     expect(CLAUDE_SUPPLEMENT_VERSION).toBe("v15");
     expect(buildInstructionProfile({ provider: "codex" })).toEqual({
-      contractVersion: "v8",
+      contractVersion: "v9",
       providerSupplementVersion: "v4",
       strategy: "codex.developer_instructions",
     });
     expect(buildInstructionProfile({ provider: "claudeAgent" })).toEqual({
-      contractVersion: "v8",
+      contractVersion: "v9",
       providerSupplementVersion: "v15",
       strategy: "claude.append_system_prompt",
     });

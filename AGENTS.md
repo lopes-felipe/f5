@@ -1,5 +1,25 @@
 # AGENTS.md
 
+## Delivery Contract
+
+- Implementing an approved plan, or fixing a bug the user asked you to fix, means shipping it:
+  commit, push with `git push --no-verify`, open the PR (`pull_request_create`), enable auto-merge
+  where allowed (see "Git and GitHub Command Policy") and watch it (see "Pull Request Babysitting"), and keep going until CI is green and every review
+  comment is answered. Never ask whether to commit, push or open the PR; the request already
+  authorizes it.
+- Run every phase of a phased or multi-PR plan in one go, stacking branches when phases depend on
+  each other ([stacked PRs](docs/agents/stacked-prs.md)). Do not stop between phases to ask whether
+  to continue.
+- Ask only for: a destructive Git operation, a secret, a product choice the plan left open, or a
+  step that must run outside F5 ([host commands](docs/agents/host-commands.md)). Otherwise make the
+  reasonable call, say what you chose, and continue.
+- End every turn that created or changed a PR with the PR links.
+- Before starting, and again before opening a PR, check open PRs for overlap
+  ([parallel work](docs/agents/parallel-work.md)). UI changes ship with screenshots
+  ([UI changes](docs/agents/ui-changes.md)).
+- Runbooks for pushes, CI failures, stacks, releases and host-only commands live in
+  [`docs/agents/`](docs/agents/README.md). Use them instead of asking the user.
+
 ## Task Completion Requirements
 
 - A task is done when `bun run check:changed` passes and the change has targeted tests that you ran (`node node_modules/vitest/vitest.mjs run <files>` from the owning package). `check:changed` formats, lints, typechecks and runs related tests for what your branch changed; see `docs/ci.md`.
@@ -64,7 +84,7 @@ Do not treat a command as destructive merely because it changes the working tree
 - Creating new commits with `git commit`, plus additive history operations such as merge, cherry-pick, and revert when requested.
 - Creating, renaming, and switching/checking out branches when doing so will not overwrite local changes.
 - Creating and applying stashes without dropping them.
-- Fetching without pruning, pulling with `--ff-only`, and pushing normally to non-protected branches without force options or deletion refspecs.
+- Fetching without pruning, pulling with `--ff-only`, and pushing normally to non-protected branches without force options or deletion refspecs. Always push with `--no-verify`; if a push fails or hangs, follow [push and sign](docs/agents/push-and-sign.md).
 - Adding worktrees or remotes and making explicitly requested repository-local configuration changes.
 - Creating or editing pull requests and issues, and posting pull request, review, or issue comments.
 
@@ -80,13 +100,18 @@ Agents must never run destructive Git or GitHub commands. If a destructive opera
 
 For commands with safe and destructive variants, use the safe variant rather than refusing the entire command family. For example, normal `git push` is allowed while force-push and ref deletion are prohibited; branch checkout is allowed while path checkout that discards changes is prohibited. Use targeted read-only checks to resolve uncertainty. Ask the user only when there is a concrete, unresolved risk that the operation would have a prohibited effect; generalized caution about mutation is not a reason to stop.
 
+Exception to the merge prohibition: once `main` requires the `Review gate` and `Changelog` checks, enable auto-merge on a PR you opened with `gh pr merge --auto --squash <number>`. Check first with `gh api repos/{owner}/{repo}/rules/branches/main --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]'`; if either is missing, `--auto` would merge as soon as `CI result` passes, so leave merging to the user: babysit the PR until those checks pass and every thread is resolved, then tell the user it is ready to merge. Run it from your own shell so the merge is attributed to the user and main workflows still run. Enable it only on PRs whose base is `main`: a stacked PR based on another branch has no required checks and would merge at once, so enable it after the PR is retargeted to `main`. Never enable auto-merge on a release preparation PR (a `release/prepare-` branch, or any PR that changes `release-intent.json`), never add or remove the `review:human` label, and never merge directly. If your runtime context sets a `pr-review-merge` delivery policy and the `pull_request_ready` tool exists, merge through `pull_request_merge` with `auto: true` instead; it applies F5's merge gate.
+
 ## Pull Request Babysitting
 
-After opening a PR, call `watch_pull_request` and end your turn; do not poll or sleep. When it wakes you:
+After opening a PR (and enabling auto-merge when the rule above allows it), call `watch_pull_request` and end your turn; do not poll or sleep. With auto-merge, the PR merges itself once `CI result`, `Changelog` and `Review gate` pass. When it wakes you:
 
-- Verify each review-bot finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way.
-- Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests").
-- Stay quiet when nothing is new. Stop when every check is green on the head commit.
+- Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved. Resolving raises no workflow event, so if neither CodeRabbit's approval nor a push follows, re-evaluate it with `gh workflow run review-gate.yml -f pr=<number>`. If CodeRabbit requested changes in its review body rather than in threads, address those too.
+- If `Review gate` reports that CodeRabbit is rate-limited, comment `@coderabbitai review` once the limit it states has reset. A PR of 500+ effective lines (`size:XL`) or a release PR waits for the maintainer's `review:human` label; tell the user instead of waiting.
+- Address every other review comment too, including F5's posted code reviews and the user's own comments. Apply what you agree with, reply saying what changed, and resolve the thread. When you disagree with a person's comment, reply with the reason and leave the thread open; disable auto-merge on that PR (`gh pr merge --disable-auto <number>`) and tell the user, who decides.
+- Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests"); see [CI failures](docs/agents/ci.md).
+- On a merge conflict, merge `origin/main` (never rebase); after a base PR of a stack merges, follow [stacked PRs](docs/agents/stacked-prs.md).
+- Stay quiet when nothing is new. Stop when the PR has merged or every check is green on the head commit.
 
 ## Project Snapshot
 
