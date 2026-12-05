@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
-export const F5_PROTOCOL_VERSION = 57;
+export const F5_PROTOCOL_VERSION = 58;
 /**
  * Oldest client protocol this server still accepts. Raise it when a server change stops older
  * clients from decoding pushes or responses, or removes or tightens a request they send.
@@ -34,6 +34,8 @@ export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {
   "profiles.readSettingsTransfer": 56,
   "environments.test": 57,
   "environments.suggestHosts": 57,
+  "environments.forwardPort": 58,
+  "environments.closeForward": 58,
 };
 
 /** Whether a client and server at these protocols can talk inside the compatibility window. */

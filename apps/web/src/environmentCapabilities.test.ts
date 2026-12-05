@@ -10,7 +10,7 @@ import {
 /** The capability matrix for a remote project; locally every surface is available. */
 const REMOTE_MATRIX: Record<EnvironmentSurface, boolean> = {
   localPath: false,
-  preview: false,
+  preview: true,
   workflows: false,
   computer: false,
   providers: true,
