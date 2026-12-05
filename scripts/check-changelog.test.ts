@@ -57,6 +57,15 @@ describe("exemptPath", () => {
     "apps/server/integration/fixtures/repo.json",
     "README.md",
     "apps/server/AGENTS.md",
+    // Development and CI tooling.
+    "scripts/check-changelog.ts",
+    "scripts/ci-repeat.ts",
+    "scripts/lib/ci-test-sharding.ts",
+    "scripts/fixtures/codex-protocol/manifest.json",
+    "apps/server/src/testUtils/fakeClock.ts",
+    "apps/web/src/testUtils/render.tsx",
+    "apps/server/src/icns.testkit.ts",
+    "apps/desktop/integration/launch.ts",
   ])("exempts %s", (path) => expect(exemptPath(path)).toBe(true));
 
   it.each([
@@ -64,9 +73,32 @@ describe("exemptPath", () => {
     "apps/web/src/main.ts",
     "package.json",
     "bun.lock",
-    "scripts/check-changelog.ts",
     "apps/web/src/docs/page.ts",
     "apps/server/src/integration/client.ts",
+    // Scripts that build, sign or update what users install.
+    "scripts/build-desktop-artifact.ts",
+    "scripts/build-cli-archive.ts",
+    "scripts/sign-mac.cjs",
+    "scripts/notarize-mac.cjs",
+    "scripts/linux-after-pack.cjs",
+    "scripts/stage-lima.ts",
+    "scripts/desktop-update-manifest.ts",
+    "scripts/merge-mac-update-manifests.ts",
+    "scripts/verify-claude-runtime.cjs",
+    "scripts/assets/icon.svg",
+    "scripts/lib/desktop-stage.ts",
+    "scripts/lib/cli-external-packages.ts",
+    "scripts/lib/app-update-config.ts",
+    // Scripts that feed shipped artifacts without a build/sign name.
+    "scripts/lib/resolve-catalog.ts",
+    "scripts/verify-staged-lockfile.ts",
+    "scripts/computer-helper-protocol.ts",
+    "scripts/select-remote-runtime-manifest.ts",
+    "scripts/select-vm-backend-manifest.ts",
+    "scripts/lib/brand-assets.ts",
+    "scripts/generate-brand-assets.py",
+    // A new script needs an entry until it is added to the tooling list.
+    "scripts/new-thing.ts",
   ])("does not exempt %s", (path) => expect(exemptPath(path)).toBe(false));
 });
 

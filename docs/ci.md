@@ -215,6 +215,25 @@ repository activity; the maintainer checks schedule activity monthly.
 
 ## Reproducing failures
 
+Day-to-day verification is `bun run check:changed` (`scripts/check-changed.ts`). It diffs
+the branch against its merge-base with `origin/main` (committed, staged, unstaged and
+untracked files) and runs:
+
+- `oxfmt --check` and `oxlint` on the changed files;
+- `bun scripts/check-protocol-compat.ts` when `packages/contracts` changes;
+- `turbo run typecheck` for the packages that own or include a changed file (via a
+  `tsconfig.json` `include` or `files` entry outside the package) and every package that
+  depends on them. It covers every package when a root manifest, `bun.lock`,
+  `tsconfig*.json`, `turbo.json` or `patches/` changes;
+- `vitest related --run` in each of those packages, so a `packages/shared` change also runs
+  the server and web tests that import it. In `apps/server` it stays in `src`: the
+  integration and extended Git suites need the flags their own scripts set.
+
+It prints a note for changed browser tests, Vitest configuration and Git code, which it
+does not run. Use
+`--base <ref>`, `--dry-run` and `--skip-tests` to adjust it. The commands below
+reproduce whole CI jobs; run them when a job fails or when asked.
+
 Use Node from `.node-version` and Bun from `packageManager` in `package.json`.
 Windows ARM64 uses the native Bun pin in
 `.github/actions/setup/windows-arm64/.bun-version`; the repository's Bun 1.3.9

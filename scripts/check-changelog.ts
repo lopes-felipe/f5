@@ -51,12 +51,23 @@ export type ChangelogVerdict =
   | { ok: true; reason: string; warning?: string }
   | { ok: false; reason: string };
 
+/**
+ * Development and CI tooling under scripts/. An allow-list, because many other scripts feed
+ * what users install (staging, manifests, brand assets), and a new script should need a
+ * changelog entry until someone decides it is tooling.
+ */
+const TOOLING_SCRIPT =
+  /^scripts\/(?:ci-|check-|audit-|refresh-ci-|fixtures\/|computer-certification\/|lib\/(?:ci-|performance\/|workspace-graph))/;
+
 /** Paths that never ship to users, so they need no changelog entry. */
 export function exemptPath(path: string): boolean {
   if (path === CHANGELOG) return false;
   return (
-    /^(docs|\.github|upstream|apps\/server\/integration)\//.test(path) ||
+    /^(docs|\.github|upstream|apps\/[^/]+\/integration)\//.test(path) ||
+    TOOLING_SCRIPT.test(path) ||
+    /(^|\/)testUtils\//.test(path) ||
     /\.test\.[cm]?[jt]sx?$/.test(path) ||
+    /\.testkit\.[cm]?[jt]sx?$/.test(path) ||
     path.endsWith(".browser.tsx") ||
     path.endsWith(".md")
   );
