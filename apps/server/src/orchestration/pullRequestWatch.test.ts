@@ -5,7 +5,9 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch,
+  pullRequestCommentOrigin,
   pullRequestWatchMessage,
+  stackedBaseMergedMessage,
 } from "./pullRequestWatch.ts";
 
 const STARTED = "2026-10-02T12:00:00.000Z";
@@ -422,7 +424,54 @@ describe("own comments and ship policy", () => {
         report: passed,
         policy: { mode, maxSweepRounds: 3 },
       }).text;
-    assert.include(message("pr-review-merge"), "call pull_request_ready");
+    assert.include(message("pr-review-merge"), "ready for the user to merge");
     assert.include(message("pr"), "ready for the user to merge");
+    assert.notInclude(message("pr-review-merge"), "docs/agents");
+  });
+
+  it("wakes for F5's posted review even during a running turn, and never for agent tool writes", () => {
+    const review = {
+      ...remark("agent-user", "2026-10-02T12:20:00Z", "Consolidated review"),
+      origin: pullRequestCommentOrigin("Review\n\n<!-- F5 comment abc -->"),
+    };
+    const agentReply = {
+      ...remark("agent-user", "2026-10-02T12:40:00Z", "Agent reply"),
+      origin: pullRequestCommentOrigin("Done\n\n<!-- f5-forge-operation:0123 -->"),
+    };
+    // Another account's agent posting through F5's tools is skipped too: agents never ping-pong.
+    const otherAgent = {
+      ...remark("someone-else", "2026-10-02T12:41:00Z", "Other agent"),
+      origin: "agent" as const,
+    };
+    const report = evaluatePullRequestWatch(watch(), detail(), [review, agentReply, otherAgent], {
+      ownTurns: [{ start: at("2026-10-02T12:15:00Z"), end: null }],
+    });
+    const remarks = report.changes.find((change) => change.kind === "remarks");
+    assert.deepEqual(
+      remarks?.kind === "remarks" ? remarks.remarks.map((entry) => entry.body) : [],
+      ["Consolidated review"],
+    );
+    assert.strictEqual(pullRequestCommentOrigin("plain"), null);
+    assert.strictEqual(pullRequestCommentOrigin(undefined), null);
+  });
+
+  it("keeps the authored flag across evaluations", () => {
+    const report = evaluatePullRequestWatch(watch({ authored: true }), detail(), noRemarks);
+    assert.isTrue(report.next.authored);
+    assert.isUndefined(evaluatePullRequestWatch(watch(), detail(), noRemarks).next.authored);
+  });
+
+  it("retargets a stacked PR onto the merged PR's own base", () => {
+    const text = stackedBaseMergedMessage({
+      merged: { number: 5, url: "https://github.com/o/r/pull/5" },
+      oldBase: "f5/feat/middle",
+      newBase: "f5/feat/bottom",
+      number: 6,
+    });
+    assert.include(text, "has merged into f5/feat/bottom");
+    assert.include(text, "retarget #6 to f5/feat/bottom");
+    assert.include(text, "Merge origin/f5/feat/middle");
+    assert.notInclude(text, "main");
+    assert.notInclude(text, "docs/agents");
   });
 });

@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { Effect } from "effect";
 import type { PrHubServiceShape } from "../prHub/Services/PrHubService.ts";
-import type { PullRequestComment } from "./pullRequestWatch.ts";
+import { pullRequestCommentOrigin, type PullRequestComment } from "./pullRequestWatch.ts";
 
 /**
  * Authors whose comment text a watch passes to the agent. Anyone can comment on a public pull
@@ -53,6 +53,8 @@ export function readPullRequestWatchRemarks(input: {
         path: threaded ? (path ?? null) : comment.path,
         reviewState: threaded ? null : comment.reviewState,
         url: comment.url ?? "",
+        // The marker sits at the end of the raw body, which the snippet above may cut off.
+        origin: timelineRemark?.origin ?? pullRequestCommentOrigin(comment.body),
       });
     };
     const target = { key: input.key, accountGeneration: input.accountGeneration };
