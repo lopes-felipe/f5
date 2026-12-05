@@ -51,7 +51,18 @@ the saved guide and its running or failed state. See [HTML renders](html-renders
 `[Title](f5://thread/<id>)`. It returns the latest proposed plan and the newest messages,
 with a cursor for older ones. It can read a thread only when you sent the reference yourself,
 or when you put it in the request of a planning or document workflow. Read-only workflow
-stages on Claude and Codex get a catalog that contains only `thread_read`.
+stages on Claude and Codex get a catalog of read-only tools: `thread_read`, `build_info` and
+the PR, CI and repository file reads.
+
+`build_info` reports the running F5 version, the commit it was built from and whether it is a
+dev build. For a dev server, the commit is the checkout's HEAD when the server started. Pass a
+PR number or URL, or a commit, and it checks whether that change is in the running build using
+the thread's repository: a commit must be an ancestor of the build, and a PR must have a squash
+or merge commit whose subject names it. A PR URL must point at one of the repository's remotes.
+When F5 can't tell, such as when the build's commit is missing locally, the history is shallow or
+the read fails, the answer is "unknown" with the reason, never "no". Its Git runs with the same
+protections as read-only workflow stages: the repository's own helpers never run and nothing is
+fetched.
 
 Computer control defaults to enabled with background execution on macOS and Windows x64.
 Each app still requires approval. Saved settings are preserved. See **Settings → Browser & Computer → Agent support**

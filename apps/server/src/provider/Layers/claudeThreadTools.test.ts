@@ -141,6 +141,7 @@ it("lists only the reading tools on a read-only thread server", async () => {
     ]);
     const tools = (await client.listTools()).tools;
     expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+      "build_info",
       "ci_logs",
       "pull_request_list",
       "pull_request_read",
