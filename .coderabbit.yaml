@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews every ready pull request to main. The `Review gate` status
+# (.github/workflows/review-gate.yml) passes once it has reviewed the head commit and every
+# thread it opened is resolved.
+language: en-US
+reviews:
+  profile: chill
+  # Request changes on findings and approve once they are resolved.
+  request_changes_workflow: true
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!changes/**"
+    - "!upstream/**"
+    - "!CHANGELOG.md"
+    - "!bun.lock"
+    - "!**/Cargo.lock"
+    - "!**/*.gen.ts"
+    - "!packages/contracts/protocol-snapshots/**"
+    - "!apps/web/public/mockServiceWorker.js"
+  path_instructions:
+    - path: "**/*"
+      instructions: >-
+        Review against AGENTS.md: correctness and reliability first (restarts, reconnects,
+        partial streams), no duplicated logic where a shared module fits, and one problem
+        per pull request. Flag changes that work on one surface but miss another (chat,
+        Settings, command palette, keybindings; web, desktop, mobile; every provider adapter;
+        local and remote environments).
+    - path: "packages/contracts/**"
+      instructions: >-
+        Schema-only package: no runtime logic. Wire changes must respect the protocol window
+        in docs/protocol-compatibility.md.
+    - path: "apps/server/src/provider/**"
+      instructions: >-
+        Provider adapters implement the shared ProviderAdapter contract; see
+        docs/provider-architecture.md. Check every provider for parity, not only the one changed.
+    - path: "apps/web/src/appSettings.ts"
+      instructions: >-
+        Authoritative schema and persistence for web-local settings. Settings routing must stay
+        derived from the schema keys; reject hand-maintained client/server key allowlists.
+    - path: "**/*.test.{ts,tsx}"
+      instructions: >-
+        Tests must use a temporary home, never the real ~/.f5 profile, and must not sleep or
+        poll where an awaited signal exists.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Every job needs timeout-minutes, least-privilege permissions and actions pinned by SHA;
+        jobs in ci.yml must join `CI result` (docs/ci.md).
+    - path: "{.github/workflows/review-gate.yml,scripts/review-gate.ts,scripts/lib/pr-size.ts,.coderabbit.yaml}"
+      instructions: >-
+        These files decide whether pull requests may auto-merge (docs/ci.md, "Review gate").
+        Flag any change that loosens a rule, publishes the `Review gate` status from another
+        place, or lets a pull request change its own verdict, and say so in the summary.
+chat:
+  auto_reply: true
