@@ -82,6 +82,12 @@ export const CHROME_PHASE_LABEL: Record<ChromePhase, string> = {
   unreported: "Chrome connected · activity not reported",
 };
 
+/**
+ * What a live region announces for `live` and `ready`: calls start and end every few
+ * seconds, so the announcement stays put while the visible text follows the phase.
+ */
+export const CHROME_IN_USE_ANNOUNCEMENT = "Agent has Chrome";
+
 /** The status dot for each phase: a running call pulses. */
 export const CHROME_PHASE_TONE: Record<ChromePhase, ComputerStatusTone> = {
   live: "pending",
@@ -109,13 +115,19 @@ export function chromePhase(
  */
 export function isQuietChromeHolder(
   holder: { readonly browser?: ComputerCardState["chrome"]; readonly state: string } | undefined,
-  options: { readonly pausedLocally?: boolean | undefined; readonly pendingTakeover?: boolean },
+  options: {
+    readonly pausedLocally?: boolean | undefined;
+    readonly pendingTakeover?: boolean | undefined;
+    /** A Stop that didn't confirm keeps the holder in the banner, named, with its controls. */
+    readonly stopUnconfirmed?: boolean | undefined;
+  },
 ): boolean {
   return (
     !!holder?.browser &&
     holder.state === "active" &&
     !options.pausedLocally &&
-    !options.pendingTakeover
+    !options.pendingTakeover &&
+    !options.stopUnconfirmed
   );
 }
 

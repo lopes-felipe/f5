@@ -47,7 +47,7 @@ export function primaryComputerHolder(
   );
 }
 
-/** Threads paused from this renderer, keyed by thread id (the store's `paused`). */
+/** Per-thread flags from this renderer, keyed by thread id (the store's `paused`, `stopUnconfirmed`). */
 export type ComputerPausedMap = Readonly<Record<string, boolean | undefined>>;
 
 /**
@@ -55,17 +55,19 @@ export type ComputerPausedMap = Readonly<Record<string, boolean | undefined>>;
  * never takes the mouse or keyboard, so in any phase (a call running, ready between calls,
  * or unreported) the holding thread's card and the other threads' header chip show it; the
  * banner keeps foreground control, takeovers, waits, pauses and recovery. A Chrome holder
- * paused here, or with a pending takeover, stays in the banner.
+ * paused here, with a pending takeover or with an unconfirmed Stop, stays in the banner.
  */
 export function computerUseBannerLeases(
   leases: typeof AgentComputerUseChanged.Type,
   paused: ComputerPausedMap,
+  stopUnconfirmed: ComputerPausedMap = {},
 ): typeof AgentComputerUseChanged.Type {
   const holders = leases.holders.filter(
     (holder) =>
       !isQuietChromeHolder(holder, {
         pausedLocally: !!paused[holder.threadId],
         pendingTakeover: leases.pendingTakeover?.threadId === holder.threadId,
+        stopUnconfirmed: !!stopUnconfirmed[holder.threadId],
       }),
   );
   return holders.length === leases.holders.length ? leases : { ...leases, holders };
@@ -75,8 +77,9 @@ export function computerUseBannerLeases(
 export function computerUseBannerTargets(
   leases: typeof AgentComputerUseChanged.Type,
   paused: ComputerPausedMap = {},
+  stopUnconfirmed: ComputerPausedMap = {},
 ): ReadonlyArray<AgentComputerUseHolder["threadId"]> {
-  const shown = computerUseBannerLeases(leases, paused);
+  const shown = computerUseBannerLeases(leases, paused, stopUnconfirmed);
   const holder = primaryComputerHolder(shown);
   if (!holder) return [];
   if (holder.delivery === "foreground") return [holder.threadId];
@@ -88,6 +91,7 @@ export function computerUseBannerTargets(
 export function computerUseBannerText(
   leases: typeof AgentComputerUseChanged.Type,
   paused: ComputerPausedMap,
+  stopUnconfirmed: ComputerPausedMap = {},
 ): string | null {
   const pending = leases.pendingTakeover;
   if (pending) {
@@ -96,7 +100,7 @@ export function computerUseBannerText(
       ? `An agent will take over ${app} when you stop using the mouse and keyboard`
       : `An agent is asking to take over ${app}`;
   }
-  const shown = computerUseBannerLeases(leases, paused);
+  const shown = computerUseBannerLeases(leases, paused, stopUnconfirmed);
   const holder = primaryComputerHolder(shown);
   // Quiet Chrome says nothing here; another profile's control still shows.
   if (!holder)
@@ -144,8 +148,9 @@ export function computerUseBannerText(
 export function computerUseBannerAmbient(
   leases: typeof AgentComputerUseChanged.Type,
   paused: ComputerPausedMap,
+  stopUnconfirmed: ComputerPausedMap = {},
 ): boolean {
-  const holder = primaryComputerHolder(computerUseBannerLeases(leases, paused));
+  const holder = primaryComputerHolder(computerUseBannerLeases(leases, paused, stopUnconfirmed));
   if (leases.pendingTakeover || leases.otherProfile) return false;
   if (holder && paused[holder.threadId]) return false;
   return (
@@ -161,19 +166,22 @@ export function ComputerUseBanner() {
   const leases = useAgentComputerActivityStore((state) => state.leases);
   const pausedThreads = useAgentComputerActivityStore((state) => state.paused);
   const shortcut = computerStopShortcutLabel(leases);
-  const holder = primaryComputerHolder(computerUseBannerLeases(leases, pausedThreads));
+  const holder = primaryComputerHolder(
+    computerUseBannerLeases(leases, pausedThreads, stopUnconfirmed),
+  );
   const threadId = leases.pendingTakeover?.threadId ?? holder?.threadId;
   const paused = threadId ? !!pausedThreads[threadId] : false;
   const navigate = useNavigate();
   const title = useStore((store) =>
     threadId ? store.threads.find((thread) => thread.id === threadId)?.title : undefined,
   );
-  const text = computerUseBannerText(leases, pausedThreads);
+  const text = computerUseBannerText(leases, pausedThreads, stopUnconfirmed);
   const retryTargets = Object.entries(stopUnconfirmed)
     .filter(([, value]) => value)
     .map(([id]) => id as AgentComputerUseHolder["threadId"]);
   if (!text && !retryTargets.length) return null;
-  const ambient = !retryTargets.length && computerUseBannerAmbient(leases, pausedThreads);
+  const ambient =
+    !retryTargets.length && computerUseBannerAmbient(leases, pausedThreads, stopUnconfirmed);
   const label = retryTargets.length ? "Stop unconfirmed · check the app before resuming" : text;
   // The backend says whether Stop acts at once or after the current action.
   const backend = holder?.backend;
@@ -181,7 +189,9 @@ export function ComputerUseBanner() {
   const inlineDetails = `${title ? ` · ${title}` : ""}${backendLabel ? ` · ${backendLabel}` : ""}`;
   const blocker = holder?.state === "waiting-agent" ? holder.blockedBy : undefined;
   // A summary of several background agents controls all of them; otherwise just the one shown.
-  const summarized = leases.pendingTakeover ? [] : computerUseBannerTargets(leases, pausedThreads);
+  const summarized = leases.pendingTakeover
+    ? []
+    : computerUseBannerTargets(leases, pausedThreads, stopUnconfirmed);
   const targets = summarized.length > 1 ? summarized : threadId ? [threadId] : [];
   const run = async (
     operation: (target: AgentComputerUseHolder["threadId"]) => Promise<void>,

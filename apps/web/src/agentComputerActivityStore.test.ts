@@ -324,6 +324,10 @@ describe("computer use banner text", () => {
       pendingTakeover: { threadId, appId: "x", appName: "Notes", state: "waiting-idle" as const },
     };
     expect(computerUseBannerLeases(takeover, {}).holders).toHaveLength(1);
+    // So does an unconfirmed Stop, so the banner names the thread and keeps its controls.
+    const working = { holders: [{ ...chrome, browser: "working" as const }] };
+    expect(computerUseBannerLeases(working, {}, { [threadId]: true }).holders).toHaveLength(1);
+    expect(computerUseBannerTargets(working, {}, { [threadId]: true })).toEqual([threadId]);
     expect(computerUseBannerText(takeover, {})).toBe(
       "An agent will take over Notes when you stop using the mouse and keyboard",
     );

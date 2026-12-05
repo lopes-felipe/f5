@@ -27,6 +27,7 @@ import PrAttentionNotificationController from "../components/prHub/PrAttentionNo
 import UpstreamNotificationController from "../components/upstream/UpstreamNotificationController";
 import { PreviewBrowserHost } from "../components/PreviewBrowserHost";
 import { ComputerUseBanner } from "../components/ComputerUseBanner";
+import { FloatingChromeStatusChip } from "../components/chat/ChromeStatusChip";
 import ModelRecencyController from "../components/ModelRecencyController";
 import ThreadRecencyController from "../components/ThreadRecencyController";
 import { NextTurnQueueController } from "../components/NextTurnQueueController";
@@ -192,6 +193,8 @@ function ChatRouteLayout() {
         <div className="pointer-events-none fixed inset-x-2 top-2 z-[60] flex flex-col items-center gap-1.5">
           <BrowserOpenRequestCard />
           <ComputerUseBanner />
+          {/* Agent Chrome lives in the chat header; elsewhere it floats here. */}
+          <FloatingChromeStatusChip />
         </div>
         <WorkflowCreateDialogHost />
         <WorktreeRemovalDialogHost />

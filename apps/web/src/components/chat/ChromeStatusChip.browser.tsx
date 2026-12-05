@@ -5,7 +5,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useAgentComputerActivityStore } from "../../agentComputerActivityStore";
 import { useStore } from "../../store";
-import { ChromeStatusChip } from "./ChromeStatusChip";
+import { ChromeStatusChip, FloatingChromeStatusChip } from "./ChromeStatusChip";
 
 // Component regression only: no desktop host or Chrome runtime is driven.
 const mocks = vi.hoisted(() => ({
@@ -147,7 +147,9 @@ it("counts several holders and acts on each one's own thread", async () => {
         expect.objectContaining({ type: "thread.turn.interrupt", threadId: holderThread }),
       ),
     );
-    await holders.getByRole("button", { name: "View" }).nth(1).click();
+    // Until main confirms the Stop, that holder belongs to the banner, not the chip.
+    await expect.element(holders.getByText("· Fix login redirect")).not.toBeInTheDocument();
+    await holders.getByRole("button", { name: "View" }).click();
     expect(mocks.navigate).toHaveBeenCalledWith({
       to: "/$threadId",
       params: { threadId: otherHolder },
@@ -202,6 +204,82 @@ it("stays on one line in a narrow header and truncates the title first", async (
     await vi.waitFor(() => expect(getComputedStyle(detail).display).toBe("none"));
     expect(chip()!.textContent).toContain("Chrome");
     expect(chip()!.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("never borrows another thread's Chrome call to show an idle runtime as in use", async () => {
+  const store = useAgentComputerActivityStore.getState();
+  // The viewed thread drives Chrome; another holds an idle runtime with no turn.
+  setThreads([{ id: holderThread, title: "Fix login redirect", running: false }]);
+  store.setLeases({
+    holders: [
+      { ...chrome, threadId: viewing, browser: "working" },
+      { ...chrome, threadId: holderThread, browser: "idle" },
+    ],
+  });
+  const screen = await renderChip();
+  try {
+    // Give a stray linger a chance to render before checking it never did.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(chip()).toBeNull();
+    // Two other threads: the working one is live, the idle one mid-turn only ready.
+    setThreads([
+      { id: holderThread, title: "Fix login redirect" },
+      { id: otherHolder, title: "Scrape the docs" },
+    ]);
+    store.setLeases({
+      holders: [
+        { ...chrome, threadId: otherHolder, browser: "working" },
+        { ...chrome, threadId: holderThread, browser: "idle" },
+      ],
+    });
+    await vi.waitFor(() => expect(chip()?.dataset.chromePhase).toBe("live"));
+    await page.getByTestId("chrome-status-chip").click();
+    const holders = page.getByTestId("chrome-status-holders");
+    await expect.element(holders.getByText("Agent is using Chrome")).toBeVisible();
+    await expect.element(holders.getByText("Chrome ready", { exact: true })).toBeVisible();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("leaves a holder with an unconfirmed Stop to the banner", async () => {
+  const store = useAgentComputerActivityStore.getState();
+  store.setLeases({ holders: [{ ...chrome, threadId: holderThread, browser: "working" }] });
+  const screen = await renderChip();
+  try {
+    await vi.waitFor(() => expect(chip()).not.toBeNull());
+    store.markStopUnconfirmed(holderThread);
+    await vi.waitFor(() => expect(chip()).toBeNull());
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("floats the chip on routes without a chat header", async () => {
+  useAgentComputerActivityStore.getState().setLeases({
+    holders: [{ ...chrome, threadId: holderThread, browser: "working" }],
+  });
+  const screen = await render(<FloatingChromeStatusChip />);
+  try {
+    // Away from any conversation, agent Chrome and its controls stay on screen.
+    await vi.waitFor(() => expect(chip()?.dataset.placement).toBe("floating"));
+    expect(chip()?.textContent).toContain("Fix login redirect");
+    await screen.rerender(
+      <>
+        <FloatingChromeStatusChip />
+        <div className="@container/header-actions flex" style={{ width: 900 }}>
+          <ChromeStatusChip activeThreadId={viewing} />
+        </div>
+      </>,
+    );
+    // A conversation's header takes over, so only one chip shows.
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('[data-testid="chrome-status-chip"]')).toHaveLength(1),
+    );
+    expect(chip()?.dataset.placement).toBe("header");
   } finally {
     await screen.unmount();
   }

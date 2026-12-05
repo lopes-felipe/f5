@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentComputerUseHolder, ThreadId } from "@t3tools/contracts";
 import { PauseIcon, SquareIcon } from "lucide-react";
+import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentComputerActivityStore } from "../../agentComputerActivityStore";
 import { cn } from "../../lib/utils";
@@ -19,10 +20,12 @@ import {
   computerStopShortcutLabel,
   pauseComputerThread,
   stopComputerTurn,
-  useLinger,
+  useLingeringIds,
 } from "../computerControls";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+
+type ChipPlacement = "header" | "floating";
 
 interface ShownChromeHolder {
   readonly holder: AgentComputerUseHolder;
@@ -33,23 +36,54 @@ interface ShownChromeHolder {
 /** The loudest phase across holders: a running call, then ready, then unreported. */
 const PHASE_RANK: Record<ChromePhase, number> = { live: 2, ready: 1, unreported: 0 };
 
+/** How many header chips are mounted: while one is, the floating chip stays away. */
+const useHeaderChipCount = create<{ count: number }>(() => ({ count: 0 }));
+
 /**
  * Agent Chrome held by other threads, as a small chip in the chat header's status cluster.
  * It sits in the header's flow, so it never covers the title, and opens a popover on click
  * with View, Pause and Stop. The holding thread's own card shows its Chrome instead, and a
  * runtime at rest (no call, no turn) shows nothing: another thread preempts it on demand.
- * Pauses, takeovers and waits stay in the global banner.
+ * Pauses, takeovers, waits and an unconfirmed Stop stay in the global banner.
  */
 export function ChromeStatusChip({ activeThreadId }: { activeThreadId: ThreadId }) {
+  useEffect(() => {
+    useHeaderChipCount.setState((state) => ({ count: state.count + 1 }));
+    return () => useHeaderChipCount.setState((state) => ({ count: state.count - 1 }));
+  }, []);
+  return <ChromeStatus activeThreadId={activeThreadId} placement="header" />;
+}
+
+/**
+ * The same chip in the window's top-center stack, for routes without a chat header (home,
+ * settings, workflows), so agent Chrome and its Pause and Stop never go missing.
+ */
+export function FloatingChromeStatusChip() {
+  const headerMounted = useHeaderChipCount((state) => state.count > 0);
+  return headerMounted ? null : <ChromeStatus placement="floating" />;
+}
+
+function ChromeStatus({
+  activeThreadId,
+  placement,
+}: {
+  activeThreadId?: ThreadId;
+  placement: ChipPlacement;
+}) {
   const leases = useAgentComputerActivityStore((state) => state.leases);
   const pausedThreads = useAgentComputerActivityStore((state) => state.paused);
-  const chromeLinger = useLinger(leases.holders.some((holder) => holder.browser === "working"));
+  const stopUnconfirmed = useAgentComputerActivityStore((state) => state.stopUnconfirmed);
+  // Per thread: one thread's call never makes another's idle runtime read as in use.
+  const lingering = useLingeringIds(
+    leases.holders.flatMap((holder) => (holder.browser === "working" ? [holder.threadId] : [])),
+  );
   const candidates = leases.holders.filter(
     (holder) =>
       holder.threadId !== activeThreadId &&
       isQuietChromeHolder(holder, {
         pausedLocally: !!pausedThreads[holder.threadId],
         pendingTakeover: leases.pendingTakeover?.threadId === holder.threadId,
+        stopUnconfirmed: !!stopUnconfirmed[holder.threadId],
       }),
   );
   // Title and whether the turn runs, flattened per candidate so a shallow compare holds.
@@ -64,21 +98,31 @@ export function ChromeStatusChip({ activeThreadId }: { activeThreadId: ThreadId 
   const shown = candidates.flatMap((holder, index): ShownChromeHolder[] => {
     const title = threadInfo[index * 2] as string | undefined;
     const turnRunning = threadInfo[index * 2 + 1] === true;
-    const phase = chromePhase(holder, chromeLinger);
-    if (!phase || canReleaseChrome({ holder, turnRunning, lingering: chromeLinger })) return [];
+    const lingers = lingering.has(holder.threadId);
+    const phase = chromePhase(holder, lingers);
+    if (!phase || canReleaseChrome({ holder, turnRunning, lingering: lingers })) return [];
     return [{ holder, phase, title }];
   });
   if (!shown.length) return null;
-  return <ChromeStatusChipView shown={shown} stopShortcut={computerStopShortcutLabel(leases)} />;
+  return (
+    <ChromeStatusChipView
+      shown={shown}
+      placement={placement}
+      stopShortcut={computerStopShortcutLabel(leases)}
+    />
+  );
 }
 
 function ChromeStatusChipView({
   shown,
+  placement,
   stopShortcut,
 }: {
   shown: ReadonlyArray<ShownChromeHolder>;
+  placement: ChipPlacement;
   stopShortcut: string;
 }) {
+  const floating = placement === "floating";
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const navigate = useNavigate();
@@ -113,7 +157,14 @@ function ChromeStatusChipView({
             title={ariaLabel}
             data-testid="chrome-status-chip"
             data-chrome-phase={phase}
-            className="inline-flex h-5 min-w-0 shrink items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-card px-2 font-medium text-2xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            data-placement={placement}
+            className={cn(
+              "inline-flex min-w-0 shrink items-center gap-1.5 whitespace-nowrap rounded-full border border-border font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              floating
+                ? // Over the frameless titlebar's drag region, which would otherwise take the click.
+                  "pointer-events-auto h-6 max-w-full bg-background/95 px-2.5 text-xs shadow-sm [-webkit-app-region:no-drag]"
+                : "h-5 bg-card px-2 text-2xs",
+            )}
           />
         }
       >
@@ -125,11 +176,16 @@ function ChromeStatusChipView({
           )}
         />
         <span className="shrink-0">Chrome</span>
-        <span className="hidden min-w-0 max-w-40 truncate @lg/header-actions:inline">
+        <span
+          className={cn(
+            "min-w-0 max-w-40 truncate",
+            !floating && "hidden @lg/header-actions:inline",
+          )}
+        >
           · {detail}
         </span>
       </PopoverTrigger>
-      <PopoverPopup className="w-80" align="start">
+      <PopoverPopup className="w-80" align={floating ? "center" : "start"}>
         <PopoverTitle className="mb-2 text-sm">Agent Chrome</PopoverTitle>
         <ul className="space-y-2" data-testid="chrome-status-holders">
           {shown.map(({ holder, phase: holderPhase, title }) => (

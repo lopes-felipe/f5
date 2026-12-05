@@ -985,19 +985,60 @@ it("lets an old refusal go but keeps the full card for a recent unknown outcome"
   }
 });
 
-it("shows an idle Chrome reservation's unconfirmed Stop as a warning", async () => {
+it.each(["idle", "working"] as const)(
+  "shows a %s Chrome holder's unconfirmed Stop as a warning that names the thread",
+  async (browser) => {
+    const store = useAgentComputerActivityStore.getState();
+    const threads = useStore.getState().threads;
+    useStore.setState({
+      threads: [{ id: threadId, title: "Fixture", session: { status: "running" } }],
+    } as never);
+    store.setLeases({
+      holders: [{ threadId, delivery: "foreground", state: "active", browser }],
+    });
+    store.markStopUnconfirmed(threadId);
+    const screen = await render(<ComputerUseBanner />);
+    try {
+      await expect.element(page.getByText(/Stop unconfirmed.* · Fixture/)).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Retry Stop" })).toBeVisible();
+      // The quiet-Chrome filter doesn't take the thread's own controls away.
+      await expect.element(page.getByRole("button", { name: "View", exact: true })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+      expect(page.getByTestId("computer-use-banner").element().className).toContain(
+        "border-warning",
+      );
+    } finally {
+      await screen.unmount();
+      useStore.setState({ threads });
+    }
+  },
+);
+
+it("drops a control's error when the strip trades Pause and Stop for Release", async () => {
+  nativeMock.api = { preview: { automation: { setPaused: vi.fn(async () => {}) } } } as never;
+  window.desktopBridge = {
+    computerAutomation: { setPaused: vi.fn(async () => Promise.reject(new Error("refused"))) },
+  } as never;
   const store = useAgentComputerActivityStore.getState();
+  const threads = useStore.getState().threads;
+  const setSession = (status: "running" | "ready") =>
+    useStore.setState({
+      threads: [{ id: threadId, title: "Fixture", session: { status } }],
+    } as never);
+  setSession("running");
   store.setLeases({
     holders: [{ threadId, delivery: "foreground", state: "active", browser: "idle" }],
   });
-  store.markStopUnconfirmed(threadId);
-  const screen = await render(<ComputerUseBanner />);
+  const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    await expect.element(page.getByText(/Stop unconfirmed/)).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Retry Stop" })).toBeVisible();
-    expect(page.getByTestId("computer-use-banner").element().className).toContain("border-warning");
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
+    setSession("ready");
+    await expect.element(page.getByRole("button", { name: "Release" })).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
+    useStore.setState({ threads });
   }
 });
 

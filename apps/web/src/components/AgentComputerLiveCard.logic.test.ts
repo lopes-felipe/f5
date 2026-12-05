@@ -207,6 +207,7 @@ describe("isQuietChromeHolder", () => {
     const active = { browser: "idle" as const, state: "active" };
     expect(isQuietChromeHolder(active, { pausedLocally: true })).toBe(false);
     expect(isQuietChromeHolder(active, { pendingTakeover: true })).toBe(false);
+    expect(isQuietChromeHolder(active, { stopUnconfirmed: true })).toBe(false);
   });
 });
 

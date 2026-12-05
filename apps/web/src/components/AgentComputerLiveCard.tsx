@@ -26,6 +26,7 @@ import { useStore } from "../store";
 import {
   canReleaseChrome,
   cardActivity,
+  CHROME_IN_USE_ANNOUNCEMENT,
   CHROME_PHASE_LABEL,
   CHROME_PHASE_TONE,
   chromePhase,
@@ -147,16 +148,21 @@ export function AgentComputerLiveCard({
     stopUnconfirmed,
     grantCount: grants.length,
   });
-  // A message belongs to the layout that showed it: a Release refusal must not carry over
-  // into the full card, nor a full-card error into the strip.
+  // At rest Release can free Chrome; otherwise the agent may call it at any moment, so the
+  // strip keeps Pause and Stop.
+  const chromeStripPhase =
+    chromeOnly && !releasable ? chromePhase(execution, chromeLinger) : undefined;
+  // A message belongs to the controls that showed it: a Release refusal must not carry over
+  // into the full card or the strip's Pause and Stop, nor a Stop error onto Release.
   // Only on a real layout change: moving into or out of the gutter remounts the
   // card, and that must not clear the message it was showing.
-  const lastChromeOnlyRef = useRef(chromeOnly);
+  const layout = chromeOnly ? (chromeStripPhase ? "strip-controls" : "strip-release") : "card";
+  const lastLayoutRef = useRef(layout);
   useEffect(() => {
-    if (lastChromeOnlyRef.current === chromeOnly) return;
-    lastChromeOnlyRef.current = chromeOnly;
+    if (lastLayoutRef.current === layout) return;
+    lastLayoutRef.current = layout;
     setError("");
-  }, [chromeOnly, setError]);
+  }, [layout, setError]);
   useEffect(() => {
     setNow(Date.now());
   }, [activity, lastLeaseAt, held]);
@@ -231,9 +237,8 @@ export function AgentComputerLiveCard({
   }
   const shown = cardActivity(activity, chrome);
   if (chromeOnly) {
-    // At rest Release can free Chrome; otherwise the agent may call it at any moment, so
-    // Pause and Stop stay. Stop is quiet: Chrome never takes the mouse or keyboard.
-    const phase = releasable ? undefined : chromePhase(execution, chromeLinger);
+    // Stop is quiet: Chrome never takes the mouse or keyboard.
+    const phase = chromeStripPhase;
     return (
       <div
         className={cn(
@@ -253,14 +258,15 @@ export function AgentComputerLiveCard({
               COMPUTER_STATUS_TONE_CLASS[phase ? CHROME_PHASE_TONE[phase] : "ok"],
             )}
           />
-          <span aria-hidden className={cn("truncate", phase === "live" && "text-foreground")}>
+          {/* Read on demand, the label gives the accurate phase, as the header chip's name
+              does. Only the announcement is phase-neutral across calls, so assistive tech
+              isn't told "using" then "ready" every few seconds. */}
+          <span className={cn("truncate", phase === "live" && "text-foreground")}>
             {phase ? CHROME_PHASE_LABEL[phase] : "Chrome idle"}
           </span>
-          {/* One sentence across calls, so assistive tech isn't told "using" then "ready"
-              every few seconds; the visible label shows the phase. */}
           <span className="sr-only" aria-live="polite">
-            {phase === "ready"
-              ? CHROME_PHASE_LABEL.live
+            {phase === "live" || phase === "ready"
+              ? CHROME_IN_USE_ANNOUNCEMENT
               : phase
                 ? CHROME_PHASE_LABEL[phase]
                 : "Chrome idle"}

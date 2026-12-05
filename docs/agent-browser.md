@@ -1083,10 +1083,12 @@ access, so F5 controls the session's runtime, not single calls (`identity.admiss
   flicker), "Chrome ready" between calls in a running turn, "Chrome connected · activity
   not reported" for `unknown`, each with Pause and a quiet Stop, and "Chrome idle" with
   Release once the turn ends. Other threads show the same phases as a small "Chrome" chip
-  in the chat header's status cluster; clicking it lists each holder with View, Pause and
-  Stop. The chip hides an idle runtime with no turn, which another thread preempts. A
-  local pause, a pending takeover, a wait or recovery still shows in the banner, which
-  never says "controlling this computer" for a Chrome holder.
+  in the chat header's status cluster (in the window's top-center stack on routes without a
+  chat header); clicking it lists each holder with View, Pause and Stop. Each holder
+  lingers on its own, so one thread's call never makes another read as in use. The chip
+  hides an idle runtime with no turn, which another thread preempts. A local pause, a
+  pending takeover, an unconfirmed Stop, a wait or recovery still shows in the banner,
+  which never says "controlling this computer" for a Chrome holder.
 
 - a turn waits up to 20 s for that adoption. A runtime still not supervised then is
   stopped for the turn (and swept through main), so the model never reaches an
