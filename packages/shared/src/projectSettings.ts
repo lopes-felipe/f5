@@ -45,6 +45,8 @@ const USER_ONLY_PROJECT_SETTING_KEYS: ReadonlySet<ProjectScopedServerSettingKey>
   "enableAgentComputerUse",
   // A checked-in file must never enable scheduled upstream runs.
   "upstreamPorts",
+  // Nor let agents push, open, review or merge PRs on the user's behalf.
+  "shipPolicy",
 ]);
 
 /** Resolve only the approved project-scoped keys. Explicit false and null are values. */
@@ -100,7 +102,9 @@ export function resolveProjectSettings(input: {
               ...(value as ServerSettings["sourceControlWriting"]),
               ...overrides.sourceControlWriting,
             }
-          : overrides[key];
+          : key === "shipPolicy"
+            ? { ...(value as ServerSettings["shipPolicy"]), ...overrides.shipPolicy }
+            : overrides[key];
       source = "project";
     }
     if (key === "providerInstances") {
