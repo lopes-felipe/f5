@@ -147,6 +147,37 @@ Stable releases become **Latest**. Betas are prereleases and never become Latest
 Global version ordering is enforced across both channels; stable clients retain
 stable preferences, beta clients retain beta preferences, and no path downgrades.
 
+### Is anything stuck?
+
+`bun run release:status` prints a read-only health report from the GitHub API (it needs an
+authenticated `gh`; drafts are only visible with push access, and the report says when they are
+hidden). It covers:
+
+- the latest beta and stable, and the main commits since the newest release;
+- a stall, by the publisher's own rule: the oldest main commit that should ship (acceptance-only
+  commits never do) has waited longer than `RELEASE_STALL_MINUTES` (180 by default);
+- publisher runs in the last 24 hours, judged by the newest finished run;
+- the main CI red streak and jobs waiting over an hour in any unfinished main run (runner
+  saturation);
+- drafts older than 24 hours, odd `v*` releases, and bare `v*` tags that can capture beta update
+  checks, including a draft's tag;
+- open release PRs from the release App, flagging any with auto-merge on.
+
+`--json` prints the same data. The exit code is 0 when healthy, 1 when something needs attention
+(including a fact the report could not read), 2 when stalled, and 3 when the report itself failed.
+A stable request held in beta mode can show as a stall here, while the publisher waits for all
+mode.
+
+For a periodic check, create a scheduled task (**Scheduled → New task**) on this project with
+the schedule `0 */3 * * *` and this report-only prompt:
+
+```text
+Run `bun run release:status`. If it exits 0, settle this thread without comment. Otherwise
+diagnose each problem it lists using docs/release.md and report what you find and what a
+maintainer should do. Do not cancel, rerun or dispatch workflows, change releases or tags, or
+merge or enable auto-merge on any PR.
+```
+
 ## Pipeline and evidence
 
 - `release.yml` plans the version and builds four desktops (macOS arm64/x64, Linux
