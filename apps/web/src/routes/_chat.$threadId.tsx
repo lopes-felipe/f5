@@ -25,9 +25,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { retainRemoteEnvironment } from "../wsNativeApi";
+import { useRemoteThreadConnection } from "../hooks/useRemoteThreadConnection";
 import { environmentAllows } from "../environmentCapabilities";
 import { useRemoteEnvironments } from "../remoteEnvironments";
+import { formatSyncedAt } from "../remoteEnvironmentStatus";
 
 import { Schema } from "effect";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
@@ -49,6 +50,7 @@ import {
   type DiffPanelMode,
 } from "../components/DiffPanelShell";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
 import { workspaceIdentityForRoot } from "../components/fileTreeDragMention";
 import { useThreadLinkPrompt } from "../components/promptLinks/useThreadLinkPrompt";
@@ -480,24 +482,12 @@ function ChatThreadRouteView() {
   const remote = environmentId && environments.find((row) => row.id === environmentId);
   const remoteConnecting =
     remote && (remote.status === "connecting" || remote.status === "installing");
-  const [remoteError, setRemoteError] = useState<string | null>(null);
-  const [remoteAttempt, setRemoteAttempt] = useState(0);
-  useEffect(() => {
-    setRemoteError(null);
-    if (!environmentId || environmentId === "local") return;
-    let active = true;
-    const connection = retainRemoteEnvironment(environmentId);
-    void connection.ready.catch((error: unknown) => {
-      if (active)
-        setRemoteError(
-          error instanceof Error ? error.message : "The remote environment could not connect.",
-        );
-    });
-    return () => {
-      active = false;
-      connection.release();
-    };
-  }, [environmentId, remoteAttempt]);
+  const remoteStatus = remote ? remote.status : undefined;
+  const { error: remoteError, retry: retryRemote } = useRemoteThreadConnection({
+    environmentId,
+    status: remoteStatus,
+    offline: Boolean(thread?.offlineAt),
+  });
   const routeThreadExists = threadExists || draftThread !== null;
   useThreadLinkPrompt(threadId, startupReady && routeThreadExists);
   useContextDocumentTitle({
@@ -1041,32 +1031,40 @@ function ChatThreadRouteView() {
   }
 
   if (thread?.offlineAt || (environmentId && environmentId !== "local" && remoteError)) {
+    const syncedAt = remote ? remote.index?.updatedAt : undefined;
+    const synced = syncedAt ?? thread?.offlineAt;
+    // SSH is up but this thread has not synchronized yet; Connect would only repeat that.
+    const synchronizing = remoteStatus === "connected" && !remoteError;
+    const waiting = Boolean(remoteConnecting) || synchronizing;
     return (
       <SidebarInset className="flex h-dvh items-center justify-center bg-background text-foreground">
-        <div className="space-y-2 p-6 text-sm">
-          <p className="font-medium">{thread?.title ?? "Remote thread"}</p>
-          <p>
-            {remoteError ??
-              (remote ? remote.reason : undefined) ??
-              (remoteConnecting
-                ? "Connecting to the remote environment…"
-                : "Remote environment offline.")}
-          </p>
-          {thread?.offlineAt && (
-            <p className="text-muted-foreground">
-              {thread.offlineTurnActive ? "Turn was active" : "No active turn"} as of{" "}
-              {new Date(thread.offlineAt).toLocaleString()}
-            </p>
-          )}
-          {!remoteConnecting && (
-            <button
-              type="button"
-              className="underline"
-              onClick={() => setRemoteAttempt((attempt) => attempt + 1)}
-            >
-              Reconnect
-            </button>
-          )}
+        <div className="w-full max-w-md space-y-3 p-6" data-testid="remote-thread-offline">
+          <p className="truncate text-sm font-medium">{thread?.title ?? "Remote thread"}</p>
+          <div className="space-y-2 rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm">
+                {synchronizing ? "Synchronizing" : remoteConnecting ? "Connecting" : "Offline"}
+                {remote ? ` · ${remote.name}` : ""}
+                {synced ? ` · last synced ${formatSyncedAt(synced, new Date())}` : ""}
+              </p>
+              <Button size="sm" disabled={waiting} onClick={retryRemote}>
+                {waiting ? <Spinner className="size-3.5" /> : null}
+                {waiting ? "Connecting…" : "Connect"}
+              </Button>
+            </div>
+            {(remoteError ?? (remote ? remote.reason : undefined)) ? (
+              <p className="text-ui text-muted-foreground">
+                {remoteError ?? (remote ? remote.reason : undefined)}
+              </p>
+            ) : null}
+            {thread?.offlineAt ? (
+              <p className="text-ui text-muted-foreground">
+                {thread.offlineTurnActive
+                  ? "A turn was running when F5 last synced. Remotes that keep agents running finish it while disconnected."
+                  : "No turn was running when F5 last synced."}
+              </p>
+            ) : null}
+          </div>
         </div>
       </SidebarInset>
     );

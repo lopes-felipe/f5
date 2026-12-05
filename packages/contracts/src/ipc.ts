@@ -1226,7 +1226,11 @@ export interface NativeApi {
     refresh: (input: PreviewRefreshInput) => Promise<void>;
     close: (input: PreviewCloseInput) => Promise<void>;
     list: (input: PreviewListInput) => Promise<PreviewListResult>;
-    listLocalServers: (input?: PreviewListLocalServersInput) => Promise<DiscoveredLocalServerList>;
+    /** With a remote `environmentId`, lists servers that host's F5 terminals started. */
+    listLocalServers: (
+      input?: PreviewListLocalServersInput,
+      environmentId?: string,
+    ) => Promise<DiscoveredLocalServerList>;
     automation: {
       respond: (response: PreviewAutomationResponse) => Promise<void>;
       reportOwner: (owner: PreviewAutomationOwner) => Promise<PreviewAutomationRegistration>;
