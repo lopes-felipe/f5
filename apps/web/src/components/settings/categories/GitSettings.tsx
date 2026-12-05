@@ -8,6 +8,8 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { SHIP_POLICY_MODES, type ShipPolicyMode } from "@t3tools/contracts";
+import { SHIP_POLICY_MODE_LABELS } from "@t3tools/shared/shipPolicy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Equal } from "effect";
@@ -495,6 +497,10 @@ function PullRequestSettings() {
   const { updateSettings } = useUpdateSettings();
   const defaultMergeMethod = useSettings((unified) => unified.prHubDefaultMergeMethod);
   const removeAgentCredits = useSettings((unified) => unified.removeAgentCreditsOnMerge);
+  // Older servers have no ship policy; treat that as off.
+  const deliveryMode = useSettings(
+    (unified) => (unified as { shipPolicy?: { mode: ShipPolicyMode } }).shipPolicy?.mode ?? "off",
+  );
   const updateServerSettings = updateSettings;
   const serverConfigQuery = useQuery({
     ...serverConfigQueryOptions(),
@@ -530,6 +536,22 @@ function PullRequestSettings() {
       existing ? { ...existing, settings: nextSettings } : existing,
     );
   };
+  // Sends only the mode; the server keeps the rest of the global ship policy.
+  const setDeliveryMode = (mode: ShipPolicyMode) =>
+    void ensureNativeApi()
+      .server.updateSettings({ shipPolicy: { mode } })
+      .then((nextSettings) =>
+        queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
+          existing ? { ...existing, settings: nextSettings } : existing,
+        ),
+      )
+      .catch((error: unknown) =>
+        toastManager.add({
+          type: "error",
+          title: "Could not save agent delivery",
+          description: errorMessage(error),
+        }),
+      );
   /** For controls that do not report a failed save themselves. The draft stays to retry. */
   const savePrHubSettings = (patch: PrHubSettingsPatch) =>
     void updatePrHubSettings(patch).catch((error: unknown) =>
@@ -586,6 +608,30 @@ function PullRequestSettings() {
               <SelectItem value="squash">{MERGE_METHOD_LABELS.squash}</SelectItem>
               <SelectItem value="merge">{MERGE_METHOD_LABELS.merge}</SelectItem>
               <SelectItem value="rebase">{MERGE_METHOD_LABELS.rebase}</SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        title="Agent delivery"
+        description="How far agents take approved work without asking, in every project that does not override it under the project's Git settings."
+        control={
+          <Select
+            value={deliveryMode}
+            onValueChange={(value) => {
+              if (SHIP_POLICY_MODES.includes(value as ShipPolicyMode))
+                setDeliveryMode(value as ShipPolicyMode);
+            }}
+          >
+            <SelectTrigger className="w-56" aria-label="Agent delivery for all projects">
+              <SelectValue>{SHIP_POLICY_MODE_LABELS[deliveryMode]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end">
+              {SHIP_POLICY_MODES.map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {SHIP_POLICY_MODE_LABELS[mode]}
+                </SelectItem>
+              ))}
             </SelectPopup>
           </Select>
         }
