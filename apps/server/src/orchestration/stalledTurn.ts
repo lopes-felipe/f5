@@ -11,13 +11,6 @@ export const MAX_CONSECUTIVE_STALLED_CONTINUES = 2;
 /** How much of the final message the classifier sees. */
 export const STALLED_TAIL_CHARS = 600;
 
-export interface StalledTurnMessage {
-  readonly messageId: string;
-  readonly role: string;
-  readonly turnId: string | null;
-  readonly text: string;
-}
-
 export interface StalledTurnInput {
   readonly turnId: string;
   readonly policyMode: ShipPolicyMode;
@@ -30,8 +23,13 @@ export interface StalledTurnInput {
     readonly busy: boolean;
     readonly awaitingUser: boolean;
   };
-  /** The thread's latest messages, newest first. */
-  readonly recent: ReadonlyArray<StalledTurnMessage>;
+  /**
+   * IDs of the thread's latest user messages, newest first, at least one more than the limit.
+   * Read apart from assistant messages, which a long turn stores by the dozen.
+   */
+  readonly recentUserMessageIds: ReadonlyArray<string>;
+  /** The text of this turn's last assistant message, or null when it wrote none. */
+  readonly finalText: string | null;
   /** A plan was proposed in this turn: it waits for approval, not for "continue". */
   readonly planInTurn: boolean;
 }
@@ -41,8 +39,9 @@ export type StalledTurnDecision =
   | { readonly kind: "classify"; readonly tail: string };
 
 // Phrases that announce a next step. Only a turn ending on one is worth asking the classifier.
+// "Let me know …" and "the server is running" are ordinary closing lines, not announcements.
 const ANNOUNCES_MORE =
-  /\b(?:next(?: up)?[:,]|now i'?ll|i'?ll now|i will now|let me|running|while (?:that|it|those) runs?|continuing|starting (?:on|with)|moving on|then i'?ll|remaining:)/i;
+  /\b(?:next(?: up)?[:,]|now i'?ll|i'?ll now|i will now|let me (?!know\b)|running (?:the|now|all|it)\b|while (?:that|it|those) runs?|continuing|starting (?:on|with)|moving on|then i'?ll|remaining:)/i;
 const ENDS_OPEN = /(?::|…|\.\.\.)\s*$/;
 const PULL_REQUEST_LINK = /https?:\/\/\S+\/(?:pull|pulls|merge_requests|pullrequest)\/\d+/i;
 
@@ -58,18 +57,16 @@ export function stalledTurnDecision(input: StalledTurnInput): StalledTurnDecisio
   if (thread.awaitingUser) return { kind: "skip", reason: "awaiting-user" };
   if (input.planInTurn) return { kind: "skip", reason: "plan-proposed" };
 
+  // Without the user messages the streak is unknown, so the cap cannot be trusted.
+  if (input.recentUserMessageIds.length === 0) return { kind: "skip", reason: "no-user-message" };
   let streak = 0;
-  for (const message of input.recent) {
-    if (message.role !== "user") continue;
-    if (!message.messageId.startsWith(STALLED_CONTINUE_PREFIX)) break;
+  for (const id of input.recentUserMessageIds) {
+    if (!id.startsWith(STALLED_CONTINUE_PREFIX)) break;
     streak++;
   }
   if (streak >= MAX_CONSECUTIVE_STALLED_CONTINUES) return { kind: "skip", reason: "limit" };
 
-  const final = input.recent.find(
-    (message) => message.role === "assistant" && message.turnId === input.turnId,
-  );
-  const text = final?.text.trim() ?? "";
+  const text = input.finalText?.trim() ?? "";
   if (!text) return { kind: "skip", reason: "no-reply" };
   const tail = text.slice(-STALLED_TAIL_CHARS);
   if (/\?\s*$/.test(tail)) return { kind: "skip", reason: "question" };
@@ -91,7 +88,8 @@ export function stalledTurnPrompt(tail: string): string {
     'Answer "finished" when it reports the work done, hands results back, or explains why it stopped.',
     "",
     "<final_message>",
-    tail,
+    // The message is the agent's own text: it must not be able to close the frame early.
+    tail.replaceAll(/<\/?final_message>/giu, ""),
     "</final_message>",
   ].join("\n");
 }

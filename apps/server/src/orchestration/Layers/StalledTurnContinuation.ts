@@ -6,7 +6,8 @@
 import { CommandId, MessageId, type ThreadId, type TurnId } from "@t3tools/contracts";
 import { holdsAutomaticResume } from "@t3tools/shared/pendingUserInputs";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { Cause, Effect, Layer, Schema, Stream } from "effect";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { Cause, Effect, Layer, Schema, Semaphore, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
 import { canonicalRequestHash } from "../../nextTurnQueue/canonicalRequestHash.ts";
@@ -15,11 +16,11 @@ import { NextTurnQueueStore } from "../../nextTurnQueue/Services/NextTurnQueueSt
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
+  MAX_CONSECUTIVE_STALLED_CONTINUES,
   STALLED_CONTINUE_MESSAGE,
   STALLED_CONTINUE_PREFIX,
   stalledTurnDecision,
   stalledTurnPrompt,
-  type StalledTurnMessage,
 } from "../stalledTurn.ts";
 
 const Verdict = Schema.Struct({ verdict: Schema.Literals(["unfinished", "finished", "question"]) });
@@ -31,17 +32,31 @@ export const makeStalledTurnContinuation = Effect.gen(function* () {
   const dispatcher = yield* NextTurnQueueDispatcher;
   const textGeneration = yield* TextGeneration;
   const sql = yield* SqlClient.SqlClient;
-  // One look per turn, even when the quiesced event replays.
+  // Checks run in this layer's scope, a few at a time, and stop with it.
+  const scope = yield* Effect.scope;
+  const permits = yield* Semaphore.make(2);
+  // One look per turn, even when the quiesced event replays. A skipped or failed look is not
+  // retried: missing a "continue" is safe, sending an unwanted one is not.
   const seen = new Set<string>();
 
-  const recentMessages = (threadId: ThreadId) =>
-    sql<StalledTurnMessage>`
-      SELECT message_id AS "messageId", role, turn_id AS "turnId", substr(text, -800) AS text
+  // User and assistant messages are read apart: a long turn stores dozens of assistant rows,
+  // which would push the user messages that carry the streak out of a shared window.
+  const recentUserMessageIds = (threadId: ThreadId) =>
+    sql<{ messageId: string }>`
+      SELECT message_id AS "messageId"
       FROM projection_thread_messages
-      WHERE thread_id = ${threadId}
-      ORDER BY created_at DESC
-      LIMIT 12
-    `;
+      WHERE thread_id = ${threadId} AND role = 'user'
+      ORDER BY created_at DESC, message_id DESC
+      LIMIT ${MAX_CONSECUTIVE_STALLED_CONTINUES + 1}
+    `.pipe(Effect.map((rows) => rows.map((row) => row.messageId)));
+  const finalText = (threadId: ThreadId, turnId: TurnId) =>
+    sql<{ text: string }>`
+      SELECT substr(text, -800) AS text
+      FROM projection_thread_messages
+      WHERE thread_id = ${threadId} AND turn_id = ${turnId} AND role = 'assistant'
+      ORDER BY created_at DESC, message_id DESC
+      LIMIT 1
+    `.pipe(Effect.map((rows) => rows[0]?.text ?? null));
   const planInTurn = (threadId: ThreadId, turnId: TurnId) =>
     sql<{ found: number }>`
       SELECT 1 AS found FROM projection_thread_proposed_plans
@@ -49,19 +64,20 @@ export const makeStalledTurnContinuation = Effect.gen(function* () {
       LIMIT 1
     `.pipe(Effect.map((rows) => rows.length > 0));
 
-  const consider = (threadId: ThreadId, turnId: TurnId) =>
+  /** The decision on the current read model, policy and messages. */
+  const decide = (threadId: ThreadId, turnId: TurnId) =>
     Effect.gen(function* () {
       const model = yield* engine.getReadModel();
       const thread = model.threads.find((value) => value.id === threadId);
-      if (!thread) return;
+      if (!thread) return null;
       const project = model.projects.find((value) => value.id === thread.projectId);
-      if (!project || project.deletedAt) return;
+      // Scratch threads never hear about a delivery policy, so they never get one either.
+      if (!project || project.deletedAt || isScratchProject(project)) return null;
       const global = yield* settings.getSettings;
-      const policyMode = resolveProjectSettings({ global, projectId: project.id }).settings
-        .shipPolicy.mode;
+      const resolved = resolveProjectSettings({ global, projectId: project.id }).settings;
       const decision = stalledTurnDecision({
         turnId,
-        policyMode,
+        policyMode: resolved.shipPolicy.mode,
         thread: {
           latestTurnId: thread.latestTurn?.turnId ?? null,
           latestTurnState: thread.latestTurn?.state ?? null,
@@ -77,54 +93,83 @@ export const makeStalledTurnContinuation = Effect.gen(function* () {
           ),
           awaitingUser: Boolean(thread.pendingUserInputs?.some(holdsAutomaticResume)),
         },
-        recent: yield* recentMessages(threadId),
+        recentUserMessageIds: yield* recentUserMessageIds(threadId),
+        finalText: yield* finalText(threadId, turnId),
         planInTurn: yield* planInTurn(threadId, turnId),
       });
-      if (decision.kind === "skip") return;
+      return { thread, project, resolved, decision };
+    });
+
+  const consider = (threadId: ThreadId, turnId: TurnId) =>
+    Effect.gen(function* () {
+      const first = yield* decide(threadId, turnId);
+      if (!first || first.decision.kind === "skip") return;
+      // Something the user queued runs next; "continue" behind it would answer stale context.
+      if ((yield* queue.listByThread(threadId)).items.length > 0) return;
       const { verdict } = yield* textGeneration.generateStructuredJson({
-        cwd: thread.worktreePath ?? project.workspaceRoot,
+        cwd: first.thread.worktreePath ?? first.project.workspaceRoot,
         operation: "stalled-turn",
-        prompt: stalledTurnPrompt(decision.tail),
+        prompt: stalledTurnPrompt(first.decision.tail),
         outputSchema: Verdict,
+        // The project's helper, not the router's Codex default, which cannot run isolated.
+        ...(first.resolved.textGenerationModelSelection
+          ? { modelSelection: first.resolved.textGenerationModelSelection }
+          : {}),
         isolation: "no-workspace",
       });
       if (verdict !== "unfinished") return;
-      // The thread may have moved on while the helper model ran.
-      const current = (yield* engine.getReadModel()).threads.find((value) => value.id === threadId);
-      if (current?.latestTurn?.turnId !== turnId || current.session?.activeTurnId) return;
       const id = CommandId.makeUnsafe(`${STALLED_CONTINUE_PREFIX}${threadId}:${turnId}`);
-      const command = {
-        type: "thread.turn.start" as const,
-        commandId: id,
-        threadId,
-        message: {
-          messageId: MessageId.makeUnsafe(id),
-          role: "user" as const,
-          text: STALLED_CONTINUE_MESSAGE,
-          attachments: [],
-        },
-        model: current.model,
-        ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
-        runtimeMode: current.runtimeMode,
-        interactionMode: current.interactionMode,
-        createdAt: new Date().toISOString(),
-      };
-      // An ordinary automation-authored message: visible in the thread, editable while queued.
-      yield* queue.insertSubmission({
-        submissionId: id,
-        itemId: id,
-        command,
-        submissionSource: "automation",
-        requestHash: canonicalRequestHash(command),
-        atHead: false,
-      });
+      // The user may have archived, switched mode, queued a message or turned the policy off
+      // while the helper ran: decide again on fresh state, and insert only if nothing is queued.
+      const inserted = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const again = yield* decide(threadId, turnId);
+          if (!again || again.decision.kind === "skip") return false;
+          if ((yield* queue.listByThread(threadId)).items.length > 0) return false;
+          const current = again.thread;
+          const command = {
+            type: "thread.turn.start" as const,
+            commandId: id,
+            threadId,
+            message: {
+              messageId: MessageId.makeUnsafe(id),
+              role: "user" as const,
+              text: STALLED_CONTINUE_MESSAGE,
+              attachments: [],
+            },
+            model: current.model,
+            ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
+            runtimeMode: current.runtimeMode,
+            interactionMode: current.interactionMode,
+            // A continuation runs with the thread's live model and modes at dispatch, never
+            // the ones saved here, so a later permission change always wins.
+            presentation: "continuation" as const,
+            createdAt: new Date().toISOString(),
+          };
+          // An ordinary automation-authored message: visible in the thread, editable while queued.
+          yield* queue.insertSubmission({
+            submissionId: id,
+            itemId: id,
+            command,
+            submissionSource: "automation",
+            requestHash: canonicalRequestHash(command),
+            atHead: false,
+          });
+          return true;
+        }),
+      );
+      if (!inserted) return;
       yield* dispatcher.notify(threadId);
       yield* Effect.logInfo("Continued a stalled turn", { threadId, turnId });
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
-          : Effect.logWarning("Stalled-turn check failed", { threadId, turnId }),
+          : Effect.logWarning("Stalled-turn check failed", {
+              threadId,
+              turnId,
+              cause: Cause.pretty(cause),
+            }),
       ),
     );
 
@@ -134,7 +179,9 @@ export const makeStalledTurnContinuation = Effect.gen(function* () {
     if (seen.has(key)) return Effect.void;
     seen.add(key);
     if (seen.size > 2_000) seen.delete(seen.values().next().value!);
-    return consider(event.payload.threadId, event.payload.turnId).pipe(Effect.forkDetach);
+    return permits
+      .withPermits(1)(consider(event.payload.threadId, event.payload.turnId))
+      .pipe(Effect.forkIn(scope), Effect.asVoid);
   });
   return { consider, run };
 });
