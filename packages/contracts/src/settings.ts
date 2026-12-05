@@ -553,7 +553,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   enableAgentComputerUse: Schema.optionalKey(Schema.Boolean),
   autoPullDefaultBranch: Schema.optionalKey(Schema.Boolean),
   upstreamPorts: Schema.optionalKey(UpstreamPortsSettings),
-  shipPolicy: Schema.optionalKey(ShipPolicy),
+  /** Only the fields the project sets; the rest follow the global policy. */
+  shipPolicy: Schema.optionalKey(ShipPolicyPatch),
 });
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 

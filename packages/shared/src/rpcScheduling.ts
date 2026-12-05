@@ -112,6 +112,8 @@ export const RPC_METHOD_POLICY = {
   "environments.uninstall": long(false, null),
   "environments.test": long(false, null),
   "environments.suggestHosts": READ,
+  "environments.forwardPort": MUTATION,
+  "environments.closeForward": MUTATION,
 
   "filesystem.browse": READ,
 

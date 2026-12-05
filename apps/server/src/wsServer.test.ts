@@ -357,6 +357,58 @@ describe("WebSocket Server", () => {
     }
   });
 
+  const remoteCapable = process.platform === "darwin" || process.platform === "linux";
+  const advertised = async (stateDir?: string) => {
+    h.server = await createTestServer({ cwd: "/test/project", ...(stateDir ? { stateDir } : {}) });
+    const addr = h.server.address();
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+    const [ws, welcome] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+    const metadata = (await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json()) as {
+      capabilities: string[];
+    };
+    // Removing an unknown remote touches only the temporary state directory: no SSH, no ~/.ssh.
+    const removed = await sendRequest(ws, WS_METHODS.environmentsRemove, { id: "a".repeat(32) });
+    return {
+      welcome: welcome.data.bootstrap?.capabilities.includes("remote-environments") ?? false,
+      http: metadata.capabilities.includes("remote-environments"),
+      refused: removed.error?.message?.includes("Remote environments are disabled.") ?? false,
+    };
+  };
+
+  it.skipIf(!remoteCapable)(
+    "advertises remote environments exactly when the service runs",
+    async () => {
+      vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "1");
+      try {
+        expect(await advertised()).toEqual({ welcome: true, http: true, refused: false });
+        await closeTestServer();
+        vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "off");
+        expect(await advertised()).toEqual({ welcome: false, http: false, refused: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(!remoteCapable)(
+    "starts without remote environments when their saved records cannot be read",
+    async () => {
+      vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "1");
+      try {
+        const stateDir = makeTempDir("f5-remote-records-unreadable-");
+        // A directory where the records file belongs fails the read for root users too.
+        fs.mkdirSync(path.join(stateDir, "remote-environments.json"));
+        expect(await advertised(stateDir)).toEqual({ welcome: false, http: false, refused: true });
+        expect(fs.statSync(path.join(stateDir, "remote-environments.json")).isDirectory()).toBe(
+          true,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("answers a method that lives in a route table rather than the switch", async () => {
     h.server = await createTestServer({ cwd: "/test/project" });
     const addr = h.server.address();

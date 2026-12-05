@@ -102,7 +102,9 @@ export function resolveProjectSettings(input: {
               ...(value as ServerSettings["sourceControlWriting"]),
               ...overrides.sourceControlWriting,
             }
-          : overrides[key];
+          : key === "shipPolicy"
+            ? { ...(value as ServerSettings["shipPolicy"]), ...overrides.shipPolicy }
+            : overrides[key];
       source = "project";
     }
     if (key === "providerInstances") {

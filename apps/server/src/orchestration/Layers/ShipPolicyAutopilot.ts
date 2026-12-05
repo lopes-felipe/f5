@@ -8,8 +8,9 @@ import type {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { shipPolicyExclusion, shipPolicyReviews } from "@t3tools/shared/shipPolicy";
+import { codeReviewReviewers } from "@t3tools/shared/workflowParticipants";
 import { formatSourceControlPullRequestKey } from "@t3tools/shared/sourceControl";
-import { Effect, Layer, Option, Stream } from "effect";
+import { Cause, Effect, Layer, Option, Stream } from "effect";
 
 import { PrHubFederation } from "../../prHub/Layers/PrHubFederation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -65,21 +66,23 @@ export const makeShipPolicyAutopilot = Effect.gen(function* () {
   const codeReview = yield* Effect.serviceOption(CodeReviewWorkflowService);
   const federation = yield* Effect.serviceOption(PrHubFederation);
 
-  const facts = (link: ThreadPullRequestLink, fallbackBranch: string | null) =>
+  /** Fresh PR facts for the exclusion check, or the reason they are unavailable. */
+  const facts = (link: ThreadPullRequestLink) =>
     Effect.gen(function* () {
-      const fallback: AutoReviewFacts = { draft: false, headRefName: fallbackBranch, labels: [] };
-      if (Option.isNone(federation)) return fallback;
+      if (Option.isNone(federation)) return "PR details are unavailable";
       const key = formatSourceControlPullRequestKey(link);
       const runtime = yield* federation.value.resolve({ key });
-      const { detail } = yield* runtime.hub.getDetail({
+      const { detail, stale } = yield* runtime.hub.getDetail({
         key,
         accountGeneration: runtime.account.generation,
         mode: "force",
         omitBranchPermission: true,
       });
+      // A cached read can predate a draft flip or a no-automerge label.
+      if (stale) return "only cached PR details could be read";
       return {
         draft: detail.isDraft,
-        headRefName: detail.headRefName ?? fallbackBranch,
+        headRefName: detail.headRefName,
         labels: detail.labels.map((label) => label.name),
       } satisfies AutoReviewFacts;
     });
@@ -97,7 +100,7 @@ export const makeShipPolicyAutopilot = Effect.gen(function* () {
       if (policy.mode === "off") return;
 
       yield* watches
-        .startWatch({ threadId, pr: link.url })
+        .startWatch({ threadId, pr: link.url }, { authored: true })
         .pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Ship policy could not watch the new PR", { url: link.url, cause }),
@@ -106,7 +109,18 @@ export const makeShipPolicyAutopilot = Effect.gen(function* () {
 
       const preset = policy.reviewPreset;
       if (!shipPolicyReviews(policy.mode) || !preset || Option.isNone(codeReview)) return;
-      const prFacts = yield* facts(link, thread.branch ?? null);
+      const prFacts = yield* facts(link).pipe(
+        Effect.catchCause((cause) =>
+          Effect.succeed(`PR details could not be read (${Cause.squash(cause)})`),
+        ),
+      );
+      if (typeof prFacts === "string") {
+        yield* Effect.logInfo("Ship policy skipped the auto-review", {
+          url: link.url,
+          skip: prFacts,
+        });
+        return;
+      }
       const skip = autoReviewSkipReason({
         policy,
         url: link.url,
@@ -117,14 +131,15 @@ export const makeShipPolicyAutopilot = Effect.gen(function* () {
         yield* Effect.logInfo("Ship policy skipped the auto-review", { url: link.url, skip });
         return;
       }
+      const [reviewerA, reviewerB, ...additionalReviewers] = codeReviewReviewers(preset).map(
+        (entry) => entry.reviewer,
+      );
       yield* codeReview.value.createWorkflow({
         projectId: project.id,
         reviewPrompt: link.url,
-        reviewerA: preset.reviewerA,
-        reviewerB: preset.reviewerB,
-        ...(preset.additionalReviewers?.length
-          ? { additionalReviewers: preset.additionalReviewers }
-          : {}),
+        reviewerA: reviewerA!,
+        reviewerB: reviewerB!,
+        ...(additionalReviewers.length ? { additionalReviewers } : {}),
         consolidation: preset.consolidation,
         autoPost: true,
       });

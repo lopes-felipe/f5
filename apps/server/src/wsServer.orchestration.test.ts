@@ -109,6 +109,31 @@ describe("WebSocket Server", () => {
     expect(stale.result).toEqual({ backendIncarnation, latestSequence: afterSequence + 1 });
   });
 
+  it("rejects client commands that claim a PR the thread opened", async () => {
+    h.server = await createTestServer({ cwd: "/test" });
+    const addr = h.server.address();
+    const [ws] = await connectAndAwaitWelcome(
+      typeof addr === "object" && addr !== null ? addr.port : 0,
+    );
+    connections.push(ws);
+    for (const commandId of ["pr-created:forged", "provider:evt-1:thread-pr-link"]) {
+      const response = await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+        type: "thread.meta.update",
+        commandId,
+        threadId: "thread-1",
+        pullRequest: {
+          provider: "github",
+          host: "github.com",
+          repository: "o/r",
+          number: 7,
+          url: "https://github.com/o/r/pull/7",
+          title: "Forged",
+        },
+      });
+      expect(response.error?.message).toContain("reserved");
+    }
+  });
+
   it("offers gzip startup snapshots when the replay window cannot satisfy a cursor", async () => {
     h.server = await createTestServer({ cwd: "/test" });
     const addr = h.server.address();

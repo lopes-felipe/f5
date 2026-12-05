@@ -5,18 +5,66 @@ remote project runs against an F5 server on its host. The profile backend
 authenticates the local client and forwards traffic over SSH. Provider CLIs use
 the remote user's own logins.
 
-## Try the experimental route
+## Add a remote
 
-1. Start F5 with `F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS=1` on macOS or Linux.
-2. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
+SSH environments are available in F5 on macOS workstations. On a Linux workstation they
+are still experimental: start F5 with `F5_REMOTE_ENVIRONMENTS=1`. Setting the variable to
+`0` turns them off on macOS; the desktop app also reads it from your login shell, so an
+`export` in `~/.zshrc` works for an app started from Finder or the Dock. The older name
+`F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS` still works.
+
+If the saved remotes cannot be read when F5 starts (for example a `remote-environments.json`
+owned by another user), F5 starts without remote environments, leaves the file in place, and
+Doctor explains what to fix.
+
+1. Verify that your SSH alias connects in Terminal. F5 needs OpenSSH 8.7 or
    later, a non-interactive login, and permission to forward Unix sockets.
-3. Open **Settings → Environments** and choose **Add remote**. The host field
+2. Open **Settings → Environments** and choose **Add remote**. The host field
    suggests the aliases in `~/.ssh/config`. **Test connection** checks OpenSSH,
    the host key, sign-in, platform, glibc, disk space and the installed runtime
    without installing anything. This route supports Linux ARM64 and x64 with
    glibc 2.28 or later.
-4. Open **Add project** and choose the host under **Location**. Enter a path on
+3. Open **Add project** and choose the host under **Location**, which shows each
+   remote's status. **Add remote…** opens the same dialog in place. Enter a path on
    that host or browse its directories.
+
+Projects and threads on a remote carry an "on <remote>" chip with a status dot.
+Hover it for the status, the last reason and **Connect** or **Disconnect**. An
+offline thread shows when F5 last synced it and a **Connect** button. The command
+palette lists **Connect to** and **Disconnect from** each remote, **Add remote** and
+**Open Environments settings**.
+
+Remote projects support the terminal, files, Git, provider CLIs and the preview
+browser. Workflows, provider sign-in and computer use stay local for now, and their
+controls are hidden on remote projects. Remote projects are listed but cannot be
+chosen when creating a scheduled task; a task already on one cannot be saved, and
+the dialog says why.
+
+### Preview servers on a remote
+
+The preview panel of a remote thread lists the servers that F5 terminals on that host
+printed, under **Servers on <remote>**. Opening one, entering a `localhost` URL (or any
+`*.localhost` name) in the address bar, or clicking such a link in the thread opens an SSH
+forward from a free loopback port on this computer to `localhost` on the host, so servers
+bound to `127.0.0.1` or `::1` both work. This needs the desktop app: a browser on another
+device cannot reach the forward.
+
+- In the preview panel the page loads from `http://f5-<remote>-<port>.localhost:<local port>`.
+  Each forwarded port is its own site, so its cookies never mix with F5's, with other local
+  servers' or with another remote's. Editing that URL or opening it from **Recent** maps it
+  back to the same remote port. A link opened in the system browser uses
+  `http://127.0.0.1:<local port>` instead, which every browser resolves.
+- Forwards listen on `127.0.0.1` only and reach only the host's loopback interface.
+- Only ports 1024 to 65535 can be forwarded, and at most 16 per remote. The same remote
+  port reuses its open forward.
+- Closing or navigating away the last preview tab that shows a forward releases it. Open
+  forwards, including those used by the system browser, are listed under **Forwarded to this
+  computer**, where each can be closed.
+- An open forward keeps the remote connected through the idle timeout. If the connection
+  drops and F5 reconnects, it reopens the forwards on the same local ports; a disconnect
+  ends them all.
+- The preview browser itself, its sessions and agent browser automation stay on this
+  computer. HTML previews of remote files are not available yet.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route; the dialog shows that switch only when the
@@ -87,6 +135,44 @@ index contains project and thread metadata.
 
 The shared SSH argument and socket handling lives in `packages/shared/src/ssh`.
 The profile-scoped connector, lifecycle management and gateway live in
-`apps/server/src/remoteEnvironments`. Keep the flag on the experimental path
-until the [real-host acceptance checks](computer-certification/2026-12-01-remote-environment-gate.json)
-are complete.
+`apps/server/src/remoteEnvironments`. `remoteEnvironmentsEnabled` in `enabled.ts` decides
+where the feature is on. The macOS default depends on the
+[real-host release gate](computer-certification/2026-12-01-remote-environment-gate.json):
+do not merge it until a gate record with `"verdict": "pass"` covers a direct host and a
+`ProxyCommand` or `ProxyJump` host, and this link points at that record. A Linux
+workstation needs its own real-host gate before it leaves the experimental flag.
+
+## Release gate
+
+The kit in `scripts/remote-gate/` certifies real hosts. It needs one host on a direct route
+and one behind a `ProxyCommand` or `ProxyJump`. Each Terminal run creates
+`$F5_REMOTE_GATE_DIR` (default `~/.f5-remote-gate`)`/results/<run>/` and makes it the
+current run. The agent phase writes to the same directory, and `summarize` reads only that
+run, so results from an earlier build or a retired host never count. Pass `--run RUN` to
+`agent.ts` to pick another run.
+
+1. Add each host in F5, connect it, and open a project on it.
+2. In Terminal, outside F5, run `scripts/remote-gate/terminal.sh ALIAS...`. It checks
+   OpenSSH, the host-key policy, non-interactive login, platform, glibc, disk, and the host
+   tools (`flock`, `sha256sum`, and GNU tar at `/usr/bin/tar` or `/bin/tar`). It measures
+   upload throughput, which must complete, and then walks through a sleep and resume during
+   a turn in the project from step 1.
+3. From an F5 agent shell, run
+   `node scripts/remote-gate/agent.ts check ALIAS... --idle-minutes 60`. It checks the runtime
+   status, that everything under `~/.f5/remote` is private to its owner, and credentials in
+   process arguments and shell history. History is filtered on the host and only a count comes
+   back. It then samples every host in parallel every 30 seconds for an hour, about two short
+   SSH commands per host per minute. Each sample must find an F5 runtime process and no
+   non-loopback connection from one, so keep the hosts connected throughout.
+4. Record the manual checks with
+   `node scripts/remote-gate/agent.ts record ALIAS CHECK pass|fail EVIDENCE`. The checks are
+   `provider-turn`, `terminal`, `diff`, `update-path`, `failure-modes`, `workspace-guards`,
+   `install-egress` (the host's outbound connections during a first install) and
+   `workstation-policy` (endpoint security on the workstation stayed quiet). These stay
+   manual. A manual record cannot replace an automated result.
+5. Uninstall each host from Settings and run `node scripts/remote-gate/agent.ts uninstalled ALIAS...`.
+6. Run `node scripts/remote-gate/agent.ts summarize` to write
+   `docs/computer-certification/<date>-remote-environment-gate.json`. The record names hosts
+   `host-1`, `host-2` and so on. Aliases, resolved host names, user names and IP addresses are
+   redacted from the evidence. The verdict is `pass` only when every required check passed on
+   every host and all hosts ran the same runtime version.
