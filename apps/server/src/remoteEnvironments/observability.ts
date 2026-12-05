@@ -90,6 +90,10 @@ export function remoteEnvironmentEffect(event: RemoteEnvironmentEvent): Effect.E
           ...(event.reason ? { reason: event.reason } : {}),
         }),
       );
+    case "forward":
+      return Effect.logInfo("remote environment port forward").pipe(
+        Effect.annotateLogs({ remoteId: event.id, remotePort: event.remotePort, open: event.open }),
+      );
     case "wake":
       return event.checked === 0
         ? Effect.void

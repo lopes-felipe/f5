@@ -3,7 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import { formatSourceControlPullRequestKey } from "@t3tools/shared/sourceControl";
 import { parseLocalEditorFileUrl } from "@t3tools/shared/editorLinks";
 import { parsePullRequestReference } from "../lib/pullRequestReference";
-import { ThreadId } from "@t3tools/contracts";
+import { LOCAL_ENVIRONMENT_ID, ThreadId } from "@t3tools/contracts";
 import { type AppSettings, useAppSettingsSelector } from "../appSettings";
 import * as nativeApi from "../nativeApi";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -15,6 +15,9 @@ import { environmentAllows, environmentForThreadId } from "../environmentCapabil
 import { localPathBridge } from "../localPathBridge";
 import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { downloadAsset } from "../lib/downloadAsset";
+// remotePreview reaches the WebSocket client, and every rendered link calls this hook, so it is
+// loaded only once a remote thread opens a link.
+const loadRemotePreview = () => import("../remotePreview");
 export function setMostRecentOpenLinkThread(_thread: ThreadId): void {}
 export const OpenLinkThread = createContext<ThreadId | undefined>(undefined);
 /** Web builds always use the system browser. Preview URLs require a current thread. */
@@ -102,29 +105,61 @@ export function useOpenLink(threadId?: ThreadId) {
           return;
         }
       }
-      if (
+      const inAppPreview =
         environmentAllows(environmentId, "preview") &&
         !options?.external &&
         (options?.preview ||
           (!(pr && !settings.pullRequestLinksOpenInApp) &&
             settings.linkOpenTarget === "preview")) &&
-        window.desktopBridge?.preview &&
-        owner &&
-        ["http:", "https:"].includes(target.protocol)
+        Boolean(window.desktopBridge?.preview) &&
+        owner !== undefined &&
+        ["http:", "https:"].includes(target.protocol);
+      const remote = environmentId !== LOCAL_ENVIRONMENT_ID;
+      const remotePreview = remote ? await loadRemotePreview() : undefined;
+      // A forward listens on the computer running F5. A browser on another device would open
+      // its own loopback instead, so only the desktop app opens servers on remote hosts.
+      if (
+        remotePreview &&
+        !window.desktopBridge &&
+        remotePreview.remoteLoopbackTarget(target.href)
       ) {
+        toastManager.add({
+          type: "info",
+          title: "Open servers on remote hosts from the F5 desktop app.",
+        });
+        return;
+      }
+      // A localhost link from a remote thread names a server on that host: forward it first.
+      // Both openers resolve here, so a refusal (disconnected, privileged port, forward cap)
+      // always reaches the user.
+      // Local links open without waiting, in the same task as the click.
+      const href = !remotePreview
+        ? target.href
+        : await remotePreview
+            .resolvePreviewUrl(environmentId, target.href, inAppPreview ? "preview" : "external")
+            .catch((cause: unknown) => {
+              toastManager.add({
+                type: "error",
+                title:
+                  cause instanceof Error ? cause.message : "The remote server could not be opened.",
+              });
+              return undefined;
+            });
+      if (!href) return;
+      if (inAppPreview && owner) {
         await nativeApi.ensureNativeApi().preview.open({
           threadId: owner,
-          url: target.href,
+          url: href,
           colorScheme: settings.previewDefaults.colorScheme,
         });
         useRightPanelStore.getState().open(owner, "preview");
         return;
       }
       if (!window.desktopBridge) {
-        window.open(target.href, "_blank", "noopener,noreferrer");
+        window.open(href, "_blank", "noopener,noreferrer");
         return;
       }
-      await window.desktopBridge.openExternal(target.href);
+      await window.desktopBridge.openExternal(href);
     },
     [
       settings.linkOpenTarget,

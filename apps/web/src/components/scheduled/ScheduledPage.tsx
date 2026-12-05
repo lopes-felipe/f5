@@ -21,6 +21,7 @@ import { Switch } from "../ui/switch";
 import { Input } from "../ui/input";
 import { SettingsCard, SettingsRow } from "../settings/SettingsCard";
 import { isElectron } from "../../env";
+import { environmentUnavailableReason } from "../../environmentCapabilities";
 import { requestNotificationPermission, useNotificationPermissionState } from "../../notifications";
 
 function selectScheduledTasks(settings: UnifiedWebSettings) {
@@ -106,8 +107,16 @@ export function ScheduledPage({
     else setError("That conversation is no longer available.");
     onThreadRequestHandled?.();
   }, [newTaskThreadId, threadsHydrated, requestedThreadProjectId, onThreadRequestHandled]);
+  // Without a filter, default to a project that can schedule tasks: remote ones cannot yet.
   const creationProjectId =
-    filterProject?.id ?? (unknownFilter ? undefined : projectChoices(projects)[0]?.id);
+    filterProject?.id ??
+    (unknownFilter
+      ? undefined
+      : (
+          projectChoices(projects).find(
+            (p) => !environmentUnavailableReason(p.environmentId, "scheduledTasks"),
+          ) ?? projectChoices(projects)[0]
+        )?.id);
   const permission = useNotificationPermissionState();
   const scheduledTasks = useSettings(selectScheduledTasks);
   const { updateSettings } = useUpdateSettings();

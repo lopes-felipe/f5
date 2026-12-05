@@ -14,6 +14,12 @@ const CA_TRUST_NAMES = ["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"] 
 
 const LOCALE_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 
+/** The SSH environments switch (see apps/server/src/remoteEnvironments/enabled.ts). */
+const REMOTE_ENVIRONMENT_FLAG_NAMES = [
+  "F5_REMOTE_ENVIRONMENTS",
+  "F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS",
+] as const;
+
 /**
  * Resolves true only when the backend can skip its own probe: the Windows
  * registry PATH was read, or the macOS login shell returned a PATH. A failed or
@@ -57,12 +63,13 @@ export async function syncShellEnvironment(
         ...LOCALE_NAMES,
         ...CA_TRUST_NAMES,
         "DO_NOT_TRACK",
+        ...REMOTE_ENVIRONMENT_FLAG_NAMES,
       ],
     );
 
     // An app launched from Finder misses an opt-out exported from the shell profile.
-    if (!env.DO_NOT_TRACK?.trim() && shellEnvironment.DO_NOT_TRACK?.trim())
-      env.DO_NOT_TRACK = shellEnvironment.DO_NOT_TRACK;
+    for (const name of ["DO_NOT_TRACK", ...REMOTE_ENVIRONMENT_FLAG_NAMES])
+      if (!env[name]?.trim() && shellEnvironment[name]?.trim()) env[name] = shellEnvironment[name];
 
     for (const name of CA_TRUST_NAMES)
       if (!env[name]?.trim() && shellEnvironment[name]?.trim()) env[name] = shellEnvironment[name];

@@ -26,11 +26,15 @@ import { useStore } from "../store";
 import {
   canReleaseChrome,
   cardActivity,
+  CHROME_IN_USE_ANNOUNCEMENT,
+  CHROME_PHASE_LABEL,
+  CHROME_PHASE_TONE,
+  chromePhase,
   computerBackendLabel,
   computerGrantLabel,
   computerStatusTone,
   describeComputerAction,
-  isIdleChromeReservation,
+  isChromeOnlyHolder,
   COMPUTER_STATUS_TONE_CLASS,
 } from "./AgentComputerLiveCard.logic";
 import { Badge } from "./ui/badge";
@@ -136,26 +140,29 @@ export function AgentComputerLiveCard({
     turnRunning,
     lingering: chromeLinger,
   });
-  const idleChrome = isIdleChromeReservation({
+  const chromeOnly = isChromeOnlyHolder({
     holder: execution,
-    turnRunning,
-    lingering: chromeLinger,
     pendingTakeover,
     recentActivityStatus: recentActivity?.status,
     paused,
     stopUnconfirmed,
     grantCount: grants.length,
   });
-  // A message belongs to the layout that showed it: a Release refusal must not carry over
-  // into the full card, nor a full-card error into the strip.
+  // At rest Release can free Chrome; otherwise the agent may call it at any moment, so the
+  // strip keeps Pause and Stop.
+  const chromeStripPhase =
+    chromeOnly && !releasable ? chromePhase(execution, chromeLinger) : undefined;
+  // A message belongs to the controls that showed it: a Release refusal must not carry over
+  // into the full card or the strip's Pause and Stop, nor a Stop error onto Release.
   // Only on a real layout change: moving into or out of the gutter remounts the
   // card, and that must not clear the message it was showing.
-  const lastIdleChromeRef = useRef(idleChrome);
+  const layout = chromeOnly ? (chromeStripPhase ? "strip-controls" : "strip-release") : "card";
+  const lastLayoutRef = useRef(layout);
   useEffect(() => {
-    if (lastIdleChromeRef.current === idleChrome) return;
-    lastIdleChromeRef.current = idleChrome;
+    if (lastLayoutRef.current === layout) return;
+    lastLayoutRef.current = layout;
     setError("");
-  }, [idleChrome, setError]);
+  }, [layout, setError]);
   useEffect(() => {
     setNow(Date.now());
   }, [activity, lastLeaseAt, held]);
@@ -229,24 +236,72 @@ export function AgentComputerLiveCard({
     );
   }
   const shown = cardActivity(activity, chrome);
-  if (idleChrome) {
+  if (chromeOnly) {
+    // Stop is quiet: Chrome never takes the mouse or keyboard.
+    const phase = chromeStripPhase;
     return (
       <div
         className={cn(
           placementClassName,
           "flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
         )}
-        data-testid="computer-idle-strip"
+        data-testid="computer-chrome-strip"
+        data-chrome-phase={phase ?? "idle"}
         data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate" aria-live="polite">
-          <span className={cn("size-1.5 shrink-0 rounded-full", COMPUTER_STATUS_TONE_CLASS.ok)} />
-          Chrome idle
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span
+            aria-hidden
+            className={cn(
+              "size-1.5 shrink-0 rounded-full motion-reduce:animate-none",
+              COMPUTER_STATUS_TONE_CLASS[phase ? CHROME_PHASE_TONE[phase] : "ok"],
+            )}
+          />
+          {/* Read on demand, the label gives the accurate phase, as the header chip's name
+              does. Only the announcement is phase-neutral across calls, so assistive tech
+              isn't told "using" then "ready" every few seconds. */}
+          <span className={cn("truncate", phase === "live" && "text-foreground")}>
+            {phase ? CHROME_PHASE_LABEL[phase] : "Chrome idle"}
+          </span>
+          <span className="sr-only" aria-live="polite">
+            {phase === "live" || phase === "ready"
+              ? CHROME_IN_USE_ANNOUNCEMENT
+              : phase
+                ? CHROME_PHASE_LABEL[phase]
+                : "Chrome idle"}
+          </span>
         </span>
         {actions?.length ? <ComputerActionsHistory history={actions} /> : null}
         {history.length ? <ComputerAccessHistory history={history} /> : null}
-        {releaseButton}
+        {phase ? (
+          <>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => run(() => pauseComputerThread(threadId, true))}
+            >
+              <PauseIcon />
+              Pause
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="text-destructive-foreground"
+              title={
+                execution?.backend === "native"
+                  ? "Stop computer input"
+                  : "Stops after the current action"
+              }
+              onClick={() => run(() => stopComputerTurn(threadId))}
+            >
+              <SquareIcon />
+              Stop
+            </Button>
+          </>
+        ) : (
+          releaseButton
+        )}
         {error ? (
           <span role="alert" className="w-full text-destructive-foreground">
             {error}
@@ -291,16 +346,7 @@ export function AgentComputerLiveCard({
             gutter ? "aspect-video w-full" : "h-12 w-20",
           )}
         />
-      ) : (
-        <div
-          className={cn(
-            "flex shrink-0 items-center justify-center rounded border border-border bg-muted",
-            gutter ? "aspect-video w-full" : "h-12 w-20",
-          )}
-        >
-          <MonitorIcon className="size-4 text-muted-foreground" />
-        </div>
-      )}
+      ) : null}
       <div className={cn("space-y-1", gutter ? "min-w-0 basis-full" : "min-w-40 flex-1")}>
         <p className="flex items-center gap-1.5 truncate font-medium" aria-live="polite">
           <span
