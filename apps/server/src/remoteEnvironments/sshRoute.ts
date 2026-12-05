@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { request } from "node:http";
+import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { EnvironmentId, F5_PROTOCOL_MIN_SERVER, F5_PROTOCOL_VERSION } from "@t3tools/contracts";
 import type { RemoteEnvironmentRecord, RemoteEnvironmentView } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import {
   sshMasterArgs,
   sshMuxArgs,
   sshResolveArgs,
+  sshTcpForwardArgs,
 } from "@t3tools/shared/ssh/command";
 import { assertSshSocketPath, prepareSshSocketDirectory } from "@t3tools/shared/ssh/socketPaths";
 import {
@@ -386,8 +388,28 @@ export interface RemoteConnection {
    * version, or undefined when auto-update is off or the remote is current.
    */
   stageUpdate(): Promise<string | undefined>;
+  /**
+   * Forwards loopback `localPort` (a free one when omitted) to the host's loopback
+   * `remotePort` over the master. Resolves to the local port. Closing the master drops it.
+   */
+  forwardPort(remotePort: number, localPort?: number): Promise<number>;
+  cancelForward(localPort: number, remotePort: number): Promise<void>;
   uninstall(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** A free loopback port. The forward binds it right after, so a race only fails that forward. */
+export function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => (port ? resolve(port) : reject(new Error("No free local port."))));
+    });
+  });
 }
 
 export async function connectSshRoute(input: {
@@ -921,6 +943,42 @@ export async function connectSshRoute(input: {
           return undefined;
         installed.staged = await installLatest("stage");
         return installed.staged;
+      },
+      forwardPort: async (remotePort, requested) => {
+        const localPort = requested ?? (await freeLoopbackPort());
+        const result = await run(
+          sshTcpForwardArgs(host, control, "forward", localPort, remotePort),
+          undefined,
+          5000,
+        );
+        if (result.code !== 0) {
+          // `-O forward` never reaches the remote port: it fails on a local bind or on the
+          // server's forwarding policy (AllowTcpForwarding, PermitOpen), which stderr names.
+          const reason = result.stderr.trim().split("\n").at(-1)?.slice(0, 300);
+          throw new Error(
+            `${
+              requested
+                ? `Port ${requested} on this computer is in use or could not be forwarded.`
+                : `SSH could not forward port ${remotePort} from the remote host.`
+            }${reason ? ` ssh said: ${reason}` : ""}`,
+          );
+        }
+        return localPort;
+      },
+      cancelForward: async (localPort, remotePort) => {
+        const result = await run(
+          sshTcpForwardArgs(host, control, "cancel", localPort, remotePort),
+          undefined,
+          5000,
+        );
+        if (result.code !== 0)
+          throw new Error(
+            `SSH could not close the forward of port ${remotePort}.${
+              result.stderr.trim()
+                ? ` ssh said: ${result.stderr.trim().split("\n").at(-1)?.slice(0, 300)}`
+                : ""
+            }`,
+          );
       },
       uninstall,
       close,
