@@ -3,7 +3,6 @@ import { PROVIDER_INTEGRATION_RECORDS } from "@t3tools/shared/providerIntegratio
 import {
   chromeLaunchDecision,
   claudeChromeDescriptor,
-  parseChromeRegistryQuery,
   parseNativeHostManifest,
   parseShellToken,
   verifyClaudeChromeServer,
@@ -197,12 +196,5 @@ describe("manifest parsing", () => {
         JSON.stringify({ name: "h", type: "stdio", path: "/x", allowed_origins: [1] }),
       ).state,
     ).toBe("malformed");
-  });
-  it("parses default registry values including paths with spaces", () => {
-    expect(
-      parseChromeRegistryQuery(
-        "HKEY_CURRENT_USER\\Key\r\n    (Default)    REG_SZ    C:\\Path With Spaces\\manifest.json\r\n",
-      ),
-    ).toBe("C:\\Path With Spaces\\manifest.json");
   });
 });

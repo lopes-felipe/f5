@@ -235,13 +235,40 @@ describe("provider integration certification records", () => {
       "architecture",
     );
     expect(integrationUnavailableDetail("claude-chrome", "win32", "x64", [certified])).toContain(
-      "operating system",
+      "with Claude Code",
+    );
+    expect(integrationUnavailableDetail("codex-chrome", "win32", "x64")).toContain(
+      "with the ChatGPT app",
     );
     expect(
       integrationUnavailableDetail("claude-chrome", "darwin", "arm64", [
         { ...unstamped, withdrawn: "SDK 0.3.296" },
       ]),
     ).toContain("withdrawn");
+  });
+
+  it.each(["claude-chrome", "codex-chrome"] as const)(
+    "reports the current Windows validation target for %s on ARM64",
+    (integration) => {
+      expect(isIntegrationCertified(integration, "win32", "arm64")).toBe(false);
+      expect(integrationUnavailableDetail(integration, "win32", "arm64")).toContain(
+        "Windows 11 x64",
+      );
+    },
+  );
+
+  it("keeps Chrome unavailable if macOS-shaped evidence is copied to a Windows record", () => {
+    expect(
+      claudeChromeRecordFor("win32", "x64", undefined, [
+        { ...certified, platform: "win32", arch: "x64" },
+      ]),
+    ).toBeUndefined();
+    const codex = PROVIDER_INTEGRATION_RECORDS["codex-chrome"][0]!;
+    expect(
+      certifiedIntegrationRecord("codex-chrome", "win32", "x64", [
+        { ...codex, platform: "win32", arch: "x64" },
+      ]),
+    ).toBeUndefined();
   });
 
   it("stamps evidence only when the scrubbed report supports the record", () => {

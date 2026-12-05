@@ -357,14 +357,6 @@ export function parseNativeHostManifest(
   }
 }
 
-/** Parses reg query's default manifest path without assuming one registry view. */
-export function parseChromeRegistryQuery(stdout: string): string | null {
-  const line = stdout
-    .split(/\r?\n/)
-    .find((entry) => /^\s*(?:\(Default\)|<NO NAME>)\s+REG_SZ\s+/i.test(entry));
-  return line?.replace(/^\s*(?:\(Default\)|<NO NAME>)\s+REG_SZ\s+/i, "").trim() || null;
-}
-
 export function effectiveChromeRegistrations(
   entries: ReadonlyArray<ChromeNativeHostRegistration>,
 ): ReadonlyArray<ChromeNativeHostRegistration> {

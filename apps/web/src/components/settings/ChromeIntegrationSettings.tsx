@@ -6,7 +6,6 @@ import { INTEGRATION_DISCLOSURES } from "@t3tools/shared/providerIntegrationCert
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { pickSettings } from "../../hooks/settingsSelection";
 import { readNativeApi } from "../../nativeApi";
-import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsCard";
 
@@ -129,18 +128,15 @@ export function ChromeIntegrationRows({ provider }: { provider: keyof typeof INT
     instances.map((entry) => entry.id),
     enabled,
   );
-  // A closed certification gate is reported while off; the toggle can still be turned off.
-  const gateClosed =
-    instances.length > 0 &&
-    instances.every((entry) => {
-      const value = readiness[entry.id];
-      return (
-        value !== undefined &&
-        !(value instanceof Error) &&
-        value.eligibility === "off" &&
-        value.reason
-      );
-    });
+  const canDisclose = instances.some(({ id }) => {
+    const value = readiness[id];
+    return (
+      value !== undefined &&
+      !(value instanceof Error) &&
+      !value.certificationUnavailable &&
+      !(value.eligibility === "off" && value.reason)
+    );
+  });
   return (
     <>
       <SettingsRow
@@ -149,18 +145,19 @@ export function ChromeIntegrationRows({ provider }: { provider: keyof typeof INT
         description={
           <span className="block space-y-1">
             <span className="block">{integration.summary}</span>
-            {integration.disclosures.map((line) => (
-              <span key={line} className="block">
-                {line}
-              </span>
-            ))}
+            {canDisclose &&
+              integration.disclosures.map((line) => (
+                <span key={line} className="block">
+                  {line}
+                </span>
+              ))}
           </span>
         }
         control={
           <Switch
             aria-label={integration.ariaLabel}
             checked={enabled}
-            disabled={!enabled && gateClosed}
+            disabled={!enabled && instances.length > 0 && !canDisclose}
             onCheckedChange={(checked) => updateSettings({ [integration.setting]: checked })}
           />
         }

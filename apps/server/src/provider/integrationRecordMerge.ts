@@ -1,5 +1,6 @@
 import {
   evidenceMismatches,
+  integrationRuntimeSupportsPlatform,
   recordForVersion,
   reportCapabilities,
   type ClaudeChromeRecord,
@@ -145,6 +146,8 @@ export function mergeIntegrationRecords<R extends ProviderIntegrationRecord>(inp
   let record = input.record;
   if (report && !record) throw new Error("Evidence needs a record to stamp.");
   if (record) {
+    if (!integrationRuntimeSupportsPlatform(record.integration, record.platform))
+      throw new Error(`F5 has no ${record.integration} runtime on ${record.platform}.`);
     const previous = existing.find((entry) => entry.id === record!.id);
     if (report) {
       if (previous?.withdrawn && !input.reinstate)
