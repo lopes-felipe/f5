@@ -91,6 +91,26 @@ export const RemoteEnvironmentOutcomeClass = Schema.Literals([
 ]);
 export type RemoteEnvironmentOutcomeClass = typeof RemoteEnvironmentOutcomeClass.Type;
 
+/** At most this many forwards per remote. */
+export const MAX_REMOTE_FORWARDS = 16;
+const ForwardPort = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1024)).check(
+  Schema.isLessThanOrEqualTo(65535),
+);
+export const RemoteEnvironmentForward = Schema.Struct({
+  remotePort: ForwardPort,
+  localPort: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(
+    Schema.isLessThanOrEqualTo(65535),
+  ),
+  /** http://127.0.0.1:<localPort> */
+  localUrl: Schema.String,
+});
+export type RemoteEnvironmentForward = typeof RemoteEnvironmentForward.Type;
+export const RemoteEnvironmentForwardInput = Schema.Struct({
+  id: RemoteEnvironmentId,
+  remotePort: ForwardPort,
+});
+export type RemoteEnvironmentForwardInput = typeof RemoteEnvironmentForwardInput.Type;
+
 export const RemoteEnvironmentView = Schema.Struct({
   ...RemoteEnvironmentRecord.fields,
   status: Schema.Literals([
@@ -116,6 +136,8 @@ export const RemoteEnvironmentView = Schema.Struct({
   bytesReceived: Schema.optionalKey(Schema.Number),
   bytesTotal: Schema.optionalKey(Schema.Number),
   providers: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Open loopback forwards from this computer to the host; they end with the connection. */
+  forwards: Schema.optionalKey(Schema.Array(RemoteEnvironmentForward)),
   index: Schema.optionalKey(
     Schema.Struct({
       updatedAt: Schema.String,

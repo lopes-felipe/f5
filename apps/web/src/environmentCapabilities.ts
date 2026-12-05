@@ -7,7 +7,8 @@ import type { ThreadId } from "@t3tools/contracts";
 /**
  * Surfaces that act on a project or thread. Remote projects support only the ones in
  * `remoteSurfaces`. A surface joins this list when a control is gated on it, and joins
- * `remoteSurfaces` when it learns to route by environment.
+ * `remoteSurfaces` when it learns to route by environment. Preview reaches remote servers
+ * through SSH port forwards.
  */
 export type EnvironmentSurface =
   | "localPath"
@@ -19,7 +20,13 @@ export type EnvironmentSurface =
   | "files"
   | "git"
   | "scheduledTasks";
-const remoteSurfaces = new Set<EnvironmentSurface>(["providers", "terminal", "files", "git"]);
+const remoteSurfaces = new Set<EnvironmentSurface>([
+  "providers",
+  "terminal",
+  "files",
+  "git",
+  "preview",
+]);
 export function environmentAllows(id: string | undefined, surface: EnvironmentSurface) {
   return id === undefined || id === LOCAL_ENVIRONMENT_ID || remoteSurfaces.has(surface);
 }

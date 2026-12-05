@@ -34,11 +34,37 @@ offline thread shows when F5 last synced it and a **Connect** button. The comman
 palette lists **Connect to** and **Disconnect from** each remote, **Add remote** and
 **Open Environments settings**.
 
-Remote projects support the terminal, files, Git and provider CLIs. Preview,
-workflows, provider sign-in and computer use stay local for now, and their
+Remote projects support the terminal, files, Git, provider CLIs and the preview
+browser. Workflows, provider sign-in and computer use stay local for now, and their
 controls are hidden on remote projects. Remote projects are listed but cannot be
 chosen when creating a scheduled task; a task already on one cannot be saved, and
 the dialog says why.
+
+### Preview servers on a remote
+
+The preview panel of a remote thread lists the servers that F5 terminals on that host
+printed, under **Servers on <remote>**. Opening one, entering a `localhost` URL (or any
+`*.localhost` name) in the address bar, or clicking such a link in the thread opens an SSH
+forward from a free loopback port on this computer to `localhost` on the host, so servers
+bound to `127.0.0.1` or `::1` both work. This needs the desktop app: a browser on another
+device cannot reach the forward.
+
+- In the preview panel the page loads from `http://f5-<remote>-<port>.localhost:<local port>`.
+  Each forwarded port is its own site, so its cookies never mix with F5's, with other local
+  servers' or with another remote's. Editing that URL or opening it from **Recent** maps it
+  back to the same remote port. A link opened in the system browser uses
+  `http://127.0.0.1:<local port>` instead, which every browser resolves.
+- Forwards listen on `127.0.0.1` only and reach only the host's loopback interface.
+- Only ports 1024 to 65535 can be forwarded, and at most 16 per remote. The same remote
+  port reuses its open forward.
+- Closing or navigating away the last preview tab that shows a forward releases it. Open
+  forwards, including those used by the system browser, are listed under **Forwarded to this
+  computer**, where each can be closed.
+- An open forward keeps the remote connected through the idle timeout. If the connection
+  drops and F5 reconnects, it reopens the forwards on the same local ports; a disconnect
+  ends them all.
+- The preview browser itself, its sessions and agent browser automation stay on this
+  computer. HTML previews of remote files are not available yet.
 
 F5 uses known host keys by default. An alias configured to skip verification
 needs explicit consent for that route; the dialog shows that switch only when the
