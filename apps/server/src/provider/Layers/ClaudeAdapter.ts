@@ -6867,6 +6867,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
           ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
           ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),
+          ...(input.shipPolicyMode ? { shipPolicyMode: input.shipPolicyMode } : {}),
           ...(input.priorWorkSummary ? { priorWorkSummary: input.priorWorkSummary } : {}),
           ...(input.preservedTranscriptBefore
             ? { preservedTranscriptBefore: input.preservedTranscriptBefore }

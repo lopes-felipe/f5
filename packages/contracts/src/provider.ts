@@ -4,6 +4,7 @@ import { ComputerBackendSelection } from "./computerAutomation";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas";
 import { ProviderModelOptions } from "./model";
 import { ProviderInstanceId } from "./providerInstance";
+import { ShipPolicyMode } from "./shipPolicy";
 import { ProviderSessionCapabilities, ProviderExtensionStatuses } from "./sessionCapabilities";
 import {
   ApprovalRequestId,
@@ -82,6 +83,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   threadTitle: Schema.optional(TrimmedNonEmptyStringSchema),
   /** The effective Branch prefix, for the branch-naming guidance agents receive. */
   branchNamePrefix: Schema.optional(Schema.String),
+  /** The project's effective ship policy mode, for the delivery guidance agents receive. */
+  shipPolicyMode: Schema.optional(ShipPolicyMode),
   turnCount: Schema.optional(NonNegativeInt),
   priorWorkSummary: Schema.optional(TrimmedNonEmptyStringSchema),
   preservedTranscriptBefore: Schema.optional(TrimmedNonEmptyStringSchema),

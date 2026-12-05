@@ -66,6 +66,7 @@ import {
   ThreadId,
   type ProviderSession,
   type RuntimeMode,
+  type ShipPolicyMode,
   type TurnId,
   type WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
@@ -560,6 +561,8 @@ const make = Effect.gen(function* () {
       return project ? (yield* readProjectSettings(global, project)).settings : global;
     });
   const threadModelOptions = new Map<string, ProviderModelOptions>();
+  /** The delivery policy mode each live session was started with. */
+  const sessionShipPolicyModes = new Map<ThreadId, ShipPolicyMode>();
   // Keep failed shutdowns until the adapter confirms success. Tombstones seed
   // this work again at startup, so a restart cannot forget a surviving runtime.
   const deletedSessionStops = new Map<ThreadId, { attempts: number; retryAt: number }>();
@@ -589,6 +592,7 @@ const make = Effect.gen(function* () {
           Effect.sync(() => {
             threadProviderOptions.delete(threadId);
             threadModelOptions.delete(threadId);
+            sessionShipPolicyModes.delete(threadId);
           }),
         ),
       ),
@@ -1077,9 +1081,12 @@ const make = Effect.gen(function* () {
       projectWorkspaceRoot: project?.workspaceRoot ?? null,
       effectiveCwd: effectiveCwd ?? null,
     });
-    const branchNamePrefix = yield* settingsForThread(thread).pipe(
-      Effect.map((settings) => settings.sourceControlWriting.branchNamePrefix),
-      Effect.orElseSucceed(() => ""),
+    const { branchNamePrefix, shipPolicyMode } = yield* settingsForThread(thread).pipe(
+      Effect.map((settings) => ({
+        branchNamePrefix: settings.sourceControlWriting.branchNamePrefix,
+        shipPolicyMode: settings.shipPolicy.mode,
+      })),
+      Effect.orElseSucceed(() => ({ branchNamePrefix: "", shipPolicyMode: undefined })),
     );
     const instructionContext = buildThreadInstructionContext({
       thread,
@@ -1087,6 +1094,7 @@ const make = Effect.gen(function* () {
       cwd: effectiveCwd,
       workflowExecutionProfile,
       branchNamePrefix,
+      shipPolicyMode,
     });
     return {
       thread,
@@ -1569,6 +1577,7 @@ const make = Effect.gen(function* () {
           };
           yield* requireDeliverableThread(threadId);
           const started = yield* providerService.startSession(threadId, startInput);
+          sessionShipPolicyModes.set(threadId, instructionContext.shipPolicyMode ?? "off");
           const expectedIdentity = nativeSessionIdentity(started.provider, input?.resumeCursor);
           if (
             needsNativeRecovery &&
@@ -2059,6 +2068,12 @@ const make = Effect.gen(function* () {
           currentSessionCwd !== desiredSessionCwd;
         const shouldRestartForWorkflowExecutionProfileChange =
           activeWorkflowExecutionProfile !== desiredWorkflowExecutionProfile;
+        // The delivery policy lives in the session's instructions: turning it on or off must reach
+        // a running session, so restart it (keeping the conversation) when the mode changed.
+        const startedShipPolicyMode = sessionShipPolicyModes.get(threadId);
+        const shouldRestartForShipPolicyChange =
+          startedShipPolicyMode !== undefined &&
+          startedShipPolicyMode !== (instructionContext.shipPolicyMode ?? "off");
 
         if (
           !runtimeModeChanged &&
@@ -2071,7 +2086,8 @@ const make = Effect.gen(function* () {
           !shouldRestartForComputerUseChange &&
           !shouldRestartForChromeLaunchChange &&
           !shouldRestartForCwdChange &&
-          !shouldRestartForWorkflowExecutionProfileChange
+          !shouldRestartForWorkflowExecutionProfileChange &&
+          !shouldRestartForShipPolicyChange
         ) {
           if (activeSession) {
             yield* bindSessionToThread(activeSession, "rebind");
@@ -2108,6 +2124,7 @@ const make = Effect.gen(function* () {
           ...(shouldRestartForWorkflowExecutionProfileChange
             ? ["workflow-execution-profile-changed"]
             : []),
+          ...(shouldRestartForShipPolicyChange ? ["ship-policy-changed"] : []),
         ];
         yield* Effect.annotateCurrentSpan({
           "provider.session_decision": "restart",
@@ -3563,6 +3580,7 @@ const make = Effect.gen(function* () {
     }
     threadProviderOptions.delete(thread.id);
     threadModelOptions.delete(thread.id);
+    sessionShipPolicyModes.delete(thread.id);
 
     yield* setThreadSession({
       threadId: thread.id,
