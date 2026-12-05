@@ -46,10 +46,9 @@ import { PullRequestWatchService } from "./orchestration/Layers/PullRequestWatch
 import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
-import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
+import { ThreadMcpBroker, ThreadToolError } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
-import { ThreadToolError } from "./mcp/threadMcpTools.ts";
-import { makeBuildInfoTool } from "./buildInfo.ts";
+import { makeBuildInfoTool, readOnlyGitRunner } from "./buildInfo.ts";
 import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
 import { makeThreadImagePublisher } from "./mcp/publishThreadImage.ts";
 import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
@@ -3100,15 +3099,17 @@ export const createServer = Effect.fn(function* (
         const buildInfoTool = makeBuildInfoTool({
           startDir: import.meta.dirname,
           env: process.env,
-          runGit: (cwd, args) =>
+          // The server's own Git runs outside any sandbox: harden it like a read-only stage.
+          runGit: readOnlyGitRunner((cwd, args, env) =>
             runProcess("git", args, {
               cwd,
-              env: process.env,
+              env,
               allowNonZeroExit: true,
               timeoutMs: 10_000,
               maxBufferBytes: 64 * 1024,
               outputMode: "truncate",
             }),
+          ),
         });
         const threadContextRepositories = yield* Effect.gen(function* () {
           return {

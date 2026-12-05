@@ -4,7 +4,12 @@
  */
 import * as FS from "node:fs";
 import * as Path from "node:path";
+import { parseSourceControlPullRequestUrl } from "@t3tools/shared/sourceControl";
 import { version as SERVER_VERSION } from "../package.json" with { type: "json" };
+
+import { appendGitConfigPairs } from "./git/gitConfigEnvironment.ts";
+import { readOnlyGitConfigPairs } from "./provider/readOnlyGitConfig.ts";
+import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "./provider/readOnlyWorkflowShell.ts";
 
 const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
@@ -12,7 +17,7 @@ export interface BuildInfo {
   readonly version: string;
   /** Prerelease versions (`0.1.16-beta.2`) ship on the beta channel. */
   readonly prerelease: boolean;
-  /** Short commit the build came from; for a source checkout, its HEAD when first asked. */
+  /** Short commit the build came from; for a source checkout, its HEAD when the server started. */
   readonly commitSha: string | null;
   /** True when running from a source checkout rather than a packaged build. */
   readonly isDev: boolean;
@@ -51,33 +56,51 @@ function ancestors(start: string, depth = 6): string[] {
   return dirs;
 }
 
-/** The packaged build's embedded commit (`t3codeCommitHash` in the staged app package.json). */
-function embeddedCommit(startDir: string): string | null {
+function readPackageJson(dir: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(FS.readFileSync(Path.join(dir, "package.json"), "utf8"));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The packaged build's manifest: the staged app package.json that embeds `t3codeCommitHash`. Its
+ * `version` is the artifact's own, which a beta build sets apart from the source version.
+ */
+function embeddedManifest(startDir: string): { commit: string; version: string | null } | null {
   for (const dir of ancestors(startDir)) {
-    try {
-      const parsed = JSON.parse(FS.readFileSync(Path.join(dir, "package.json"), "utf8")) as {
-        t3codeCommitHash?: unknown;
+    const parsed = readPackageJson(dir);
+    const commit = normalizeCommit(parsed?.t3codeCommitHash);
+    if (commit)
+      return {
+        commit,
+        version: typeof parsed?.version === "string" && parsed.version ? parsed.version : null,
       };
-      const commit = normalizeCommit(parsed.t3codeCommitHash);
-      if (commit) return commit;
-    } catch {
-      // No package.json here, or not one of ours.
-    }
   }
   return null;
 }
 
+/** The F5 monorepo checkout a dev server runs from; never an unrelated repository above it. */
 function sourceCheckout(startDir: string): string | null {
-  return ancestors(startDir).find((dir) => FS.existsSync(Path.join(dir, ".git"))) ?? null;
+  return (
+    ancestors(startDir).find(
+      (dir) =>
+        FS.existsSync(Path.join(dir, ".git")) && readPackageJson(dir)?.name === "@t3tools/monorepo",
+    ) ?? null
+  );
 }
 
 export async function resolveBuildInfo(sources: BuildInfoSources): Promise<BuildInfo> {
-  const version = sources.version ?? SERVER_VERSION;
-  const base = { version, prerelease: version.includes("-") };
   const fromEnv = normalizeCommit(sources.env.T3CODE_COMMIT_HASH);
-  const embedded = fromEnv ?? embeddedCommit(sources.startDir);
+  const manifest = fromEnv ? null : embeddedManifest(sources.startDir);
+  const version = manifest?.version ?? sources.version ?? SERVER_VERSION;
+  const base = { version, prerelease: version.includes("-") };
+  const embedded = fromEnv ?? manifest?.commit;
   if (embedded) return { ...base, commitSha: embedded, isDev: false };
-  const root = sourceCheckout(sources.startDir);
+  // The standalone CLI is never a source checkout, whatever repository sits above it.
+  const root = sources.env.F5_STANDALONE_DIR ? null : sourceCheckout(sources.startDir);
   if (!root) return { ...base, commitSha: null, isDev: false };
   const head = await sources
     .runGit(root, ["rev-parse", "--short=12", "HEAD"])
@@ -107,24 +130,46 @@ export function pullRequestNumber(value: string): number | null {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
+/** `host/owner/repo` in lower case, from a remote URL in any of Git's forms. */
+function remoteRepository(url: string): string | null {
+  const match = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/i.exec(
+    url.trim(),
+  );
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
+}
+
+const failed = { code: null, stdout: "" } as const;
+
 /**
  * Whether the build contains a commit or a merged PR, checked in a local repository. A PR counts
- * when a commit reachable from the build names it: a squash commit `… (#N)` or a merge commit
- * `Merge pull request #N …`. Missing objects mean the repository needs a fetch, not a "no".
+ * when a commit reachable from the build names it in its subject: a squash commit `… (#N)` or a
+ * merge commit `Merge pull request #N …`. Anything F5 cannot confirm, such as missing objects, a
+ * failed history walk or a shallow clone, is reported as unknown, never as a "no".
  */
 export async function checkBuildInclusion(input: {
   readonly cwd: string;
   readonly buildSha: string;
-  readonly target: { readonly commit: string } | { readonly pr: number };
+  readonly target:
+    | { readonly commit: string }
+    | { readonly pr: number; readonly repository?: string | undefined };
   readonly runGit: GitRunner;
 }): Promise<BuildInclusion> {
-  const { cwd, buildSha, runGit } = input;
+  const { cwd, buildSha } = input;
+  const runGit: GitRunner = (dir, args) => input.runGit(dir, args).catch(() => failed);
   const known = await runGit(cwd, ["cat-file", "-e", `${buildSha}^{commit}`]);
   if (known.code !== 0)
     return {
       includes: null,
-      reason: `Build commit ${buildSha} is not in this repository; fetch the remote and retry.`,
+      reason: `Build commit ${buildSha} is not in this repository. If this thread works on F5's own repository, fetch it and ask again; otherwise this check does not apply here.`,
     };
+  // Asked only before answering "no": a shallow clone hides history, so "no" becomes unknown.
+  const shallow = async () =>
+    (await runGit(cwd, ["rev-parse", "--is-shallow-repository"])).stdout.trim() === "true";
+  const unknownInShallow = {
+    includes: null,
+    reason:
+      "This repository is a shallow clone, so older history is missing. Deepen the fetch and ask again.",
+  } as const;
   if ("commit" in input.target) {
     const commit = input.target.commit.trim();
     if (!REF_PATTERN.test(commit) || commit.startsWith("-"))
@@ -132,26 +177,76 @@ export async function checkBuildInclusion(input: {
     const ancestor = await runGit(cwd, ["merge-base", "--is-ancestor", commit, buildSha]);
     if (ancestor.code === 0) return { includes: true, via: commit };
     if (ancestor.code === 1)
-      return { includes: false, reason: `${commit} is not an ancestor of build ${buildSha}.` };
+      return (await shallow())
+        ? unknownInShallow
+        : { includes: false, reason: `${commit} is not an ancestor of build ${buildSha}.` };
     return { includes: null, reason: `${commit} is not in this repository; fetch and retry.` };
   }
-  const number = input.target.pr;
+  const { pr: number, repository } = input.target;
+  if (repository) {
+    const remotes = await runGit(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"]);
+    const local = remotes.stdout
+      .split("\n")
+      .map((line) => remoteRepository(line.slice(line.indexOf(" ") + 1)))
+      .filter((value): value is string => value !== null);
+    if (!local.includes(repository.toLowerCase()))
+      return {
+        includes: null,
+        reason: `That PR is in ${repository}, but this repository's remotes point elsewhere.`,
+      };
+  }
+  // --grep also matches message bodies, which can list other PRs: only the subject counts.
+  const subject = new RegExp(`(?:\\(#${number}\\)$)|(?:^Merge pull request #${number} )`);
   const found = await runGit(cwd, [
     "log",
     buildSha,
-    "--format=%h %s",
+    "--no-show-signature",
+    "--format=%h%x09%s",
     "-n",
-    "1",
+    "50",
     "-E",
     `--grep=(\\(#${number}\\)$)|(^Merge pull request #${number} )`,
   ]);
-  const line = found.code === 0 ? found.stdout.trim().split("\n")[0]?.trim() : undefined;
-  return line
-    ? { includes: true, via: line }
+  if (found.code !== 0)
+    return { includes: null, reason: "F5 could not read this repository's history." };
+  const line = found.stdout
+    .split("\n")
+    .map((entry) => entry.trim())
+    .find((entry) => subject.test(entry.slice(entry.indexOf("\t") + 1)));
+  if (line) return { includes: true, via: line.replace("\t", " ") };
+  return (await shallow())
+    ? unknownInShallow
     : {
         includes: false,
-        reason: `No commit reachable from build ${buildSha} references #${number}; it is unmerged or merged after this build.`,
+        reason: `No commit reachable from build ${buildSha} names #${number} in its subject; it is unmerged or merged after this build.`,
       };
+}
+
+/**
+ * Runs Git for the build tool with the read-only hardening workflow stages get: no helper the
+ * repository's own config defines (a GPG program, a diff driver, a filter) can run, signatures
+ * are not verified, and nothing is fetched from a promisor remote or any other transport.
+ */
+export function readOnlyGitRunner(
+  run: (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    env: NodeJS.ProcessEnv,
+  ) => Promise<{ readonly code: number | null; readonly stdout: string }>,
+  environment: NodeJS.ProcessEnv = process.env,
+): GitRunner {
+  return async (cwd, args) => {
+    const env = appendGitConfigPairs(
+      { ...environment, ...READ_ONLY_WORKFLOW_ENVIRONMENT, GIT_TERMINAL_PROMPT: "0" },
+      [
+        ...(await readOnlyGitConfigPairs(cwd, environment)),
+        ["log.showSignature", "false"],
+        // Git before 2.45 ignores GIT_NO_LAZY_FETCH; no transport means no fetch either way.
+        ["protocol.allow", "never"],
+      ],
+    );
+    return run(cwd, args, env);
+  };
 }
 
 /**
@@ -159,15 +254,18 @@ export async function checkBuildInclusion(input: {
  * the thread's repository on every call.
  */
 export function makeBuildInfoTool(sources: BuildInfoSources) {
-  let cached: Promise<BuildInfo> | undefined;
+  // Resolved at server start: a dev checkout's HEAD can move later, while the process keeps
+  // running the code it started with.
+  const cached = resolveBuildInfo(sources);
+  void cached.catch(() => undefined);
   return async (
     cwd: string | undefined,
     input: { readonly pr?: string | undefined; readonly commit?: string | undefined },
   ): Promise<BuildInfo & { readonly check?: BuildInclusion }> => {
-    cached ??= resolveBuildInfo(sources);
     const build = await cached;
     if (input.pr === undefined && input.commit === undefined) return build;
     const pr = input.pr === undefined ? undefined : pullRequestNumber(input.pr);
+    const prRef = input.pr === undefined ? null : parseSourceControlPullRequestUrl(input.pr);
     if (input.pr !== undefined && pr === null)
       return { ...build, check: { includes: null, reason: "Pass a PR number or URL." } };
     if (!build.commitSha)
@@ -177,7 +275,9 @@ export function makeBuildInfoTool(sources: BuildInfoSources) {
     const check = await checkBuildInclusion({
       cwd,
       buildSha: build.commitSha,
-      target: pr ? { pr } : { commit: input.commit! },
+      target: pr
+        ? { pr, ...(prRef ? { repository: `${prRef.host}/${prRef.repository}` } : {}) }
+        : { commit: input.commit! },
       runGit: sources.runGit,
     });
     return { ...build, check };
