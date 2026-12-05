@@ -89,6 +89,16 @@ describe("exemptPath", () => {
     "scripts/lib/desktop-stage.ts",
     "scripts/lib/cli-external-packages.ts",
     "scripts/lib/app-update-config.ts",
+    // Scripts that feed shipped artifacts without a build/sign name.
+    "scripts/lib/resolve-catalog.ts",
+    "scripts/verify-staged-lockfile.ts",
+    "scripts/computer-helper-protocol.ts",
+    "scripts/select-remote-runtime-manifest.ts",
+    "scripts/select-vm-backend-manifest.ts",
+    "scripts/lib/brand-assets.ts",
+    "scripts/generate-brand-assets.py",
+    // A new script needs an entry until it is added to the tooling list.
+    "scripts/new-thing.ts",
   ])("does not exempt %s", (path) => expect(exemptPath(path)).toBe(false));
 });
 

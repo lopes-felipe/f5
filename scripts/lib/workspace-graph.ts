@@ -9,7 +9,10 @@ export interface Workspace {
   dir: string;
   /** Workspace packages this one depends on, by name. */
   deps: readonly string[];
-  /** Paths outside `dir` that this workspace's tsconfig files include (files or directories). */
+  /**
+   * Paths outside `dir` that this workspace's tsconfig files include: files, directories or
+   * globs (`*`, `**`, `?`), from `include` and `files`.
+   */
   includes: readonly string[];
 }
 
@@ -80,14 +83,18 @@ function tsconfigIncludesOutside(root: string, dir: string): string[] {
   }
   const includes = new Set<string>();
   for (const file of files) {
-    let config: { include?: unknown };
+    let config: { include?: unknown; files?: unknown };
     try {
-      config = parseJsonc(readFileSync(join(root, dir, file), "utf8")) as { include?: unknown };
+      config = parseJsonc(readFileSync(join(root, dir, file), "utf8")) as typeof config;
     } catch {
       continue;
     }
-    if (!Array.isArray(config.include)) continue;
-    for (const entry of config.include) {
+    // `extends` is not followed: no tsconfig here inherits an include from outside its package.
+    const entries = [
+      ...(Array.isArray(config.include) ? config.include : []),
+      ...(Array.isArray(config.files) ? config.files : []),
+    ];
+    for (const entry of entries) {
       if (typeof entry !== "string" || !entry.startsWith("../")) continue;
       const resolved = posix.normalize(posix.join(dir, entry)).replace(/\/\*\*(\/\*)?$/, "");
       if (!resolved.startsWith("../") && !resolved.startsWith(`${dir}/`)) includes.add(resolved);
@@ -135,6 +142,27 @@ export function readWorkspaceGraph(root: string): WorkspaceGraph {
 
 const within = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
+function globRegExp(glob: string): RegExp {
+  let source = "";
+  for (let i = 0; i < glob.length; i++) {
+    const char = glob[i]!;
+    if (char === "*" && glob[i + 1] === "*") {
+      const slash = glob[i + 2] === "/";
+      source += slash ? "(?:.*/)?" : ".*";
+      i += slash ? 2 : 1;
+    } else if (char === "*") source += "[^/]*";
+    else if (char === "?") source += "[^/]";
+    else source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  // A glob that names a directory also includes everything under it, as in tsconfig.
+  return new RegExp(`^${source}(?:/.*)?$`);
+}
+
+/** Whether a tsconfig include (file, directory or glob) covers `path`. */
+export function includeMatches(include: string, path: string): boolean {
+  return /[*?]/.test(include) ? globRegExp(include).test(path) : within(path, include);
+}
+
 /** The workspace that owns `path`, or undefined for a root-level path. */
 export function owningWorkspace(graph: WorkspaceGraph, path: string): Workspace | undefined {
   let best: Workspace | undefined;
@@ -152,7 +180,8 @@ export function workspacesForPath(graph: WorkspaceGraph, path: string): string[]
   const owner = owningWorkspace(graph, path);
   if (owner) result.add(owner.name);
   for (const workspace of graph.workspaces) {
-    if (workspace.includes.some((include) => within(path, include))) result.add(workspace.name);
+    if (workspace.includes.some((include) => includeMatches(include, path)))
+      result.add(workspace.name);
   }
   return [...result].sort();
 }
@@ -169,20 +198,6 @@ export function withDependents(graph: WorkspaceGraph, names: Iterable<string>): 
         grew = true;
       }
     }
-  }
-  return [...result].sort();
-}
-
-/** `names` plus every workspace one of them depends on, transitively. */
-export function withDependencies(graph: WorkspaceGraph, names: Iterable<string>): string[] {
-  const byName = new Map(graph.workspaces.map((workspace) => [workspace.name, workspace]));
-  const result = new Set<string>();
-  const pending = [...names];
-  while (pending.length > 0) {
-    const name = pending.pop()!;
-    if (result.has(name)) continue;
-    result.add(name);
-    pending.push(...(byName.get(name)?.deps ?? []));
   }
   return [...result].sort();
 }

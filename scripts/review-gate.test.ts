@@ -4,6 +4,10 @@ import { parse } from "yaml";
 import type { Gh } from "./lib/github-cli.ts";
 import {
   decideReviewGate,
+  evaluatePullRequest,
+  headPushedAt,
+  isHumanLabelStale,
+  publishStatus,
   pullRequestsForCommit,
   readReviewGateFacts,
   removeHumanLabel,
@@ -12,25 +16,32 @@ import {
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
+const PUSHED = "2026-12-04T10:00:00Z";
+const AFTER = "2026-12-04T11:00:00Z";
+const BEFORE = "2026-12-04T09:00:00Z";
 
 const facts = (overrides: Partial<ReviewGateFacts> = {}): ReviewGateFacts => ({
   draft: false,
   author: "lopes-felipe",
   headRef: "f5/fix/thing",
   headSha: HEAD,
+  headPushedAt: PUSHED,
   crossRepository: false,
   maintainers: ["lopes-felipe"],
   labels: [],
-  labelActors: {},
+  labelEvents: {},
   files: [{ path: "apps/web/src/a.ts", additions: 40, deletions: 5 }],
-  botReviewedShas: [HEAD],
+  botReviews: [{ sha: HEAD, state: "COMMENTED", submittedAt: AFTER }],
   botCheckRuns: [],
   unresolvedBotThreads: 0,
   threadsTruncated: false,
   ...overrides,
 });
 
-const human = { labels: ["review:human"], labelActors: { "review:human": "lopes-felipe" } };
+const human = {
+  labels: ["review:human"],
+  labelEvents: { "review:human": { actor: "lopes-felipe", at: AFTER } },
+};
 const xl = { files: [{ path: "apps/server/src/big.ts", additions: 450, deletions: 60 }] };
 
 describe("decideReviewGate", () => {
@@ -42,7 +53,7 @@ describe("decideReviewGate", () => {
     expect(
       decideReviewGate(
         facts({
-          botReviewedShas: [],
+          botReviews: [],
           botCheckRuns: [{ status: "completed", conclusion: "success", title: "Review completed" }],
         }),
       ),
@@ -50,7 +61,11 @@ describe("decideReviewGate", () => {
   });
 
   it("fails while only an older commit was reviewed", () => {
-    expect(decideReviewGate(facts({ botReviewedShas: [OLD] }))).toMatchObject({
+    expect(
+      decideReviewGate(
+        facts({ botReviews: [{ sha: OLD, state: "COMMENTED", submittedAt: BEFORE }] }),
+      ),
+    ).toMatchObject({
       ok: false,
       title: "Waiting for CodeRabbit to review aaaaaaa",
     });
@@ -59,7 +74,7 @@ describe("decideReviewGate", () => {
   it("explains a rate-limited review", () => {
     const verdict = decideReviewGate(
       facts({
-        botReviewedShas: [],
+        botReviews: [],
         botCheckRuns: [
           { status: "completed", conclusion: "neutral", title: "Review rate limited" },
         ],
@@ -83,7 +98,7 @@ describe("decideReviewGate", () => {
       ok: false,
       title: "510 effective changed lines need a human review",
     });
-    expect(decideReviewGate(facts({ ...xl, ...human, botReviewedShas: [] })).ok).toBe(true);
+    expect(decideReviewGate(facts({ ...xl, ...human, botReviews: [] })).ok).toBe(true);
   });
 
   it("ignores tests and lockfiles when sizing", () => {
@@ -116,7 +131,10 @@ describe("decideReviewGate", () => {
 
   it("only accepts the label from a maintainer", () => {
     const verdict = decideReviewGate(
-      facts({ labels: ["review:human"], labelActors: { "review:human": "someone-else" } }),
+      facts({
+        labels: ["review:human"],
+        labelEvents: { "review:human": { actor: "someone-else", at: AFTER } },
+      }),
     );
     expect(verdict).toMatchObject({
       ok: false,
@@ -141,7 +159,44 @@ describe("decideReviewGate", () => {
   });
 
   it("fails without any CodeRabbit review", () => {
-    expect(decideReviewGate(facts({ botReviewedShas: [] }))).toMatchObject({ ok: false });
+    expect(decideReviewGate(facts({ botReviews: [] }))).toMatchObject({ ok: false });
+  });
+
+  it("ignores a label added before the head was pushed, or when the push time is unknown", () => {
+    const stale = {
+      ...xl,
+      ...human,
+      labelEvents: { "review:human": { actor: "lopes-felipe", at: BEFORE } },
+    };
+    expect(isHumanLabelStale(facts(stale))).toBe(true);
+    expect(decideReviewGate(facts(stale))).toMatchObject({ ok: false });
+    expect(isHumanLabelStale(facts({ ...xl, ...human, headPushedAt: null }))).toBe(true);
+    expect(isHumanLabelStale(facts({ ...xl, ...human }))).toBe(false);
+    expect(isHumanLabelStale(facts())).toBe(false);
+  });
+
+  it("fails while CodeRabbit's latest decision requests changes", () => {
+    const requested = { sha: HEAD, state: "CHANGES_REQUESTED", submittedAt: PUSHED };
+    expect(decideReviewGate(facts({ botReviews: [requested] }))).toMatchObject({
+      ok: false,
+      title: "CodeRabbit requested changes",
+    });
+    // A later comment leaves the request in place; a later approval clears it.
+    const comment = { sha: HEAD, state: "COMMENTED", submittedAt: AFTER };
+    expect(decideReviewGate(facts({ botReviews: [requested, comment] })).ok).toBe(false);
+    const approval = { sha: HEAD, state: "APPROVED", submittedAt: AFTER };
+    expect(decideReviewGate(facts({ botReviews: [requested, approval] })).ok).toBe(true);
+  });
+
+  it("passes PRs CodeRabbit never reviews, except dependency changes", () => {
+    const filtered = (path: string) =>
+      facts({ botReviews: [], files: [{ path, additions: 3, deletions: 1 }] });
+    expect(decideReviewGate(filtered("changes/fixed/thing.md")).ok).toBe(true);
+    expect(decideReviewGate(filtered("upstream/intervals/x.json")).ok).toBe(true);
+    expect(decideReviewGate(filtered("bun.lock"))).toMatchObject({
+      ok: false,
+      title: "Dependency changes need a human review",
+    });
   });
 });
 
@@ -163,15 +218,34 @@ describe("readReviewGateFacts", () => {
                 labels: { nodes: [{ name: "review:human" }] },
                 timelineItems: {
                   nodes: [
-                    { label: { name: "review:human" }, actor: { login: "agent" } },
-                    { label: { name: "review:human" }, actor: { login: "lopes-felipe" } },
+                    {
+                      createdAt: BEFORE,
+                      label: { name: "review:human" },
+                      actor: { login: "agent" },
+                    },
+                    { createdAt: AFTER, afterCommit: { oid: OLD } },
+                    {
+                      createdAt: AFTER,
+                      label: { name: "review:human" },
+                      actor: { login: "lopes-felipe" },
+                    },
                     {},
                   ],
                 },
                 reviews: {
                   nodes: [
-                    { author: { login: "coderabbitai" }, commit: { oid: OLD } },
-                    { author: { login: "lopes-felipe" }, commit: { oid: HEAD } },
+                    {
+                      author: { login: "coderabbitai" },
+                      commit: { oid: OLD },
+                      state: "CHANGES_REQUESTED",
+                      submittedAt: BEFORE,
+                    },
+                    {
+                      author: { login: "lopes-felipe" },
+                      commit: { oid: HEAD },
+                      state: "APPROVED",
+                      submittedAt: AFTER,
+                    },
                   ],
                 },
                 reviewThreads: {
@@ -199,6 +273,11 @@ describe("readReviewGateFacts", () => {
       if (args.some((arg) => arg.includes("/files"))) {
         return JSON.stringify([[{ filename: "a.ts", additions: 1, deletions: 2 }]]);
       }
+      if (args.some((arg) => arg.includes("/actions/runs?head_sha=" + HEAD))) {
+        return JSON.stringify({
+          workflow_runs: [{ created_at: "2026-12-04T10:05:00Z" }, { created_at: PUSHED }],
+        });
+      }
       return JSON.stringify({
         check_runs: [
           {
@@ -223,16 +302,129 @@ describe("readReviewGateFacts", () => {
       author: "lopes-felipe",
       headRef: "f5/fix/thing",
       headSha: HEAD,
+      headPushedAt: PUSHED,
       crossRepository: false,
       maintainers: ["lopes-felipe", "helper"],
       labels: ["review:human"],
-      labelActors: { "review:human": "lopes-felipe" },
+      labelEvents: { "review:human": { actor: "lopes-felipe", at: AFTER } },
       files: [{ path: "a.ts", additions: 1, deletions: 2 }],
-      botReviewedShas: [OLD],
+      botReviews: [{ sha: OLD, state: "CHANGES_REQUESTED", submittedAt: BEFORE }],
       botCheckRuns: [{ status: "completed", conclusion: "neutral", title: "Review rate limited" }],
       unresolvedBotThreads: 1,
       threadsTruncated: false,
     });
+  });
+});
+
+describe("headPushedAt", () => {
+  it("uses the first run for the head, or a later force push to it", () => {
+    expect(headPushedAt(HEAD, [AFTER, PUSHED], [])).toBe(PUSHED);
+    const forcePush = { createdAt: AFTER, afterCommit: { oid: HEAD } };
+    expect(headPushedAt(HEAD, [PUSHED], [forcePush])).toBe(AFTER);
+    expect(headPushedAt(HEAD, [AFTER], [{ ...forcePush, createdAt: BEFORE }])).toBe(AFTER);
+    expect(headPushedAt(HEAD, [], [forcePush])).toBe(AFTER);
+    expect(headPushedAt(HEAD, [], [])).toBeNull();
+  });
+});
+
+describe("evaluatePullRequest", () => {
+  const graphql = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          owner: { login: "lopes-felipe" },
+          pullRequest: {
+            state: "OPEN",
+            isDraft: false,
+            headRefName: "f5/fix/thing",
+            headRefOid: HEAD,
+            isCrossRepository: false,
+            author: { login: "lopes-felipe" },
+            labels: { nodes: [] },
+            timelineItems: { nodes: [] },
+            reviews: {
+              nodes: [
+                {
+                  author: { login: "coderabbitai" },
+                  commit: { oid: HEAD },
+                  state: "COMMENTED",
+                  submittedAt: AFTER,
+                },
+              ],
+            },
+            reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+            ...overrides,
+          },
+        },
+      },
+    });
+  const fakeGh =
+    (pull: string, calls: (readonly string[])[], failOn?: string): Gh =>
+    async (args) => {
+      calls.push(args);
+      if (failOn && args.some((arg) => arg.includes(failOn))) throw new Error("HTTP 502");
+      if (args[1] === "graphql") return pull;
+      if (args.some((arg) => arg.includes("/files"))) {
+        return JSON.stringify([[{ filename: "apps/web/a.ts", additions: 5, deletions: 0 }]]);
+      }
+      if (args.some((arg) => arg.includes("/actions/runs"))) {
+        return JSON.stringify({ workflow_runs: [{ created_at: PUSHED }] });
+      }
+      if (args.some((arg) => arg.includes("/check-runs")))
+        return JSON.stringify({ check_runs: [] });
+      return "{}";
+    };
+  const states = (calls: (readonly string[])[]) =>
+    calls.filter((args) => args[1]?.includes("/statuses/")).map((args) => args[3]);
+
+  it("publishes pending, then the verdict", async () => {
+    const calls: (readonly string[])[] = [];
+    const verdict = await evaluatePullRequest("o/r", 1, { gh: fakeGh(graphql(), calls) });
+    expect(verdict?.ok).toBe(true);
+    expect(states(calls)).toEqual(["state=pending", "state=success"]);
+  });
+
+  it("removes a stale label and judges without it", async () => {
+    const calls: (readonly string[])[] = [];
+    const pull = graphql({
+      labels: { nodes: [{ name: "review:human" }] },
+      timelineItems: {
+        nodes: [
+          { createdAt: BEFORE, label: { name: "review:human" }, actor: { login: "lopes-felipe" } },
+        ],
+      },
+    });
+    const verdict = await evaluatePullRequest("o/r", 1, { gh: fakeGh(pull, calls) });
+    expect(verdict?.title).toContain("CodeRabbit reviewed");
+    expect(calls.some((args) => args.includes("DELETE"))).toBe(true);
+  });
+
+  it("replaces pending with an error when evaluation fails", async () => {
+    const calls: (readonly string[])[] = [];
+    await expect(
+      evaluatePullRequest("o/r", 1, { gh: fakeGh(graphql(), calls, "/check-runs") }),
+    ).rejects.toThrow("HTTP 502");
+    // The check-runs read happens before pending; a failure after pending publishes error.
+    const late: (readonly string[])[] = [];
+    const pull = graphql({
+      labels: { nodes: [{ name: "review:human" }] },
+      timelineItems: {
+        nodes: [
+          { createdAt: BEFORE, label: { name: "review:human" }, actor: { login: "lopes-felipe" } },
+        ],
+      },
+    });
+    await expect(
+      evaluatePullRequest("o/r", 1, { gh: fakeGh(pull, late, "/labels/") }),
+    ).rejects.toThrow("HTTP 502");
+    expect(states(late)).toEqual(["state=pending", "state=error"]);
+  });
+
+  it("truncates long descriptions to GitHub's limit", async () => {
+    const calls: (readonly string[])[] = [];
+    await publishStatus("o/r", HEAD, "failure", "x".repeat(200), undefined, fakeGh("", calls));
+    const description = calls[0]!.find((arg) => arg.startsWith("description="))!;
+    expect(description.length).toBe("description=".length + 140);
   });
 });
 
@@ -268,11 +460,22 @@ describe("review-gate workflow", () => {
       "check_run",
       "pull_request",
       "pull_request_review",
+      "workflow_dispatch",
     ]);
     expect(workflow.on.pull_request.types).toEqual(
-      expect.arrayContaining(["synchronize", "labeled", "unlabeled", "ready_for_review"]),
+      expect.arrayContaining(["synchronize", "labeled", "unlabeled", "ready_for_review", "edited"]),
     );
     expect(job.if).toContain("coderabbitai");
+    expect(job.if).toContain("github.event.changes.base");
+  });
+
+  it("publishes a commit status, passes the maintainer list and skips fork events", () => {
+    expect(job.permissions.statuses).toBe("write");
+    expect(job.permissions.checks).toBe("read");
+    const run = job.steps.find((step: { run?: string }) => step.run?.includes("review-gate.ts"));
+    expect(run.env.REVIEW_GATE_MAINTAINERS).toBe("${{ vars.REVIEW_GATE_MAINTAINERS }}");
+    expect(run.env.PR_NUMBERS).toContain("inputs.pr");
+    expect(job.if).toContain("head.repo.full_name == github.repository");
   });
 
   it("runs the default branch's script without persisting credentials, and never cancels", () => {
