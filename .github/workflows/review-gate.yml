@@ -1,36 +1,65 @@
 name: Review gate
-# Publishes the `Review gate` check (scripts/review-gate.ts) on the pull request's head commit
-# through the Checks API, so events that run on the default branch (CodeRabbit finishing a
-# review) can update it too. The job itself is named differently to keep one `Review gate`
-# check per commit. Runs the default branch's script and reads only API data.
+# Publishes the `Review gate` commit status (scripts/review-gate.ts) on the pull request's head
+# commit, so events that run on the default branch (CodeRabbit finishing a check) can update it
+# too. Runs the default branch's script and reads only API data. A same-repository PR can still
+# edit this file, so the gate guards against agent mistakes, not against a hostile PR; see
+# docs/ci.md#review-gate.
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+    types:
+      [
+        opened,
+        reopened,
+        synchronize,
+        ready_for_review,
+        converted_to_draft,
+        labeled,
+        unlabeled,
+        edited,
+      ]
+  # Resolving a thread raises no workflow event. CodeRabbit approves once its threads are
+  # resolved (request_changes_workflow), which reruns the gate; so does the next push.
   pull_request_review:
     types: [submitted, dismissed]
-  pull_request_review_thread:
-    types: [resolved, unresolved]
   check_run:
     types: [completed]
+  # Re-evaluates a PR on demand, e.g. after resolving threads: gh workflow run review-gate.yml -f pr=<n>
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
 permissions:
   contents: read
-# Queue instead of cancelling: every run reads live state, and a cancelled run would leave
-# no verdict for its event.
+# GitHub keeps one running and one pending run per group, and a newer event replaces the
+# pending one. Every run reads live state and decides staleness from timestamps, so the last
+# run to finish publishes the current verdict whichever events were dropped.
 concurrency:
-  group: review-gate-${{ github.event.pull_request.number || github.event.check_run.head_sha }}
+  group: review-gate-${{ github.event.pull_request.number || inputs.pr || github.event.check_run.head_sha }}
   cancel-in-progress: false
 jobs:
   evaluate:
     name: Evaluate review gate
-    # check_run fires for every app's checks; only CodeRabbit finishing a review matters.
-    if: ${{ github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai' }}
+    # check_run fires for every app's checks; only CodeRabbit finishing a review matters. An
+    # edit matters only when it changes the base, which changes the diff. Fork PR events get a
+    # read-only token that cannot publish a status; fork PRs are merged by the maintainer.
+    if: >-
+      ${{
+        (github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai') &&
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
+        (github.event.pull_request == null ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
+      checks: read
       contents: read
-      checks: write
       issues: write
-      pull-requests: write
+      pull-requests: read
+      statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +74,7 @@ jobs:
       - name: Publish the review gate verdict
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBERS: ${{ github.event.pull_request.number }}
+          PR_NUMBERS: ${{ github.event.pull_request.number || inputs.pr }}
           HEAD_SHA: ${{ github.event.check_run.head_sha }}
-          DISMISS_HUMAN_LABEL: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && '1' || '' }}
+          REVIEW_GATE_MAINTAINERS: ${{ vars.REVIEW_GATE_MAINTAINERS }}
         run: node scripts/review-gate.ts

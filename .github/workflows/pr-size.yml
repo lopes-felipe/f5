@@ -4,7 +4,8 @@ name: PR size
 # reads only the files API, never the pull request's code.
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    # edited: retargeting a stacked PR changes its diff without a push.
+    types: [opened, reopened, synchronize, ready_for_review, edited]
 permissions:
   contents: read
 # Run-level group: a newer push supersedes an older run so labels never come from a stale diff.
@@ -14,6 +15,7 @@ concurrency:
 jobs:
   label:
     name: Label PR size
+    if: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

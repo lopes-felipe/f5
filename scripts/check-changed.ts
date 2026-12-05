@@ -7,9 +7,10 @@
 //   bun run check:changed --skip-tests     formatting, lint and typecheck only
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  owningWorkspace,
   readWorkspaceGraph,
   withDependents,
   workspacesForPath,
@@ -42,17 +43,6 @@ export interface Plan {
 
 export interface PlanOptions {
   skipTests?: boolean;
-  /** The inherited NODE_OPTIONS. */
-  nodeOptions?: string | undefined;
-}
-
-/**
- * The server's typecheck peaks near 5.6 GB, above Node's default heap on most machines, so the
- * typecheck step raises the limit unless the caller already set one.
- */
-export function typecheckNodeOptions(inherited = ""): string {
-  if (/--max-old-space-size\b/.test(inherited)) return inherited;
-  return `${inherited} --max-old-space-size=8192`.trim();
 }
 
 const FILE_CHUNK = 200;
@@ -62,6 +52,21 @@ const BROWSER_TEST = /\.browser\.tsx?$/;
 /** Root files every package's typecheck reads. */
 const TYPECHECK_EVERYTHING =
   /^(?:package\.json|bun\.lock|tsconfig[^/]*\.json|turbo\.json|patches\/)/;
+/** Vitest configuration and setup, which no related-test run picks up. */
+const VITEST_CONFIG =
+  /(?:^|\/)vitest\.[^/]*config\.[cm]?[jt]s$|^scripts\/lib\/(?:test-home|ci-test-reports)\.ts$/;
+/**
+ * Where each package keeps the tests `vitest related` may pick. The server's integration and
+ * extended Git suites need their own flags and timeouts (see its package.json), so local
+ * related runs stay in its unit tests.
+ */
+const UNIT_TEST_DIRS: Readonly<Record<string, string>> = { "apps/server": "src" };
+
+/**
+ * Prefixes a repository-relative path so a tool never reads it as an option (a file named
+ * `-x.ts`). `relative` paths that already start with `..` are left alone.
+ */
+const asPathArgument = (path: string) => (path.startsWith(".") ? path : `./${path}`);
 const PROTOCOL_INPUTS =
   /^(?:packages\/contracts\/|scripts\/check-protocol-compat\.ts$|scripts\/lib\/protocol-compat\.ts$)/;
 
@@ -75,11 +80,14 @@ export function parseNameStatus(output: string): ChangedFile[] {
   return files;
 }
 
-/** Merges tracked changes with untracked files, sorted and without duplicates. */
+/**
+ * Merges tracked changes with untracked files, sorted and without duplicates. An untracked file
+ * wins over a deletion at the same path: `git rm --cached` and a recreated file show as both.
+ */
 export function mergeChanges(tracked: readonly ChangedFile[], untracked: string): ChangedFile[] {
   const byPath = new Map(tracked.map((file) => [file.path, file]));
   for (const path of untracked.split("\0")) {
-    if (path.length > 0 && !byPath.has(path)) byPath.set(path, { path, deleted: false });
+    if (path.length > 0) byPath.set(path, { path, deleted: false });
   }
   return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -102,8 +110,16 @@ export function planChecks(
   if (present.length > 0) {
     steps.push({
       name: "format",
+      // oxfmt skips ignored and unsupported files (images, upstream/, protocol snapshots) but
+      // exits 2 when a whole chunk is skipped; the flag keeps that a pass, as in `fmt:check`.
       commands: chunk(present, FILE_CHUNK).map((files) => ({
-        argv: ["node", "node_modules/oxfmt/bin/oxfmt", "--check", ...files],
+        argv: [
+          "node",
+          "node_modules/oxfmt/bin/oxfmt",
+          "--check",
+          "--no-error-on-unmatched-pattern",
+          ...files.map(asPathArgument),
+        ],
         cwd: ".",
       })),
     });
@@ -117,7 +133,7 @@ export function planChecks(
           "node",
           "node_modules/oxlint/bin/oxlint",
           "--report-unused-disable-directives",
-          ...files,
+          ...files.map(asPathArgument),
         ],
         cwd: ".",
       })),
@@ -149,19 +165,29 @@ export function planChecks(
         {
           argv: ["node", "node_modules/turbo/bin/turbo", "run", "typecheck", ...filters],
           cwd: ".",
-          env: { NODE_OPTIONS: typecheckNodeOptions(options.nodeOptions) },
         },
       ],
     });
   }
 
   if (!options.skipTests) {
+    // A file's related tests can live in its own package, in a package whose tsconfig includes
+    // it, or in any package that depends on those (a `packages/shared` change runs the server's
+    // and web's tests that import it).
+    const testedByPackage = new Map<string, Set<string>>();
+    for (const file of changed) {
+      if (!TESTABLE.test(file.path) || BROWSER_TEST.test(file.path) || file.deleted) continue;
+      for (const name of withDependents(graph, workspacesForPath(graph, file.path))) {
+        const files = testedByPackage.get(name) ?? new Set<string>();
+        files.add(file.path);
+        testedByPackage.set(name, files);
+      }
+    }
     const testCommands: Command[] = [];
     for (const workspace of graph.workspaces) {
-      const files = (touchedByPackage.get(workspace.name) ?? []).filter(
-        (path) => TESTABLE.test(path) && !BROWSER_TEST.test(path) && present.includes(path),
-      );
+      const files = [...(testedByPackage.get(workspace.name) ?? [])];
       if (files.length === 0) continue;
+      const unitDir = UNIT_TEST_DIRS[workspace.dir];
       for (const group of chunk(files, FILE_CHUNK)) {
         testCommands.push({
           argv: [
@@ -170,13 +196,29 @@ export function planChecks(
             "related",
             "--run",
             "--passWithNoTests",
-            ...group.map((path) => relative(workspace.dir, path)),
+            ...(unitDir ? ["--dir", unitDir] : []),
+            // Repository paths are POSIX; node:path.relative would emit backslashes on Windows.
+            ...group.map((path) => asPathArgument(posix.relative(workspace.dir, path))),
           ],
           cwd: workspace.dir,
         });
       }
     }
     if (testCommands.length > 0) steps.push({ name: "related tests", commands: testCommands });
+  }
+
+  const vitestConfigs = present.filter((path) => VITEST_CONFIG.test(path));
+  if (vitestConfigs.length > 0) {
+    const owners = [
+      ...new Set(vitestConfigs.map((path) => owningWorkspace(graph, path)?.dir ?? ".")),
+    ].sort();
+    notes.push(
+      "Vitest configuration changed, which related tests do not cover; run " +
+        owners
+          .map((dir) => (dir === "." ? "`bun run test`" : `\`bun run --cwd ${dir} test\``))
+          .join(" and ") +
+        " (CI runs the full suite).",
+    );
   }
 
   const browserTests = present.filter((path) => BROWSER_TEST.test(path));
@@ -237,9 +279,11 @@ export function parseArgs(argv: readonly string[]): CliOptions {
     const arg = argv[i]!;
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--skip-tests") options.skipTests = true;
-    else if (arg === "--base" && argv[i + 1]) options.base = argv[++i]!;
-    else if (arg.startsWith("--base=")) options.base = arg.slice("--base=".length);
-    else throw new Error(`Unknown argument: ${arg}`);
+    else if (arg === "--base" || arg.startsWith("--base=")) {
+      const value = arg === "--base" ? argv[++i] : arg.slice("--base=".length);
+      if (!value || value.startsWith("-")) throw new Error("--base needs a ref, e.g. --base main");
+      options.base = value;
+    } else throw new Error(`Unknown argument: ${arg}`);
   }
   return options;
 }
@@ -266,6 +310,7 @@ export function runPlan(root: string, plan: Plan, dryRun: boolean): number {
         env: { ...process.env, ...command.env },
         stdio: "inherit",
       });
+      if (result.error) console.error(`Could not run ${command.argv[0]}: ${result.error.message}`);
       if (result.status !== 0) ok = false;
     }
     results.push({ name: step.name, ok });
@@ -299,7 +344,6 @@ function main(): number {
   }
   const plan = planChecks(readWorkspaceGraph(root), changes.files, {
     skipTests: options.skipTests,
-    nodeOptions: process.env.NODE_OPTIONS,
   });
   return runPlan(root, plan, options.dryRun);
 }

@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  includeMatches,
   owningWorkspace,
   parseJsonc,
   readWorkspaceGraph,
-  withDependencies,
   withDependents,
   workspacesForPath,
 } from "./workspace-graph.ts";
@@ -54,6 +54,7 @@ describe("readWorkspaceGraph", () => {
       "apps/web/tsconfig.json": `{
         // comment
         "include": ["src", "../../scripts/lib/test-home.ts", "../../scripts/lib/**/*",],
+        "files": ["../../vitest.shared.ts"],
       }`,
       "apps/notes/README.md": "not a package",
       "packages/shared/package.json": { name: "shared" },
@@ -64,7 +65,7 @@ describe("readWorkspaceGraph", () => {
         name: "web",
         dir: "apps/web",
         deps: ["shared"],
-        includes: ["scripts/lib", "scripts/lib/test-home.ts"],
+        includes: ["scripts/lib", "scripts/lib/test-home.ts", "vitest.shared.ts"],
       },
       { name: "shared", dir: "packages/shared", deps: [], includes: [] },
       { name: "scripts", dir: "scripts", deps: ["shared"], includes: [] },
@@ -93,6 +94,23 @@ describe("path mapping", () => {
       "web",
     ]);
     expect(withDependents(sampleGraph, ["web"])).toEqual(["web"]);
-    expect(withDependencies(sampleGraph, ["scripts"])).toEqual(["contracts", "scripts", "shared"]);
+  });
+
+  it("matches file, directory and glob includes", () => {
+    expect(includeMatches("scripts/lib", "scripts/lib/a/b.ts")).toBe(true);
+    expect(includeMatches("scripts/lib", "scripts/library.ts")).toBe(false);
+    expect(includeMatches("scripts/lib/*.ts", "scripts/lib/x.ts")).toBe(true);
+    expect(includeMatches("scripts/lib/*.ts", "scripts/lib/a/x.ts")).toBe(false);
+    expect(includeMatches("x/src/**/*.ts", "x/src/a/b/c.ts")).toBe(true);
+    expect(includeMatches("x/src/**/*.ts", "x/src/c.ts")).toBe(true);
+    expect(includeMatches("x/src/**/*.ts", "x/src/c.tsx")).toBe(false);
+    expect(includeMatches("x/?.ts", "x/a.ts")).toBe(true);
+    const graph = {
+      workspaces: [
+        { name: "web", dir: "apps/web", deps: [], includes: ["scripts/lib/*.ts"] },
+        { name: "scripts", dir: "scripts", deps: [], includes: [] },
+      ],
+    };
+    expect(workspacesForPath(graph, "scripts/lib/x.ts")).toEqual(["scripts", "web"]);
   });
 });

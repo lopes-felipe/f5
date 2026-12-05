@@ -52,18 +52,19 @@ export type ChangelogVerdict =
   | { ok: false; reason: string };
 
 /**
- * Scripts that build, sign, stage or update what users install. Everything else under scripts/
- * is development or CI tooling.
+ * Development and CI tooling under scripts/. An allow-list, because many other scripts feed
+ * what users install (staging, manifests, brand assets), and a new script should need a
+ * changelog entry until someone decides it is tooling.
  */
-const SHIPPED_SCRIPT =
-  /^scripts\/(?:assets\/|build-|sign-|notarize-|linux-after-pack|stage-|desktop-|verify-(?:claude-runtime|computer-helper)|install-browser|merge-[\w-]*manifests|[\w-]*update-manifest|lib\/(?:desktop-|cli-external-packages|app-update-config|codex-signing|mac-webauthn-signing|signing-environment))/;
+const TOOLING_SCRIPT =
+  /^scripts\/(?:ci-|check-|audit-|refresh-ci-|fixtures\/|computer-certification\/|lib\/(?:ci-|performance\/|workspace-graph))/;
 
 /** Paths that never ship to users, so they need no changelog entry. */
 export function exemptPath(path: string): boolean {
   if (path === CHANGELOG) return false;
   return (
     /^(docs|\.github|upstream|apps\/[^/]+\/integration)\//.test(path) ||
-    (path.startsWith("scripts/") && !SHIPPED_SCRIPT.test(path)) ||
+    TOOLING_SCRIPT.test(path) ||
     /(^|\/)testUtils\//.test(path) ||
     /\.test\.[cm]?[jt]sx?$/.test(path) ||
     /\.testkit\.[cm]?[jt]sx?$/.test(path) ||
