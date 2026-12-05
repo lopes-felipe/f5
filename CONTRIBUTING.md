@@ -33,9 +33,10 @@ bun run check:changed
 ```
 
 It formats, lints and typechecks the files and packages your branch changed (plus the
-packages that depend on them), runs the Vitest tests related to those files, and runs the
-protocol-compatibility check when `packages/contracts` changes. Add targeted tests for the
-change with `bun run --cwd <package> test:file <files>` or `vitest run <files>`.
+packages that depend on them), runs the Vitest unit tests related to those files in those
+packages, and runs the protocol-compatibility check when `packages/contracts` changes. Add
+targeted tests for the change and run them with `node node_modules/vitest/vitest.mjs run
+<files>` from the owning package.
 
 CI owns the full suite (`test:full`, browser, Windows and macOS). Run
 `bun run test:server:git:extended` locally only when you change Git code
@@ -72,10 +73,10 @@ The check passes without an entry when:
 - the PR has the `no-changelog` label (use it for refactors, CI, and tooling users never see);
 - every changed file is `CHANGELOG.md`, a Markdown file, under `docs/`, `.github/`,
   `upstream/`, `apps/*/integration/` or a `testUtils/` folder, a
-  `*.test.{ts,tsx,js,mjs,cjs}`, `*.testkit.ts` or `*.browser.tsx` file, or a development
-  or CI script under `scripts/` (scripts that build, sign, stage or update what users
-  install, such as `build-*`, `sign-*`, `stage-*` and update manifests, still need an
-  entry); or
+  `*.test.{ts,tsx,js,mjs,cjs}`, `*.testkit.ts` or `*.browser.tsx` file, or a CI or
+  check script (`scripts/ci-*`, `check-*`, `audit-*`, `refresh-ci-*`, `fixtures/`,
+  `computer-certification/`, `lib/ci-*`, `lib/performance/`). Other scripts can feed what
+  users install, so they still need an entry; or
 - it comes from this repository's automation: a `dependabot/` branch opened by
   Dependabot, a `release/prepare-` branch opened by the release app, or an
   `f5/upstream-ledger-` branch.

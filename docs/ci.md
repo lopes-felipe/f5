@@ -222,12 +222,15 @@ untracked files) and runs:
 - `oxfmt --check` and `oxlint` on the changed files;
 - `bun scripts/check-protocol-compat.ts` when `packages/contracts` changes;
 - `turbo run typecheck` for the packages that own or include a changed file (via a
-  `tsconfig.json` `include` outside the package) and every package that depends on them.
-  It covers every package when a root manifest, `bun.lock`, `tsconfig*.json`, `turbo.json`
-  or `patches/` changes;
-- `vitest related --run` in each package that owns or includes a changed file.
+  `tsconfig.json` `include` or `files` entry outside the package) and every package that
+  depends on them. It covers every package when a root manifest, `bun.lock`,
+  `tsconfig*.json`, `turbo.json` or `patches/` changes;
+- `vitest related --run` in each of those packages, so a `packages/shared` change also runs
+  the server and web tests that import it. In `apps/server` it stays in `src`: the
+  integration and extended Git suites need the flags their own scripts set.
 
-It prints a note for changed browser tests and Git code, which it does not run. Use
+It prints a note for changed browser tests, Vitest configuration and Git code, which it
+does not run. Use
 `--base <ref>`, `--dry-run` and `--skip-tests` to adjust it. The commands below
 reproduce whole CI jobs; run them when a job fails or when asked.
 

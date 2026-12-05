@@ -19,7 +19,7 @@
     "build": "bun scripts/cli.ts build",
     "start": "node dist/index.mjs",
     "prepare": "node node_modules/@effect/language-service/cli.js patch",
-    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "typecheck": "node --max-old-space-size=8192 node_modules/typescript/bin/tsc --noEmit",
     "test": "node ../../scripts/run-test-stages.ts test:unit test:non-unit",
     "test:full": "node ../../scripts/run-test-stages.ts test test:git:extended",
     "test:unit": "node node_modules/vitest/vitest.mjs run src",

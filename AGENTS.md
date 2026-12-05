@@ -2,8 +2,8 @@
 
 ## Task Completion Requirements
 
-- A task is done when `bun run check:changed` passes and the change has targeted tests that you ran (`vitest run <files>` from the owning package, or `bun run --cwd <package> test:file <files>`). `check:changed` formats, lints, typechecks and runs related tests for what your branch changed; see `docs/ci.md`.
-- CI owns the full suite. Do not run repo-wide checks (`bun fmt` over everything, `bun run test`, `bun run test:full`, browser or platform suites) unless the user asks or you are changing test infrastructure. Run `bun run test:server:git:extended` when you change `apps/server/src/git/`, `apps/server/src/checkpointing/` or `packages/shared/src/git*`.
+- A task is done when `bun run check:changed` passes and the change has targeted tests that you ran (`node node_modules/vitest/vitest.mjs run <files>` from the owning package). `check:changed` formats, lints, typechecks and runs related tests for what your branch changed; see `docs/ci.md`.
+- CI owns the full suite. Do not run repo-wide checks (`bun fmt` over everything, `bun run test`, `bun run test:full`, browser or platform suites) unless the user asks, you are changing test infrastructure, or a documented procedure requires them (such as the Claude SDK bump in `CONTRIBUTING.md`). Run `bun run test:server:git:extended` when you change `apps/server/src/git/`, `apps/server/src/checkpointing/` or `packages/shared/src/git*`.
 - NEVER run `bun test`. Always use `bun run test`, `bun run test:full` or Vitest directly.
 - When a PR touches `upstream/`, `bun run upstream-ports:check` must pass. Upstream tracking is written only by F5's Upstream page through its ledger PRs; never hand-edit `upstream/intervals`, `upstream/legacy` or `upstream/topics`, and never mix them with code changes. Port PRs end every commit and the PR description with the `Upstream-Topic:` lines from the port prompt.
 - Record each user-visible change as a new fragment file, `changes/<category>/<slug>.md`, holding `- ` bullets (see `changes/README.md`). Never add entries to `CHANGELOG.md` directly; release preparation folds the fragments in.
