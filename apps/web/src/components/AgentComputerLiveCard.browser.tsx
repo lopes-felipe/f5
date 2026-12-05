@@ -769,164 +769,24 @@ it.each([
     await screen.unmount();
   }
 });
-it("keeps the Chrome banner up between calls and hides it once the runtime is idle", async () => {
+it("keeps active Chrome out of the banner in every phase and shows a local pause", async () => {
+  window.desktopBridge = { computerAutomation: { setPaused: vi.fn() } } as never;
   const store = useAgentComputerActivityStore.getState();
   const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
-  const banner = () => document.querySelector('[data-testid="computer-use-banner"]');
-  // Lets the banner's effect schedule (or cancel) its linger timer before time moves.
-  const settle = (browser: "idle" | "working") => {
-    store.setLeases({ holders: [{ ...chrome, browser }] });
-    return vi.waitFor(() => expect(vi.getTimerCount()).toBe(browser === "idle" ? 1 : 0));
-  };
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   store.setLeases({ holders: [{ ...chrome, browser: "working" }] });
   const screen = await render(<ComputerUseBanner />);
   try {
-    await vi.waitFor(() => expect(banner()?.textContent).toContain("An agent is using Chrome"));
-    await settle("idle");
-    await vi.advanceTimersByTimeAsync(CHROME_BANNER_LINGER_MS - 500);
-    expect(banner()?.textContent).toContain("An agent is using Chrome");
-    await settle("working");
-    await vi.advanceTimersByTimeAsync(CHROME_BANNER_LINGER_MS);
-    expect(banner()?.textContent).toContain("An agent is using Chrome");
-    await settle("idle");
-    await vi.advanceTimersByTimeAsync(CHROME_BANNER_LINGER_MS);
-    // Another thread preempts an idle holder, so only its own card shows it.
-    await vi.waitFor(() => expect(banner()).toBeNull());
+    // The thread's own card and the other threads' header chip show agent Chrome.
+    for (const browser of ["working", "idle", "unknown"] as const) {
+      store.setLeases({ holders: [{ ...chrome, browser }] });
+      await expect.element(page.getByTestId("computer-use-banner")).not.toBeInTheDocument();
+    }
+    store.setPaused(threadId, true);
+    await expect.element(page.getByText(/Computer control paused/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
   } finally {
     await screen.unmount();
-    vi.useRealTimers();
-  }
-});
-
-it("folds mid-turn idle Chrome into a ready chip whose controls grow on hover or focus", async () => {
-  const setPaused = vi.fn();
-  window.desktopBridge = { computerAutomation: { setPaused } } as never;
-  nativeMock.api = { preview: { automation: { setPaused: vi.fn() } } } as never;
-  const store = useAgentComputerActivityStore.getState();
-  const threads = useStore.getState().threads;
-  useStore.setState({
-    threads: [{ id: threadId, title: "Fixture", session: { status: "running" } }],
-  } as never);
-  const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
-  store.setLeases({ holders: [{ ...chrome, browser: "working" }] });
-  const screen = await render(
-    <>
-      <ComputerUseBanner />
-      <button type="button" className="mt-40">
-        Elsewhere
-      </button>
-    </>,
-  );
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  try {
-    const banner = page.getByTestId("computer-use-banner");
-    const elsewhere = page.getByRole("button", { name: "Elsewhere" });
-    // The pointer may still sit where an earlier test left it.
-    await userEvent.hover(elsewhere);
-    const revealElement = () =>
-      banner.element().querySelector<HTMLElement>("[data-computer-banner-reveal]")!;
-    const reveal = () => getComputedStyle(revealElement());
-    const settled = () => vi.waitFor(() => expect(revealElement().getAnimations()).toHaveLength(0));
-    const stop = page.getByRole("button", { name: "Stop", exact: true });
-    await expect.element(banner).toHaveAttribute("data-chrome-phase", "live");
-    await expect.element(banner).toHaveClass("border-warning/50");
-    expect(stop.element().className).toContain("bg-destructive");
-    // Outside the chip nothing clips the controls' focus rings or touch areas.
-    expect(reveal().display).toBe("contents");
-    for (let node = stop.element().parentElement; node && node !== banner.element(); ) {
-      expect(getComputedStyle(node).overflow).toBe("visible");
-      node = node.parentElement;
-    }
-    // Still loud through the whole linger, then the quiet chip folds away its controls.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      store.setLeases({ holders: [{ ...chrome, browser: "idle" }] });
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
-      await vi.advanceTimersByTimeAsync(CHROME_BANNER_LINGER_MS - 500);
-      expect(banner.element().dataset.chromePhase).toBe("live");
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.waitFor(() => expect(banner.element().dataset.chromePhase).toBe("ready"));
-    } finally {
-      vi.useRealTimers();
-    }
-    await expect.element(banner).toHaveAttribute("data-collapsible", "true");
-    await expect.element(banner).toHaveClass("border-border");
-    await expect.element(banner.getByText("Chrome ready", { exact: true })).toBeInTheDocument();
-    expect(stop.element().className).not.toContain("bg-destructive");
-    await vi.waitFor(() => expect(reveal().opacity).toBe("0"));
-    await settled();
-    // Folded controls take up no room, so nothing under the pointer can reach them.
-    expect(revealElement().getBoundingClientRect().width).toBeLessThan(1);
-    const rect = stop.element().getBoundingClientRect();
-    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    expect(stop.element().contains(hit)).toBe(false);
-    await userEvent.hover(banner);
-    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
-    await expect.element(banner.getByText("· Fixture", { exact: true })).toBeVisible();
-    // A failed control keeps the chip open with its error until a retry succeeds.
-    setPaused.mockRejectedValueOnce(new Error("refused"));
-    const pause = page.getByRole("button", { name: "Pause", exact: true });
-    await pause.click();
-    await expect.element(page.getByRole("alert")).toBeVisible();
-    await expect.element(banner).toHaveAttribute("data-collapsible", "false");
-    await pause.click();
-    expect(setPaused).toHaveBeenLastCalledWith(threadId, true);
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-    await expect.element(banner).toHaveAttribute("data-collapsible", "true");
-    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
-    await settled();
-    // Focus inside keeps it open after the pointer leaves: no fold even starts.
-    await userEvent.hover(elsewhere);
-    expect(revealElement().getAnimations()).toHaveLength(0);
-    expect(reveal().opacity).toBe("1");
-    (document.activeElement as HTMLElement | null)?.blur();
-    await vi.waitFor(() => expect(reveal().opacity).toBe("0"));
-    // Keyboard and touch reach the controls by focusing the chip's label.
-    const label = banner.element().querySelector<HTMLElement>("[tabindex='0']")!;
-    label.focus();
-    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
-    // A Chrome call starting regrows the loud banner without dropping that focus.
-    store.setLeases({ holders: [{ ...chrome, browser: "working" }] });
-    await expect.element(banner).toHaveAttribute("data-chrome-phase", "live");
-    await expect.element(banner).toHaveAttribute("data-collapsible", "false");
-    expect(document.activeElement).toBe(label);
-    expect(reveal().display).toBe("contents");
-    label.blur();
-    // Unreported Chrome is a quiet pill that never folds.
-    store.setLeases({ holders: [{ ...chrome, browser: "unknown" }] });
-    await expect.element(banner).toHaveAttribute("data-chrome-phase", "unreported");
-    await expect.element(banner).toHaveAttribute("data-collapsible", "false");
-    await expect.element(banner).toHaveClass("border-border");
-    await expect
-      .element(banner.getByText("Chrome connected · activity not reported · Fixture"))
-      .toBeInTheDocument();
-    expect(stop.element().className).not.toContain("bg-destructive");
-    // On a phone-width window the grown chip wraps inside the window, keeping Stop on it.
-    await page.viewport(320, 640);
-    useStore.setState({
-      threads: [
-        {
-          id: threadId,
-          title: "A conversation title long enough to need truncating",
-          session: { status: "running" },
-        },
-      ],
-    } as never);
-    store.setLeases({ holders: [{ ...chrome, browser: "idle" }] });
-    await expect.element(banner).toHaveAttribute("data-collapsible", "true");
-    await userEvent.hover(banner);
-    await vi.waitFor(() => expect(reveal().opacity).toBe("1"));
-    await settled();
-    const pill = banner.element().getBoundingClientRect();
-    const stopRect = stop.element().getBoundingClientRect();
-    expect(pill.right).toBeLessThanOrEqual(320);
-    expect(stopRect.right).toBeLessThanOrEqual(pill.right);
-    expect(stopRect.width).toBeGreaterThan(0);
-  } finally {
-    await screen.unmount();
-    useStore.setState({ threads });
-    await page.viewport(viewport.width, viewport.height);
+    store.setPaused(threadId, false);
   }
 });
 
@@ -954,9 +814,10 @@ it("collapses an idle Chrome reservation to a strip whose Release reports refusa
   });
   const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    const strip = page.getByTestId("computer-idle-strip");
+    const strip = page.getByTestId("computer-chrome-strip");
     await expect.element(strip).toBeVisible();
-    await expect.element(strip.getByText("Chrome idle")).toBeVisible();
+    // The visible label; a screen-reader twin carries the live region.
+    await expect.element(strip.getByText("Chrome idle").first()).toBeVisible();
     await expect.element(page.getByTestId("computer-live-card")).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Pause" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Stop" })).not.toBeInTheDocument();
@@ -972,31 +833,34 @@ it("collapses an idle Chrome reservation to a strip whose Release reports refusa
     await expect.element(page.getByText(/keeps Chrome/)).not.toBeInTheDocument();
     // Main drops the lease: nothing is left to pause or stop, so no full card appears.
     store.setLeases({ holders: [] });
-    await expect.element(page.getByTestId("computer-idle-strip")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("computer-chrome-strip")).not.toBeInTheDocument();
     await expect.element(page.getByTestId("computer-live-card")).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
   }
 });
 
-it("keeps the full card during the Chrome linger and collapses once it passes", async () => {
+it("shows a Chrome call and its linger as a live strip, then the strip at rest", async () => {
   const store = useAgentComputerActivityStore.getState();
   const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
-  const strip = () => document.querySelector('[data-testid="computer-idle-strip"]');
+  const strip = () => document.querySelector<HTMLElement>('[data-testid="computer-chrome-strip"]');
   const card = () => document.querySelector('[data-testid="computer-live-card"]');
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   store.setLeases({ holders: [{ ...chrome, browser: "working" }] });
   const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    await vi.waitFor(() => expect(card()?.textContent).toContain("Agent is using Chrome"));
+    await vi.waitFor(() => expect(strip()?.dataset.chromePhase).toBe("live"));
+    expect(strip()?.textContent).toContain("Agent is using Chrome");
+    // No empty thumbnail, no "No apps allowed": a Chrome-only holder never gets the card.
+    expect(card()).toBeNull();
     store.setLeases({ holders: [{ ...chrome, browser: "idle" }] });
     // The idle render is committed, so its linger timer is scheduled.
-    await vi.waitFor(() => expect(card()?.textContent).toContain("Chrome ready · not in use"));
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
     await vi.advanceTimersByTimeAsync(CHROME_BANNER_LINGER_MS - 500);
-    expect(card()).not.toBeNull();
-    expect(strip()).toBeNull();
+    expect(strip()?.dataset.chromePhase).toBe("live");
     await vi.advanceTimersByTimeAsync(500);
-    await vi.waitFor(() => expect(strip()).not.toBeNull());
+    await vi.waitFor(() => expect(strip()?.dataset.chromePhase).toBe("idle"));
+    expect(strip()?.textContent).toContain("Chrome idle");
     expect(card()).toBeNull();
   } finally {
     await screen.unmount();
@@ -1018,7 +882,7 @@ it.each([
   const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
     await expect.element(page.getByTestId("computer-live-card")).toBeVisible();
-    await expect.element(page.getByTestId("computer-idle-strip")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("computer-chrome-strip")).not.toBeInTheDocument();
     // Chrome at rest stays releasable from its own thread whatever keeps the full card.
     await expect.element(page.getByRole("button", { name: "Release" })).toBeVisible();
   } finally {
@@ -1026,7 +890,31 @@ it.each([
   }
 });
 
-it("keeps the full card without Release while the thread's turn runs between Chrome calls", async () => {
+it.each(["inline", "gutter"] as const)(
+  "draws no empty thumbnail in the %s full card without a capture",
+  async (placement) => {
+    useAgentComputerActivityStore.getState().setLeases({
+      holders: [{ threadId, backend: "native", delivery: "foreground", state: "active" }],
+    });
+    const screen = await render(
+      <AgentComputerLiveCard threadId={threadId} placement={placement} />,
+    );
+    try {
+      const card = page.getByTestId("computer-live-card");
+      await expect.element(card).toBeVisible();
+      expect(card.element().querySelector("img")).toBeNull();
+      // The summary column comes first: no placeholder tile before it.
+      expect(card.element().firstElementChild?.className).toContain("space-y-1");
+    } finally {
+      await screen.unmount();
+    }
+  },
+);
+
+it("keeps Pause and Stop without Release while the thread's turn runs between Chrome calls", async () => {
+  const setPaused = vi.fn();
+  window.desktopBridge = { computerAutomation: { setPaused } } as never;
+  nativeMock.api = { preview: { automation: { setPaused: vi.fn() } } } as never;
   const store = useAgentComputerActivityStore.getState();
   const threads = useStore.getState().threads;
   const setSession = (status: "running" | "ready") =>
@@ -1039,11 +927,22 @@ it("keeps the full card without Release while the thread's turn runs between Chr
   });
   const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    await expect.element(page.getByTestId("computer-live-card")).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    const strip = page.getByTestId("computer-chrome-strip");
+    await expect.element(strip).toHaveAttribute("data-chrome-phase", "ready");
+    await expect.element(strip.getByText("Chrome ready", { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("computer-live-card")).not.toBeInTheDocument();
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await expect.element(stop).toBeVisible();
+    // Chrome never takes the mouse or keyboard, so Stop stays quiet.
+    expect(stop.element().className).not.toContain("bg-destructive");
+    await expect.element(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Release" })).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    expect(setPaused).toHaveBeenCalledWith(threadId, true);
     setSession("ready");
-    await expect.element(page.getByTestId("computer-idle-strip")).toBeVisible();
+    await expect.element(strip).toHaveAttribute("data-chrome-phase", "idle");
+    await expect.element(page.getByRole("button", { name: "Release" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Pause" })).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
     useStore.setState({ threads });
@@ -1068,7 +967,7 @@ it("lets an old refusal go but keeps the full card for a recent unknown outcome"
   });
   const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    await expect.element(page.getByTestId("computer-idle-strip")).toBeVisible();
+    await expect.element(page.getByTestId("computer-chrome-strip")).toBeVisible();
     await expect.element(page.getByTestId("computer-held-by")).not.toBeInTheDocument();
     store.record({
       source: "tool",
@@ -1086,19 +985,60 @@ it("lets an old refusal go but keeps the full card for a recent unknown outcome"
   }
 });
 
-it("shows an idle Chrome reservation's unconfirmed Stop as a warning", async () => {
+it.each(["idle", "working"] as const)(
+  "shows a %s Chrome holder's unconfirmed Stop as a warning that names the thread",
+  async (browser) => {
+    const store = useAgentComputerActivityStore.getState();
+    const threads = useStore.getState().threads;
+    useStore.setState({
+      threads: [{ id: threadId, title: "Fixture", session: { status: "running" } }],
+    } as never);
+    store.setLeases({
+      holders: [{ threadId, delivery: "foreground", state: "active", browser }],
+    });
+    store.markStopUnconfirmed(threadId);
+    const screen = await render(<ComputerUseBanner />);
+    try {
+      await expect.element(page.getByText(/Stop unconfirmed.* · Fixture/)).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Retry Stop" })).toBeVisible();
+      // The quiet-Chrome filter doesn't take the thread's own controls away.
+      await expect.element(page.getByRole("button", { name: "View", exact: true })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+      expect(page.getByTestId("computer-use-banner").element().className).toContain(
+        "border-warning",
+      );
+    } finally {
+      await screen.unmount();
+      useStore.setState({ threads });
+    }
+  },
+);
+
+it("drops a control's error when the strip trades Pause and Stop for Release", async () => {
+  nativeMock.api = { preview: { automation: { setPaused: vi.fn(async () => {}) } } } as never;
+  window.desktopBridge = {
+    computerAutomation: { setPaused: vi.fn(async () => Promise.reject(new Error("refused"))) },
+  } as never;
   const store = useAgentComputerActivityStore.getState();
+  const threads = useStore.getState().threads;
+  const setSession = (status: "running" | "ready") =>
+    useStore.setState({
+      threads: [{ id: threadId, title: "Fixture", session: { status } }],
+    } as never);
+  setSession("running");
   store.setLeases({
     holders: [{ threadId, delivery: "foreground", state: "active", browser: "idle" }],
   });
-  store.markStopUnconfirmed(threadId);
-  const screen = await render(<ComputerUseBanner />);
+  const screen = await render(<AgentComputerLiveCard threadId={threadId} />);
   try {
-    await expect.element(page.getByText(/Stop unconfirmed/)).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Retry Stop" })).toBeVisible();
-    expect(page.getByTestId("computer-use-banner").element().className).toContain("border-warning");
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
+    setSession("ready");
+    await expect.element(page.getByRole("button", { name: "Release" })).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
+    useStore.setState({ threads });
   }
 });
 

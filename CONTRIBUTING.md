@@ -1,50 +1,45 @@
 # Contributing
 
-## Read This First
+F5 is maintained by one person and the coding agents they run. We are not actively
+accepting outside contributions: review time is the bottleneck, not ideas or code. Bug
+reports in issues are welcome. A PR from outside may be closed without review.
 
-We are not actively accepting contributions right now.
+Most changes here are written by agents inside F5. The rules below apply to them and to
+anyone else who opens a PR.
 
-You can still open an issue or PR, but please do so knowing there is a high chance we close it, defer it forever, or never look at it.
+## Fix one problem
 
-If that sounds annoying, that is because it is. This project is still early and we are trying to keep scope, quality, and direction under control.
+A PR fixes one bug or adds one small, focused piece of behavior. Include every change that
+fix needs across contracts, server, clients, tests and docs. Cleanup, refactors and a second
+fix go in their own PRs.
 
-## What We Are Most Likely To Accept
+Feature work lands as a stack of PRs of about 400 effective changed lines or fewer (tests
+excluded). Each PR is mergeable and green on its own, and unfinished user-facing surfaces
+stay unreachable until the last PR wires them in.
 
-Small, focused bug fixes.
+## Show that it works
 
-Small reliability fixes.
+Say how you found the bug (or what the change does), how you checked it, and what you saw.
+"Tests pass" is not evidence.
 
-Small performance improvements.
+UI changes need before and after screenshots. Add a short video when the change is about
+motion, timing or interaction. Upload them to the PR; do not commit them.
 
-Tightly scoped maintenance work that clearly improves the project without changing its direction.
+## Verify what you changed; CI runs the rest
 
-## What We Are Least Likely To Accept
+```sh
+bun run check:changed
+```
 
-Large PRs.
+It formats, lints and typechecks the files and packages your branch changed (plus the
+packages that depend on them), runs the Vitest unit tests related to those files in those
+packages, and runs the protocol-compatibility check when `packages/contracts` changes. Add
+targeted tests for the change and run them with `node node_modules/vitest/vitest.mjs run
+<files>` from the owning package.
 
-Drive-by feature work.
-
-Opinionated rewrites.
-
-Anything that expands product scope without us asking for it first.
-
-If you open a 1,000+ line PR full of new features, we will probably close it quickly and remember that you ignored the clearly written instructions.
-
-## If You Still Want To Open A PR
-
-Keep it small.
-
-Explain exactly what changed.
-
-Explain exactly why the change should exist.
-
-Do not mix unrelated fixes together.
-
-If the PR makes anything resembling a UI change, include clear before/after images.
-
-If the change depends on motion, timing, transitions, or interaction details, include a short video.
-
-If we have to guess what changed, we are much less likely to review it.
+CI owns the full suite (`test:full`, browser, Windows and macOS). Run
+`bun run test:server:git:extended` locally only when you change Git code
+(`apps/server/src/git/`, `apps/server/src/checkpointing/` or `packages/shared/src/git*`).
 
 ## Changelog entries
 
@@ -66,29 +61,21 @@ The check passes without an entry when:
 
 - the PR has the `no-changelog` label (use it for refactors, CI, and tooling users never see);
 - every changed file is `CHANGELOG.md`, a Markdown file, under `docs/`, `.github/`,
-  `upstream/` or `apps/server/integration/`, a `*.test.{ts,tsx,js,mjs,cjs}` file, or a
-  `*.browser.tsx` file; or
+  `upstream/`, `apps/*/integration/` or a `testUtils/` folder, a
+  `*.test.{ts,tsx,js,mjs,cjs}`, `*.testkit.ts` or `*.browser.tsx` file, or a CI or
+  check script (`scripts/ci-*`, `check-*`, `audit-*`, `refresh-ci-*`, `fixtures/`,
+  `computer-certification/`, `lib/ci-*`, `lib/performance/`). Other scripts can feed what
+  users install, so they still need an entry; or
 - it comes from this repository's automation: a `dependabot/` branch opened by
   Dependabot, a `release/prepare-` branch opened by the release app, or an
   `f5/upstream-ledger-` branch.
 
 Adding or removing the label reruns the check without a new push.
 
-## Issues First
-
-If you are thinking about a non-trivial change, open an issue first.
-
-That still does not mean we will want the PR, but it gives you a chance to avoid wasting your time.
-
-## Be Realistic
-
-Opening a PR does not create an obligation on our side.
-
-We may close it. We may ignore it. We may ask you to shrink it. We may reimplement the idea ourselves later.
-
-If you are fine with that, proceed.
-
 ## Running the full test suite
+
+CI runs it on every pull request; run it yourself only when asked or when you change test
+infrastructure.
 
 Install the locked dependency tree before testing; a stale `node_modules` can hold an
 older Claude SDK than the one pinned, and the SDK contract probes fail fast when it does:

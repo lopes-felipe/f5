@@ -2,11 +2,48 @@
 
 ## Task Completion Requirements
 
-- All of `bun fmt`, `bun lint`, and `bun typecheck` must pass before considering tasks completed.
-- Run `bun run test:full` at least once before considering a task completed. It includes the fast workspace suite and the exhaustive real-Git matrix.
-- NEVER run `bun test`. Always use `bun run test` or `bun run test:full` (runs Vitest).
-- `bun run upstream-ports:check` must pass. After the one-time `scripts/migrate-upstream-ledger-v7.ts` migration, upstream tracking is written only by F5's Upstream page through its ledger PRs; never hand-edit `upstream/intervals`, `upstream/legacy` or `upstream/topics`, and never mix them with code changes. Port PRs end every commit and the PR description with the `Upstream-Topic:` lines from the port prompt.
+- A task is done when `bun run check:changed` passes and the change has targeted tests that you ran (`node node_modules/vitest/vitest.mjs run <files>` from the owning package). `check:changed` formats, lints, typechecks and runs related tests for what your branch changed; see `docs/ci.md`.
+- CI owns the full suite. Do not run repo-wide checks (`bun fmt` over everything, `bun run test`, `bun run test:full`, browser or platform suites) unless the user asks, you are changing test infrastructure, or a documented procedure requires them (such as the Claude SDK bump in `CONTRIBUTING.md`). Run `bun run test:server:git:extended` when you change `apps/server/src/git/`, `apps/server/src/checkpointing/` or `packages/shared/src/git*`.
+- NEVER run `bun test`. Always use `bun run test`, `bun run test:full` or Vitest directly.
+- When a PR touches `upstream/`, `bun run upstream-ports:check` must pass. Upstream tracking is written only by F5's Upstream page through its ledger PRs; never hand-edit `upstream/intervals`, `upstream/legacy` or `upstream/topics`, and never mix them with code changes. Port PRs end every commit and the PR description with the `Upstream-Topic:` lines from the port prompt.
 - Record each user-visible change as a new fragment file, `changes/<category>/<slug>.md`, holding `- ` bullets (see `changes/README.md`). Never add entries to `CHANGELOG.md` directly; release preparation folds the fragments in.
+
+## One Problem per PR
+
+- Fix one problem per PR. Include every change that fix needs across contracts, server, clients, tests and docs. Cleanup, refactors and a second fix go in their own PRs.
+- Land feature work as a stack of PRs of about 400 effective changed lines or fewer (tests excluded). Each PR must be mergeable and green on its own. Keep unfinished user-facing surfaces unreachable until the last PR of the stack wires them in.
+- PR body: the problem in a sentence or two, how you fixed it, and how you checked it. "Tests pass" is not evidence. UI changes need before/after screenshots uploaded to the PR, never committed.
+
+## Hit Every Surface
+
+The most common defect is a change that works on the path you tested and is missing everywhere else. Before calling a change done, walk this list and say which entries applied:
+
+- **Entry points**: chat view, Settings, command palette and keybindings.
+- **Clients**: web, desktop (Electron shell and IPC) and mobile.
+- **Providers**: every adapter needs a decision (Codex, Claude, Cursor, OpenCode, Grok, Antigravity, Muse, Pi, custom ACP), even if it is "not supported here".
+- **Contracts**: wire changes go in `packages/contracts` and respect the protocol window (`docs/protocol-compatibility.md`).
+- **Reverse states**: every way in needs a way out and a way to see it.
+- **Environments**: local and remote (SSH) projects, and multiple profiles.
+- **Docs**: check whether the change makes existing guidance inaccurate.
+
+## Ways to Hurt Yourself
+
+1. **Writing to the live install.** The F5 instance you are running in keeps its real database and settings under `~/.f5` (profiles under `~/.f5/userdata-profiles/`). Tests destroyed a working database on 2026-11-02. Never start a server, run tests or open a database against it; tests and scripts use a temporary home (`scripts/lib/test-home.ts`).
+2. **Killing by pattern.** Never `pkill -f`, `pgrep | kill` or kill a PID found by matching a name or path: your own agent and other F5 dev servers match too. Kill only a PID you captured when you spawned it.
+3. **Tripping endpoint security.** See below.
+
+### Endpoint Security Command Policy
+
+Some machines run endpoint-security software (for example Cortex XDR) that terminates F5 and cuts
+the network when an agent's commands look like an attack. Unless the task needs it, do not:
+
+- list every process (`ps -ax`, `ps aux`, `pgrep`, `top`, `launchctl`); inspect one you started with `ps -p <pid>`;
+- run, `strings` or `rg -a`/`grep -a` another vendor's executable (the bundled Claude binary, anything inside a `.app`); read its documentation, `--help` output or package metadata;
+- read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor` or keychains, and tests and code must use a temporary home instead of the real one;
+- recursively delete outside your own worktree and the temporary directories.
+
+The server setting `endpointSafeCommands` (Settings → Threads → Endpoint-safe commands, off by
+default) enforces the same list for Claude, Cursor, Antigravity, Grok and custom ACP threads. A refused command is not a bug: use another approach.
 
 ## Claude Token Usage and Sub-agents
 
@@ -43,18 +80,13 @@ Agents must never run destructive Git or GitHub commands. If a destructive opera
 
 For commands with safe and destructive variants, use the safe variant rather than refusing the entire command family. For example, normal `git push` is allowed while force-push and ref deletion are prohibited; branch checkout is allowed while path checkout that discards changes is prohibited. Use targeted read-only checks to resolve uncertainty. Ask the user only when there is a concrete, unresolved risk that the operation would have a prohibited effect; generalized caution about mutation is not a reason to stop.
 
-## Endpoint Security Command Policy
+## Pull Request Babysitting
 
-Some machines run endpoint-security software (for example Cortex XDR) that terminates F5 and cuts
-the network when an agent's commands look like an attack. Unless the task needs it, do not:
+After opening a PR, call `watch_pull_request` and end your turn; do not poll or sleep. When it wakes you:
 
-- list every process (`ps -ax`, `ps aux`, `pgrep`, `top`, `launchctl`); inspect one you started with `ps -p <pid>`;
-- run, `strings` or `rg -a`/`grep -a` another vendor's executable (the bundled Claude binary, anything inside a `.app`); read its documentation, `--help` output or package metadata;
-- read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor` or keychains, and tests and code must use a temporary home instead of the real one;
-- recursively delete outside your own worktree and the temporary directories.
-
-The server setting `endpointSafeCommands` (Settings → Threads → Endpoint-safe commands, off by
-default) enforces the same list for Claude, Cursor, Antigravity, Grok and custom ACP threads. A refused command is not a bug: use another approach.
+- Verify each review-bot finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way.
+- Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests").
+- Stay quiet when nothing is new. Stop when every check is green on the head commit.
 
 ## Project Snapshot
 

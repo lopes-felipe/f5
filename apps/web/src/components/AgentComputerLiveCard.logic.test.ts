@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   canReleaseChrome,
   cardActivity,
+  CHROME_PHASE_LABEL,
+  chromePhase,
   COMPUTER_TIER_LABEL,
   computerBackendLabel,
   computerGrantLabel,
   computerStatusTone,
   describeComputerAction,
-  isIdleChromeReservation,
+  isChromeOnlyHolder,
+  isQuietChromeHolder,
 } from "./AgentComputerLiveCard.logic";
 
 const done = (op: string) => ({ op, status: "completed" as const });
@@ -98,14 +101,12 @@ describe("computer live card text", () => {
   });
 
   it("describes a held Chrome lease by whether a browser call is running", () => {
-    expect(describeComputerAction(undefined, { held: true, chrome: "idle" })).toBe(
-      "Chrome ready · not in use",
-    );
+    expect(describeComputerAction(undefined, { held: true, chrome: "idle" })).toBe("Chrome ready");
     expect(describeComputerAction(undefined, { held: true, chrome: "working" })).toBe(
       "Agent is using Chrome",
     );
     expect(describeComputerAction(undefined, { held: true, chrome: "unknown" })).toBe(
-      "Agent can use Chrome",
+      "Chrome connected · activity not reported",
     );
     expect(computerStatusTone(undefined, { held: true, chrome: "idle" })).toBe("ok");
     expect(computerStatusTone(undefined, { held: true, chrome: "working" })).toBe("pending");
@@ -115,9 +116,7 @@ describe("computer live card text", () => {
     const failed = { op: "click", status: "failed" as const };
     for (const old of [done("click"), failed]) {
       expect(cardActivity(old, "idle")).toBeUndefined();
-      expect(describeComputerAction(old, { held: true, chrome: "idle" })).toBe(
-        "Chrome ready · not in use",
-      );
+      expect(describeComputerAction(old, { held: true, chrome: "idle" })).toBe("Chrome ready");
       expect(describeComputerAction(old, { held: true, chrome: "working" })).toBe(
         "Agent is using Chrome",
       );
@@ -181,27 +180,56 @@ describe("canReleaseChrome", () => {
   });
 });
 
-describe("isIdleChromeReservation", () => {
+describe("chromePhase", () => {
+  it("reads a running call or the linger as live, idle as ready, unknown as unreported", () => {
+    expect(chromePhase({ browser: "working" }, false)).toBe("live");
+    expect(chromePhase({ browser: "idle" }, true)).toBe("live");
+    expect(chromePhase({ browser: "idle" }, false)).toBe("ready");
+    expect(chromePhase({ browser: "unknown" }, true)).toBe("unreported");
+    expect(chromePhase({}, true)).toBeUndefined();
+    expect(chromePhase(undefined, false)).toBeUndefined();
+    expect(CHROME_PHASE_LABEL).toEqual({
+      live: "Agent is using Chrome",
+      ready: "Chrome ready",
+      unreported: "Chrome connected · activity not reported",
+    });
+  });
+});
+
+describe("isQuietChromeHolder", () => {
+  it("is true only for an active Chrome holder that isn't paused or taking over", () => {
+    for (const browser of ["idle", "working", "unknown"] as const)
+      expect(isQuietChromeHolder({ browser, state: "active" }, {})).toBe(true);
+    expect(isQuietChromeHolder({ state: "active" }, {})).toBe(false);
+    expect(isQuietChromeHolder(undefined, {})).toBe(false);
+    for (const state of ["paused", "recovery", "waiting-agent", "waiting-user"])
+      expect(isQuietChromeHolder({ browser: "working", state }, {})).toBe(false);
+    const active = { browser: "idle" as const, state: "active" };
+    expect(isQuietChromeHolder(active, { pausedLocally: true })).toBe(false);
+    expect(isQuietChromeHolder(active, { pendingTakeover: true })).toBe(false);
+    expect(isQuietChromeHolder(active, { stopUnconfirmed: true })).toBe(false);
+  });
+});
+
+describe("isChromeOnlyHolder", () => {
   const base = {
     holder: { browser: "idle" as const, state: "active" },
     grantCount: 0,
     recentActivityStatus: "completed" as const,
   };
 
-  it("is true when the thread only holds an idle Chrome lease", () => {
-    expect(isIdleChromeReservation(base)).toBe(true);
-    expect(isIdleChromeReservation({ ...base, recentActivityStatus: undefined })).toBe(true);
+  it("is true in every Chrome phase when the thread only holds Chrome", () => {
+    expect(isChromeOnlyHolder(base)).toBe(true);
+    expect(isChromeOnlyHolder({ ...base, recentActivityStatus: undefined })).toBe(true);
+    for (const browser of ["working", "unknown"] as const)
+      expect(isChromeOnlyHolder({ ...base, holder: { browser, state: "active" } })).toBe(true);
   });
 
   it.each([
     ["no holder", { holder: undefined }],
-    ["working Chrome", { holder: { browser: "working" as const, state: "active" } }],
-    ["unknown Chrome", { holder: { browser: "unknown" as const, state: "active" } }],
     ["native holder", { holder: { state: "active" } }],
     ["paused holder", { holder: { browser: "idle" as const, state: "paused" } }],
     ["recovery holder", { holder: { browser: "idle" as const, state: "recovery" } }],
-    ["running turn", { turnRunning: true }],
-    ["linger", { lingering: true }],
     ["local pause", { paused: true }],
     ["grants", { grantCount: 1 }],
     ["stop unconfirmed", { stopUnconfirmed: true }],
@@ -210,6 +238,6 @@ describe("isIdleChromeReservation", () => {
     ["recent failure", { recentActivityStatus: "failed" as const }],
     ["recent interruption", { recentActivityStatus: "interrupted" as const }],
   ])("is false with %s", (_label, override) => {
-    expect(isIdleChromeReservation({ ...base, ...override })).toBe(false);
+    expect(isChromeOnlyHolder({ ...base, ...override })).toBe(false);
   });
 });
