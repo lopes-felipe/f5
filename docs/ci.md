@@ -408,42 +408,60 @@ homes, auth files and cookies must never be uploaded.
 
 ## Review gate
 
-Pull requests merge by auto-merge once three checks pass: `CI result`, `Changelog` and
-`Review gate`. Agents enable auto-merge from the user's identity after opening a PR, so the
-merge push still triggers main workflows (a merge made with `GITHUB_TOKEN` would not).
+Once the maintainer makes them required (see the end of this section), pull requests merge
+by auto-merge after three checks pass: `CI result`, `Changelog` and `Review gate`. Agents
+enable auto-merge from the user's identity only after that, so the merge push still
+triggers main workflows (a merge made with `GITHUB_TOKEN` would not).
 
 `.github/workflows/review-gate.yml` runs `scripts/review-gate.ts` from the default branch
-and publishes the `Review gate` check on the PR's head commit through the Checks API. It
-reruns when the PR is opened, pushed, labeled or marked ready, when a review is submitted
-or dismissed, and when CodeRabbit's check run completes. That last event runs on the
-default branch, which is why the verdict is a Checks API check rather than the job's own.
-Resolving a thread raises no workflow event; CodeRabbit approves once its threads are
-resolved, which reruns the gate. Otherwise rerun the latest `Review gate` run
-(`gh run rerun <id>`) or push. The job is named `Evaluate review gate` so each
-commit carries a single `Review gate` check. The gate passes, in this order of rules, when:
+and publishes the `Review gate` commit status on the PR's head commit. It reruns when the
+PR is opened, pushed, labeled, retargeted or marked ready, when a review is submitted or
+dismissed, when CodeRabbit's check run completes, and on demand
+(`gh workflow run review-gate.yml -f pr=<number>`). The check-run event runs on the default
+branch, which is why the verdict is a status the script publishes rather than the job's own
+result. It is a commit status, not a check run: check runs created with `GITHUB_TOKEN` can
+attach to an older check suite and leave a required check "Expected". Each run publishes
+`pending` first and `error` if it fails, so a crash never leaves an earlier success
+standing. Resolving a thread raises no workflow event; CodeRabbit approves once its threads
+are resolved, which reruns the gate, or run it on demand. The job is named
+`Evaluate review gate` so each commit carries a single `Review gate` result. The gate
+passes, in this order of rules, when:
 
 1. the PR is not a draft, and
-2. the `review:human` label is present and was last added by a maintainer (the repository
-   owner, or a login in `REVIEW_GATE_MAINTAINERS`). This passes any PR. Otherwise:
+2. the `review:human` label was last added by a maintainer (the repository owner, or a
+   login in the `REVIEW_GATE_MAINTAINERS` repository variable) after the head commit was
+   pushed. This passes any PR. Otherwise:
 3. it is not a release preparation PR (`release/prepare-` branch, release automation
    author, or a change to `release-intent.json`), not from a fork, and under 500 effective
    changed lines (`size:XL` and up). Effective lines exclude lockfiles, generated files,
    `changes/`, `upstream/`, `CHANGELOG.md` and, in PRs that also change code, tests
-   (`scripts/lib/pr-size.ts`);
+   (`scripts/lib/pr-size.ts`). A PR that changes only such files passes without a review,
+   since CodeRabbit filters them out, unless it changes a lockfile;
 4. CodeRabbit reviewed the head commit (a review on it, or a successful `CodeRabbit` check
-   run); and
+   run), and its latest approving or blocking review does not request changes; and
 5. no unresolved review thread started by CodeRabbit remains.
 
-A push to the PR removes `review:human`, like a dismissed approval. The failure message
-says what is missing. When CodeRabbit's free plan is rate-limited, the gate says so; comment
+A label added before the head commit was pushed no longer counts, like a dismissed approval,
+and the gate removes it. The push time is the first workflow run GitHub created for the head
+commit, or a later force push to it, so reruns and dropped runs agree. The failure message
+says what is missing. When CodeRabbit is rate-limited, the gate says so; comment
 `@coderabbitai review` after the reset time CodeRabbit reports, or have the maintainer add
-the label. `.github/workflows/pr-size.yml` labels every PR `size:XS` (under 10 lines),
-`size:S` (10), `size:M` (30), `size:L` (100), `size:XL` (500) or `size:XXL` (1,000+) with
-the same counting, under `pull_request_target` without checking out PR code.
+the label. CodeRabbit reviews only PRs to `main`, so a stacked PR waits until it is
+retargeted. Two PRs with the same head commit share one status. `.github/workflows/pr-size.yml`
+labels every PR `size:XS` (under 10 lines), `size:S` (10), `size:M` (30), `size:L` (100),
+`size:XL` (500) or `size:XXL` (1,000+) with the same counting, under `pull_request_target`
+without checking out PR code.
+
+The gate guards against agent mistakes; it is not a security boundary. A same-repository
+PR can edit the workflow that publishes the status, and agents run `gh` as the repository
+owner, so only the agent instructions keep them from adding `review:human` themselves.
+CodeRabbit is told to flag changes to the gate's files. Fork PR events get a read-only token
+that cannot publish a status, so the maintainer reviews and merges fork PRs by hand.
 
 Making the gate required is a ruleset change only the maintainer can make: add
-`Review gate` and `Changelog` (source: GitHub Actions) to the `main: require CI result`
-ruleset once the gate has run on a few PRs.
+`Review gate` and `Changelog` to the `main: require CI result` ruleset once the gate has
+run on a few PRs. Pick "any source" for `Review gate`, since it is a commit status. Agents
+enable auto-merge only after both are required.
 
 ## Flaky tests
 

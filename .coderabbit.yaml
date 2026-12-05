@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit reviews every ready pull request to main. The `Review gate` check
+# CodeRabbit reviews every ready pull request to main. The `Review gate` status
 # (.github/workflows/review-gate.yml) passes once it has reviewed the head commit and every
 # thread it opened is resolved.
 language: en-US
@@ -53,5 +53,10 @@ reviews:
       instructions: >-
         Every job needs timeout-minutes, least-privilege permissions and actions pinned by SHA;
         jobs in ci.yml must join `CI result` (docs/ci.md).
+    - path: "{.github/workflows/review-gate.yml,scripts/review-gate.ts,scripts/lib/pr-size.ts,.coderabbit.yaml}"
+      instructions: >-
+        These files decide whether pull requests may auto-merge (docs/ci.md, "Review gate").
+        Flag any change that loosens a rule, publishes the `Review gate` status from another
+        place, or lets a pull request change its own verdict, and say so in the summary.
 chat:
   auto_reply: true

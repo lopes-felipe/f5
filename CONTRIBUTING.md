@@ -44,13 +44,14 @@ CI owns the full suite (`test:full`, browser, Windows and macOS). Run
 
 ## Review and merge
 
-CodeRabbit reviews every ready PR to `main` (`.coderabbit.yaml`). The `Review gate` check
-passes once CodeRabbit has reviewed the head commit and every thread it opened is resolved.
-Answer each finding: fix it, or reply with the reason it does not apply, then resolve the
-thread. Release PRs, PRs from forks and PRs of 500 or more effective changed lines pass only
-with the `review:human` label, added by the maintainer after reading the diff; a push after
-that removes the label again. PRs merge by auto-merge once `CI result`, `Changelog` and
-`Review gate` pass. See [docs/ci.md](docs/ci.md#review-gate).
+CodeRabbit reviews every ready PR to `main` (`.coderabbit.yaml`). The `Review gate` status
+passes once CodeRabbit has reviewed the head commit without requesting changes and every
+thread it opened is resolved. Answer each finding: fix it, or reply with the reason it does
+not apply, then resolve the thread. Release PRs, PRs from forks, dependency-only PRs and PRs
+of 500 or more effective changed lines pass only with the `review:human` label, added by the
+maintainer after reading the diff; a push after that makes the label stale. Once `main`
+requires `Review gate` and `Changelog`, PRs merge by auto-merge when those and `CI result`
+pass. See [docs/ci.md](docs/ci.md#review-gate).
 
 ## Changelog entries
 
