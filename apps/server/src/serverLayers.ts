@@ -11,6 +11,7 @@ import { ProviderContinuationWorkerLive } from "./provider/ProviderContinuationW
 import { McpAppServiceLive } from "./mcpApps/McpAppService.ts";
 import { ThreadSettlementServiceLive } from "./orchestration/Layers/ThreadSettlementService.ts";
 import { PullRequestWatchServiceLive } from "./orchestration/Layers/PullRequestWatchService.ts";
+import { StalledTurnContinuationLive } from "./orchestration/Layers/StalledTurnContinuation.ts";
 import { ThreadMcpBroker, ThreadMcpBrokerLive } from "./mcp/threadMcpTools.ts";
 import { PrHubReviewGuideServiceLive } from "./prHub/Layers/PrHubReviewGuideService.ts";
 import { WorkspaceTransitionsLive } from "./persistence/Layers/WorkspaceTransitions.ts";
@@ -644,6 +645,10 @@ export function makeServerOrchestrationRuntimeLayer() {
     workspaceTransitionLayer,
     defaultBranchAutoPullLayer,
     PullRequestWatchServiceLive.pipe(Layer.provideMerge(nextTurnQueueDispatcherLayer)),
+    StalledTurnContinuationLive.pipe(
+      Layer.provide(nextTurnQueueDispatcherLayer),
+      Layer.provide(textGenerationLayer),
+    ),
     ThreadSettlementServiceLive.pipe(Layer.provideMerge(nextTurnQueueDispatcherLayer)),
     McpAppServiceLive.pipe(Layer.provideMerge(runtimeServicesLayer)),
   ).pipe(Layer.provideMerge(NodeServices.layer));
