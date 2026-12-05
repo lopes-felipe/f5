@@ -68,6 +68,8 @@ describe("evaluatePullRequestReadiness", () => {
   it("lets GitHub auto-merge wait for pending checks, but never for failed ones", () => {
     const pending = ready({ checks: [{ name: "CI result", status: "pending", required: true }] });
     expect(kinds({ ...pending, allowPendingChecks: true })).toEqual([]);
+    // With no checks at all, auto-merge has nothing to wait for and could merge at once.
+    expect(kinds({ ...ready({ checks: [] }), allowPendingChecks: true })).toEqual(["ci"]);
     expect(
       kinds({
         ...ready({ checks: [{ name: "CI result", status: "failure", required: true }] }),
@@ -78,6 +80,22 @@ describe("evaluatePullRequestReadiness", () => {
 
   it("does not require a review when the policy has no preset", () => {
     expect(kinds(ready({ policy: policy({ reviewPreset: null }), review: null }))).toEqual([]);
+  });
+
+  it("keeps the built-in exclusions without a policy or when the lists drop them", () => {
+    expect(kinds(ready({ policy: null, headRefName: "release/prepare-0.1.16" }))).toContain(
+      "excluded",
+    );
+    const emptied = policy({ excludeLabels: [], excludeBranchPrefixes: [] });
+    expect(kinds(ready({ policy: emptied, labels: ["No-Automerge"] }))).toEqual(["excluded"]);
+    expect(kinds(ready({ labelsTruncated: true }))).toEqual(["excluded"]);
+  });
+
+  it("blocks on every fact it could not verify", () => {
+    expect(kinds(ready({ unverified: ["the PR details", "the head commit"] }))).toEqual([
+      "unverified",
+      "unverified",
+    ]);
   });
 });
 
@@ -113,5 +131,29 @@ describe("reviewStatusFor", () => {
     expect(
       reviewStatusFor([workflow("2026-12-02T00:00:00Z", "completed", null, "2026-12-03")], url),
     ).toBeNull();
+  });
+
+  it("counts a review set to post only once its current consolidation is posted", () => {
+    const posting = (post: { status: string; consolidationTurnId?: string | null } | null) =>
+      reviewStatusFor(
+        [
+          {
+            deletedAt: null,
+            createdAt: "2026-12-02T00:00:00Z",
+            pullRequest: { url },
+            autoPost: true,
+            consolidation: { status: "completed", pinnedTurnId: "turn-2" },
+            post,
+          },
+        ],
+        url,
+      );
+    expect(posting(null)).toEqual({ status: "running" });
+    expect(posting({ status: "posted", consolidationTurnId: "turn-1" })).toEqual({
+      status: "running",
+    });
+    expect(posting({ status: "posted", consolidationTurnId: "turn-2" })).toEqual({
+      status: "completed",
+    });
   });
 });

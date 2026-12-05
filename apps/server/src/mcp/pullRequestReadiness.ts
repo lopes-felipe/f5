@@ -1,4 +1,9 @@
-import type { PrHubCheckStatus, ShipPolicy } from "@t3tools/contracts";
+import {
+  DEFAULT_SHIP_POLICY_EXCLUDE_BRANCH_PREFIXES,
+  DEFAULT_SHIP_POLICY_EXCLUDE_LABELS,
+  type PrHubCheckStatus,
+  type ShipPolicy,
+} from "@t3tools/contracts";
 import {
   shipPolicyExclusion,
   shipPolicyMerges,
@@ -13,7 +18,8 @@ export type PullRequestReadinessBlockerKind =
   | "conflict"
   | "ci"
   | "unresolved-threads"
-  | "review-missing";
+  | "review-missing"
+  | "unverified";
 
 export interface PullRequestReadinessBlocker {
   readonly kind: PullRequestReadinessBlockerKind;
@@ -26,6 +32,8 @@ export interface PullRequestReadinessInput {
   readonly state: "open" | "closed" | "merged";
   readonly isDraft: boolean;
   readonly labels: ReadonlyArray<string>;
+  /** The forge returned fewer labels than the PR has, so an excluding label may be missing. */
+  readonly labelsTruncated?: boolean | undefined;
   readonly headRefName: string | null;
   readonly mergeable: "mergeable" | "conflicting" | "unknown";
   readonly checks: ReadonlyArray<{
@@ -40,6 +48,34 @@ export interface PullRequestReadinessInput {
   readonly review: { readonly status: "running" | "completed" | "failed" } | null;
   /** Pending checks are acceptable when GitHub auto-merge will wait for them. */
   readonly allowPendingChecks?: boolean | undefined;
+  /** Facts F5 could not confirm fresh and whole, such as a cached read after a forge error. */
+  readonly unverified?: ReadonlyArray<string> | undefined;
+}
+
+/**
+ * Exclusions no setting can lift: release branches (F5's release bot opens `release/prepare-*`)
+ * and the per-PR hold label. A user can add to the policy's lists, never remove these.
+ */
+const ALWAYS_EXCLUDED = {
+  excludeLabels: DEFAULT_SHIP_POLICY_EXCLUDE_LABELS,
+  excludeBranchPrefixes: DEFAULT_SHIP_POLICY_EXCLUDE_BRANCH_PREFIXES,
+};
+
+/** Why agents may never merge this PR, whatever the user asked, or null. */
+export function pullRequestMergeExclusion(input: {
+  readonly policy: Pick<ShipPolicy, "excludeLabels" | "excludeBranchPrefixes"> | null;
+  readonly headRefName: string | null;
+  readonly labels: ReadonlyArray<string>;
+  readonly labelsTruncated?: boolean | undefined;
+}): string | null {
+  const target = { headBranch: input.headRefName, labels: input.labels };
+  const excluded =
+    shipPolicyExclusion(ALWAYS_EXCLUDED, target) ??
+    (input.policy ? shipPolicyExclusion(input.policy, target) : null);
+  if (excluded) return excluded;
+  return input.labelsTruncated
+    ? "F5 could not read every label, so it cannot rule out a hold label; merge it on the forge"
+    : null;
 }
 
 const FAILED: ReadonlySet<string> = new Set(["failure", "cancelled", "action-required"]);
@@ -64,10 +100,16 @@ export function evaluatePullRequestReadiness(input: PullRequestReadinessInput): 
       "policy-off",
       "The project's Agent delivery does not include merging (Settings → Git → Shipping). Hand the PR back to the user.",
     );
-  const excluded = policy
-    ? shipPolicyExclusion(policy, { headBranch: input.headRefName, labels: input.labels })
-    : null;
+  // An unreadable policy still applies the built-in exclusions: they must never fail open.
+  const excluded = pullRequestMergeExclusion({
+    policy,
+    headRefName: input.headRefName,
+    labels: input.labels,
+    labelsTruncated: input.labelsTruncated,
+  });
   if (excluded) add("excluded", `Agents never merge this PR: ${excluded}.`);
+  for (const fact of input.unverified ?? [])
+    add("unverified", `F5 could not verify ${fact}. Check again shortly.`);
   if (input.isDraft) add("draft", "The PR is a draft.");
   if (input.mergeable === "conflicting")
     add("conflict", "The branch conflicts with its base. Merge the base branch and push.");
@@ -84,8 +126,8 @@ export function evaluatePullRequestReadiness(input: PullRequestReadinessInput): 
     add("ci", `Failed checks: ${failed.map((check) => check.name).join(", ")}.`);
   if (pending.length > 0 && !input.allowPendingChecks)
     add("ci", `Checks still running: ${pending.map((check) => check.name).join(", ")}.`);
-  if (gate.length === 0 && !input.allowPendingChecks)
-    add("ci", "No checks have reported on the head commit yet.");
+  // Even GitHub auto-merge needs checks to wait for: with none yet it could merge at once.
+  if (gate.length === 0) add("ci", "No checks have reported on the head commit yet.");
   if (input.checksTruncated)
     add("ci", "The head commit has more checks than F5 could read; check them on the forge.");
 
@@ -115,8 +157,12 @@ export function reviewStatusFor(
     readonly deletedAt: string | null;
     readonly createdAt: string;
     readonly pullRequest?: { readonly url: string } | null | undefined;
-    readonly consolidation: { readonly status: string };
-    readonly post?: { readonly status: string } | null | undefined;
+    readonly autoPost?: boolean | undefined;
+    readonly consolidation: { readonly status: string; readonly pinnedTurnId?: string | null };
+    readonly post?:
+      | { readonly status: string; readonly consolidationTurnId?: string | null }
+      | null
+      | undefined;
   }>,
   url: string,
 ): PullRequestReviewStatus | null {
@@ -129,6 +175,17 @@ export function reviewStatusFor(
   if (newest.post?.status === "failed" || newest.post?.status === "needs_recovery")
     return { status: "failed" };
   if (newest.post?.status === "posting") return { status: "running" };
+  // A review set to post counts once its current consolidation is on the PR, where it can wake
+  // the author and be answered.
+  if (newest.autoPost) {
+    const post = newest.post;
+    const current =
+      post?.status === "posted" &&
+      (post.consolidationTurnId == null ||
+        newest.consolidation.pinnedTurnId == null ||
+        post.consolidationTurnId === newest.consolidation.pinnedTurnId);
+    if (!current) return { status: "running" };
+  }
   return { status: "completed" };
 }
 
