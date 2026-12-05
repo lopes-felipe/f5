@@ -3,10 +3,12 @@
  * text filter picks candidates; the configured helper model confirms each one. See
  * `../stalledTurn.ts` for the rules.
  */
+import { tmpdir } from "node:os";
 import { CommandId, MessageId, type ThreadId, type TurnId } from "@t3tools/contracts";
 import { holdsAutomaticResume } from "@t3tools/shared/pendingUserInputs";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { Cause, Effect, Layer, Schema, Semaphore, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
@@ -107,7 +109,8 @@ export const makeStalledTurnContinuation = Effect.gen(function* () {
       // Something the user queued runs next; "continue" behind it would answer stale context.
       if ((yield* queue.listByThread(threadId)).items.length > 0) return;
       const { verdict } = yield* textGeneration.generateStructuredJson({
-        cwd: first.thread.worktreePath ?? first.project.workspaceRoot,
+        // The helper runs isolated, so the folder only has to exist.
+        cwd: threadWorkspaceCwd(first.thread, first.project) ?? tmpdir(),
         operation: "stalled-turn",
         prompt: stalledTurnPrompt(first.decision.tail),
         outputSchema: Verdict,
