@@ -3,9 +3,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Schema } from "effect";
 import {
+  MAX_REMOTE_FORWARDS,
   RemoteEnvironmentOutcomeClass,
   RemoteEnvironmentRecords,
   RemoteEnvironmentView,
+  type RemoteEnvironmentForward,
   type RemoteEnvironmentRecord,
   type RemoteEnvironmentTestResult,
 } from "@t3tools/contracts";
@@ -45,9 +47,20 @@ export type RemoteEnvironmentEvent =
   | { readonly kind: "retry"; readonly id: string; readonly attempt: number }
   | { readonly kind: "gateway"; readonly id: string; readonly streams: number }
   | { readonly kind: "wake"; readonly driftMs: number; readonly checked: number }
+  | {
+      readonly kind: "forward";
+      readonly id: string;
+      readonly remotePort: number;
+      readonly open: number;
+    }
   | ({ readonly kind: "stage"; readonly id: string } & RemoteUpdateEvent);
 
 const TRANSITION_LIMIT = 100;
+const forwardView = (remotePort: number, localPort: number): RemoteEnvironmentForward => ({
+  remotePort,
+  localPort,
+  localUrl: `http://127.0.0.1:${localPort}`,
+});
 export const remoteTransitionHistoryPath = (stateDir: string) =>
   path.join(stateDir, "remote", "transitions.json");
 export const remoteEnvironmentRecordsPath = (stateDir: string) =>
@@ -62,6 +75,8 @@ type Active = {
   indexTimer?: ReturnType<typeof setInterval>;
   clients: Set<() => void>;
   refreshing?: Promise<boolean>;
+  /** remote port → local port. A forward keeps the remote from idling out. */
+  forwards: Map<number, number>;
 };
 
 const RETRY_MS = [1000, 4000, 10_000, 30_000, 45_000] as const;
@@ -96,6 +111,8 @@ export class RemoteEnvironments {
   private readonly operations = new Map<string, Promise<unknown>>();
   private readonly connecting = new Map<string, AbortController>();
   private readonly retry = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Forwards (remote port → local port) of a connection lost in use, restored on reconnect. */
+  private readonly lostForwards = new Map<string, ReadonlyMap<number, number>>();
   private readonly generations = new Map<string, number>();
   private readonly attempts = new Map<
     string,
@@ -233,6 +250,9 @@ export class RemoteEnvironments {
       const providers = this.providers.get(record.id);
       const installed = this.installed.get(record.id);
       const lastConnectedAt = this.lastConnectedAt.get(record.id);
+      const forwards = [...(this.active.get(record.id)?.forwards ?? [])].map(([remote, local]) =>
+        forwardView(remote, local),
+      );
       return {
         ...record,
         ...(this.runtime.get(record.id) ?? disconnected),
@@ -240,6 +260,7 @@ export class RemoteEnvironments {
         ...(lastConnectedAt ? { lastConnectedAt } : {}),
         ...(index ? { index } : {}),
         ...(providers ? { providers } : {}),
+        ...(forwards.length ? { forwards } : {}),
       };
     });
 
@@ -457,6 +478,7 @@ export class RemoteEnvironments {
   }
 
   private cancel(id: string) {
+    this.lostForwards.delete(id);
     this.generations.set(id, this.generation(id) + 1);
     const timer = this.retry.get(id);
     if (timer) clearTimeout(timer);
@@ -570,8 +592,12 @@ export class RemoteEnvironments {
           throw error;
         }
       }
-      const active: Active = { connection, users: 0, clients: new Set() };
+      const active: Active = { connection, users: 0, clients: new Set(), forwards: new Map() };
       this.active.set(id, active);
+      // Open preview tabs point at these local ports, so a reconnect brings them back as they were.
+      const restore = this.lostForwards.get(id);
+      this.lostForwards.delete(id);
+      if (restore) await this.restoreForwards(id, active, restore);
       // A connection means a runtime answered, including right after a first install.
       this.setState(id, {
         status: "connected",
@@ -592,7 +618,9 @@ export class RemoteEnvironments {
             const inUse =
               this.get(id).stayConnected ||
               active.users > 0 ||
+              active.forwards.size > 0 ||
               Date.now() - (active.lastRelease ?? 0) < 1_000;
+            if (inUse && active.forwards.size) this.lostForwards.set(id, new Map(active.forwards));
             await this.closeConnection(id);
             if (generation !== this.generation(id)) return;
             if (inUse) this.scheduleRetry(id, 0, generation);
@@ -647,6 +675,7 @@ export class RemoteEnvironments {
       return;
     const wait = (this.options.retryDelaysMs ?? RETRY_MS)[attempt];
     if (wait === undefined) {
+      this.lostForwards.delete(id);
       this.setState(id, {
         status: "disconnected",
         reason: "SSH reconnect attempts exhausted.",
@@ -671,10 +700,11 @@ export class RemoteEnvironments {
     clearTimeout(active.idle);
     delete active.idle;
     const record = this.get(id);
-    if (record.stayConnected || active.users > 0) return;
+    const inUse = () => active.users > 0 || active.forwards.size > 0;
+    if (record.stayConnected || inUse()) return;
     const timer = setTimeout(() => {
       void this.queue(id, async () => {
-        if (this.active.get(id) !== active || active.idle !== timer || active.users > 0) return;
+        if (this.active.get(id) !== active || active.idle !== timer || inUse()) return;
         if (record.keepRunning === false) {
           const current = await this.refreshIndex(id, active);
           if (current && (this.runtime.get(id)?.activeTurns ?? 0) > 0) {
@@ -682,7 +712,7 @@ export class RemoteEnvironments {
             return;
           }
         }
-        if (active.idle !== timer || active.users > 0) return;
+        if (active.idle !== timer || inUse()) return;
         await this.closeConnection(id);
         this.setState(id, disconnected);
       }).catch(() => undefined);
@@ -729,6 +759,56 @@ export class RemoteEnvironments {
     let total = 0;
     for (const active of this.active.values()) total += active.users;
     return total;
+  }
+
+  /**
+   * Forwards loopback traffic from this computer to `remotePort` on a connected remote, reusing
+   * an open forward for the same port. Forwards end when the connection does.
+   */
+  forwardPort(id: string, remotePort: number): Promise<RemoteEnvironmentForward> {
+    return this.queue(id, async () => {
+      const active = this.active.get(id);
+      if (!active) throw new Error(`Connect to ${this.get(id).name} before opening its servers.`);
+      const existing = active.forwards.get(remotePort);
+      if (existing !== undefined) return forwardView(remotePort, existing);
+      if (active.forwards.size >= MAX_REMOTE_FORWARDS)
+        throw new Error(
+          `At most ${MAX_REMOTE_FORWARDS} ports can be forwarded from ${this.get(id).name}. Close one under "Forwarded to this computer" in the preview panel first.`,
+        );
+      const localPort = await active.connection.forwardPort(remotePort);
+      if (this.active.get(id) !== active) throw new Error("The remote disconnected.");
+      active.forwards.set(remotePort, localPort);
+      clearTimeout(active.idle);
+      delete active.idle;
+      this.observe({ kind: "forward", id, remotePort, open: active.forwards.size });
+      this.publish();
+      return forwardView(remotePort, localPort);
+    });
+  }
+
+  /** Reopens lost forwards on their old local ports; a port taken meanwhile is dropped. */
+  private async restoreForwards(id: string, active: Active, forwards: ReadonlyMap<number, number>) {
+    for (const [remotePort, localPort] of forwards) {
+      try {
+        active.forwards.set(remotePort, await active.connection.forwardPort(remotePort, localPort));
+      } catch {
+        // The preview forwards it again, on a new local port, the next time it navigates there.
+      }
+    }
+  }
+
+  closeForward(id: string, remotePort: number): Promise<void> {
+    return this.queue(id, async () => {
+      const active = this.active.get(id);
+      const localPort = active?.forwards.get(remotePort);
+      if (!active || localPort === undefined) return;
+      // Kept until SSH confirms, so a failed cancel stays listed and counted and can be retried.
+      await active.connection.cancelForward(localPort, remotePort);
+      active.forwards.delete(remotePort);
+      this.observe({ kind: "forward", id, remotePort, open: active.forwards.size });
+      this.publish();
+      if (this.active.get(id) === active) this.armIdle(id, active);
+    });
   }
 
   private async closeConnection(id: string) {

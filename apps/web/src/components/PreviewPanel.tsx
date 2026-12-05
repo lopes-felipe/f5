@@ -34,6 +34,7 @@ import {
   type PreviewRecentLocation,
   type PreviewSessionSnapshot,
   type ThreadId,
+  LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
@@ -56,8 +57,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { flushSync } from "react-dom";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { useObservedEnvironmentRow } from "../environmentConnections";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { cn, randomUUID } from "../lib/utils";
 import { ensureNativeApi } from "../nativeApi";
+import { closeRemoteForward, forwardedPortOf, resolvePreviewUrl } from "../remotePreview";
 import { usePreviewPresentationStore } from "../previewPresentationStore";
 import {
   readReadyWebContentsId,
@@ -584,6 +588,11 @@ function PreviewUnavailable(props: { onClose: () => void }) {
 export default function PreviewPanel({ threadId, onClose, visible = true }: PreviewPanelProps) {
   const desktopPreview = window.desktopBridge?.preview;
   const api = useMemo(() => ensureNativeApi(), []);
+  // Remote threads list servers on their host; opening one forwards its port over SSH.
+  // Subscribed, so a thread or draft that hydrates after the first render switches the panel.
+  const environmentId = useThreadEnvironmentId(threadId);
+  const remoteId = environmentId === LOCAL_ENVIRONMENT_ID ? undefined : environmentId;
+  const remoteEnvironment = useObservedEnvironmentRow(remoteId);
   const automationClientIdRef = useRef(`preview-${randomUUID()}`);
   const automationConnectionIdRef = useRef<string | null>(null);
   const automationOwnerReportTailRef = useRef<Promise<void>>(Promise.resolve());
@@ -675,6 +684,32 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const activeSession =
     sessions.find((session) => session.tabId === activeTabId) ?? sessions.at(-1) ?? null;
   const activeUrl = activeSession ? navStatusUrl(activeSession.navStatus) : "";
+  // A forward lives while a preview tab here still shows it: closing or navigating away the
+  // last such tab releases it. Forwards opened in the system browser stay until closed below.
+  const forwardedKey = remoteId
+    ? [
+        ...new Set(
+          sessions.flatMap((session) => {
+            const port = forwardedPortOf(remoteId, navStatusUrl(session.navStatus));
+            return port === undefined ? [] : [port];
+          }),
+        ),
+      ]
+        .toSorted((a, b) => a - b)
+        .join(",")
+    : "";
+  const previousForwards = useRef<{ remoteId: string | undefined; ports: ReadonlySet<number> }>({
+    remoteId,
+    ports: new Set(),
+  });
+  useEffect(() => {
+    const ports = new Set(forwardedKey ? forwardedKey.split(",").map(Number) : []);
+    const previous = previousForwards.current;
+    previousForwards.current = { remoteId, ports };
+    if (!remoteId || previous.remoteId !== remoteId) return;
+    for (const port of previous.ports)
+      if (!ports.has(port)) void closeRemoteForward(remoteId, port).catch(() => undefined);
+  }, [forwardedKey, remoteId]);
   const activeDesktopState = activeSession ? desktopStateByTabId[activeSession.tabId] : undefined;
   const loading = activeSession?.navStatus._tag === "Loading";
   const canGoBack = activeSession?.canGoBack ?? false;
@@ -963,14 +998,14 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const refreshLocalServers = useCallback(async () => {
     setLocalServersLoading(true);
     try {
-      const result = await api.preview.listLocalServers({});
+      const result = await api.preview.listLocalServers({}, remoteId);
       setLocalServers(result.servers);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLocalServersLoading(false);
     }
-  }, [api]);
+  }, [api, remoteId]);
 
   useEffect(() => {
     if (!desktopPreview) {
@@ -1027,10 +1062,12 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   useEffect(() => {
     if (!desktopPreview) return;
     void refreshLocalServers();
+    // This computer's push lists its own servers; a remote thread refreshes from its host.
+    if (remoteId) return;
     return api.preview.onLocalServersUpdated((event) => {
       setLocalServers(event.servers);
     });
-  }, [api, desktopPreview, refreshLocalServers]);
+  }, [api, desktopPreview, refreshLocalServers, remoteId]);
 
   useEffect(() => {
     if (!desktopPreview) return;
@@ -1125,7 +1162,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
         const snapshot = await api.preview.navigate({
           threadId,
           tabId: activeSession.tabId,
-          url: rawUrl,
+          url: await resolvePreviewUrl(remoteId, rawUrl),
         });
         setSessions((current) =>
           applyPreviewEvent(current, {
@@ -1144,7 +1181,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [activeSession, api, desktopPreview, threadId],
+    [activeSession, api, desktopPreview, remoteId, threadId],
   );
 
   const captureScreenshot = useCallback(
@@ -2192,7 +2229,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 </div>
               ) : null}
               <div className="flex items-center justify-between pt-1">
-                <p className="text-sm font-medium text-foreground">Local servers</p>
+                <p className="text-sm font-medium text-foreground">
+                  {remoteId
+                    ? `Servers on ${remoteEnvironment?.name ?? "the remote host"}`
+                    : "Local servers"}
+                </p>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -2227,11 +2268,47 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 ))}
                 {!localServersLoading && localServers.length === 0 && (
                   <div className="rounded-md border border-border/80 bg-card/40 px-3 py-6 text-center text-sm text-muted-foreground">
-                    No server URLs detected in this F5 session. Start a server in an F5 terminal or
-                    enter its URL above.
+                    {remoteId
+                      ? `No server URLs detected on ${remoteEnvironment?.name ?? "the remote host"}. Start a server in an F5 terminal there or enter its localhost URL above; F5 forwards it to this computer.`
+                      : "No server URLs detected in this F5 session. Start a server in an F5 terminal or enter its URL above."}
                   </div>
                 )}
               </div>
+              {remoteId && remoteEnvironment?.forwards?.length ? (
+                <div className="space-y-2" data-testid="remote-forwards">
+                  <p className="text-sm font-medium text-foreground">Forwarded to this computer</p>
+                  {remoteEnvironment.forwards.map((forward) => (
+                    <div
+                      key={forward.remotePort}
+                      className="flex items-center justify-between gap-3 rounded-md border border-border/80 bg-card/40 px-3 py-2 text-sm"
+                    >
+                      <span className="truncate">
+                        localhost:{forward.remotePort} on {remoteEnvironment.name}
+                        <span className="text-muted-foreground">
+                          {" "}
+                          → 127.0.0.1:{forward.localPort}
+                        </span>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() =>
+                          void closeRemoteForward(remoteId, forward.remotePort).catch(
+                            (cause: unknown) =>
+                              setError(
+                                cause instanceof Error
+                                  ? cause.message
+                                  : "The forward could not be closed.",
+                              ),
+                          )
+                        }
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         )}

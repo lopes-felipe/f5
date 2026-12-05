@@ -61,7 +61,7 @@ import {
   type SidebarIndicatorsForThread,
 } from "./SidebarWorkflowItem";
 import type { SidebarThreadActions } from "./useSidebarThreadActions";
-import { useObservedEnvironmentRow } from "../../environmentConnections";
+import { EnvironmentLocationBadge } from "../EnvironmentLocationBadge";
 import { environmentAllows } from "../../environmentCapabilities";
 
 type SortableProjectHandleProps = Partial<
@@ -204,7 +204,6 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     threadActions,
     projectActions,
   } = props;
-  const remoteRow = useObservedEnvironmentRow(project.environmentId);
 
   const projectWorkflows = reconcileFrozenOrder({
     items: sidebarLists.projectWorkflows,
@@ -536,15 +535,10 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               ) : (
                 <span className="flex-1 truncate">{project.name}</span>
               )}
-              {project.environmentId && project.environmentId !== "local" && (
-                <span
-                  className="max-w-24 truncate rounded border px-1 text-2xs text-muted-foreground"
-                  title={remoteRow?.name ?? "Remote host"}
-                >
-                  {remoteRow?.name ?? "Remote host"}
-                  {project.offlineAt && remoteRow?.status !== "connected" && " · Offline"}
-                </span>
-              )}
+              <EnvironmentLocationBadge
+                environmentId={project.environmentId}
+                offline={Boolean(project.offlineAt)}
+              />
               {project.pinned && !isScratchProject(project) ? (
                 <PinIcon
                   aria-label="Pinned"
