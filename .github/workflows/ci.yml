@@ -101,9 +101,15 @@ jobs:
           key: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
       - name: Typecheck
+        id: typecheck
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          bun run typecheck
+          node node_modules/turbo/bin/turbo run typecheck --summarize
+      # The cache restored by prefix carries earlier commits' entries; keep only this run's,
+      # so each saved entry stays one typecheck's size instead of growing with every push.
+      - name: Prune Turbo cache
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.typecheck.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: node scripts/ci-prune-turbo-cache.ts .turbo
       - uses: ./.github/actions/assert-clean-worktree
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
   audits:

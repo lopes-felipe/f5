@@ -178,6 +178,16 @@ async function runUnit(plan: BurnInPlan): Promise<boolean> {
     const summary = renderSummary(result, [`(cd ${group.cwd} &&`, ...command, ")"]);
     console.log(summary);
     write(process.env.GITHUB_STEP_SUMMARY, summary);
+    if (result.skipped) {
+      // A short budget turns burn-in into a single pass for slow files; say so on the PR.
+      console.log(
+        annotation(
+          "notice",
+          `${group.files.join(", ")}: ${result.runs.length} of ${group.repeats} repeats ran within the ${UNIT_BUDGET_MINUTES}-minute budget.`,
+          { title: "Burn-in budget" },
+        ),
+      );
+    }
     if (result.failed) ok = false;
   }
   return ok;

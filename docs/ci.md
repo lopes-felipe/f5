@@ -13,7 +13,7 @@ matrices finish every shard, and all jobs have timeouts.
 | Job                 | Pull request gate | Work                                                                                                 | Timeout |
 | ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- | ------- |
 | lint                | Every run         | Formatting, lint, workflow lint, release intent (PRs to main), CI quarantine                         | 10 min  |
-| typecheck           | `typecheck`       | `bun run typecheck` with the Turbo cache main saves                                                  | 15 min  |
+| typecheck           | `typecheck`       | `turbo run typecheck` with the Turbo cache main saves, pruned to the run's own entries               | 15 min  |
 | audits              | `audits`          | Server boot under Bun, SDK/Codex/Muse protocol audits, release smoke, tier and brand drift           | 15 min  |
 | ledger              | `ledger`          | Upstream fetch and `upstream-ports:check`                                                            | 10 min  |
 | test                | Every run         | Affected workspace suites; server Git smoke, integration, extended Git matrix (`server_suites`)      | 20 min  |
@@ -42,24 +42,27 @@ the API and maps each file to the workspace packages that own it or include it f
 those, transitively. The server's dependency on `@t3tools/web` only bundles its build and
 is ignored. The gates:
 
-| Gate             | Runs when                                                                                    |
-| ---------------- | -------------------------------------------------------------------------------------------- |
-| `typecheck`      | Any workspace package is touched                                                             |
-| `server`         | The server (`t3`) is affected                                                                |
-| `server_suites`  | The server or the web app is affected (integration drives the server with a web test client) |
-| `web`            | The web app is affected, or a file in `SERVER_READ_BY_WEB` changed                           |
-| `desktop`        | The desktop, server, web or marketing app is affected                                        |
-| `audits`         | The server or the desktop app is affected                                                    |
-| `windows`        | A changed file matches `.github/ci-platform-paths.json` `windows`, or `ci:platforms` is set  |
-| `windows_server` | `server` and the `windows` paths or label                                                    |
-| `macos`          | A changed file matches the `macos` paths, or `ci:platforms` is set                           |
-| `ledger`         | `upstream/`, an upstream script, or the shared upstream-ports modules changed                |
+| Gate             | Runs when                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `typecheck`      | Any workspace package is touched                                                                                             |
+| `server`         | The server (`t3`) is affected                                                                                                |
+| `server_suites`  | The server or the web app is affected (integration drives the server with a web test client)                                 |
+| `web`            | The web app is affected, or a file in `SERVER_READ_BY_WEB` changed                                                           |
+| `desktop`        | The desktop, server, web or marketing app is affected                                                                        |
+| `audits`         | The server or desktop app is affected, or a web or marketing manifest release smoke copies                                   |
+| `windows`        | A server, desktop, shared, contracts or effect-acp file changed (`.github/ci-platform-paths.json`), or `ci:platforms` is set |
+| `windows_server` | `server` and the `windows` paths or label                                                                                    |
+| `macos`          | A changed file matches the `macos` paths, or `ci:platforms` is set                                                           |
+| `ledger`         | `upstream/`, an upstream script, or the shared upstream-ports modules changed                                                |
 
 Everything runs, as on main, when a PR changes `.github/`, `scripts/`, `patches/` or any
 file outside the workspace packages (root manifests, `bun.lock`, `assets/`), when it
 changes 3,000 or more files (the files API stops there), or when the file list cannot be
-read. Markdown and `docs/` select only the scripts package's tests, where the
-documentation drift tests live; `upstream/` selects only `ledger`. The `test` job never
+read, or when the PR's head or base moved since the run's event (a rerun of an older run
+would otherwise be gated by the newer diff). Markdown and `docs/` select only the scripts
+package's tests, where the documentation drift tests live; any change under `apps/` or
+`packages/` selects them too, since some read other workspaces' files directly (the
+change-scope and dock tile checks). `upstream/` selects only `ledger`. The `test` job never
 skips: it runs the affected packages' workspace suites, and `ci-test-summary.ts` expects
 exactly those reports. To force the Windows and macOS jobs onto a pull request, add the
 `ci:platforms` label and rerun the jobs (the script reads labels live, so a rerun sees it).
@@ -82,9 +85,12 @@ The three Windows server-unit shards are the largest share of a PR run's runner 
 (39% over 200 runs on 25–26 November 2026). They ran only after merge until
 2026-12-01, when two Windows-only regressions (#1111's tests and #1134's private
 state directory check) merged green, turned main red and blocked every beta for
-hours. PRs now run them when they change Windows-sensitive server code (the `windows`
-paths cover Git, checkpoints, terminals, spawning, paths, profiles, storage and SSH);
-main still runs them on every push. To rerun only those shards on a branch:
+hours. PRs now run them whenever they change server, desktop, shared, contracts or
+effect-acp code; only web, mobile, marketing, documentation and ledger changes skip
+Windows. A hand-picked list of Windows-sensitive directories missed most of the files that
+branch on `win32`, so `scripts/ci-changes.test.ts` fails when such a file falls outside
+the `windows` globs, and when a glob alternative stops matching any tracked file. Main
+still runs them on every push. To rerun only those shards on a branch:
 
 ```sh
 gh workflow run windows-server-unit.yml --ref <branch>

@@ -60,6 +60,12 @@ const LEDGER_PATHS = [
 /** Packages the desktop job builds or tests. */
 const DESKTOP_PACKAGES = ["@t3tools/desktop", "t3", "@t3tools/web", "@t3tools/marketing"];
 
+/**
+ * Manifests scripts/release-smoke.ts copies into its fixture beyond the server and desktop
+ * packages, which already select the audits.
+ */
+export const RELEASE_SMOKE_MANIFESTS = ["apps/web/package.json", "apps/marketing/package.json"];
+
 export interface PlatformPaths {
   windows: readonly string[];
   macos: readonly string[];
@@ -160,9 +166,13 @@ export function classifyChanges(
   const windows = forced || code.some((path) => matchesAny(path, platforms.windows));
   const macos = forced || code.some((path) => matchesAny(path, platforms.macos));
 
-  // Documentation drift tests live in the scripts package.
+  // Documentation drift tests live in the scripts package, and so do tests that read other
+  // workspaces' files directly, which the dependency graph cannot see (the change-scope and
+  // dock tile checks, for example).
   const testPackages = new Set([...affected].filter((name) => name !== "t3"));
-  if (facts.files.some(isDocumentation)) testPackages.add("@t3tools/scripts");
+  if (facts.files.some(isDocumentation) || code.some((path) => /^(apps|packages)\//.test(path))) {
+    testPackages.add("@t3tools/scripts");
+  }
 
   return {
     gates: {
@@ -177,8 +187,12 @@ export function classifyChanges(
       windows_server: server && windows,
       macos: code.length > 0 && macos,
       ledger: facts.files.some((path) => matchesAny(path, LEDGER_PATHS)),
-      // Release smoke reads desktop packaging; the other audits read the server.
-      audits: server || affected.has("@t3tools/desktop"),
+      // Release smoke reads desktop packaging and workspace manifests; the other audits read
+      // the server.
+      audits:
+        server ||
+        affected.has("@t3tools/desktop") ||
+        code.some((path) => RELEASE_SMOKE_MANIFESTS.includes(path)),
     },
     testPackages: [...testPackages].sort(),
   };
@@ -241,20 +255,33 @@ export function parseLabels(json: string | undefined): string[] {
   }
 }
 
+export interface LivePullRequest {
+  labels: string[];
+  /** Whether the PR still has the head and base this run's event recorded. */
+  matchesEvent: boolean;
+}
+
 /**
- * Current labels from the API, so adding `ci:platforms` and rerunning the jobs takes effect
- * (a rerun replays the original event payload).
+ * The PR as it is now. Labels come from here so adding `ci:platforms` and rerunning the jobs
+ * takes effect (a rerun replays the original event payload). A rerun also replays the
+ * original merge commit, while the files API lists the PR's current diff, so a moved head or
+ * a retargeted base means the file list does not describe what this run tests.
  */
-export async function readCurrentLabels(
+export async function readLivePullRequest(
   repository: string,
   number: number,
+  expected: { headSha: string; baseRef: string },
   gh: Gh = runGh,
-): Promise<string[]> {
-  return (
-    JSON.parse(await gh(["api", `repos/${repository}/issues/${number}/labels`])) as {
-      name: string;
-    }[]
-  ).map((label) => label.name);
+): Promise<LivePullRequest> {
+  const pull = JSON.parse(await gh(["api", `repos/${repository}/pulls/${number}`])) as {
+    labels: { name: string }[];
+    head: { sha: string };
+    base: { ref: string };
+  };
+  return {
+    labels: pull.labels.map((label) => label.name),
+    matchesEvent: pull.head.sha === expected.headSha && pull.base.ref === expected.baseRef,
+  };
 }
 
 async function readFacts(env: NodeJS.ProcessEnv): Promise<ChangeFacts> {
@@ -264,9 +291,18 @@ async function readFacts(env: NodeJS.ProcessEnv): Promise<ChangeFacts> {
   const repository = env.GITHUB_REPOSITORY ?? "";
   const number = Number(env.PR_NUMBER);
   try {
-    labels = await readCurrentLabels(repository, number);
-  } catch {
-    // Keep the payload's labels.
+    const live = await readLivePullRequest(repository, number, {
+      headSha: env.PR_HEAD_SHA ?? "",
+      baseRef: env.PR_BASE_REF ?? "",
+    });
+    labels = live.labels;
+    if (!live.matchesEvent) {
+      console.log("The pull request moved since this run's event; running every job.");
+      return { event, files: null, labels };
+    }
+  } catch (error) {
+    console.log(`::warning title=Change detection::${(error as Error).message}`);
+    return { event, files: null, labels };
   }
   const changed = Number(env.PR_CHANGED_FILES);
   if (Number.isFinite(changed) && changed >= FILES_API_LIMIT) {

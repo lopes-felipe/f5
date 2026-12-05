@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   classifyChanges,
@@ -5,7 +8,7 @@ import {
   globToRegExp,
   outputLines,
   parseLabels,
-  readCurrentLabels,
+  readLivePullRequest,
   readPlatformPaths,
   readPullRequestFileNames,
   workspaceTestFilters,
@@ -95,7 +98,10 @@ describe("classifyChanges", () => {
       "web",
       "desktop",
     ]);
-    expect(pr(["apps/web/src/ChatView.tsx"]).testPackages).toEqual(["@t3tools/web"]);
+    expect(pr(["apps/web/src/ChatView.tsx"]).testPackages).toEqual([
+      "@t3tools/scripts",
+      "@t3tools/web",
+    ]);
   });
 
   it("skips the browser suite for a server-only change, except files the browser reads", () => {
@@ -107,7 +113,8 @@ describe("classifyChanges", () => {
       "desktop",
       "audits",
     ]);
-    expect(pr(["apps/server/src/orchestration/a.ts"]).testPackages).toEqual([]);
+    // The scripts tests read other workspaces' files, which the graph cannot see.
+    expect(pr(["apps/server/src/orchestration/a.ts"]).testPackages).toEqual(["@t3tools/scripts"]);
     expect(pr(["apps/server/src/assetHttp.ts"]).gates.web).toBe(true);
   });
 
@@ -126,7 +133,10 @@ describe("classifyChanges", () => {
 
   it("runs only mobile tests for a mobile-only change", () => {
     expect(running(["apps/mobile/src/a.ts"])).toEqual(["code", "typecheck"]);
-    expect(pr(["apps/mobile/src/a.ts"]).testPackages).toEqual(["@t3tools/mobile"]);
+    expect(pr(["apps/mobile/src/a.ts"]).testPackages).toEqual([
+      "@t3tools/mobile",
+      "@t3tools/scripts",
+    ]);
   });
 
   it("ignores the server's bundle-only dependency on the web package", () => {
@@ -150,6 +160,12 @@ describe("classifyChanges", () => {
     const labeled = pr(["apps/web/src/a.tsx"], ["ci:platforms"]).gates;
     expect(labeled).toMatchObject({ windows: true, macos: true, windows_server: false });
     expect(pr(["docs/a.md"], ["ci:platforms"]).gates.windows).toBe(false);
+  });
+
+  it("runs release smoke for the workspace manifests it copies", () => {
+    expect(pr(["apps/web/package.json"]).gates.audits).toBe(true);
+    expect(pr(["apps/marketing/package.json"]).gates.audits).toBe(true);
+    expect(pr(["apps/marketing/src/a.ts"]).gates.audits).toBe(false);
   });
 
   it("runs only the ledger check for ledger data", () => {
@@ -177,9 +193,9 @@ describe("helpers", () => {
     expect(lines).toContain("heavy=true");
     expect(lines).toContain("server=false");
     expect(lines).toContain("workspace_tests=true");
-    expect(lines).toContain("test_filters=--filter=@t3tools/web");
-    expect(lines).toContain("test_packages=@t3tools/web");
-    const none = outputLines(pr(["apps/server/src/a.ts"]), "server");
+    expect(lines).toContain("test_filters=--filter=@t3tools/scripts --filter=@t3tools/web");
+    expect(lines).toContain("test_packages=@t3tools/scripts @t3tools/web");
+    const none = outputLines(pr(["upstream/intervals/1.json"]), "server");
     expect(none).toContain("workspace_tests=false");
     expect(workspaceTestFilters(null)).toBe("--filter=!t3");
     expect(outputLines(pr(null), "code")).toContain("test_packages=*");
@@ -192,16 +208,30 @@ describe("helpers", () => {
     expect(parseLabels("{")).toEqual([]);
   });
 
-  it("reads file names (with rename sources) and current labels from the API", async () => {
+  it("reads file names (with rename sources), current labels and whether the PR moved", async () => {
     const gh: Gh = async (args) =>
       args.some((arg) => arg.includes("/files"))
         ? JSON.stringify([
             [{ filename: "a.ts" }, { filename: "b.ts", previous_filename: "old.ts" }],
             [{ filename: "a.ts" }],
           ])
-        : JSON.stringify([{ name: "ci:platforms" }]);
+        : JSON.stringify({
+            labels: [{ name: "ci:platforms" }],
+            head: { sha: "abc" },
+            base: { ref: "main" },
+          });
     expect(await readPullRequestFileNames("o/r", 1, gh)).toEqual(["a.ts", "b.ts", "old.ts"]);
-    expect(await readCurrentLabels("o/r", 1, gh)).toEqual(["ci:platforms"]);
+    expect(await readLivePullRequest("o/r", 1, { headSha: "abc", baseRef: "main" }, gh)).toEqual({
+      labels: ["ci:platforms"],
+      matchesEvent: true,
+    });
+    // A rerun of an older run, or a retargeted stack, tests another diff than the API lists.
+    for (const expected of [
+      { headSha: "old", baseRef: "main" },
+      { headSha: "abc", baseRef: "f5/feat/base" },
+    ]) {
+      expect((await readLivePullRequest("o/r", 1, expected, gh)).matchesEvent).toBe(false);
+    }
   });
 });
 
@@ -224,13 +254,72 @@ describe("selectInventory", () => {
 });
 
 describe("the repository's configuration", () => {
-  const root = new URL("..", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("..", import.meta.url));
   const real = readWorkspaceGraph(root);
   const paths = readPlatformPaths(root);
+  const tracked = execFileSync("git", ["ls-files", "apps", "packages"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+  })
+    .split("\n")
+    .filter(Boolean);
 
-  it("keeps platform globs pointing at real directories", () => {
+  /** Every alternative of a brace glob, so each can be checked on its own. */
+  const expandBraces = (glob: string): string[] => {
+    const match = /\{([^{}]*)\}/.exec(glob);
+    if (!match) return [glob];
+    return match[1]!
+      .split(",")
+      .flatMap((option) =>
+        expandBraces(
+          glob.slice(0, match.index) + option + glob.slice(match.index + match[0].length),
+        ),
+      );
+  };
+
+  it("keeps every platform glob alternative matching a tracked file", () => {
     for (const glob of [...paths.windows, ...paths.macos]) {
       expect(glob, "platform globs never start at the root").toMatch(/^(apps|packages)\//);
+      for (const alternative of expandBraces(glob)) {
+        const pattern = globToRegExp(alternative);
+        expect(
+          tracked.some((path) => pattern.test(path)),
+          `${alternative} matches no tracked file`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("runs Windows for every source file that branches on the platform", () => {
+    const sources = tracked.filter(
+      (path) =>
+        /^(apps\/(server|desktop)|packages\/[^/]+)\/.*\.[cm]?tsx?$/.test(path) &&
+        !/\.(test|testkit|browser)\.|\/testUtils\//.test(path),
+    );
+    const branching = sources.filter((path) =>
+      /process\.platform|win32/.test(readFileSync(`${root}/${path}`, "utf8")),
+    );
+    expect(branching.length).toBeGreaterThan(0);
+    const missed = branching.filter(
+      (path) => !paths.windows.some((glob) => globToRegExp(glob).test(path)),
+    );
+    expect(missed).toEqual([]);
+  });
+
+  it("runs release smoke for every manifest it copies", () => {
+    const smoke = readFileSync(`${root}/scripts/release-smoke.ts`, "utf8");
+    const manifests = [...smoke.matchAll(/"((?:apps|packages)\/[^"]+\/package\.json)"/g)].map(
+      (match) => match[1]!,
+    );
+    expect(manifests.length).toBeGreaterThan(0);
+    for (const manifest of manifests) {
+      const verdict = classifyChanges(real, paths, {
+        event: "pull_request",
+        files: [manifest],
+        labels: [],
+      });
+      expect(verdict.gates.audits, manifest).toBe(true);
     }
   });
 
@@ -241,6 +330,15 @@ describe("the repository's configuration", () => {
       windows: true,
       windows_server: true,
       web: false,
+    });
+    // Junction handling with Windows-only tests, outside the old hand-picked list.
+    expect(classify(["apps/server/src/provider/Drivers/CodexHomeLayout.ts"])).toMatchObject({
+      windows: true,
+      windows_server: true,
+      macos: true,
+    });
+    expect(classify(["apps/server/src/project/worktreeDirtyCache.ts"])).toMatchObject({
+      windows_server: true,
     });
     expect(classify(["apps/web/src/components/ChatView.tsx"])).toMatchObject({
       server: false,

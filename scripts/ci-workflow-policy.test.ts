@@ -655,6 +655,8 @@ describe("CI workflow policy", () => {
       GATE: "${{ inputs.gate }}",
       GH_TOKEN: "${{ github.token }}",
       PR_NUMBER: "${{ github.event.pull_request.number }}",
+      PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+      PR_BASE_REF: "${{ github.event.pull_request.base.ref }}",
       PR_CHANGED_FILES: "${{ github.event.pull_request.changed_files }}",
       PR_LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}",
     });

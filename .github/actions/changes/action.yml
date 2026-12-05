@@ -27,14 +27,17 @@ runs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version-file: .node-version
-    # Pushes, schedules and dispatches run every job; a file list that cannot be read, or
-    # one at the files API's 3,000-file limit, runs every job too.
+    # Pushes, schedules and dispatches run every job; a file list that cannot be read, one at
+    # the files API's 3,000-file limit, or a PR that moved since this event (a rerun of an
+    # older run) runs every job too.
     - id: verdict
       shell: bash
       env:
         GATE: ${{ inputs.gate }}
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
       run: node scripts/ci-changes.ts --gate "$GATE"
