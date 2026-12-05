@@ -45,6 +45,8 @@ function fakeConnection(environmentId = ENVIRONMENT) {
     stopServer: vi.fn(async () => {}),
     installLatest: vi.fn(async () => "1.0.1"),
     stageUpdate: vi.fn(async () => undefined),
+    forwardPort: vi.fn(async (remotePort: number) => 40_000 + (remotePort % 1000)),
+    cancelForward: vi.fn(async () => {}),
     uninstall: vi.fn(async () => {}),
     close: vi.fn(async () => {
       lose();
@@ -535,4 +537,95 @@ it("shares one connection check per host and ends checks on shutdown", async () 
   await expect(first).rejects.toBeDefined();
   await expect(consented).rejects.toBeDefined();
   await expect(service.test({ host: "devbox" })).rejects.toThrow("shutting down");
+});
+
+it("forwards remote ports, reuses them, caps them and keeps the remote from idling out", async () => {
+  const { connection } = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service, events } = await setup({ connector, idleMs: 20 });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await expect(service.forwardPort(id, 5173)).rejects.toThrow("Connect to host");
+  await service.connect(id);
+  const forward = await service.forwardPort(id, 5173);
+  expect(forward).toEqual({
+    remotePort: 5173,
+    localPort: 40_173,
+    localUrl: "http://127.0.0.1:40173",
+  });
+  expect(await service.forwardPort(id, 5173)).toEqual(forward);
+  expect(connection.forwardPort).toHaveBeenCalledTimes(1);
+  expect(service.list()[0]?.forwards).toEqual([forward]);
+  expect(events).toContainEqual({ kind: "forward", id, remotePort: 5173, open: 1 });
+
+  // An open forward counts as a user: the idle timer does not close the connection.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(service.list()[0]?.status).toBe("connected");
+
+  for (let port = 3000; port < 3015; port++) await service.forwardPort(id, port);
+  await expect(service.forwardPort(id, 9000)).rejects.toThrow("At most 16 ports");
+
+  for (let port = 3000; port < 3015; port++) await service.closeForward(id, port);
+  await service.closeForward(id, 5173);
+  expect(connection.cancelForward).toHaveBeenCalledWith(40_173, 5173);
+  expect(service.list()[0]?.forwards).toBeUndefined();
+  await vi.waitFor(() => expect(service.list()[0]?.status).toBe("disconnected"));
+});
+
+it("drops forwards with the connection", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  await service.forwardPort(id, 5173);
+  await service.disconnect(id);
+  expect(service.list()[0]?.forwards).toBeUndefined();
+  await service.connect(id);
+  expect(service.list()[0]?.forwards).toBeUndefined();
+  await service.forwardPort(id, 5173);
+  expect(second.connection.forwardPort).toHaveBeenCalledWith(5173);
+});
+
+it("restores forwards on their old local ports after an automatic reconnect", async () => {
+  const first = fakeConnection();
+  const second = fakeConnection();
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValueOnce(first.connection)
+    .mockResolvedValueOnce(second.connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const forward = await service.forwardPort(id, 5173);
+  // The open forward is what keeps the remote in use, so losing the transport retries.
+  first.lose();
+  // The status still reads connected until the loss is handled, so wait for the reconnect.
+  await vi.waitFor(() => {
+    expect(connector).toHaveBeenCalledTimes(2);
+    expect(service.list()[0]?.status).toBe("connected");
+    expect(second.connection.forwardPort).toHaveBeenCalledWith(5173, forward.localPort);
+  });
+  expect(service.list()[0]?.forwards).toEqual([forward]);
+});
+
+it("keeps a forward listed when SSH fails to cancel it", async () => {
+  const { connection } = fakeConnection();
+  vi.mocked(connection.cancelForward).mockRejectedValueOnce(new Error("mux refused"));
+  const connector = vi
+    .fn<(input: ConnectInput) => Promise<RemoteConnection | undefined>>()
+    .mockResolvedValue(connection);
+  const { service } = await setup({ connector });
+  const { id } = await service.add({ name: "host", routes: [{ kind: "ssh", host: "host" }] });
+  await service.connect(id);
+  const forward = await service.forwardPort(id, 5173);
+  await expect(service.closeForward(id, 5173)).rejects.toThrow("mux refused");
+  expect(service.list()[0]?.forwards).toEqual([forward]);
+  await service.closeForward(id, 5173);
+  expect(service.list()[0]?.forwards).toBeUndefined();
 });

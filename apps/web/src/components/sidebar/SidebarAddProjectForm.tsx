@@ -4,7 +4,6 @@ import {
   type ProjectId,
   type ProjectCloneJob,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { FolderIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,6 +14,19 @@ import { readNativeApi } from "../../nativeApi";
 import type { Project } from "../../types";
 import { toastManager } from "../ui/toast";
 import { remoteEnvironmentRequest, useRemoteEnvironments } from "../../remoteEnvironments";
+import { environmentStatusPill } from "../../remoteEnvironmentStatus";
+import { openAddRemoteDialog } from "../RemoteEnvironmentDialogHost";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
+
+/** How long a remote saved from Add remote may stay selected before its row arrives. */
+export const AWAIT_REMOTE_MS = 10_000;
 
 /**
  * Add-project flow. Electron opens the folder picker immediately; the web
@@ -28,7 +40,6 @@ export function useAddProject(input: {
 }) {
   const { projects, onProjectAdded, onExistingProject } = input;
   const { enabled: remoteEnabled, rows: environments } = useRemoteEnvironments();
-  const navigate = useNavigate();
   const [environmentId, setEnvironmentId] = useState("local");
   const [entries, setEntries] = useState<FilesystemBrowseResult["entries"]>([]);
   const [cloneUrl, setCloneUrl] = useState("");
@@ -48,8 +59,24 @@ export function useAddProject(input: {
     },
     [],
   );
+  // A remote saved from Add remote is selected before its row arrives in the next push. The
+  // wait expires, so a remote deleted (or a feature turned off) before that push falls back
+  // to this computer instead of leaving a selection that no longer exists.
+  const [awaitingRemote, setAwaitingRemote] = useState<string | null>(null);
   useEffect(() => {
-    if (environmentId === "local" || environments.some((row) => row.id === environmentId)) return;
+    if (!awaitingRemote) return;
+    const timer = setTimeout(
+      () => setAwaitingRemote((id) => (id === awaitingRemote ? null : id)),
+      AWAIT_REMOTE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [awaitingRemote]);
+  useEffect(() => {
+    if (environmentId === "local" || environments.some((row) => row.id === environmentId)) {
+      if (awaitingRemote === environmentId) setAwaitingRemote(null);
+      return;
+    }
+    if (awaitingRemote === environmentId) return;
     browse.current?.abort();
     clone.current?.abort();
     setEnvironmentId("local");
@@ -57,8 +84,11 @@ export function useAddProject(input: {
     setNewCwd("");
     setIsAddingProject(false);
     setIsPickingFolder(false);
-  }, [environmentId, environments]);
-  const shouldBrowseForProjectImmediately = isElectron && !remoteEnabled;
+  }, [environmentId, environments, awaitingRemote]);
+  // Desktop users without a remote keep the native folder picker; the location form appears
+  // once a remote exists (the first one is added from Settings or the command palette).
+  const shouldBrowseForProjectImmediately =
+    isElectron && (!remoteEnabled || environments.length === 0);
   const showPathEntry = addingProject && !shouldBrowseForProjectImmediately;
 
   const addProjectFromPath = useCallback(
@@ -254,18 +284,25 @@ export function useAddProject(input: {
     setCloneUrl,
     handleClone,
     setEnvironmentId: (id: string) => {
+      const select = (next: string) => {
+        browse.current?.abort();
+        clone.current?.abort();
+        setIsPickingFolder(false);
+        setIsAddingProject(false);
+        setEnvironmentId(next);
+        setNewCwd("");
+        setEntries([]);
+        setCloneUrl("");
+      };
       if (id === "add") {
-        void navigate({ to: "/settings", search: { category: "environments" } });
+        // Add the remote in place and select it, without leaving the sidebar flow.
+        openAddRemoteDialog((row) => {
+          setAwaitingRemote(row.id);
+          select(row.id);
+        });
         return;
       }
-      browse.current?.abort();
-      clone.current?.abort();
-      setIsPickingFolder(false);
-      setIsAddingProject(false);
-      setEnvironmentId(id);
-      setNewCwd("");
-      setEntries([]);
-      setCloneUrl("");
+      select(id);
     },
     showPathEntry,
     newCwd,
@@ -290,27 +327,52 @@ export function useAddProject(input: {
 
 export type AddProjectController = ReturnType<typeof useAddProject>;
 
+function LocationSelect({ controller }: { controller: AddProjectController }) {
+  const selected = controller.environments.find((row) => row.id === controller.environmentId);
+  return (
+    <div className="mb-1.5 space-y-1">
+      <span className="block text-xs text-muted-foreground">Location</span>
+      <Select
+        value={controller.environmentId}
+        onValueChange={(value) => {
+          if (typeof value === "string") controller.setEnvironmentId(value);
+        }}
+      >
+        <SelectTrigger size="sm" className="w-full" aria-label="Project location">
+          <SelectValue>
+            {controller.environmentId === "local"
+              ? "This computer"
+              : (selected?.name ?? "Remote host")}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          <SelectItem value="local">This computer</SelectItem>
+          {controller.environments.map((row) => {
+            const pill = environmentStatusPill(row);
+            return (
+              <SelectItem key={row.id} value={row.id}>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate">{row.name}</span>
+                  <span className="text-2xs text-muted-foreground">{pill.label}</span>
+                </span>
+              </SelectItem>
+            );
+          })}
+          <SelectSeparator />
+          <SelectItem value="add">Add remote…</SelectItem>
+        </SelectPopup>
+      </Select>
+      {selected && selected.status !== "connected" && selected.reason ? (
+        <p className="text-2xs text-muted-foreground">{selected.reason}</p>
+      ) : null}
+    </div>
+  );
+}
+
 export function SidebarAddProjectForm({ controller }: { controller: AddProjectController }) {
   return (
     <div className="mb-2 px-1">
-      {controller.remoteEnabled && (
-        <label className="mb-1.5 block text-xs">
-          Location
-          <select
-            className="block w-full rounded border bg-background p-1"
-            value={controller.environmentId}
-            onChange={(event) => controller.setEnvironmentId(event.target.value)}
-          >
-            <option value="local">This computer</option>
-            {controller.environments.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.name}
-              </option>
-            ))}
-            <option value="add">Add remote…</option>
-          </select>
-        </label>
-      )}
+      {controller.remoteEnabled && <LocationSelect controller={controller} />}
       {(isElectron || controller.environmentId !== "local") && (
         <button
           type="button"

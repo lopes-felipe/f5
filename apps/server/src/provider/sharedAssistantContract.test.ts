@@ -463,7 +463,7 @@ describe("sharedAssistantContract", () => {
     const base = { interactionMode: "default" as const, cwd: "/tmp/project" };
     for (const build of [buildClaudeAssistantInstructions, codexInstructionsText]) {
       expect(build({ ...base, shipPolicyMode: "pr" })).toContain(
-        "- Delivery policy (pr): Approved work ships as a PR",
+        "- Delivery policy (pr): when you finish an approved plan",
       );
       const merging = build({ ...base, shipPolicyMode: "pr-review-merge" });
       expect(merging).toContain("call pull_request_ready");

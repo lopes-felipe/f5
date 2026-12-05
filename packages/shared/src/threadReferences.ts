@@ -248,12 +248,5 @@ export function buildPlanImplementationPrompt(planMarkdown: string): string {
     /f5(?:-dev)?:\/\/thread\//gi,
     "thread/",
   );
-  return `PLEASE IMPLEMENT THIS PLAN:\n${text}\n\n${PLAN_DELIVERY_FOOTER}`;
+  return "PLEASE IMPLEMENT THIS PLAN:\n" + text;
 }
-
-/**
- * Chains delivery onto an approved plan. The runtime context only carries a Delivery policy when
- * the project's ship policy is on, so the footer is inert otherwise.
- */
-export const PLAN_DELIVERY_FOOTER =
-  "When the implementation is done, deliver it per the Delivery policy in your runtime context, if one is set.";

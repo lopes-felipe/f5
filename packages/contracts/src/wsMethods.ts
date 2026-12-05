@@ -11,6 +11,8 @@ export const WS_METHODS = {
   environmentsUninstall: "environments.uninstall",
   environmentsTest: "environments.test",
   environmentsSuggestHosts: "environments.suggestHosts",
+  environmentsForwardPort: "environments.forwardPort",
+  environmentsCloseForward: "environments.closeForward",
   scheduledTasksList: SCHEDULED_TASK_WS_METHODS.list,
   scheduledTasksGet: SCHEDULED_TASK_WS_METHODS.get,
   scheduledTasksCreate: SCHEDULED_TASK_WS_METHODS.create,

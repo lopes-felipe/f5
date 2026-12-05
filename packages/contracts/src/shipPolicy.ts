@@ -38,8 +38,9 @@ export const DEFAULT_SHIP_POLICY_EXCLUDE_LABELS = ["no-automerge"] as const;
 export const DEFAULT_SHIP_POLICY_EXCLUDE_BRANCH_PREFIXES = ["release/"] as const;
 export const DEFAULT_SHIP_POLICY_MAX_SWEEP_ROUNDS = 3;
 
+/** Off until the user opts in: the policy lets agents push and open PRs without asking. */
 export const ShipPolicy = Schema.Struct({
-  mode: ShipPolicyMode.pipe(Schema.withDecodingDefault(() => "pr" as const)),
+  mode: ShipPolicyMode.pipe(Schema.withDecodingDefault(() => "off" as const)),
   reviewPreset: Schema.NullOr(ShipPolicyReviewPreset).pipe(Schema.withDecodingDefault(() => null)),
   /** Comment-only watch wakes before F5 stops and hands the PR back to the user. */
   maxSweepRounds: Schema.Int.check(
@@ -56,6 +57,10 @@ export const ShipPolicy = Schema.Struct({
 });
 export type ShipPolicy = typeof ShipPolicy.Type;
 
+/**
+ * A partial ship policy: a settings patch, and also how a project override is stored, so each
+ * field the project does not set keeps following the global policy.
+ */
 export const ShipPolicyPatch = Schema.Struct({
   mode: Schema.optionalKey(ShipPolicyMode),
   reviewPreset: Schema.optionalKey(Schema.NullOr(ShipPolicyReviewPreset)),

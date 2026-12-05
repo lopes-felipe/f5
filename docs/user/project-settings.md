@@ -101,11 +101,15 @@ remove those entries after confirming that a drive is connected.
 | PR merge method                     | Last used, then squash, subject to repository capabilities |
 | Automatic worktree cleanup          | The global rules in Settings → Storage                     |
 | Auto-pull the default branch        | Off                                                        |
-| Agent delivery                      | Open PRs                                                   |
+| Agent delivery                      | Settings → Git → Pull requests (Off unless you change it)  |
 
-**Agent delivery** (Settings → Git → Shipping) tells agents how far to take approved work.
-**Off** keeps each provider's default, which may be to commit only when asked. **Open PRs** has
-agents commit, push and open the PR without asking. **Open and review PRs** adds the auto-review
+**Agent delivery** tells agents how far to take approved work: an approved plan or a change you
+asked for, in a repository with a remote. Set it for every project under Settings → Git → Pull
+requests, and per project under the project's Git settings → Shipping, where each field follows
+the global value until you change it. Changing it reaches running threads on their next turn.
+**Off** (the default) keeps each provider's default, which may be to commit only when asked.
+**Open PRs** has agents commit, push and open the PR without asking. Agents still follow the
+repository's own rules for hooks and push flags. **Open and review PRs** adds the auto-review
 preset: in the New Workflow dialog, set up a Code Review and choose **Use as auto-review preset**.
 **Open, review and merge PRs** also lets agents merge through F5's merge gate. Release branches
 and PRs labelled `no-automerge` are never reviewed or merged automatically. **Review rounds before
