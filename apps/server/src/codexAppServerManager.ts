@@ -1272,6 +1272,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         ...(context.instructionContext?.branchNamePrefix
           ? { branchNamePrefix: context.instructionContext.branchNamePrefix }
           : {}),
+        ...(context.instructionContext?.shipPolicyMode
+          ? { shipPolicyMode: context.instructionContext.shipPolicyMode }
+          : {}),
       },
       resolvedCwd,
     );

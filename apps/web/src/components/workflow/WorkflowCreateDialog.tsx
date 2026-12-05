@@ -31,7 +31,8 @@ import type {
   ProviderModelOptions,
   WorkflowModelSlot,
 } from "@t3tools/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { saveAutoReviewPreset } from "../../lib/shipPolicyPreset";
 import { useNavigate } from "@tanstack/react-router";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import { detectCodeReviewPullRequestTarget } from "@t3tools/shared/codeReviewPullRequest";
@@ -403,6 +404,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   );
   // Restored only for the project the user opted in from, since it posts publicly.
   const [autoPostReview, setAutoPostReview] = useState(() => savedAutoPostReview(props.projectId));
+  const [saveAsAutoReviewPreset, setSaveAsAutoReviewPreset] = useState(false);
+  const queryClient = useQueryClient();
   /** Each type's in-dialog setup from before switching away, for this dialog session only. */
   const stashedSetupsRef = useRef(new Map<WorkflowTypeValue, WorkflowDialogSetup>());
   const [maxCostUsd, setMaxCostUsd] = useState("");
@@ -1112,6 +1115,16 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         // Only a review that will actually post keeps auto-post on for this project.
         if (workflowType === "codeReview") {
           preferences.recordAutoPost(props.projectId, autoPostReviewEffective);
+          if (saveAsAutoReviewPreset) {
+            void saveAutoReviewPreset(queryClient, props.projectId, {
+              reviewerA: branchASlot,
+              reviewerB: branchBSlot,
+              ...(extraActorSlots.length > 0 ? { additionalReviewers: extraActorSlots } : {}),
+              consolidation: mergeSlot,
+            }).catch((cause: unknown) => {
+              console.warn("Could not save the auto-review preset", cause);
+            });
+          }
         }
         props.onWorkflowCreated?.(workflowId);
       };
@@ -1668,6 +1681,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     onCheckedChange={setAutoPostReview}
                     label="Post merged review to the PR when it finishes"
                     description={autoPostReviewDescription}
+                  />
+                  <WorkflowOptionCheckbox
+                    checked={saveAsAutoReviewPreset}
+                    onCheckedChange={setSaveAsAutoReviewPreset}
+                    label="Use as auto-review preset"
+                    description="F5 starts a review with these models on each new agent PR when this project's Agent delivery includes review (Settings → Git → Shipping)."
                   />
                 </div>
               ) : null}

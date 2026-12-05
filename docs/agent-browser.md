@@ -1076,13 +1076,19 @@ access, so F5 controls the session's runtime, not single calls (`identity.admiss
   (`reportChromeCalls`), from just before it acquires the lease (idle) until it releases
   it (idle while main drains); the broker drops the report when the lease ends. Every
   Chrome holder carries `browser` (`idle`, `working`, or `unknown` for sessions that
-  don't report). The banner says "An agent is using Chrome" during a call and for 3 s
-  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker). Idle in a
-  running turn, it folds into a quiet "Chrome ready" chip whose title, View, Pause and
-  Stop grow back on hover or focus. It shows nothing while the runtime is idle with no
-  turn (the thread's card still says "Chrome ready · not in use"), shows a quiet "Chrome
-  connected · activity not reported" for `unknown`, and never says "controlling this
-  computer". An `unknown` holder yields the banner to a `working` one on a shared lease;
+  don't report). Agent Chrome never takes the mouse or keyboard, so an active Chrome
+  holder stays out of the global banner in every phase (`isQuietChromeHolder`). The
+  holding thread's card shrinks to a one-line strip: "Agent is using Chrome" during a
+  call and for 3 s after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't
+  flicker), "Chrome ready" between calls in a running turn, "Chrome connected · activity
+  not reported" for `unknown`, each with Pause and a quiet Stop, and "Chrome idle" with
+  Release once the turn ends. Other threads show the same phases as a small "Chrome" chip
+  in the chat header's status cluster (in the window's top-center stack on routes without a
+  chat header); clicking it lists each holder with View, Pause and Stop. Each holder
+  lingers on its own, so one thread's call never makes another read as in use. The chip
+  hides an idle runtime with no turn, which another thread preempts. A local pause, a
+  pending takeover, an unconfirmed Stop, a wait or recovery still shows in the banner,
+  which never says "controlling this computer" for a Chrome holder.
 
 - a turn waits up to 20 s for that adoption. A runtime still not supervised then is
   stopped for the turn (and swept through main), so the model never reaches an

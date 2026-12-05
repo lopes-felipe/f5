@@ -34,6 +34,7 @@ import ProjectScriptsControl, { type NewProjectScriptInput } from "../ProjectScr
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadQueueCountBadge } from "../thread/ThreadQueueCountBadge";
 import { ThreadStatusPillBadge } from "../thread/ThreadStatusPillBadge";
+import { ChromeStatusChip } from "./ChromeStatusChip";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -457,6 +458,7 @@ export const ChatHeader = memo(function ChatHeader({
             className="shrink-0"
           />
         ) : null}
+        <ChromeStatusChip activeThreadId={activeThreadId} />
         {/* Full wording when there is room; icon and count when the header is narrow. */}
         <ThreadQueueCountBadge
           threadId={activeThreadId}
