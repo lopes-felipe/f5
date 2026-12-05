@@ -1,4 +1,5 @@
-- While an agent's turn is running but Chrome sits idle between calls, the top banner shrinks to
-  a quiet "Chrome ready" chip instead of warning that an agent is using Chrome. Hover, tap or Tab
-  to it to see the conversation and View, Pause and Stop. The loud banner returns while a Chrome
-  call runs.
+- An agent using Chrome no longer puts a banner over the top of the window. Its own conversation
+  shows a one-line strip ("Agent is using Chrome", "Chrome ready" between calls) with Pause and
+  Stop, and other conversations show a small "Chrome" chip in the header; click it to view, pause
+  or stop. The top banner is kept for agents controlling your apps in the foreground, takeover
+  requests, pauses and waits.
