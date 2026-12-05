@@ -10,6 +10,7 @@ import {
   F5_PROTOCOL_HEADER,
   F5_PROTOCOL_MIN_SERVER_HEADER,
   type OrchestrationGetStartupSnapshotInput,
+  type ServerBootstrap,
   type ServerRuntimeReadiness,
   ThreadId,
 } from "@t3tools/contracts";
@@ -63,6 +64,8 @@ export interface HttpRequestHandlerDependencies {
   readonly remoteEnvironments?: RemoteEnvironments | undefined;
   /** True on a managed remote runtime, which admits clients inside the protocol window. */
   readonly protocolWindow?: boolean;
+  /** This instance's bootstrap; defaults to the import-time one. */
+  readonly bootstrap?: ServerBootstrap;
   readonly port: number;
   readonly mode: string;
   readonly devUrl: URL | undefined;
@@ -409,7 +412,7 @@ export function createHttpRequestListener(
           respond(
             200,
             { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify(SERVER_BOOTSTRAP),
+            JSON.stringify(deps.bootstrap ?? SERVER_BOOTSTRAP),
           );
           return;
         }

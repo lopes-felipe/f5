@@ -165,6 +165,22 @@ export function remoteEnvironmentDoctorChecks(input: RemoteDoctorInput): DoctorC
   return checks;
 }
 
+/** The Doctor row when the saved remotes could not load and the feature is off for the session. */
+export function remoteEnvironmentLoadFailureCheck(cause: unknown): DoctorCheck {
+  const code =
+    cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string"
+      ? ` (${cause.code})`
+      : "";
+  return {
+    id: "remote.load",
+    category: "environment",
+    title: "Remote environments",
+    status: "error",
+    summary: `The saved remote environments could not be read${code}, so remote environments are off until F5 restarts.`,
+    hint: "F5 left remote-environments.json in the profile's state directory untouched. Fix its owner or permissions, or move it aside, then restart F5.",
+  };
+}
+
 /**
  * `f5 doctor` from the CLI: OpenSSH and agent checks when this profile has remotes configured.
  * Live per-remote state belongs to the running backend, so the CLI lists no per-remote rows.

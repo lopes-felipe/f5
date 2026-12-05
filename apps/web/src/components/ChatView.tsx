@@ -382,7 +382,7 @@ import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { wasBootstrapThreadRolledBack } from "~/lib/bootstrapErrors";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
 import { normalizeLocalPath } from "~/localPathBridge";
-import { useThreadEnvironmentId } from "~/environmentCapabilities";
+import { environmentAllows, useThreadEnvironmentId } from "~/environmentCapabilities";
 import { useAppSettingsSelector } from "../appSettings";
 import {
   type ComposerImageAttachment,
@@ -8781,6 +8781,7 @@ export default memo(function ChatView({
               activeProjectIcon={activeProject?.icon}
               activeProjectName={activeProject?.name}
               activeProjectCwd={activeProject?.cwd}
+              activeEnvironmentId={environmentId}
               projectPicker={draftProjectPicker}
               onNewThreadInProject={projectBreadcrumbActions.createThread}
               onOpenProjectSettings={
@@ -8832,7 +8833,7 @@ export default memo(function ChatView({
               terminalOpen={terminalState.terminalOpen}
               workspaceFilesAvailable={workspaceRoot !== undefined}
               previewAvailable={
-                (!environmentId || environmentId === "local") &&
+                environmentAllows(environmentId, "preview") &&
                 Boolean(window.desktopBridge?.preview)
               }
               liveAgentCount={liveAgentCount}
