@@ -10,17 +10,21 @@
    open `ci-flaky` issue. Rerun only the failed jobs once (`ci_rerun`, or
    `gh run rerun <run> --failed`); GitHub refuses until every job in the run has finished. A second
    failure is not a flake: investigate.
-5. Neither: say what failed and why you think it is unrelated, then rerun once.
+   - Touched-file gate: if `CI result` fails because a test in a file your PR adds or modifies
+     passed only on retry, rerun that job until it passes without a retry, then rerun `CI result`
+     itself. Rerunning only the failed test job leaves `CI result` red.
+5. Neither: do not rerun. Say what failed and why you think it is unrelated (for example, the same
+   job fails on `main`), and tell the user.
 
 Never weaken, skip or delete a test to turn a check green.
 
 ## After merging main
 
 Merging `main` can bring commits that rewrite tests your change affects. Before pushing, run the
-browser test files that both sides touched:
+browser test files the merge changed:
 
 ```sh
-git diff --name-only <old-head> HEAD -- '*.browser.tsx'
+git diff --name-only <old-head> HEAD -- '*.browser.ts' '*.browser.tsx'
 ```
 
 Run them one at a time if memory is tight.

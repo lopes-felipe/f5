@@ -9,5 +9,5 @@ colliding migration numbers have happened.
 - Overlap found: build on the existing PR (stack on it, or push to it if it is yours) instead of a
   second version, and say which PR you built on. Stop and ask only when the two directly contradict.
 - New migrations: check that open PRs and `main` don't already use the number.
-- Branches named `t3code/<hash>` or `f5/wip/<hash>` belong to other agent sessions. Do not push to
-  them.
+- Do not push to other sessions' `t3code/<hash>` or `f5/wip/<hash>` branches. Your own thread's
+  `f5/wip/` placeholder is yours: rename it to `f5/<type>/<slug>` before pushing.

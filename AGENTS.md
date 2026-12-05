@@ -4,7 +4,7 @@
 
 - Implementing an approved plan, or fixing a bug the user asked you to fix, means shipping it:
   commit, push with `git push --no-verify`, open the PR (`pull_request_create`), enable auto-merge
-  and watch it (see "Pull Request Babysitting"), and keep going until CI is green and every review
+  where allowed (see "Git and GitHub Command Policy") and watch it (see "Pull Request Babysitting"), and keep going until CI is green and every review
   comment is answered. Never ask whether to commit, push or open the PR; the request already
   authorizes it.
 - Run every phase of a phased or multi-PR plan in one go, stacking branches when phases depend on
@@ -100,15 +100,15 @@ Agents must never run destructive Git or GitHub commands. If a destructive opera
 
 For commands with safe and destructive variants, use the safe variant rather than refusing the entire command family. For example, normal `git push` is allowed while force-push and ref deletion are prohibited; branch checkout is allowed while path checkout that discards changes is prohibited. Use targeted read-only checks to resolve uncertainty. Ask the user only when there is a concrete, unresolved risk that the operation would have a prohibited effect; generalized caution about mutation is not a reason to stop.
 
-Exception to the merge prohibition: after opening a PR, enable auto-merge on it with `gh pr merge --auto --squash <number>`. Run it from your own shell so the merge is attributed to the user and main workflows still run. Enable it only on PRs whose base is `main`: a stacked PR based on another branch has no required checks and would merge at once, so enable it after the PR is retargeted to `main`. Never enable auto-merge on a release preparation PR (a `release/prepare-` branch, or any PR that changes `release-intent.json`), never add or remove the `review:human` label, and never merge directly. When the `pull_request_ready` tool is available, call it first and clear the blockers it reports; under the `pr-review-merge` delivery policy, merge through `pull_request_merge` with `auto: true`, which applies the same gate.
+Exception to the merge prohibition: after opening a PR, enable auto-merge on it with `gh pr merge --auto --squash <number>`. Run it from your own shell so the merge is attributed to the user and main workflows still run. Enable it only on PRs whose base is `main`: a stacked PR based on another branch has no required checks and would merge at once, so enable it after the PR is retargeted to `main`. Never enable auto-merge on a release preparation PR (a `release/prepare-` branch, or any PR that changes `release-intent.json`), never add or remove the `review:human` label, and never merge directly. Auto-merge waits only for the checks the `main` ruleset requires, so before enabling it confirm that `Review gate` and `Changelog` are among them (`gh api repos/lopes-felipe/f5/rules/branches/main --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]'`). If they are not, do not enable auto-merge: babysit the PR until those checks pass and every thread is resolved, then tell the user it is ready to merge. If your runtime context sets a `pr-review-merge` delivery policy and the `pull_request_ready` tool exists, merge through `pull_request_merge` with `auto: true` instead; it applies F5's merge gate.
 
 ## Pull Request Babysitting
 
-After opening a PR and enabling auto-merge, call `watch_pull_request` and end your turn; do not poll or sleep. The PR merges itself once `CI result`, `Changelog` and `Review gate` pass. When it wakes you:
+After opening a PR (and enabling auto-merge where the rule above allows), call `watch_pull_request` and end your turn; do not poll or sleep. An auto-merging PR merges once every required check passes. When it wakes you:
 
 - Verify each CodeRabbit finding against the source. Fix real ones; for false positives, reply with the reason. Resolve the thread either way: `Review gate` waits for every CodeRabbit thread to be resolved.
 - If `Review gate` reports that CodeRabbit is rate-limited, comment `@coderabbitai review` once the limit it states has reset. A PR of 500+ effective lines (`size:XL`) or a release PR waits for the maintainer's `review:human` label; tell the user instead of waiting.
-- Address every other review comment too, including F5's posted code reviews and the user's own comments: apply what you agree with, reply with the reason when you don't, and resolve the thread.
+- Address every other review comment too, including F5's posted code reviews and the user's own comments. Apply what you agree with, reply saying what changed, and resolve the thread. When you disagree with a person's comment, reply with the reason and leave the thread open; disable auto-merge on that PR (`gh pr merge --disable-auto <number>`) and tell the user, who decides.
 - Fix failing checks caused by the change. Rerun a job only when it is a known flake (`docs/ci.md`, "Flaky tests"); see [CI failures](docs/agents/ci.md).
 - On a merge conflict, merge `origin/main` (never rebase); after a base PR of a stack merges, follow [stacked PRs](docs/agents/stacked-prs.md).
 - Stay quiet when nothing is new. Stop when the PR has merged or every check is green on the head commit.
