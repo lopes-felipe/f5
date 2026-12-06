@@ -1333,46 +1333,6 @@ label:has(> select#reasoning-effort) select {
   }
 }
 
-/* Computer-use banner island: ready Chrome folds to a "Chrome ready" chip whose title and
-   controls grow back on hover or focus, and the pill morphs as its phase changes. */
-[data-computer-banner][data-collapsible="true"] [data-computer-banner-reveal] {
-  display: grid;
-  grid-template-columns: 1fr;
-  opacity: 1;
-}
-[data-computer-banner][data-collapsible="true"]:not(:hover, :focus-within)
-  [data-computer-banner-reveal] {
-  grid-template-columns: 0fr;
-  opacity: 0;
-}
-[data-computer-banner][data-collapsible="true"]:is(:hover, :focus-within) {
-  padding-right: 0.25rem;
-}
-/* Grown on a narrow window, the controls wrap instead of clipping off the pill. */
-[data-computer-banner][data-collapsible="true"]:is(:hover, :focus-within)
-  [data-computer-banner-reveal]
-  > div {
-  flex-wrap: wrap;
-}
-@media (prefers-reduced-motion: no-preference) {
-  /* Border radius stays out: rounded-full is an infinite radius, which jumps. */
-  [data-computer-banner] {
-    transition-property: padding, border-color, box-shadow, color;
-    transition-duration: 280ms;
-    transition-timing-function: var(--ease-out);
-  }
-  [data-computer-banner][data-collapsible="true"] [data-computer-banner-reveal] {
-    transition-property: grid-template-columns, opacity;
-    transition-duration: 280ms;
-    transition-timing-function: var(--ease-out);
-  }
-  /* Grow at once; fold only once the pointer has been gone briefly. */
-  [data-computer-banner][data-collapsible="true"]:not(:hover, :focus-within)
-    [data-computer-banner-reveal] {
-    transition-delay: 200ms;
-  }
-}
-
 /* Reserve history space relative to the chat column remaining above the terminal.
    The complete input stack scrolls when drawers plus a tall draft exceed it. */
 [data-composer-input-bar] {

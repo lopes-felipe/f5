@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAgentComputerActivityStore } from "../agentComputerActivityStore";
 import { useAgentBrowserActivityStore } from "../agentBrowserActivityStore";
 import type { AgentComputerUseHolder, ThreadId } from "@t3tools/contracts";
@@ -134,6 +134,65 @@ export function useLinger(active: boolean, ms = CHROME_BANNER_LINGER_MS): boolea
     return () => clearTimeout(timer);
   }, [active, ms]);
   return active || linger;
+}
+
+const EMPTY_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * `useLinger` per id: each id in `active`, plus each that left it less than `ms` ago. One
+ * thread's Chrome call never makes another thread's idle runtime read as in use.
+ */
+export function useLingeringIds(
+  active: ReadonlyArray<string>,
+  ms = CHROME_BANNER_LINGER_MS,
+): ReadonlySet<string> {
+  const key = [...new Set(active)].toSorted().join("\u0000");
+  const [ended, setEnded] = useState<ReadonlySet<string>>(EMPTY_IDS);
+  const previous = useRef<ReadonlySet<string>>(EMPTY_IDS);
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const current = new Set(key ? key.split("\u0000") : []);
+    for (const id of current) {
+      clearTimeout(timers.current.get(id));
+      timers.current.delete(id);
+    }
+    const stopped = [...previous.current].filter((id) => !current.has(id));
+    previous.current = current;
+    setEnded((prior) => {
+      const next = new Set([...prior, ...stopped].filter((id) => !current.has(id)));
+      return next.size === prior.size && [...next].every((id) => prior.has(id)) ? prior : next;
+    });
+    for (const id of stopped) {
+      clearTimeout(timers.current.get(id));
+      timers.current.set(
+        id,
+        setTimeout(() => {
+          timers.current.delete(id);
+          setEnded((prior) => {
+            if (!prior.has(id)) return prior;
+            const next = new Set(prior);
+            next.delete(id);
+            return next;
+          });
+        }, ms),
+      );
+    }
+  }, [key, ms]);
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
+      // Strict Mode remounts: start over, so a cleared timer can't leave an id lingering.
+      previous.current = EMPTY_IDS;
+      setEnded(EMPTY_IDS);
+    };
+  }, []);
+  return useMemo(
+    () =>
+      key || ended.size ? new Set([...(key ? key.split("\u0000") : []), ...ended]) : EMPTY_IDS,
+    [key, ended],
+  );
 }
 
 /**
