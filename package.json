@@ -85,6 +85,7 @@
     "dist:cli:archive": "node scripts/build-cli-archive.ts",
     "release:prepare": "node scripts/dispatch-release-preparation.ts",
     "release:performance": "node scripts/release-performance.ts",
+    "release:status": "node scripts/release-health.ts",
     "dist:cli:manifest": "node scripts/merge-cli-release-manifests.ts",
     "test:cli-smoke": "node scripts/cli-archive-smoke.ts",
     "sdk:audit": "bun scripts/audit-claude-sdk.ts",

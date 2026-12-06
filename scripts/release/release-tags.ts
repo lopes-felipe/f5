@@ -1,6 +1,7 @@
 /** What counts as a published release: shared by the publisher and its freshness check. */
-const PUBLIC_TAG = /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/;
-const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
+export const PUBLIC_TAG = /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/;
+export const BETA_TAG = /^v\d+\.\d+\.\d+-beta\.\d+$/;
+export const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
 
 export interface ReleaseTag {
   readonly tag_name: string;
