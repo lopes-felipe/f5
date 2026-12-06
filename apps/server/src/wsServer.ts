@@ -47,8 +47,9 @@ import { isThreadCreatedPullRequestLink } from "./orchestration/pullRequestCreat
 import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
-import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
+import { ThreadMcpBroker, ThreadToolError } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
+import { makeBuildInfoTool, readOnlyGitRunner } from "./buildInfo.ts";
 import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
 import { reviewStatusFor } from "./mcp/pullRequestReadiness.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -3098,6 +3099,21 @@ export const createServer = Effect.fn(function* (
           engine: orchestrationEngine,
           attachmentsDir: serverConfig.attachmentsDir,
         });
+        const buildInfoTool = makeBuildInfoTool({
+          startDir: import.meta.dirname,
+          env: process.env,
+          // The server's own Git runs outside any sandbox: harden it like a read-only stage.
+          runGit: readOnlyGitRunner((cwd, args, env) =>
+            runProcess("git", args, {
+              cwd,
+              env,
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+              maxBufferBytes: 64 * 1024,
+              outputMode: "truncate",
+            }),
+          ),
+        });
         const threadContextRepositories = yield* Effect.gen(function* () {
           return {
             messages: yield* ProjectionThreadMessageRepository,
@@ -3148,6 +3164,11 @@ export const createServer = Effect.fn(function* (
               html,
               publishImage,
               themes: themeTools,
+              buildInfo: (cwd, input) =>
+                Effect.tryPromise({
+                  try: () => buildInfoTool(cwd, input),
+                  catch: () => new ThreadToolError({ message: "Could not read build info." }),
+                }),
             }),
           )
           .pipe(Effect.provideService(Scope.Scope, subscriptionsScope), Effect.orDie);
