@@ -3695,12 +3695,33 @@ export const makeWorkflowService = Effect.gen(function* () {
                 Stream.runLast,
                 Effect.map(Option.getOrNull),
               ));
-          const verifiedRename =
+          let verifiedRename = false;
+          if (
             sameWorktreeRename &&
             sameWorktreeRename.type === "thread.meta-updated" &&
-            sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:") &&
-            sameWorktreeRename.payload.branch === thread.branch &&
-            sameWorktreeRename.payload.worktreePath === thread.worktreePath;
+            sameWorktreeRename.payload.branch === thread.branch
+          ) {
+            if (sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:")) {
+              verifiedRename = sameWorktreeRename.payload.worktreePath === thread.worktreePath;
+            } else if (
+              sameWorktreeRename.commandId?.startsWith("server:workspace-branch:") &&
+              (sameWorktreeRename.payload.worktreePath === undefined ||
+                sameWorktreeRename.payload.worktreePath === thread.worktreePath) &&
+              thread.worktreePath !== null &&
+              thread.branch !== null &&
+              implementation.branch != null &&
+              gitCore.wasWorktreeBranchRenamed
+            ) {
+              verifiedRename = yield* gitCore
+                .wasWorktreeBranchRenamed({
+                  cwd: thread.worktreePath,
+                  previousBranch: implementation.branch,
+                  branch: thread.branch,
+                  since: workflow.createdAt,
+                })
+                .pipe(Effect.orElseSucceed(() => false));
+            }
+          }
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||

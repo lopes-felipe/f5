@@ -3728,6 +3728,34 @@ const makeGitCore = Effect.gen(function* () {
       }),
     );
 
+  const wasWorktreeBranchRenamed: NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]> = ({
+    cwd,
+    previousBranch,
+    branch,
+    since,
+  }) =>
+    Effect.gen(function* () {
+      const identity = yield* inspectCheckoutIdentity(cwd);
+      if (identity.branch !== branch || identity.canonicalRoot !== (yield* canonicalPath(cwd))) {
+        return false;
+      }
+      if (yield* branchExists(cwd, previousBranch)) return false;
+      const branchRef = `refs/heads/${branch}`;
+      const reflogs = yield* Effect.forEach(
+        ["HEAD", branchRef],
+        (ref) =>
+          executeGit(
+            "GitCore.wasWorktreeBranchRenamed",
+            cwd,
+            ["reflog", "show", "--format=%gs", `--since=${since}`, "--max-count=128", ref, "--"],
+            { env: { LC_ALL: "C" }, timeoutMs: 5_000 },
+          ),
+        { concurrency: 2 },
+      );
+      const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
+      return reflogs.every(({ stdout }) => stdout.split(/\r?\n/u).includes(rename));
+    });
+
   const cleanupSafetyProbe = (
     cwd: string,
     statusTimeoutMs?: number,
@@ -5115,6 +5143,7 @@ const makeGitCore = Effect.gen(function* () {
     isDirty,
     inspectCheckout,
     inspectCheckoutIdentity,
+    wasWorktreeBranchRenamed,
     clearMissingRegistration,
     branchExists,
     statusDetails,

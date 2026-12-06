@@ -266,6 +266,13 @@ export interface GitCoreShape extends MoveSnapshotOperations {
   readonly inspectCheckoutIdentity: (
     path: string,
   ) => Effect.Effect<CheckoutIdentity, GitCommandError>;
+  /** Confirm a branch rename from the linked checkout's own HEAD reflog. */
+  readonly wasWorktreeBranchRenamed?: (input: {
+    cwd: string;
+    previousBranch: string;
+    branch: string;
+    since: string;
+  }) => Effect.Effect<boolean, GitCommandError>;
   readonly inspectCheckout: (
     path: string,
     options?: {

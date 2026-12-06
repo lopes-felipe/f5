@@ -619,6 +619,7 @@ async function createHarness(
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
     readonly checkoutBranch?: string | null;
     readonly checkoutError?: string;
+    readonly checkoutRenameConfirmed?: boolean;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -815,6 +816,7 @@ async function createHarness(
           branchExists: () => Effect.succeed(false),
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
+          wasWorktreeBranchRenamed: () => Effect.succeed(options?.checkoutRenameConfirmed ?? false),
           inspectCheckoutIdentity: (path: string) =>
             options?.checkoutBranch === undefined || options.checkoutError
               ? Effect.fail(
@@ -5296,6 +5298,9 @@ describe("WorkflowService", () => {
     "recovered",
     "already fits",
     "verified rename",
+    "observed rename",
+    "retry observed rename",
+    "observed branch switch",
     "recorded local branch",
     "moved local project with same branch",
     "moved legacy local project",
@@ -5315,6 +5320,9 @@ describe("WorkflowService", () => {
     "busy",
     "restored context too large",
   ] as const)("handles Apply Reviews preflight when %s", async (scenario) => {
+    const retryObservedRename = scenario === "retry observed rename";
+    const observedRename = scenario === "observed rename" || retryObservedRename;
+    const observedWorktreeChange = observedRename || scenario === "observed branch switch";
     const threadId = ThreadId.makeUnsafe("implementation-thread");
     const implementationTurnId = TurnId.makeUnsafe("original-implementation");
     const reportA =
@@ -5368,9 +5376,19 @@ describe("WorkflowService", () => {
         threadId,
         implementationTurnId,
         status: "code_reviews_saved",
+        ...(retryObservedRename
+          ? {
+              status: "error",
+              errorStage: "apply-feedback",
+              error:
+                "The implementation checkout changed. Restore it before applying the saved reviews.",
+            }
+          : {}),
         codeReviews: reviews.map((review) => review.state),
         branch:
-          scenario === "verified rename" || scenario === "unverified checkout"
+          scenario === "verified rename" ||
+          observedWorktreeChange ||
+          scenario === "unverified checkout"
             ? buildPlaceholderBranchName({ sourceText: "implement plan" })
             : scenario === "late local branch discovery" ||
                 scenario === "unknown local branch in Git" ||
@@ -5418,6 +5436,7 @@ describe("WorkflowService", () => {
         estimatedContextTokens:
           scenario === "already fits" ||
           scenario === "verified rename" ||
+          observedWorktreeChange ||
           scenario.includes("local")
             ? 11_567
             : 195_238,
@@ -5432,6 +5451,7 @@ describe("WorkflowService", () => {
         threads: [implementationThread, ...reviews.map((review) => review.thread)],
       }),
       {
+        checkoutRenameConfirmed: observedRename,
         checkoutBranch:
           scenario === "unobserved local branch switch" ||
           scenario === "implementation created local branch"
@@ -5447,7 +5467,9 @@ describe("WorkflowService", () => {
                   updatedAt: NOW,
                 }),
               )
-            : scenario === "verified rename" || scenario === "late local branch discovery"
+            : scenario === "verified rename" ||
+                observedWorktreeChange ||
+                scenario === "late local branch discovery"
               ? Stream.succeed({
                   ...makeEvent("thread.meta-updated", {
                     threadId,
@@ -5471,6 +5493,9 @@ describe("WorkflowService", () => {
       },
     );
     await harness.start();
+    if (retryObservedRename) {
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+    }
     const current = () => harness!.getSnapshot().planningWorkflows[0]?.implementation;
     const starts = () => turnStartsForThread(harness!.dispatched, threadId);
     if (
@@ -5580,6 +5605,7 @@ describe("WorkflowService", () => {
       scenario === "recovered" ||
       scenario === "already fits" ||
       scenario === "verified rename" ||
+      observedRename ||
       scenario === "recorded local branch" ||
       scenario === "restored local branch with stale metadata"
     ) {
@@ -5810,6 +5836,7 @@ describe("WorkflowService", () => {
       );
       const details = {
         "unverified checkout": "checkout changed",
+        "observed branch switch": "checkout changed",
         "unreadable local branch": "Could not read",
         "unreadable unknown local branch": "Could not read",
         "late local branch discovery": "Apply the saved feedback manually",

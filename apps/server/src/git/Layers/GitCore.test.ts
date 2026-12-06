@@ -1805,6 +1805,33 @@ describe("real repositories", () => {
     return runGit(cwd, ["rev-parse", "HEAD"]);
   };
 
+  it("distinguishes a worktree branch rename from a checkout of another branch", async () => {
+    const { root, cwd } = makeRepo();
+    commitFile(cwd, "README.md");
+    const checkout = join(root, "linked");
+    runGit(cwd, ["worktree", "add", "-b", "f5/wip/example", checkout]);
+    const core = await makeRealCore();
+    const check = (branch: string) =>
+      Effect.runPromise(
+        core.wasWorktreeBranchRenamed!({
+          cwd: checkout,
+          previousBranch: "f5/wip/example",
+          branch,
+          since: "2000-01-01T00:00:00Z",
+        }),
+      );
+
+    runGit(checkout, ["branch", "-m", "f5/feat/example"]);
+    expect(await check("f5/feat/example")).toBe(true);
+    runGit(checkout, ["switch", "-c", "f5/feat/other"]);
+    expect(await check("f5/feat/other")).toBe(false);
+    expect(await check("f5/feat/example")).toBe(false);
+    runGit(checkout, ["switch", "f5/feat/example"]);
+    runGit(checkout, ["branch", "-m", "f5/feat/moved"]);
+    runGit(checkout, ["switch", "-c", "f5/feat/example"]);
+    expect(await check("f5/feat/example")).toBe(false);
+  }, 30_000);
+
   it.each(["--assume-unchanged", "--skip-worktree"])(
     "keeps a worktree with a modified %s file",
     async (flag) => {
