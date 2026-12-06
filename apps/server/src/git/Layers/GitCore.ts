@@ -3732,7 +3732,6 @@ const makeGitCore = Effect.gen(function* () {
     cwd,
     previousBranch,
     branch,
-    since,
   }) =>
     Effect.gen(function* () {
       const identity = yield* inspectCheckoutIdentity(cwd);
@@ -3741,19 +3740,40 @@ const makeGitCore = Effect.gen(function* () {
       }
       if (yield* branchExists(cwd, previousBranch)) return false;
       const branchRef = `refs/heads/${branch}`;
+      const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
+      const exactRename = rename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      // The destination can inherit old log entries through git branch --copy.
+      // Its newest identity change must be the rename the checkout recorded.
       const reflogs = yield* Effect.forEach(
-        ["HEAD", branchRef],
-        (ref) =>
+        [
+          ["HEAD", `^${exactRename}$`],
+          [branchRef, "^(Branch: (renamed|copied) |branch: (Created from|Reset to) )"],
+        ] as const,
+        ([ref, pattern]) =>
           executeGit(
             "GitCore.wasWorktreeBranchRenamed",
             cwd,
-            ["reflog", "show", "--format=%gs", `--since=${since}`, "--max-count=128", ref, "--"],
+            [
+              "log",
+              "--walk-reflogs",
+              "--format=%gs",
+              "--extended-regexp",
+              `--grep-reflog=${pattern}`,
+              "--max-count=1",
+              ref,
+              "--",
+            ],
             { env: { LC_ALL: "C" }, timeoutMs: 5_000 },
           ),
         { concurrency: 2 },
       );
-      const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
-      return reflogs.every(({ stdout }) => stdout.split(/\r?\n/u).includes(rename));
+      if (!reflogs.every(({ stdout }) => stdout.trimEnd() === rename)) return false;
+      const current = yield* inspectCheckoutIdentity(cwd);
+      return (
+        current.branch === branch &&
+        current.canonicalRoot === identity.canonicalRoot &&
+        current.commonDir === identity.commonDir
+      );
     });
 
   const cleanupSafetyProbe = (

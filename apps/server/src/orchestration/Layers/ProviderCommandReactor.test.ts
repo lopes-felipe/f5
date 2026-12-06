@@ -1,4 +1,5 @@
 import { withFixtureWorkspaceWrites } from "../testUtils/workspaceWrites.ts";
+import { buildPlanningWorkflowRecord } from "../workflowRecordBuilders.ts";
 import { makeFakeGitCore } from "../../git/testDoubles.ts";
 import { canonicalWorktreePath } from "../../git/worktreePaths.ts";
 import { makeProviderServiceLive } from "../../provider/Layers/ProviderService";
@@ -1001,6 +1002,7 @@ describe("ProviderCommandReactor", () => {
       ensureWorktree,
       placeholderReceipt,
       setLocalBranch: (branch: string) => renamedBranches.set(workspaceRoot, branch),
+      setWorktreeBranch: (cwd: string, branch: string) => renamedBranches.set(cwd, branch),
       generateBranchName,
       generateThreadTitle,
       runtimeSessions,
@@ -6402,6 +6404,103 @@ describe("ProviderCommandReactor", () => {
     });
     expect(harness.sendTurn).not.toHaveBeenCalled();
     harness.setLocalBranch("implementation");
+    await Effect.runPromise(harness.reactor.deliverTurnStart(intent).pipe(Effect.scoped));
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the recorded Apply Reviews branch again when delivering to a linked worktree", async () => {
+    const harness = await createHarness({ bridgeTurnDelivery: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const projectId = asProjectId("project-1");
+    const createdAt = new Date().toISOString();
+    const worktreePath = path.join(harness.workspaceRoot, "implementation-worktree");
+    fs.mkdirSync(worktreePath);
+    const branch = "implementation";
+    const dispatchId = CommandId.makeUnsafe("workflow:apply-reviews:worktree-checkout");
+    const slot = { provider: "codex" as const, model: "gpt-5-codex" };
+    const workflow = buildPlanningWorkflowRecord({
+      projectId,
+      workflowId: PlanningWorkflowId.makeUnsafe("apply-reviews-worktree"),
+      title: "Apply Reviews worktree",
+      slug: "apply-reviews-worktree",
+      templateId: "builtin.planning.dual",
+      templateVersion: 2,
+      requirementPrompt: "Implement the plan",
+      plansDirectory: "plans",
+      selfReviewEnabled: false,
+      authors: [
+        { slot, threadId: ThreadId.makeUnsafe("author-a") },
+        { slot, threadId: ThreadId.makeUnsafe("author-b") },
+      ],
+      merge: slot,
+      createdAt,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("apply-reviews-worktree:attach"),
+        threadId,
+        worktreePath,
+        branch,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.workflow.upsert",
+        commandId: CommandId.makeUnsafe("apply-reviews-worktree:record"),
+        projectId,
+        workflow: {
+          ...workflow,
+          implementation: {
+            implementationSlot: slot,
+            threadId,
+            branch,
+            worktreePath,
+            implementationTurnId: "implementation-turn",
+            revisionTurnId: null,
+            revisionDispatchCommandId: dispatchId,
+            codeReviewEnabled: true,
+            codeReviews: [],
+            status: "applying_reviews",
+            error: null,
+            retryCount: 0,
+            lastRetryAt: null,
+            updatedAt: createdAt,
+          },
+        },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: dispatchId,
+        threadId,
+        message: {
+          messageId: asMessageId("worktree-reviews"),
+          role: "user",
+          text: "Apply reviews",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt,
+      }),
+    );
+    const events = await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0)));
+    const intent = events.find((event) => event.type === "thread.turn-start-requested");
+    if (!intent || intent.type !== "thread.turn-start-requested") throw new Error("Missing intent");
+    harness.setWorktreeBranch(worktreePath, "other");
+    const error = await Effect.runPromise(
+      harness.reactor.deliverTurnStart(intent).pipe(Effect.flip, Effect.scoped),
+    );
+    expect(error).toMatchObject({
+      certainty: "not_sent",
+      detail: expect.stringContaining("Restore branch implementation"),
+    });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+
+    harness.setWorktreeBranch(worktreePath, branch);
     await Effect.runPromise(harness.reactor.deliverTurnStart(intent).pipe(Effect.scoped));
     expect(harness.sendTurn).toHaveBeenCalledTimes(1);
   });

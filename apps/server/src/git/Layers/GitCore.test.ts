@@ -90,6 +90,27 @@ async function makeCore(gitService: GitServiceShape) {
   return runtime.runPromise(Effect.service(GitCore));
 }
 
+it("rejects a worktree branch switch during rename verification", async () => {
+  const cwd = process.cwd();
+  const previousBranch = "f5/wip/example";
+  const branch = "f5/feat/example";
+  let headReads = 0;
+  const scripted = makeScriptedGitService(({ args }) => {
+    if (args.includes("--show-toplevel")) return { stdout: cwd + "\n" };
+    if (args[0] === "symbolic-ref")
+      return { stdout: ++headReads === 1 ? `refs/heads/${branch}\n` : "refs/heads/other\n" };
+    if (args[0] === "show-ref") return { code: 1 };
+    if (args[0] === "log")
+      return { stdout: `Branch: renamed refs/heads/${previousBranch} to refs/heads/${branch}\n` };
+    throw new Error("Unexpected Git command: " + args.join(" "));
+  });
+  const core = await makeCore(scripted.service);
+  expect(
+    await Effect.runPromise(core.wasWorktreeBranchRenamed!({ cwd, previousBranch, branch })),
+  ).toBe(false);
+  expect(headReads).toBe(2);
+});
+
 it("places generated worktrees under the configured server worktree root", async () => {
   const scripted = makeScriptedGitService((input) => ({
     stdout: input.args[0] === "rev-parse" ? "a".repeat(40) : "",
@@ -1817,7 +1838,6 @@ describe("real repositories", () => {
           cwd: checkout,
           previousBranch: "f5/wip/example",
           branch,
-          since: "2000-01-01T00:00:00Z",
         }),
       );
 
@@ -1828,9 +1848,31 @@ describe("real repositories", () => {
     expect(await check("f5/feat/example")).toBe(false);
     runGit(checkout, ["switch", "f5/feat/example"]);
     runGit(checkout, ["branch", "-m", "f5/feat/moved"]);
+    runGit(checkout, ["branch", "-c", "f5/feat/moved", "f5/feat/example"]);
+    runGit(checkout, ["switch", "f5/feat/example"]);
+    expect(await check("f5/feat/example")).toBe(false);
+    runGit(checkout, ["branch", "-m", "f5/feat/copied"]);
     runGit(checkout, ["switch", "-c", "f5/feat/example"]);
     expect(await check("f5/feat/example")).toBe(false);
   }, 30_000);
+
+  it("recognizes a rename from the main checkout through a long worktree reflog", async () => {
+    const { root, cwd } = makeRepo();
+    commitFile(cwd, "README.md");
+    const checkout = join(root, "linked");
+    const previousBranch = "f5/wip/example";
+    const branch = "f5/feat/example.v2+ready";
+    runGit(cwd, ["worktree", "add", "-b", previousBranch, checkout]);
+    runGit(cwd, ["branch", "-m", previousBranch, branch]);
+    const core = await makeRealCore();
+    const check = () =>
+      Effect.runPromise(core.wasWorktreeBranchRenamed!({ cwd: checkout, previousBranch, branch }));
+
+    expect(await check()).toBe(true);
+    for (let commit = 0; commit < 129; commit++)
+      runGit(checkout, ["commit", "--allow-empty", "-m", `Implementation commit ${commit}`]);
+    expect(await check()).toBe(true);
+  }, 120_000);
 
   it.each(["--assume-unchanged", "--skip-worktree"])(
     "keeps a worktree with a modified %s file",

@@ -3717,7 +3717,6 @@ export const makeWorkflowService = Effect.gen(function* () {
                   cwd: thread.worktreePath,
                   previousBranch: implementation.branch,
                   branch: thread.branch,
-                  since: workflow.createdAt,
                 })
                 .pipe(Effect.orElseSucceed(() => false));
             }

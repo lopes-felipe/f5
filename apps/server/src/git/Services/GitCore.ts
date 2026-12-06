@@ -271,7 +271,6 @@ export interface GitCoreShape extends MoveSnapshotOperations {
     cwd: string;
     previousBranch: string;
     branch: string;
-    since: string;
   }) => Effect.Effect<boolean, GitCommandError>;
   readonly inspectCheckout: (
     path: string,

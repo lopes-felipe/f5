@@ -619,7 +619,7 @@ async function createHarness(
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
     readonly checkoutBranch?: string | null;
     readonly checkoutError?: string;
-    readonly checkoutRenameConfirmed?: boolean;
+    readonly verifyCheckoutRename?: NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]>;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -816,7 +816,7 @@ async function createHarness(
           branchExists: () => Effect.succeed(false),
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
-          wasWorktreeBranchRenamed: () => Effect.succeed(options?.checkoutRenameConfirmed ?? false),
+          wasWorktreeBranchRenamed: options?.verifyCheckoutRename,
           inspectCheckoutIdentity: (path: string) =>
             options?.checkoutBranch === undefined || options.checkoutError
               ? Effect.fail(
@@ -5301,6 +5301,8 @@ describe("WorkflowService", () => {
     "observed rename",
     "retry observed rename",
     "observed branch switch",
+    "observed rename with mismatched worktree",
+    "observed rename with unreadable reflog",
     "recorded local branch",
     "moved local project with same branch",
     "moved legacy local project",
@@ -5322,7 +5324,7 @@ describe("WorkflowService", () => {
   ] as const)("handles Apply Reviews preflight when %s", async (scenario) => {
     const retryObservedRename = scenario === "retry observed rename";
     const observedRename = scenario === "observed rename" || retryObservedRename;
-    const observedWorktreeChange = observedRename || scenario === "observed branch switch";
+    const observedWorktreeChange = observedRename || scenario.startsWith("observed ");
     const threadId = ThreadId.makeUnsafe("implementation-thread");
     const implementationTurnId = TurnId.makeUnsafe("original-implementation");
     const reportA =
@@ -5445,13 +5447,26 @@ describe("WorkflowService", () => {
     });
     const result = Effect.runSync(Deferred.make<WorkflowCompactionOutcome>());
     let request: Parameters<CompactionServiceShape["requestSummary"]>[0] | undefined;
+    const verifyCheckoutRename = vi.fn<NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]>>(
+      ({ cwd }) =>
+        scenario === "observed rename with unreadable reflog"
+          ? Effect.fail(
+              new GitCommandError({
+                cwd,
+                operation: "GitCore.wasWorktreeBranchRenamed",
+                command: "git log",
+                detail: "Reflog is unreadable.",
+              }),
+            )
+          : Effect.succeed(observedRename),
+    );
     harness = await createHarness(
       makeReadModel({
         workflow,
         threads: [implementationThread, ...reviews.map((review) => review.thread)],
       }),
       {
-        checkoutRenameConfirmed: observedRename,
+        verifyCheckoutRename,
         checkoutBranch:
           scenario === "unobserved local branch switch" ||
           scenario === "implementation created local branch"
@@ -5476,7 +5491,9 @@ describe("WorkflowService", () => {
                     branch: implementationThread.branch,
                     ...(scenario === "verified rename"
                       ? { worktreePath: implementationThread.worktreePath }
-                      : {}),
+                      : scenario === "observed rename with mismatched worktree"
+                        ? { worktreePath: "/tmp/other-worktree" }
+                        : {}),
                     updatedAt: NOW,
                   }),
                   commandId: CommandId.makeUnsafe(
@@ -5623,6 +5640,12 @@ describe("WorkflowService", () => {
       expect(current()?.status).toBe("applying_reviews");
       expect(current()?.revisionTurnId).toBeNull();
       expect(current()?.branch).toBe("implementation-branch");
+      if (observedRename)
+        expect(verifyCheckoutRename).toHaveBeenCalledWith({
+          cwd: implementationThread.worktreePath,
+          previousBranch: workflow.implementation!.branch,
+          branch: implementationThread.branch,
+        });
       expect(
         harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
       ).toBe(scenario.includes("local") ? null : "/tmp/project/worktrees/implementation");
@@ -5837,6 +5860,8 @@ describe("WorkflowService", () => {
       const details = {
         "unverified checkout": "checkout changed",
         "observed branch switch": "checkout changed",
+        "observed rename with mismatched worktree": "checkout changed",
+        "observed rename with unreadable reflog": "checkout changed",
         "unreadable local branch": "Could not read",
         "unreadable unknown local branch": "Could not read",
         "late local branch discovery": "Apply the saved feedback manually",
@@ -5854,6 +5879,16 @@ describe("WorkflowService", () => {
         "restored context too large": "1856 tokens",
       };
       expect(current()?.error).toContain(details[scenario]);
+      if (
+        scenario === "observed rename with unreadable reflog" ||
+        scenario === "observed branch switch"
+      )
+        expect(verifyCheckoutRename).toHaveBeenCalledOnce();
+      if (
+        scenario === "unverified checkout" ||
+        scenario === "observed rename with mismatched worktree"
+      )
+        expect(verifyCheckoutRename).not.toHaveBeenCalled();
       if (scenario === "provider failure") {
         const failed = current()!;
         const delivery = {
