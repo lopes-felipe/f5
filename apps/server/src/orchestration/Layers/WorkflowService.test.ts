@@ -2650,6 +2650,7 @@ describe("WorkflowService", () => {
   ) {
     const base = makeWorkflow();
     const implementation = makeImplementation({
+      worktreePath: "/tmp/android-implementation",
       status: options.retry ? "error" : "implemented",
       errorStage: options.retry ? "review-setup" : null,
       error: options.retry
@@ -2735,12 +2736,18 @@ describe("WorkflowService", () => {
           harness.dispatched,
           ThreadId.makeUnsafe(`code-review-${branch}`),
         );
+        expect(
+          harness.getSnapshot().threads.find((thread) => thread.id === starts[0]?.threadId),
+        ).toMatchObject({ worktreePath: "/tmp/android-implementation", branch: null });
         expect(starts).toHaveLength(1);
         expect(starts[0]!.message.text.length).toBeLessThanOrEqual(116_000);
         expect(starts[0]!.message.text).toContain(
           snapshot.threads[0]!.proposedPlans[0]!.planMarkdown,
         );
         expect(starts[0]!.message.text).toContain("Original capture limit.");
+        expect(starts[0]!.message.text).toContain(
+          "## Implementation Worktree\n\n/tmp/android-implementation",
+        );
       }
       expect(
         turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread")),
@@ -11917,6 +11924,7 @@ describe("WorkflowService", () => {
       implementation: {
         implementationSlot: { provider: "codex", model: "gpt-5-codex" },
         threadId: ThreadId.makeUnsafe("implementation-thread"),
+        worktreePath: "/tmp/android-implementation",
         implementationTurnId: "implementation-turn",
         revisionTurnId: null,
         codeReviewEnabled: true,
@@ -11999,9 +12007,11 @@ describe("WorkflowService", () => {
     ).toBe(1);
 
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(
-      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("code-review-a")),
-    ).toHaveLength(1);
+    const retry = turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("code-review-a"));
+    expect(retry).toHaveLength(1);
+    expect(retry[0]!.message.text).toContain(
+      "## Implementation Worktree\n\n/tmp/android-implementation",
+    );
   });
 
   it("auto-retries a planning review only after an accepted turn definitively fails", async () => {
