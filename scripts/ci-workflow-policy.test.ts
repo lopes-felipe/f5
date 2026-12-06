@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { GATES, type Gate } from "./ci-changes.ts";
 import { inventories } from "./ci-test-summary.ts";
 import { TEST_STEPS } from "./rerun-unassigned-ci.ts";
 
@@ -150,8 +151,11 @@ describe("CI workflow policy", () => {
       expect(job.if).toContain("github.ref == 'refs/heads/main'");
     }
   });
-  it("gates intent validation on the merge result through required static CI", () => {
-    const intent = workflow.jobs.static!.steps!.find(
+  it("gates intent validation on the merge result through the always-on lint job", () => {
+    expect(
+      workflow.jobs.lint!.steps!.some((step) => step.uses === "./.github/actions/changes"),
+    ).toBe(false);
+    const intent = workflow.jobs.lint!.steps!.find(
       (step) => step.run === "node scripts/check-release-intent.ts",
     );
     expect(intent).toBeDefined();
@@ -262,9 +266,9 @@ describe("CI workflow policy", () => {
     expect(checkout.with?.["sparse-checkout"]).toContain(".github");
     // The verdict step stays first, so a failed job is reported before the gate runs.
     expect(result.steps![0]!.name).toBe("Require every job verdict");
-    const staticJob = workflow.jobs.static!;
-    expect(staticJob.permissions).toEqual({ contents: "read", issues: "read" });
-    expect(staticJob.steps!.find((step) => step.name === "Check CI quarantine")!.run).toBe(
+    const lintJob = workflow.jobs.lint!;
+    expect(lintJob.permissions).toEqual({ contents: "read", issues: "read" });
+    expect(lintJob.steps!.find((step) => step.name === "Check CI quarantine")!.run).toBe(
       "node scripts/ci-quarantine.ts --check",
     );
   });
@@ -299,7 +303,11 @@ describe("CI workflow policy", () => {
       expect(step.with?.name, step.name).toContain("${{ strategy.job-index }}");
   });
   it("has a report inventory for every configured server unit shard", () => {
-    expect(workflow.jobs["server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2] });
+    expect(workflow.jobs["server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2, 3, 4] });
+    const linuxShard = workflow.jobs["server-unit"]!.steps!.find(
+      (step) => step.name === "Server unit shard",
+    )!;
+    expect(linuxShard.run).toContain("--shard=${{ matrix.shard }}/4");
     expect(workflow.jobs["windows-server-unit"]!.strategy!.matrix).toEqual({ shard: [1, 2, 3] });
     for (const job of ["server-unit", "windows-server-unit"]) {
       const matrix = workflow.jobs[job]!.strategy!.matrix as { shard: number[] };
@@ -492,25 +500,28 @@ describe("CI workflow policy", () => {
     expect(stop.step.if).toBe("always()");
     expect(stop.index).toBe(steps.length - 1);
   });
-  it("classifies changes inside every heavy job without a scheduling prerequisite", () => {
+  it("classifies changes inside every gated job without a scheduling prerequisite", () => {
     expect(workflow.jobs.changes).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: "read" });
-    // Jobs whose checks never read one app skip pull requests that change only that app.
-    const unaffectedBy: Record<string, string | undefined> = {
-      "server-unit": "web",
-      // Pull requests run the Windows shards: skipping them let Windows-only breakage merge.
-      "windows-server-unit": "web",
-      browser: "server",
-      desktop: undefined,
-      "windows-build": undefined,
-      "macos-profiles": "web",
+    // Each job runs when scripts/ci-changes.ts says a package it reads is affected.
+    const gates: Record<string, Gate> = {
+      typecheck: "typecheck",
+      audits: "audits",
+      ledger: "ledger",
+      "server-unit": "server",
+      "windows-server-unit": "windows_server",
+      browser: "web",
+      desktop: "desktop",
+      "windows-build": "windows",
+      "macos-profiles": "macos",
     };
-    for (const [id, app] of Object.entries(unaffectedBy)) {
+    for (const [id, gate] of Object.entries(gates)) {
       const job = workflow.jobs[id]!;
+      expect(GATES, id).toContain(gate);
       expect(
-        job.steps!.find((step) => step.uses === "./.github/actions/changes")!.with?.unaffected_by,
+        job.steps!.find((step) => step.uses === "./.github/actions/changes")!.with?.gate,
         id,
-      ).toBe(app);
+      ).toBe(gate);
       expect(job.permissions, id).toEqual({ contents: "read", "pull-requests": "read" });
       expect(job.needs, id).toBeUndefined();
       expect(job.if, id).toBeUndefined();
@@ -526,6 +537,48 @@ describe("CI workflow policy", () => {
           /!cancelled\(\).*steps\.install\.outcome == 'success'|always\(\).*steps\.changes\.outputs\.heavy == 'true'/,
         );
       }
+    }
+    // Lint and test never skip. Test narrows its suites to what the change affects, and the
+    // summary expects exactly those reports.
+    const test = workflow.jobs.test!;
+    const testSteps = test.steps!;
+    expect(testSteps.find((step) => step.uses === "./.github/actions/changes")!.with?.gate).toBe(
+      "server_suites",
+    );
+    expect(testSteps.find((step) => step.id === "install")!.if).toBeUndefined();
+    const workspaceSuites = testSteps.find((step) => step.name === "Workspace suites")!;
+    expect(workspaceSuites.if).toContain("steps.changes.outputs.workspace_tests == 'true'");
+    expect(workspaceSuites.env?.TEST_FILTERS).toBe("${{ steps.changes.outputs.test_filters }}");
+    for (const name of ["Server Git smoke", "Server integration", "Server Git extended"])
+      expect(testSteps.find((step) => step.name === name)!.if, name).toContain(
+        "steps.changes.outputs.heavy == 'true'",
+      );
+    expect(testSteps.find((step) => step.name === "Summarize test reports")!.env).toEqual({
+      F5_CI_TEST_PACKAGES: "${{ steps.changes.outputs.test_packages }}",
+      F5_CI_SERVER_SUITES: "${{ steps.changes.outputs.heavy }}",
+    });
+    // Every caller names a real gate.
+    for (const job of Object.values(workflow.jobs))
+      for (const step of job.steps ?? [])
+        if (step.uses === "./.github/actions/changes")
+          expect(GATES).toContain(step.with?.gate ?? "code");
+  });
+  it("keeps every Linux pull request job within 15 minutes", () => {
+    // Longer timeouts need a reason: Windows and macOS runners are slower and run on pull
+    // requests only for platform-sensitive paths; the browser job pulls a large image before
+    // its 15-minute test watchdog; the test job runs the real-Git matrix.
+    const allowed: Record<string, number> = {
+      test: 20,
+      browser: 25,
+      desktop: 20,
+      "windows-server-unit": 25,
+      "windows-build": 30,
+      "macos-profiles": 20,
+      "burn-in-browser": 18,
+    };
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      if (job.if === "github.event_name != 'pull_request'") continue;
+      expect(job["timeout-minutes"], id).toBeLessThanOrEqual(allowed[id] ?? 15);
     }
   });
   it("runs the full macOS suites outside pull requests only", () => {
@@ -582,105 +635,31 @@ describe("CI workflow policy", () => {
     expect(onDemand.jobs["windows-server-unit"]).toEqual(workflow.jobs["windows-server-unit"]);
     expect(onDemand.env).toEqual(ci.env);
   });
-  it("retains the exact docs-only filter and bypasses it for main/nightly/manual runs", () => {
+  it("classifies with scripts/ci-changes.ts before any install, passing PR facts by env", () => {
     const action = parse(
       readFileSync(new URL("../.github/actions/changes/action.yml", import.meta.url), "utf8"),
     );
-    expect(action.inputs.unaffected_by.default).toBe("");
+    expect(action.inputs.gate.default).toBe("code");
     expect(action.outputs.heavy.value).toBe("${{ steps.verdict.outputs.heavy }}");
-    const [filter, verdict] = action.runs.steps;
-    expect(filter.id).toBe("paths");
-    expect(filter.if).toBe("github.event_name == 'pull_request'");
-    expect(filter.with["predicate-quantifier"]).toBe("some-with-excludes");
-    expect(parse(filter.with.filters)).toEqual({
-      code: ["**", "!**/*.md", "!docs/**"],
-      outside_web: ["**", "!**/*.md", "!docs/**", "!apps/web/**", "!apps/marketing/**"],
-      outside_server: ["**", "!**/*.md", "!docs/**", "!apps/server/**"],
-      server_read_by_web: ["apps/server/src/assetHttp.ts"],
-    });
+    for (const output of ["workspace_tests", "test_filters", "test_packages"])
+      expect(action.outputs[output].value, output).toBe(`\${{ steps.verdict.outputs.${output} }}`);
+    const [node, verdict] = action.runs.steps;
+    // Node from the pinned version, so the TypeScript classifier runs without an install.
+    expect(node.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+    expect(node.with["node-version-file"]).toBe(".node-version");
     expect(verdict.id).toBe("verdict");
     expect(verdict.if).toBeUndefined();
-    expect(verdict.run).toBe('echo "heavy=$HEAVY" >> "$GITHUB_OUTPUT"');
-
-    // The shipped text is evaluated here instead of a copy of its logic. Its operators
-    // mean the same in JavaScript with two exceptions this test works around: GitHub
-    // compares strings without regard to case (so only lowercase inputs are evaluated
-    // below), and reads a property of null as null (the event is always an object here).
-    const expression = /^\$\{\{ (.+) \}\}$/.exec(verdict.env.HEAVY)![1]!;
-    expect(expression).toMatch(/^[\w.'()!=&|> ]+$/);
-    const evaluate = new Function("github", "steps", "inputs", "return " + expression) as (
-      github: { event_name: string; event: { pull_request: { changed_files: number } | null } },
-      steps: { paths: { outputs: Record<string, string> } },
-      inputs: { unaffected_by: string },
-    ) => boolean;
-    const heavy = (
-      event: string,
-      input: string,
-      outputs: Record<string, boolean>,
-      changedFiles = 12,
-    ) =>
-      evaluate(
-        {
-          event_name: event,
-          event: {
-            pull_request: event === "pull_request" ? { changed_files: changedFiles } : null,
-          },
-        },
-        // A skipped filter step has no outputs; dorny/paths-filter writes 'true'/'false'.
-        {
-          paths: {
-            outputs: Object.fromEntries(
-              Object.entries(outputs).map(([key, value]) => [key, String(value)]),
-            ),
-          },
-        },
-        { unaffected_by: input },
-      );
-    const webOnly = { code: true, outside_web: false, outside_server: true };
-    const serverOnly = {
-      code: true,
-      outside_web: true,
-      outside_server: false,
-      server_read_by_web: false,
-    };
-    const mixed = { code: true, outside_web: true, outside_server: true };
-    for (const input of ["", "web", "server", "desktop"]) {
-      for (const event of ["push", "schedule", "workflow_dispatch"])
-        expect(heavy(event, input, {}), event + "/" + input).toBe(true);
-      // Docs-only pull requests skip every heavy job, as before.
-      expect(heavy("pull_request", input, { code: false }), "docs/" + input).toBe(false);
-      expect(heavy("pull_request", input, mixed), "mixed/" + input).toBe(true);
-    }
-    expect(heavy("pull_request", "web", webOnly)).toBe(false);
-    expect(heavy("pull_request", "server", webOnly)).toBe(true);
-    expect(heavy("pull_request", "", webOnly)).toBe(true);
-    expect(heavy("pull_request", "server", serverOnly)).toBe(false);
-    expect(heavy("pull_request", "web", serverOnly)).toBe(true);
-    expect(heavy("pull_request", "", serverOnly)).toBe(true);
-    // The browser fixture imports this server file, so changing it runs browser tests.
-    expect(heavy("pull_request", "server", { ...serverOnly, server_read_by_web: true })).toBe(true);
-    // Unknown or misspelled apps never skip a job. A case variant such as `Web` is not
-    // in this list: on GitHub it equals `web` and skips like it.
-    for (const input of ["desktop", "web ", "apps/web", "webs"]) {
-      expect(heavy("pull_request", input, webOnly), input).toBe(true);
-      expect(heavy("pull_request", input, serverOnly), input).toBe(true);
-    }
-    // The files API lists at most 3,000 files, so the filters cannot be trusted
-    // beyond that and every job runs, including for an apparently docs-only change.
-    for (const [input, outputs] of [
-      ["web", webOnly],
-      ["server", serverOnly],
-      ["", { code: false }],
-    ] as const) {
-      expect(heavy("pull_request", input, outputs, 2999), input).toBe(false);
-      expect(heavy("pull_request", input, outputs, 3000), input).toBe(true);
-      expect(heavy("pull_request", input, outputs, 4521), input).toBe(true);
-    }
-    // Every caller spells the app in lowercase, as the evaluation above assumes.
-    for (const job of Object.values(workflow.jobs))
-      for (const step of job.steps ?? [])
-        if (step.uses === "./.github/actions/changes")
-          expect(["web", "server", undefined]).toContain(step.with?.unaffected_by);
+    // Untrusted PR fields reach the script only through the environment.
+    expect(verdict.run).toBe('node scripts/ci-changes.ts --gate "$GATE"');
+    expect(verdict.env).toEqual({
+      GATE: "${{ inputs.gate }}",
+      GH_TOKEN: "${{ github.token }}",
+      PR_NUMBER: "${{ github.event.pull_request.number }}",
+      PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+      PR_BASE_REF: "${{ github.event.pull_request.base.ref }}",
+      PR_CHANGED_FILES: "${{ github.event.pull_request.changed_files }}",
+      PR_LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}",
+    });
   });
   it("cancels obsolete packaging PRs without cancelling release rehearsals", () => {
     const release = parse(

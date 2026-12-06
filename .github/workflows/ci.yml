@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
 env:
+  # Windows and macOS runners; Linux test jobs raise it to their 4 vCPUs.
   VITEST_MAX_WORKERS: "2"
 concurrency:
   # Keep exact-SHA runs isolated. ci-supersede.yml drops older queued pushes
@@ -16,13 +17,14 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  static:
-    # The quarantine check reads its linked ci-flaky issues.
+  # Formatting covers every file, docs included, so lint never skips. The quarantine check
+  # reads its linked ci-flaky issues; release intent needs the full first-parent history.
+  lint:
     permissions:
       contents: read
       issues: read
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -46,10 +48,6 @@ jobs:
         run: |
           # Dependabot does not update this Docker image; update its digest deliberately.
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
-      - name: Typecheck
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          bun run typecheck
       # Only merges into main can release. A stacked pull request's first-parent history runs
       # through its base branch, whose merges of main record release-intent.json under a different
       # commit than the published tag, so the check can't pass there. It runs again once the pull
@@ -64,6 +62,78 @@ jobs:
         run: node scripts/ci-quarantine.ts --check
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/assert-clean-worktree
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  # Typecheck reuses the Turbo cache main saves: only packages whose inputs changed recheck.
+  # Pull requests restore it read-only so they never evict main's entries.
+  typecheck:
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/changes
+        id: changes
+        with:
+          gate: typecheck
+      - uses: ./.github/actions/setup
+        id: install
+        if: steps.changes.outputs.heavy == 'true'
+      - name: Restore Turbo cache
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
+      - name: Restore Turbo cache (read-only)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: turbo-typecheck-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
+      - name: Typecheck
+        id: typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          node node_modules/turbo/bin/turbo run typecheck --summarize
+      # The cache restored by prefix carries earlier commits' entries; keep only this run's,
+      # so each saved entry stays one typecheck's size instead of growing with every push.
+      - name: Prune Turbo cache
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.typecheck.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: node scripts/ci-prune-turbo-cache.ts .turbo
+      - uses: ./.github/actions/assert-clean-worktree
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  audits:
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/changes
+        id: changes
+        with:
+          # Server boot, SDK and protocol audits read the server and the packages it uses;
+          # release smoke and brand drift read scripts/ and assets/, which run every job.
+          gate: audits
+      - uses: ./.github/actions/setup
+        id: install
+        if: steps.changes.outputs.heavy == 'true'
       - name: Boot server under Bun
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -101,6 +171,30 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/brand-tools"
           "$RUNNER_TEMP/brand-tools/bin/pip" install --quiet --disable-pip-version-check Pillow==11.3.0
           "$RUNNER_TEMP/brand-tools/bin/python" scripts/generate_brand_assets_test.py
+      - uses: ./.github/actions/assert-clean-worktree
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  # The ledger check fetches upstream and compares against the base's full history.
+  ledger:
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/changes
+        id: changes
+        with:
+          gate: ledger
+      - uses: ./.github/actions/setup
+        id: install
+        if: steps.changes.outputs.heavy == 'true'
       - name: Validate authoritative upstream port ledger
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -122,16 +216,28 @@ jobs:
           bun run upstream-ports:check
       - uses: ./.github/actions/assert-clean-worktree
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+  # Never skipped: pull requests run the workspace suites of the affected packages (the scripts
+  # package for documentation, whose drift tests live there) and the server suites when the
+  # server is affected. Everything else runs every suite.
   test:
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
       run:
         shell: bash
+    env:
+      VITEST_MAX_WORKERS: "4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/changes
+        id: changes
+        with:
+          gate: server_suites
       - uses: ./.github/actions/setup
         id: install
       - name: Set diagnostic paths
@@ -144,29 +250,35 @@ jobs:
         run: |
           node scripts/ci-test-summary.ts --prepare
       - name: Workspace suites
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.changes.outputs.workspace_tests == 'true' }}
+        env:
+          TEST_FILTERS: ${{ steps.changes.outputs.test_filters }}
         run: |
-          bun run test:ci:workspaces
+          read -ra filters <<< "$TEST_FILTERS"
+          node node_modules/turbo/bin/turbo run test "${filters[@]}" --concurrency=2 --continue=always
       - name: Server Git smoke
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.changes.outputs.heavy == 'true' }}
         env:
           F5_CI_SUITE_ID: "server-git-smoke"
         run: |
           bun run --cwd apps/server test:git:smoke
       - name: Server integration
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.changes.outputs.heavy == 'true' }}
         env:
           F5_CI_SUITE_ID: "server-integration"
         run: |
           bun run --cwd apps/server test:integration
       - name: Server Git extended
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.changes.outputs.heavy == 'true' }}
         env:
           F5_CI_SUITE_ID: "server-git-extended"
         run: |
           bun run --cwd apps/server test:git:extended
       - name: Summarize test reports
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          F5_CI_TEST_PACKAGES: ${{ steps.changes.outputs.test_packages }}
+          F5_CI_SERVER_SUITES: ${{ steps.changes.outputs.heavy }}
         run: node scripts/ci-test-summary.ts test
       - name: Upload test reports
         if: always()
@@ -184,10 +296,11 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Four duration-balanced shards keep each under ~6 minutes on 4 vCPU runners.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         shell: bash
@@ -200,8 +313,8 @@ jobs:
       - uses: ./.github/actions/changes
         id: changes
         with:
-          # Server unit sources never import the web or marketing apps.
-          unaffected_by: web
+          # Server unit sources import no other app (scripts/ci-change-scopes.test.ts).
+          gate: server
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'
@@ -219,7 +332,7 @@ jobs:
         env:
           F5_CI_SUITE_ID: "server-unit-${{ matrix.shard }}"
         run: |
-          bun run test:server:shard --shard=${{ matrix.shard }}/2
+          bun run test:server:shard --shard=${{ matrix.shard }}/4
       - name: Summarize test reports
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node scripts/ci-test-summary.ts server-unit-${{ matrix.shard }}
@@ -234,12 +347,13 @@ jobs:
       - uses: ./.github/actions/assert-clean-worktree
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
   windows-server-unit:
-    # Pull requests run these shards too: skipping them let Windows-only breakage (#1111,
-    # #1134) merge green and block every beta. They skip docs-only and web-only pull
-    # requests like server-unit. windows-server-unit.yml mirrors this job for on-demand
-    # runs, so change both together. Shard 1's tests take about 14 minutes, and a pull
-    # request that changes bun.lock misses the package cache and spends about 6 more
-    # installing, so 20 minutes was too tight.
+    # Pull requests run these shards when they change server code on a Windows-sensitive
+    # path (.github/ci-platform-paths.json), anything that runs every job, or carry the
+    # ci:platforms label; main, nightly and manual runs always do. Skipping them outright
+    # let Windows-only breakage (#1111, #1134) merge green. windows-server-unit.yml mirrors
+    # this job for on-demand runs, so change both together. Shard 1's tests take about 14
+    # minutes, and a pull request that changes bun.lock misses the package cache and spends
+    # about 6 more installing, so 20 minutes was too tight.
     permissions:
       contents: read
       pull-requests: read
@@ -261,8 +375,7 @@ jobs:
       - uses: ./.github/actions/changes
         id: changes
         with:
-          # Server unit sources never import the web or marketing apps.
-          unaffected_by: web
+          gate: windows_server
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'
@@ -309,6 +422,8 @@ jobs:
     env:
       # Match the locked Playwright version; browsers and OS libraries are bundled.
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
+      # Public-repository Linux runners have 4 vCPUs and 16 GB.
+      VITEST_MAX_WORKERS: "4"
     # Cold dependency setup and the image pull can take seven minutes. Keep
     # room for the test watchdog and diagnostic uploads before the job expires.
     timeout-minutes: 25
@@ -322,9 +437,9 @@ jobs:
       - uses: ./.github/actions/changes
         id: changes
         with:
-          # The one server source the browser suite imports is listed in the
-          # action's server_read_by_web filter.
-          unaffected_by: server
+          # The one server source the browser suite imports is listed in
+          # SERVER_READ_BY_WEB in scripts/ci-changes.ts.
+          gate: web
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'
@@ -408,6 +523,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/changes
         id: changes
+        with:
+          # Builds and smokes the desktop app, which bundles the server, web and marketing.
+          gate: desktop
       - name: Linux VM guest tools
         # Seconds, and nothing to install. As root they also check the frame channel's pipe
         # ownership and, where nft exists, the egress ruleset.
@@ -480,6 +598,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/changes
         id: changes
+        with:
+          # Windows-sensitive paths only (.github/ci-platform-paths.json) on pull requests.
+          gate: windows
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'
@@ -589,8 +710,9 @@ jobs:
       - uses: ./.github/actions/changes
         id: changes
         with:
-          # Native helpers, descriptors and profile tests read no web sources.
-          unaffected_by: web
+          # Native helpers, descriptors and profile tests: macOS-sensitive paths only
+          # (.github/ci-platform-paths.json) on pull requests.
+          gate: macos
       - uses: ./.github/actions/setup
         id: install
         if: steps.changes.outputs.heavy == 'true'
@@ -889,7 +1011,8 @@ jobs:
   burn-in:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The plan's 3-minute test budget stops new iterations; one slow iteration may run past it.
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -933,8 +1056,9 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       # Same image as the browser job; a policy test keeps them equal.
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
-    # Setup and the image pull can take seven minutes before the 22-minute watchdog.
-    timeout-minutes: 35
+    # Setup and the image pull can take seven minutes before the 8-minute watchdog, which
+    # leaves room past the plan's 5-minute test budget for the slowest iteration.
+    timeout-minutes: 18
     defaults:
       run:
         shell: bash
@@ -979,7 +1103,7 @@ jobs:
             --env GITHUB_STEP_SUMMARY \
             --env CI=true \
             "$PLAYWRIGHT_IMAGE" \
-            timeout --signal=TERM --kill-after=20s 22m \
+            timeout --signal=TERM --kill-after=20s 8m \
             node ../../scripts/ci-repeat.ts --times "$BROWSER_REPEATS" --budget-minutes "$BROWSER_BUDGET_MINUTES" -- \
             node node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts "${files[@]}"
       - name: Upload diagnostics
@@ -1004,7 +1128,10 @@ jobs:
       pull-requests: read
     needs:
       [
-        static,
+        lint,
+        typecheck,
+        audits,
+        ledger,
         test,
         server-unit,
         windows-server-unit,

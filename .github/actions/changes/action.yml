@@ -1,39 +1,43 @@
 name: Classify CI changes
-description: Preserve docs-only and single-app exclusions without a queued prerequisite job
+description: Decide inside a job, without a queued prerequisite job, whether a pull request can affect it
 inputs:
-  unaffected_by:
+  gate:
     description: >-
-      App whose sources this job's checks never read: web (apps/web and apps/marketing)
-      or server (apps/server). A pull request changing only that app skips the job.
-      Empty or unknown values run the job for every code change. GitHub compares
-      expression strings without regard to case, so `Web` means `web`.
-    default: ""
+      The gate that decides this job (scripts/ci-changes.ts GATES): code, typecheck, server,
+      web, desktop, windows, windows_server, macos, ledger or audits.
+    default: code
 outputs:
   heavy:
-    description: Whether this job must execute its code checks
+    description: Whether this job must execute its checks
     value: ${{ steps.verdict.outputs.heavy }}
+  workspace_tests:
+    description: Whether any workspace test suite is affected
+    value: ${{ steps.verdict.outputs.workspace_tests }}
+  test_filters:
+    description: Turbo filters selecting the affected workspace test suites
+    value: ${{ steps.verdict.outputs.test_filters }}
+  test_packages:
+    description: The affected workspace packages, space-separated, or * for all
+    value: ${{ steps.verdict.outputs.test_packages }}
 runs:
   using: composite
   steps:
-    - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-      id: paths
-      if: github.event_name == 'pull_request'
+    # Node only: the classifier reads manifests from the checkout and the PR's file list
+    # from the API, so it runs before the dependency install it may skip.
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        predicate-quantifier: some-with-excludes
-        filters: |
-          code: ['**', '!**/*.md', '!docs/**']
-          outside_web: ['**', '!**/*.md', '!docs/**', '!apps/web/**', '!apps/marketing/**']
-          outside_server: ['**', '!**/*.md', '!docs/**', '!apps/server/**']
-          server_read_by_web: ['apps/server/src/assetHttp.ts']
-    # server_read_by_web lists every server source the web app imports (its browser
-    # fixture serves the real asset headers); scripts/ci-change-scopes.test.ts keeps
-    # the list complete. Evaluated in a step because the inputs context is only
-    # guaranteed there. The job is skipped only for a known app whose filters found
-    # nothing it reads. The filter reads the pull request files API, which stops at
-    # 3,000 files; a pull request that large could hide a path outside the app, so
-    # it runs every job.
+        node-version-file: .node-version
+    # Pushes, schedules and dispatches run every job; a file list that cannot be read, one at
+    # the files API's 3,000-file limit, or a PR that moved since this event (a rerun of an
+    # older run) runs every job too.
     - id: verdict
       shell: bash
       env:
-        HEAVY: ${{ github.event_name != 'pull_request' || github.event.pull_request.changed_files >= 3000 || (steps.paths.outputs.code == 'true' && !((inputs.unaffected_by == 'web' && steps.paths.outputs.outside_web != 'true') || (inputs.unaffected_by == 'server' && steps.paths.outputs.outside_server != 'true' && steps.paths.outputs.server_read_by_web != 'true'))) }}
-      run: echo "heavy=$HEAVY" >> "$GITHUB_OUTPUT"
+        GATE: ${{ inputs.gate }}
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      run: node scripts/ci-changes.ts --gate "$GATE"

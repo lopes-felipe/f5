@@ -8,54 +8,74 @@ It waits for all validation jobs and rejects failed, cancelled, or missing verdi
 intentionally skipped jobs pass. A policy test ensures new jobs join this gate,
 matrices finish every shard, and all jobs have timeouts.
 
-| Job                 | Scope                   | Work                                                                                                     | Timeout |
-| ------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
-| static              | Every run               | Formatting, lint, workflow lint, types, server boot, SDK/protocol audits, release smoke, tier/port drift | 15 min  |
-| test                | Every run               | Seven workspace suites, server Git smoke, integration, extended Git matrix                               | 20 min  |
-| server-unit         | Code outside web        | Two Linux unit shards, four workers each                                                                 | 15 min  |
-| browser             | Code outside server     | Two shards of the discovered browser tests in Chromium (15-minute test watchdog)                         | 25 min  |
-| desktop             | Code changes            | Sandboxed Electron smoke, profile lifecycle, marketing build                                             | 20 min  |
-| windows-build       | Code changes            | Strict Rust checks, workspace/Git/integration suites, desktop build and smoke, profiles                  | 30 min  |
-| windows-server-unit | Code outside web        | Three Windows unit shards, two workers each                                                              | 20 min  |
-| macos-profiles      | Code outside web        | Claude descriptor drift, Keep Awake watchdog, Swift, strict universal helper, selected profile tests     | 20 min  |
-| macos-workspaces    | Main, nightly, dispatch | Seven workspace suites                                                                                   | 30 min  |
-| macos-server-unit   | Main, nightly, dispatch | Two duration-balanced server-unit shards                                                                 | 30 min  |
-| macos-integration   | Main, nightly, dispatch | Git smoke, server integration and the extended real-Git suites                                           | 30 min  |
-| macos-desktop       | Main, nightly, dispatch | Desktop build, smoke and profile lifecycle                                                               | 30 min  |
-| burn-in             | Pull requests           | Changed unit and integration test files repeated with retries off                                        | 30 min  |
-| burn-in-browser     | Pull requests           | Changed browser test files repeated with retries off                                                     | 35 min  |
-| CI result           | Every run               | Aggregate verdict; on PRs, fails flaky tests in changed files                                            | 5 min   |
-| main-status         | Current main only       | Reconcile the `ci-main-red` issue                                                                        | 5 min   |
-| runner retry        | Current main only       | Rerun unassigned jobs, or failed test jobs once (`ci-runner-retry.yml`)                                  | 5 min   |
-| Windows unit opt-in | Dispatch only           | The three Windows unit shards alone, on any branch (`windows-server-unit.yml`)                           | 20 min  |
+| Job                 | Scope             | Work                                                                                                 | Timeout |
+| ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- | ------- |
+| Job                 | Pull request gate | Work                                                                                                 | Timeout |
+| ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- | ------- |
+| lint                | Every run         | Formatting, lint, workflow lint, release intent (PRs to main), CI quarantine                         | 10 min  |
+| typecheck           | `typecheck`       | `turbo run typecheck` with the Turbo cache main saves, pruned to the run's own entries               | 15 min  |
+| audits              | `audits`          | Server boot under Bun, SDK/Codex/Muse protocol audits, release smoke, tier and brand drift           | 15 min  |
+| ledger              | `ledger`          | Upstream fetch and `upstream-ports:check`                                                            | 10 min  |
+| test                | Every run         | Affected workspace suites; server Git smoke, integration, extended Git matrix (`server_suites`)      | 20 min  |
+| server-unit         | `server`          | Four duration-balanced Linux unit shards, four workers each                                          | 15 min  |
+| browser             | `web`             | Two shards of the discovered browser tests in Chromium, four workers (15-minute test watchdog)       | 25 min  |
+| desktop             | `desktop`         | Sandboxed Electron smoke, profile lifecycle, marketing build                                         | 20 min  |
+| windows-build       | `windows`         | Strict Rust checks, workspace/Git/integration suites, desktop build and smoke, profiles              | 30 min  |
+| windows-server-unit | `windows_server`  | Three Windows unit shards, two workers each                                                          | 25 min  |
+| macos-profiles      | `macos`           | Claude descriptor drift, Keep Awake watchdog, Swift, strict universal helper, selected profile tests | 20 min  |
+| macos-workspaces    | Never             | Seven workspace suites (main, nightly, dispatch)                                                     | 30 min  |
+| macos-server-unit   | Never             | Two duration-balanced server-unit shards (main, nightly, dispatch)                                   | 30 min  |
+| macos-integration   | Never             | Git smoke, server integration and the extended real-Git suites (main, nightly, dispatch)             | 30 min  |
+| macos-desktop       | Never             | Desktop build, smoke and profile lifecycle (main, nightly, dispatch)                                 | 30 min  |
+| burn-in             | Changed tests     | Changed unit and integration test files repeated with retries off (3-minute budget)                  | 15 min  |
+| burn-in-browser     | Changed tests     | Changed browser test files repeated with retries off (5-minute budget)                               | 18 min  |
+| CI result           | Every run         | Aggregate verdict; on PRs, fails flaky tests in changed files                                        | 5 min   |
+| main-status         | Current main only | Reconcile the `ci-main-red` issue                                                                    | 5 min   |
+| runner retry        | Current main only | Rerun unassigned jobs, or failed test jobs once (`ci-runner-retry.yml`)                              | 5 min   |
+| Windows unit opt-in | Dispatch only     | The three Windows unit shards alone, on any branch (`windows-server-unit.yml`)                       | 25 min  |
 
-A docs-only PR (only Markdown or `docs/**`) skips the heavy checks. Static checks
-and workspace/Git/integration tests still run, including environment documentation
-drift tests. Main pushes, nightly runs and dispatches always run heavy jobs.
+Main pushes, nightly runs and dispatches run every job. On a pull request, each gated job
+runs `.github/actions/changes`, which runs `scripts/ci-changes.ts` with only Node, before
+the dependency install it may skip. The script reads the PR's files and current labels from
+the API and maps each file to the workspace packages that own it or include it from a
+`tsconfig.json` (`scripts/lib/workspace-graph.ts`), plus every package that depends on
+those, transitively. The server's dependency on `@t3tools/web` only bundles its build and
+is ignored. The gates:
 
-A PR that changes code in only one app also skips the heavy jobs that cannot read
-that app:
+| Gate             | Runs when                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `typecheck`      | Any workspace package is touched                                                                                             |
+| `server`         | The server (`t3`) is affected                                                                                                |
+| `server_suites`  | The server or the web app is affected (integration drives the server with a web test client)                                 |
+| `web`            | The web app is affected, or a file in `SERVER_READ_BY_WEB` changed                                                           |
+| `desktop`        | The desktop, server, web or marketing app is affected                                                                        |
+| `audits`         | The server or desktop app is affected, or a web or marketing manifest release smoke copies                                   |
+| `windows`        | A server, desktop, shared, contracts or effect-acp file changed (`.github/ci-platform-paths.json`), or `ci:platforms` is set |
+| `windows_server` | `server` and the `windows` paths or label                                                                                    |
+| `macos`          | A changed file matches the `macos` paths, or `ci:platforms` is set                                                           |
+| `ledger`         | `upstream/`, an upstream script, or the shared upstream-ports modules changed                                                |
 
-| PR changes only                 | Skipped                                   |
-| ------------------------------- | ----------------------------------------- |
-| `apps/web` and `apps/marketing` | `server-unit` shards and `macos-profiles` |
-| `apps/server`                   | `browser`                                 |
-
-Anything else runs every PR job: a change under `packages/`, `scripts/`,
-`.github/`, a root file, or more than one app. The browser fixture imports
-`apps/server/src/assetHttp.ts` for the real asset headers, so a change to that file
-runs `browser` too. `static`, `test`, `desktop` and `windows-build` never skip for
-this reason, so the bundled web client and the server are still built and exercised
-together on every PR. A PR with 3,000 or more changed files runs every job, because
-GitHub's file listing stops there and could hide a path outside the app.
+Everything runs, as on main, when a PR changes `.github/`, `scripts/`, `patches/` or any
+file outside the workspace packages (root manifests, `bun.lock`, `assets/`), when it
+changes 3,000 or more files (the files API stops there), or when the file list cannot be
+read, or when the PR's head or base moved since the run's event (a rerun of an older run
+would otherwise be gated by the newer diff). Markdown and `docs/` select only the scripts
+package's tests, where the documentation drift tests live; any change under `apps/` or
+`packages/` selects them too, since some read other workspaces' files directly (the
+change-scope and dock tile checks). `upstream/` selects only `ledger`. The `test` job never
+skips: it runs the affected packages' workspace suites, and `ci-test-summary.ts` expects
+exactly those reports. To force the Windows and macOS jobs onto a pull request, add the
+`ci:platforms` label and rerun the jobs (the script reads labels live, so a rerun sees it).
 
 `scripts/ci-change-scopes.test.ts` fails when code run by a skipped job starts
-referring to the app it skips for. It reads import and `require` specifiers, Vitest
-mock helpers and every relative path literal, which covers
-`new URL("../x", import.meta.url)` and `import.meta.glob`, and it follows the web
-app's references through `scripts/` into the server. References that are known to
-be harmless are listed in that test with a reason. A path built at run time from
-separate segments is not seen and would surface on main instead.
+referring to an app it skips for: server suites must not reach the desktop, mobile or
+marketing apps; the browser suite must not reach them or any server file outside
+`SERVER_READ_BY_WEB`; the desktop job must not reach the mobile app. It reads import and
+`require` specifiers, Vitest mock helpers and every relative path literal, which covers
+`new URL("../x", import.meta.url)` and `import.meta.glob`, and it follows references
+through `scripts/`. References that are known to be harmless are listed in that test with
+a reason. A path built at run time from separate segments is not seen and would surface on
+main instead.
 
 A skipped job still waits for a runner before it classifies the change, so these
 skips save runner-minutes and free the runner sooner; they do not shorten the wait
@@ -65,8 +85,12 @@ The three Windows server-unit shards are the largest share of a PR run's runner 
 (39% over 200 runs on 25–26 November 2026). They ran only after merge until
 2026-12-01, when two Windows-only regressions (#1111's tests and #1134's private
 state directory check) merged green, turned main red and blocked every beta for
-hours. PRs now run them like `server-unit`, skipping docs-only and web-only changes.
-To rerun only those shards on a branch:
+hours. PRs now run them whenever they change server, desktop, shared, contracts or
+effect-acp code; only web, mobile, marketing, documentation and ledger changes skip
+Windows. A hand-picked list of Windows-sensitive directories missed most of the files that
+branch on `win32`, so `scripts/ci-changes.test.ts` fails when such a file falls outside
+the `windows` globs, and when a glob alternative stops matching any tracked file. Main
+still runs them on every push. To rerun only those shards on a branch:
 
 ```sh
 gh workflow run windows-server-unit.yml --ref <branch>
@@ -241,6 +265,10 @@ has no native Windows ARM64 build and crashes under emulation. Candidate provena
 records both pins and each component's actual runtime.
 Install with `bun install --frozen-lockfile`. The shared setup action caches Bun's
 download cache and Electron downloads separately, never `node_modules`, native or Turbo outputs.
+Only the `typecheck` job caches Turbo's `.turbo/cache` (the `*.tsbuildinfo` outputs), keyed by
+`bun.lock` and the commit: main pushes save it, pull requests restore the newest entry
+read-only so they never evict main's. Vitest has no transform cache configured, so test jobs
+cache nothing.
 Electron keys include its version, runner OS and architecture; changing an unrelated
 dependency does not invalidate the Electron cache. Windows retains the separate Bun
 package cache until the paired hosted setup benchmark establishes a faster default.
@@ -549,7 +577,7 @@ A quarantined test still runs and still fails CI if all three attempts fail
 - `issue`: the open `ci-flaky` issue that tracks the fix.
 - `expires`: a `YYYY-MM-DD` UTC date at most 14 days ahead.
 
-The static job's `node scripts/ci-quarantine.ts --check` always rejects schema
+The lint job's `node scripts/ci-quarantine.ts --check` always rejects schema
 errors and an expiry more than 14 days ahead. For unexpired entries it also checks
 that the test file exists and the issue is open and labelled `ci-flaky`; those live
 checks fail only on a pull request that changes the quarantine file and warn
