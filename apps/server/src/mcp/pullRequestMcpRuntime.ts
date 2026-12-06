@@ -25,6 +25,15 @@ import type { PrHubExtensions } from "../prHub/PrHubExtensions";
 import type { PullRequestMcpRequest } from "./pullRequestMcpTools";
 import { ThreadToolError } from "./threadMcpTools";
 import { PULL_REQUEST_CREATED_COMMAND_PREFIX } from "../orchestration/pullRequestCreatedLink.ts";
+import {
+  evaluatePullRequestReadiness,
+  HARD_MERGE_BLOCKERS,
+  pullRequestMergeExclusion,
+  type PullRequestReadinessBlocker,
+  type PullRequestReviewStatus,
+} from "./pullRequestReadiness.ts";
+import { shipPolicyMerges } from "@t3tools/shared/shipPolicy";
+import type { ShipPolicy } from "@t3tools/contracts";
 
 type Extensions = Pick<
   PrHubExtensions["Service"],
@@ -133,6 +142,11 @@ export function makePullRequestMcpHandler(deps: {
   readonly extensions: Extensions;
   readonly git: Pick<GitManagerShape, "sourceControlIdentity" | "branchPullRequest">;
   readonly engine: Pick<OrchestrationEngineShape, "dispatch">;
+  /** Ship-policy facts for `pull_request_ready` and the merge guard. */
+  readonly readiness?: {
+    readonly policyFor: (thread: OrchestrationThread) => Effect.Effect<ShipPolicy | null>;
+    readonly reviewFor: (url: string) => Effect.Effect<PullRequestReviewStatus | null>;
+  };
 }) {
   return (
     thread: OrchestrationThread,
@@ -461,13 +475,19 @@ export function makePullRequestMcpHandler(deps: {
         if (branchPr) ref = yield* deps.federation.parseUrl(branchPr.url);
       }
       if (!ref) return yield* failure("Specify a pull request URL or number.");
-      const readOnly = name === "pull_request_read" || name === "ci_logs";
+      const readOnly =
+        name === "pull_request_read" || name === "ci_logs" || name === "pull_request_ready";
       const home = readOnly ? yield* optionalHomeRepository : yield* repositoryRef();
+      let inThreadRepository = false;
       if (home) {
         const sameRepository =
           home.provider === "github"
             ? ref.repository.toLowerCase() === home.repository.toLowerCase()
             : ref.repository === home.repository;
+        inThreadRepository =
+          sameRepository &&
+          ref.provider === home.provider &&
+          ref.host.toLowerCase() === home.host.toLowerCase();
         if (
           ref.provider !== home.provider ||
           ref.host.toLowerCase() !== home.host.toLowerCase() ||
@@ -481,6 +501,106 @@ export function makePullRequestMcpHandler(deps: {
       const runtime = yield* resolve(ref);
       const provider = runtime.provider;
       const target = { key, accountGeneration: runtime.account.generation };
+      /**
+       * Readiness of the PR's current head under the thread's ship policy. Outside a merging
+       * policy only the exclusions matter, read from the forge's own detail so PR Hub need not
+       * track the PR; under it, PR Hub's checks and threads are read fresh and anything F5
+       * could not confirm blocks.
+       */
+      const readiness = (
+        allowPendingChecks: boolean,
+        known?: Effect.Success<ReturnType<typeof provider.getDetail>>,
+      ) =>
+        Effect.gen(function* () {
+          const policy = deps.readiness ? yield* deps.readiness.policyFor(thread) : null;
+          if (!policy || !shipPolicyMerges(policy.mode)) {
+            const detail = known ?? (yield* provider.getDetail(ref));
+            const rawLabels = detail.raw.labels;
+            const excluded = pullRequestMergeExclusion({
+              policy,
+              headRefName: detail.headRefName,
+              labels: Array.isArray(rawLabels)
+                ? rawLabels
+                    .map((item) => (typeof item === "string" ? item : record(item).name))
+                    .filter((item): item is string => typeof item === "string")
+                : [],
+            });
+            const blockers: Array<PullRequestReadinessBlocker> = [
+              {
+                kind: "policy-off",
+                detail:
+                  "The project's Agent delivery does not include merging (Settings → Git → Shipping). Hand the PR back to the user.",
+              },
+              ...(excluded
+                ? [
+                    {
+                      kind: "excluded" as const,
+                      detail: `Agents never merge this PR: ${excluded}.`,
+                    },
+                  ]
+                : []),
+            ];
+            return {
+              ready: false,
+              blockers,
+              url: detail.url,
+              headSha: detail.headRefOid ?? null,
+              policy: policy?.mode ?? null,
+            };
+          }
+          const [{ detail, stale }, unresolved] = yield* Effect.all(
+            [
+              runtime.hub.getDetail({ ...target, mode: "force", omitBranchPermission: true }),
+              runtime.hub.getUnresolvedThreads({ ...target, mode: "force" }),
+            ],
+            { concurrency: 2 },
+          );
+          const review = deps.readiness ? yield* deps.readiness.reviewFor(detail.url) : null;
+          const headSha = detail.providerDetails.headRefOid ?? null;
+          const unverified = [
+            ...(stale
+              ? ["the PR details: the forge read failed and only a cached copy exists"]
+              : []),
+            ...(unresolved.stale
+              ? ["the review threads: the forge read failed and only a cached copy exists"]
+              : []),
+            ...(unresolved.truncated && unresolved.threads.length === 0
+              ? ["every review thread"]
+              : []),
+            ...(unresolved.warning ? [`whether threads are resolved (${unresolved.warning})`] : []),
+            ...(headSha === null ? ["the head commit"] : []),
+          ];
+          const result = evaluatePullRequestReadiness({
+            policy,
+            state: detail.state === "merged" || detail.state === "closed" ? detail.state : "open",
+            isDraft: detail.isDraft,
+            labels: detail.labels.map((label) => label.name),
+            labelsTruncated: detail.truncatedSections?.includes("labels") ?? false,
+            headRefName: detail.headRefName,
+            mergeable: detail.mergeable,
+            checks: detail.checks,
+            checksTruncated: detail.truncatedSections?.includes("checks") ?? false,
+            unresolvedThreads: unresolved.threads.length + unresolved.omittedCount,
+            review,
+            allowPendingChecks,
+            unverified,
+          });
+          return { ...result, url: detail.url, headSha, policy: policy.mode };
+        });
+      if (name === "pull_request_ready" && !inThreadRepository)
+        return {
+          ready: false,
+          blockers: [
+            {
+              kind: "policy-off" as const,
+              detail: "This PR is outside the thread's repository, so agents cannot merge it.",
+            },
+          ],
+          url: null,
+          headSha: null,
+          policy: null,
+        };
+      if (name === "pull_request_ready") return yield* readiness(false);
       if (name === "pull_request_read") {
         const conversationPaging =
           input.cursor || input.commentCursor || input.reviewThreadId || input.replyCursor;
@@ -717,6 +837,27 @@ export function makePullRequestMcpHandler(deps: {
           return yield* failure(
             "The pull request head changed. Review the current revision before merging.",
           );
+        // The merge gate: exclusions always apply; a merging ship policy also needs readiness.
+        if (deps.readiness) {
+          const gate = yield* readiness(input.auto === true, detail);
+          if (gate.headSha !== null && gate.headSha !== headSha)
+            return yield* failure(
+              "The pull request head changed. Review the current revision before merging.",
+            );
+          const hard = gate.blockers.filter((blocker) => HARD_MERGE_BLOCKERS.has(blocker.kind));
+          if (hard.length > 0) return yield* failure(hard.map((entry) => entry.detail).join(" "));
+          if (gate.policy === "pr-review-merge") {
+            // Readiness covers the one PR it reads; a stack merge would land unchecked layers.
+            if (input.stack)
+              return yield* failure(
+                "Under the merging ship policy, merge one PR at a time: readiness covers only the PR it checks.",
+              );
+            if (!gate.ready)
+              return yield* failure(
+                "Not ready to merge: " + gate.blockers.map((entry) => entry.detail).join(" "),
+              );
+          }
+        }
         if (input.stack) {
           if (input.auto) return yield* failure("Automatic merging is unavailable for a stack.");
           yield* run(() =>

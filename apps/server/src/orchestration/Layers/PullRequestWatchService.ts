@@ -7,6 +7,7 @@ import {
   type OrchestrationThread,
   type PullRequestWatchEntry,
   type PullRequestWatchInput,
+  type ShipPolicy,
 } from "@t3tools/contracts";
 import {
   formatSourceControlPullRequestKey,
@@ -50,6 +51,7 @@ import {
   type PullRequestWatchPolicy,
   type PullRequestWatchTurnWindow,
 } from "../pullRequestWatch.ts";
+import { pullRequestMergeExclusion } from "../../mcp/pullRequestReadiness.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import {
@@ -102,17 +104,15 @@ export const makePullRequestWatchService = Effect.gen(function* () {
   /** The thread's project ship policy, or undefined when it is off or unreadable. */
   const policyFor = (thread: OrchestrationThread) =>
     Option.isNone(settingsService)
-      ? Effect.succeed<PullRequestWatchPolicy | undefined>(undefined)
+      ? Effect.succeed<ShipPolicy | undefined>(undefined)
       : settingsService.value.getSettings.pipe(
-          Effect.map((global): PullRequestWatchPolicy | undefined => {
+          Effect.map((global): ShipPolicy | undefined => {
             // Ship policy is user-only, so the checked-in project file never matters here.
             const { shipPolicy } = resolveProjectSettings({
               global,
               projectId: thread.projectId,
             }).settings;
-            return shipPolicy.mode === "off"
-              ? undefined
-              : { mode: shipPolicy.mode, maxSweepRounds: shipPolicy.maxSweepRounds };
+            return shipPolicy.mode === "off" ? undefined : shipPolicy;
           }),
           Effect.orElseSucceed(() => undefined),
         );
@@ -520,6 +520,10 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       number: number;
       url: string;
       baseBranch: string | null;
+      headRefName: string | null;
+      labels: ReadonlyArray<string>;
+      labelsTruncated: boolean;
+      isDraft: boolean;
     },
     remarks: Parameters<typeof evaluatePullRequestWatch>[2],
     now: number,
@@ -527,8 +531,26 @@ export const makePullRequestWatchService = Effect.gen(function* () {
     Effect.gen(function* () {
       const watched = yield* readThread(row.threadId).pipe(Effect.option);
       // Only a PR the thread opened under the policy is the agent's to push, resolve and merge.
-      const policy =
+      const shipPolicy =
         Option.isSome(watched) && row.watch.authored ? yield* policyFor(watched.value) : undefined;
+      const policy: PullRequestWatchPolicy | undefined =
+        shipPolicy && shipPolicy.mode !== "off"
+          ? {
+              mode: shipPolicy.mode,
+              maxSweepRounds: shipPolicy.maxSweepRounds,
+              mergeBlocked:
+                shipPolicy.mode !== "pr-review-merge"
+                  ? null
+                  : detail.isDraft
+                    ? "it is a draft"
+                    : pullRequestMergeExclusion({
+                        policy: shipPolicy,
+                        headRefName: detail.headRefName,
+                        labels: detail.labels,
+                        labelsTruncated: detail.labelsTruncated,
+                      }),
+            }
+          : undefined;
       const turns = Option.isSome(watched)
         ? yield* ownTurns(watched.value, row.watch.remarksThrough)
         : undefined;
@@ -765,6 +787,10 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         number: ref.number,
         url: detail.url,
         baseBranch: detail.baseRefName,
+        headRefName: detail.headRefName,
+        labels: detail.labels.map((label) => label.name),
+        labelsTruncated: detail.truncatedSections?.includes("labels") ?? false,
+        isDraft: detail.isDraft,
       };
       for (const row of rows)
         if (!(yield* recordReport(row, normalized, remarksRead.value, now))) lastReads.delete(key);

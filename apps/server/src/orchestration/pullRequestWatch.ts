@@ -254,13 +254,18 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
 export interface PullRequestWatchPolicy {
   readonly mode: Exclude<ShipPolicyMode, "off">;
   readonly maxSweepRounds: number;
+  /**
+   * Under `pr-review-merge`, why agents may not merge this PR (an exclusion or a draft), or
+   * null when the merge gate may pass it.
+   */
+  readonly mergeBlocked?: string | null | undefined;
 }
 
 /** What the agent should do about each change, under a ship policy. */
 function policyInstructions(
   changes: ReadonlyArray<PullRequestWatchChange>,
   policy: PullRequestWatchPolicy,
-  context: { readonly baseBranch: string; readonly round: number },
+  context: { readonly baseBranch: string; readonly round: number; readonly passed: boolean },
 ): Array<string> {
   const kinds = new Set(changes.map((change) => change.kind));
   const lines: Array<string> = [];
@@ -276,9 +281,19 @@ function policyInstructions(
     lines.push(
       `- Conflict: merge origin/${context.baseBranch} into the branch (never rebase or force-push), resolve, push.`,
     );
+  const merges = policy.mode === "pr-review-merge" && !policy.mergeBlocked;
   if (kinds.has("checks-passed"))
     lines.push(
-      "- Checks passed: if every comment is answered, report the PR as ready for the user to merge.",
+      merges
+        ? "- Checks passed: once every comment is answered, call pull_request_ready. If it reports ready, merge with pull_request_merge; otherwise address its blockers."
+        : policy.mode === "pr-review-merge"
+          ? `- Checks passed: agents do not merge this PR (${policy.mergeBlocked}). Once every comment is answered, report it as ready for the user to merge.`
+          : "- Checks passed: if every comment is answered, report the PR as ready for the user to merge.",
+    );
+  // An approval or a resolved thread can clear the last blocker after CI went green.
+  else if (merges && context.passed)
+    lines.push(
+      "- Checks are still green: once these are handled, call pull_request_ready again and merge if it reports ready.",
     );
   return lines;
 }
@@ -303,6 +318,7 @@ export function pullRequestWatchMessage(input: {
         ...policyInstructions(changes, policy, {
           baseBranch: input.baseBranch,
           round: Math.max(1, input.report.next.wakes),
+          passed: input.report.next.passed,
         }),
         "F5 keeps watching and wakes you on the next change, so end your turn when you are done; do not poll. Stop only when the PR is merged or handed back.",
       ].join("\n")
