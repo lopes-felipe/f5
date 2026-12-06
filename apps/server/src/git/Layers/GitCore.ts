@@ -3741,12 +3741,19 @@ const makeGitCore = Effect.gen(function* () {
       if (yield* branchExists(cwd, previousBranch)) return false;
       const branchRef = `refs/heads/${branch}`;
       const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
-      const exactRename = rename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const placeholder = previousBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const checkoutName = `(refs/heads/)?${placeholder}`;
+      // A newer checkout of the placeholder invalidates proof from its earlier use.
+      const placeholderTransition = [
+        `^Branch: renamed refs/heads/${placeholder} to `,
+        `^checkout: moving from ${checkoutName} to `,
+        `^checkout: moving from .* to ${checkoutName}$`,
+      ].join("|");
       // The destination can inherit old log entries through git branch --copy.
       // Its newest identity change must be the rename the checkout recorded.
       const reflogs = yield* Effect.forEach(
         [
-          ["HEAD", `^${exactRename}$`],
+          ["HEAD", placeholderTransition],
           [branchRef, "^(Branch: (renamed|copied) |branch: (Created from|Reset to) )"],
         ] as const,
         ([ref, pattern]) =>
