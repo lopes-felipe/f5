@@ -346,10 +346,61 @@ without a target stops every watch in the current thread.
 
 Watches run on the server every two minutes and queue an automatic follow-up when
 checks, conflicts or review activity change. They share reads for the same account
-and PR. Nothing starts watching by default. Stop, archive and PR closure end a watch.
+and PR. Stop, archive and PR closure end a watch.
 Rate limits pause it; eight consecutive read failures end it with a thread notice.
 Ten consecutive comment-only updates also end it to prevent bot loops. Forge
 capabilities determine which check and review facts are available.
+
+Comments by the account F5 uses wake the thread too. F5 marks what it posts, so it
+can tell them apart: an agent's replies through F5's PR tools never wake a thread, and
+comments from F5's PR Hub and F5's posted code reviews always do. An unmarked comment
+from that account, such as one posted on GitHub, wakes the thread unless it was written
+during one of the thread's own turns, so a reply the agent ran with `gh` does not wake it
+again.
+
+When the project's **Agent delivery** (Settings → Git → Shipping) is on, a thread that
+opens a PR, through `pull_request_create` or a `gh pr create` it runs, starts watching
+it automatically. Only these watches follow the delivery policy; a watch on any other
+PR keeps the plain follow-ups and the ten-update limit:
+
+- Each follow-up says what to do: sweep the comments, fix or rerun failed checks, or
+  merge the base branch on a conflict. A passing PR is reported as ready to merge, or,
+  under **Open, review and merge PRs**, checked with `pull_request_ready` and merged.
+  Drafts, release branches and `no-automerge` PRs are always handed back instead.
+- With review in the mode and an auto-review preset set, F5 also starts a Code Review
+  with those models and posts it to the PR. Drafts, release branches, PRs labelled
+  `no-automerge` and PRs already reviewed are skipped.
+- The agent answers **Review rounds before handing back** comment-only updates in a
+  row. If comments keep coming after that, the watch stops with a "needs you" notice
+  instead of waking the agent.
+- When a PR merges, threads watching PRs stacked on its branch are told to record the
+  merge and retarget onto the merged PR's own base branch.
+
+### Merge gate
+
+Agents check a PR with `pull_request_ready` before merging. It lists every blocker:
+
+- failed or running required checks;
+- conflicts, or mergeability the forge is still computing;
+- unresolved review threads;
+- a missing, running or failed auto-review;
+- drafts and exclusions;
+- facts F5 could not confirm, such as a cached read after a forge error;
+- an Agent delivery mode that doesn't include merging, or a PR outside the thread's
+  repository.
+
+The auto-review counts once it has posted its current consolidated review. It may have
+reviewed an earlier commit: the comment sweep after it is expected to push fixes, and a
+new review after each push is up to you (**Review again**).
+
+`pull_request_merge` always refuses release branches (`release/`) and PRs labelled
+`no-automerge`, even when the settings can't be read or the exclusion lists leave them out,
+and when the forge returns only part of the labels. Under **Open, review and merge PRs**,
+it also refuses until `pull_request_ready` passes, reading checks, threads and labels fresh
+on the head it merges, and it merges one PR at a time instead of a whole stack. GitHub
+auto-merge (`auto`) may still wait for checks that are running, but not for checks that
+have not reported yet. Outside that mode, agents merge only when you ask, and PR Hub does
+not need to track the PR.
 
 For watched GitHub.com PRs, start the server with `F5_GITHUB_PR_EVENTS=1` to opt in
 to GitHub's preview event stream. Events trigger a fresh PR read; the two-minute sweep

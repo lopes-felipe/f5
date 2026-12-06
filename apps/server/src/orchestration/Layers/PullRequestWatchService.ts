@@ -7,6 +7,7 @@ import {
   type OrchestrationThread,
   type PullRequestWatchEntry,
   type PullRequestWatchInput,
+  type ShipPolicy,
 } from "@t3tools/contracts";
 import {
   formatSourceControlPullRequestKey,
@@ -41,7 +42,18 @@ import {
   PullRequestWatchError,
   type PullRequestWatchRow,
 } from "../PullRequestWatchStore.ts";
-import { evaluatePullRequestWatch, pullRequestWatchMessage } from "../pullRequestWatch.ts";
+import {
+  evaluatePullRequestWatch,
+  OWN_TURN_GRACE_MS,
+  PULL_REQUEST_WATCH_WAKE_LIMIT,
+  pullRequestWatchMessage,
+  stackedBaseMergedMessage,
+  type PullRequestWatchPolicy,
+  type PullRequestWatchTurnWindow,
+} from "../pullRequestWatch.ts";
+import { pullRequestMergeExclusion } from "../../mcp/pullRequestReadiness.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   readGitHubWatchFingerprint,
   type PullRequestWatchFingerprint,
@@ -60,6 +72,8 @@ interface LastRead {
   readonly inFlight: boolean;
   readonly remarksComplete: boolean;
 }
+/** How long a turn that never recorded an end may have written comments. */
+const ABANDONED_TURN_WINDOW_MS = 30 * 60_000;
 const active = (thread: OrchestrationThread) =>
   !thread.deletedAt && !thread.archivedAt && !thread.settledAt;
 const storageError = () =>
@@ -86,6 +100,52 @@ export const makePullRequestWatchService = Effect.gen(function* () {
   const dispatcher = yield* NextTurnQueueDispatcher;
   const config = yield* ServerConfig;
   const store = yield* makePullRequestWatchStore;
+  const settingsService = yield* Effect.serviceOption(ServerSettingsService);
+  /** The thread's project ship policy, or undefined when it is off or unreadable. */
+  const policyFor = (thread: OrchestrationThread) =>
+    Option.isNone(settingsService)
+      ? Effect.succeed<ShipPolicy | undefined>(undefined)
+      : settingsService.value.getSettings.pipe(
+          Effect.map((global): ShipPolicy | undefined => {
+            // Ship policy is user-only, so the checked-in project file never matters here.
+            const { shipPolicy } = resolveProjectSettings({
+              global,
+              projectId: thread.projectId,
+            }).settings;
+            return shipPolicy.mode === "off" ? undefined : shipPolicy;
+          }),
+          Effect.orElseSucceed(() => undefined),
+        );
+  /**
+   * The thread's turns that could have written comments since `since`, for unmarked comments. A
+   * turn without a recorded end counts as open while it is the session's active turn; an
+   * abandoned one (a crash, or the gap before the projection records its end) gets a bounded
+   * window, so it neither hides the user's comments for good nor turns its own replies fresh.
+   */
+  const ownTurns = (thread: OrchestrationThread, since: string) =>
+    sql<{
+      turn_id: string;
+      requested_at: string;
+      started_at: string | null;
+      completed_at: string | null;
+    }>`SELECT turn_id, requested_at, started_at, completed_at FROM projection_turns WHERE thread_id=${thread.id} AND turn_id IS NOT NULL AND (completed_at IS NULL OR completed_at>=${new Date(Date.parse(since) - OWN_TURN_GRACE_MS).toISOString()})`.pipe(
+      Effect.map(
+        (rows): ReadonlyArray<PullRequestWatchTurnWindow> =>
+          rows.flatMap((row) => {
+            const start = Date.parse(row.started_at ?? row.requested_at);
+            if (!Number.isFinite(start)) return [];
+            const completed = row.completed_at ? Date.parse(row.completed_at) : NaN;
+            const end = Number.isFinite(completed)
+              ? completed
+              : thread.session?.activeTurnId === row.turn_id
+                ? null
+                : start + ABANDONED_TURN_WINDOW_MS;
+            return [{ start, end }];
+          }),
+      ),
+      // Without turn facts, fall back to skipping every comment by the watch's own login.
+      Effect.orElseSucceed(() => undefined),
+    );
   const changes = yield* PubSub.unbounded<ThreadId>();
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
   const gate = yield* Semaphore.make(1);
@@ -159,7 +219,11 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       for (const item of pending.items) {
         if (
           item.status === "dispatching" ||
-          !ids.some((id) => item.command.commandId.startsWith(`watch:${id}:`))
+          !ids.some(
+            (id) =>
+              item.command.commandId.startsWith(`watch:${id}:`) ||
+              item.command.commandId.startsWith(`watch-base:${id}:`),
+          )
         )
           continue;
         yield* queue
@@ -216,7 +280,14 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         })
         .pipe(Effect.ignore);
     });
-  const startWatch = (input: PullRequestWatchInput) =>
+  /**
+   * `authored` is server-only: the ship-policy autopilot sets it for a PR the thread opened, and
+   * it upgrades a watch the agent already started on that PR. No client or tool input reaches it.
+   */
+  const startWatch = (
+    input: PullRequestWatchInput,
+    options: { readonly authored?: boolean } = {},
+  ) =>
     Effect.gen(function* () {
       const thread = yield* readThread(input.threadId);
       if (!active(thread))
@@ -226,7 +297,18 @@ export const makePullRequestWatchService = Effect.gen(function* () {
       const expectedStopGeneration = yield* store.stopGeneration(thread.id);
       const { ref, key } = yield* target(input);
       const existing = yield* store.get(thread.id, key);
-      if (existing) return { threadId: thread.id, key, watch: existing.watch };
+      if (existing) {
+        if (!options.authored || existing.watch.authored)
+          return { threadId: thread.id, key, watch: existing.watch };
+        const at = new Date(yield* Clock.currentTimeMillis).toISOString();
+        const watch = { ...existing.watch, authored: true };
+        if (!(yield* store.replace(existing, watch, at)))
+          return yield* new PullRequestWatchError({
+            message: "The watch changed while F5 updated it. Retry.",
+          });
+        yield* changed(thread.id);
+        return { threadId: thread.id, key, watch };
+      }
       const runtime = yield* (yield* federation()).resolve({ key });
       const detail = yield* runtime.provider.getDetail(ref);
       if (detail.state !== "open")
@@ -250,6 +332,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
           remarkIds: [],
           conflicting: false,
           wakes: 0,
+          ...(options.authored ? { authored: true } : {}),
         },
       });
       yield* changed(thread.id);
@@ -333,18 +416,152 @@ export const makePullRequestWatchService = Effect.gen(function* () {
           );
       }
     });
+  /** Queue a watch message as the thread's next automated turn. */
+  const queueWake = (thread: OrchestrationThread, id: CommandId, text: string, at: string) => {
+    const command = {
+      type: "thread.turn.start" as const,
+      commandId: id,
+      threadId: thread.id,
+      message: {
+        messageId: MessageId.makeUnsafe(id),
+        role: "user" as const,
+        text,
+        attachments: [],
+      },
+      model: thread.model,
+      ...(thread.modelSelection ? { modelSelection: thread.modelSelection } : {}),
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      presentation: "continuation" as const,
+      createdAt: at,
+    };
+    return queue.insertSubmission({
+      submissionId: id,
+      itemId: id,
+      command,
+      submissionSource: "automation",
+      scheduleReason: "pull_request_watch",
+      requestHash: canonicalRequestHash(command),
+      atHead: false,
+    });
+  };
+  /**
+   * After a stacked PR's base merges, wake the threads watching PRs that targeted its branch,
+   * when they opened those PRs under a ship policy, so they record the merge and retarget onto
+   * the merged PR's own base instead of waiting for a conflict.
+   */
+  const wakeStackedDependents = (
+    mergedKey: string,
+    merged: {
+      readonly number: number;
+      readonly url: string;
+      readonly headRefName: string | null;
+      readonly baseRefName: string | null;
+    },
+    pullRequests: ReadonlyArray<{
+      readonly key: string;
+      readonly state: string;
+      readonly baseRefName: string | null;
+    }>,
+    now: number,
+  ) =>
+    Effect.gen(function* () {
+      const mergedRef = parseSourceControlPullRequestKey(mergedKey);
+      const newBase = merged.baseRefName;
+      if (!merged.headRefName || !newBase || !mergedRef) return;
+      const sameRepository = (key: string) => {
+        const ref = parseSourceControlPullRequestKey(key);
+        return (
+          !!ref &&
+          ref.provider === mergedRef.provider &&
+          ref.host === mergedRef.host &&
+          ref.repository === mergedRef.repository
+        );
+      };
+      const dependents = new Set(
+        pullRequests
+          .filter(
+            (pr) =>
+              pr.key !== mergedKey &&
+              pr.state === "open" &&
+              pr.baseRefName === merged.headRefName &&
+              sameRepository(pr.key),
+          )
+          .map((pr) => pr.key),
+      );
+      if (dependents.size === 0) return;
+      const model = yield* engine.getReadModel();
+      const at = new Date(now).toISOString();
+      for (const row of yield* store.all()) {
+        if (!dependents.has(row.key) || !row.watch.authored) continue;
+        const thread = model.threads.find((entry) => entry.id === row.threadId);
+        if (!thread || !active(thread) || !(yield* policyFor(thread))) continue;
+        const number = parseSourceControlPullRequestKey(row.key)?.number;
+        yield* queueWake(
+          thread,
+          CommandId.makeUnsafe(`watch-base:${row.watchId}:${mergedKey}`),
+          stackedBaseMergedMessage({ merged, newBase, oldBase: merged.headRefName, number }),
+          at,
+        ).pipe(
+          Effect.andThen(dispatcher.notify(thread.id)),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not wake a stacked PR's thread", {
+              merged: mergedKey,
+              dependent: row.key,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        );
+      }
+    });
   const recordReport = (
     row: PullRequestWatchRow,
     detail: Parameters<typeof evaluatePullRequestWatch>[1] & {
       number: number;
       url: string;
       baseBranch: string | null;
+      headRefName: string | null;
+      labels: ReadonlyArray<string>;
+      labelsTruncated: boolean;
+      isDraft: boolean;
     },
     remarks: Parameters<typeof evaluatePullRequestWatch>[2],
     now: number,
   ) =>
     Effect.gen(function* () {
-      const report = evaluatePullRequestWatch(row.watch, detail, remarks);
+      const watched = yield* readThread(row.threadId).pipe(Effect.option);
+      // Only a PR the thread opened under the policy is the agent's to push, resolve and merge.
+      const shipPolicy =
+        Option.isSome(watched) && row.watch.authored ? yield* policyFor(watched.value) : undefined;
+      const policy: PullRequestWatchPolicy | undefined =
+        shipPolicy && shipPolicy.mode !== "off"
+          ? {
+              mode: shipPolicy.mode,
+              maxSweepRounds: shipPolicy.maxSweepRounds,
+              mergeBlocked:
+                shipPolicy.mode !== "pr-review-merge"
+                  ? null
+                  : detail.isDraft
+                    ? "it is a draft"
+                    : pullRequestMergeExclusion({
+                        policy: shipPolicy,
+                        headRefName: detail.headRefName,
+                        labels: detail.labels,
+                        labelsTruncated: detail.labelsTruncated,
+                      }),
+            }
+          : undefined;
+      const turns = Option.isSome(watched)
+        ? yield* ownTurns(watched.value, row.watch.remarksThrough)
+        : undefined;
+      // The policy's rounds are all delivered; the batch after the last one hands the PR back.
+      const wakeLimit = policy ? policy.maxSweepRounds + 1 : PULL_REQUEST_WATCH_WAKE_LIMIT;
+      const report = evaluatePullRequestWatch(row.watch, detail, remarks, {
+        ownTurns: turns,
+        wakeLimit,
+      });
+      // Under a ship policy, running out of review rounds hands the PR back instead of waking.
+      const handBack = report.exhausted && policy !== undefined;
       const at = new Date(now).toISOString();
       if (Buffer.byteLength(JSON.stringify(report.next), "utf8") > 65536) {
         if (yield* removeWatch(row)) {
@@ -362,6 +579,7 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         baseBranch: detail.baseBranch ?? "the base branch",
         headSha: report.next.headSha,
         report,
+        policy,
       });
       const applied = yield* sql
         .withTransaction(
@@ -375,35 +593,13 @@ export const makePullRequestWatchService = Effect.gen(function* () {
               ? yield* store.stopExpected(row)
               : yield* store.replace(row, report.next, at);
             if (!updated) return false;
-            if (report.changes.length) {
-              const id = CommandId.makeUnsafe(`watch:${row.watchId}:${row.version}`);
-              const command = {
-                type: "thread.turn.start" as const,
-                commandId: id,
-                threadId: row.threadId,
-                message: {
-                  messageId: MessageId.makeUnsafe(id),
-                  role: "user" as const,
-                  text: message.text,
-                  attachments: [],
-                },
-                model: thread.model,
-                ...(thread.modelSelection ? { modelSelection: thread.modelSelection } : {}),
-                runtimeMode: thread.runtimeMode,
-                interactionMode: thread.interactionMode,
-                presentation: "continuation" as const,
-                createdAt: at,
-              };
-              yield* queue.insertSubmission({
-                submissionId: id,
-                itemId: id,
-                command,
-                submissionSource: "automation",
-                scheduleReason: "pull_request_watch",
-                requestHash: canonicalRequestHash(command),
-                atHead: false,
-              });
-            }
+            if (report.changes.length && !handBack)
+              yield* queueWake(
+                thread,
+                CommandId.makeUnsafe(`watch:${row.watchId}:${row.version}`),
+                message.text,
+                at,
+              );
             return true;
           }),
         )
@@ -414,7 +610,10 @@ export const makePullRequestWatchService = Effect.gen(function* () {
               // The state and queued message roll back together. The hard wake limit still stops a chatty watch.
               if (report.exhausted && (yield* removeWatch(row))) {
                 yield* changed(row.threadId);
-                yield* notice(row, "Stopped watching after ten comment-only updates in a row.");
+                yield* notice(
+                  row,
+                  `Stopped watching after ${policy?.maxSweepRounds ?? PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row.`,
+                );
               }
               return false;
             }),
@@ -422,7 +621,12 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         );
       if (applied) {
         yield* changed(row.threadId);
-        if (report.changes.length) yield* dispatcher.notify(row.threadId);
+        if (handBack)
+          yield* notice(
+            row,
+            `#${detail.number} needs you: comments kept coming after ${policy?.maxSweepRounds ?? 0} review rounds in a row, so F5 stopped waking the agent. Review ${detail.url}, then restart the watch if the agent should continue.`,
+          );
+        else if (report.changes.length) yield* dispatcher.notify(row.threadId);
       }
       return applied;
     });
@@ -537,6 +741,28 @@ export const makePullRequestWatchService = Effect.gen(function* () {
             yield* changed(row.threadId);
             yield* notice(row, `Stopped watching the ${detail.state} PR.`);
           }
+        if (detail.state === "merged")
+          // Best effort: the merged PR's watches are gone, so a failed wake is not retried.
+          yield* wakeStackedDependents(
+            first.key,
+            {
+              number: ref.number,
+              url: detail.url,
+              headRefName: detail.headRefName,
+              baseRefName: detail.baseRefName,
+            },
+            snapshot.pullRequests,
+            now,
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Could not wake the threads of PRs stacked on a merged PR", {
+                    merged: first.key,
+                    cause: Cause.pretty(cause),
+                  }),
+            ),
+          );
         return;
       }
       lastReads.set(key, {
@@ -561,6 +787,10 @@ export const makePullRequestWatchService = Effect.gen(function* () {
         number: ref.number,
         url: detail.url,
         baseBranch: detail.baseRefName,
+        headRefName: detail.headRefName,
+        labels: detail.labels.map((label) => label.name),
+        labelsTruncated: detail.truncatedSections?.includes("labels") ?? false,
+        isDraft: detail.isDraft,
       };
       for (const row of rows)
         if (!(yield* recordReport(row, normalized, remarksRead.value, now))) lastReads.delete(key);

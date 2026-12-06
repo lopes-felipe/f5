@@ -43,12 +43,16 @@ import { ThreadSettlementService } from "./orchestration/Layers/ThreadSettlement
 import { makeTurnGitStatusRefresh } from "./wsServer/turnGitStatusRefresh";
 import { THREAD_SETTLEMENT_WS_METHODS } from "@t3tools/contracts";
 import { PullRequestWatchService } from "./orchestration/Layers/PullRequestWatchService.ts";
+import { isThreadCreatedPullRequestLink } from "./orchestration/pullRequestCreatedLink.ts";
 import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
-import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
+import { ThreadMcpBroker, ThreadToolError } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
+import { makeBuildInfoTool, readOnlyGitRunner } from "./buildInfo.ts";
 import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
+import { reviewStatusFor } from "./mcp/pullRequestReadiness.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { makeThreadImagePublisher } from "./mcp/publishThreadImage.ts";
 import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
 import { ProjectionThreadProposedPlanRepositoryLive } from "./persistence/Layers/ProjectionThreadProposedPlans.ts";
@@ -3095,6 +3099,21 @@ export const createServer = Effect.fn(function* (
           engine: orchestrationEngine,
           attachmentsDir: serverConfig.attachmentsDir,
         });
+        const buildInfoTool = makeBuildInfoTool({
+          startDir: import.meta.dirname,
+          env: process.env,
+          // The server's own Git runs outside any sandbox: harden it like a read-only stage.
+          runGit: readOnlyGitRunner((cwd, args, env) =>
+            runProcess("git", args, {
+              cwd,
+              env,
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+              maxBufferBytes: 64 * 1024,
+              outputMode: "truncate",
+            }),
+          ),
+        });
         const threadContextRepositories = yield* Effect.gen(function* () {
           return {
             messages: yield* ProjectionThreadMessageRepository,
@@ -3125,10 +3144,31 @@ export const createServer = Effect.fn(function* (
                 extensions: prHubExtensions.value,
                 git: gitManager,
                 engine: orchestrationEngine,
+                readiness: {
+                  // Ship policy is user-only, so the checked-in project file never matters.
+                  policyFor: (thread) =>
+                    serverSettings.getSettings.pipe(
+                      Effect.map(
+                        (global) =>
+                          resolveProjectSettings({ global, projectId: thread.projectId }).settings
+                            .shipPolicy,
+                      ),
+                      Effect.orElseSucceed(() => null),
+                    ),
+                  reviewFor: (url) =>
+                    orchestrationEngine
+                      .getReadModel()
+                      .pipe(Effect.map((model) => reviewStatusFor(model.codeReviewWorkflows, url))),
+                },
               }),
               html,
               publishImage,
               themes: themeTools,
+              buildInfo: (cwd, input) =>
+                Effect.tryPromise({
+                  try: () => buildInfoTool(cwd, input),
+                  catch: () => new ThreadToolError({ message: "Could not read build info." }),
+                }),
             }),
           )
           .pipe(Effect.provideService(Scope.Scope, subscriptionsScope), Effect.orDie);
@@ -4607,12 +4647,20 @@ export const createServer = Effect.fn(function* (
       case WS_METHODS.environmentsSuggestHosts:
         return yield* remoteCall((service) => service.suggestHosts());
       case WS_METHODS.environmentsForwardPort: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.forwardPort(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.openCallbackForward(id, remotePort)
+            : service.forwardPort(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsCloseForward: {
-        const { id, remotePort } = request.body;
-        return yield* remoteCall((service) => service.closeForward(id, remotePort));
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.closeCallbackForward(id, remotePort)
+            : service.closeForward(id, remotePort),
+        );
       }
       case WS_METHODS.environmentsAdd: {
         const { _tag, ...settings } = request.body;
@@ -5322,6 +5370,11 @@ export const createServer = Effect.fn(function* (
         const { orchestrationEngine, projectSetupScriptRunner, workspaceTransition } =
           yield* awaitOrchestrationRuntimeForRoute;
         const rawCommand = request.body.command;
+        // These IDs mark a PR the thread opened itself, which starts a watch and an auto-review.
+        if (isThreadCreatedPullRequestLink(rawCommand.commandId))
+          return yield* new RouteRequestError({
+            message: "This command ID is reserved for F5's own pull request links.",
+          });
         const command =
           rawCommand.type === "thread.meta.update"
             ? { ...rawCommand, titleOrigin: "host" as const }

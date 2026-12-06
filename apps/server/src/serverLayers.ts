@@ -11,6 +11,7 @@ import { ProviderContinuationWorkerLive } from "./provider/ProviderContinuationW
 import { McpAppServiceLive } from "./mcpApps/McpAppService.ts";
 import { ThreadSettlementServiceLive } from "./orchestration/Layers/ThreadSettlementService.ts";
 import { PullRequestWatchServiceLive } from "./orchestration/Layers/PullRequestWatchService.ts";
+import { ShipPolicyAutopilotLive } from "./orchestration/Layers/ShipPolicyAutopilot.ts";
 import { StalledTurnContinuationLive } from "./orchestration/Layers/StalledTurnContinuation.ts";
 import { ThreadMcpBroker, ThreadMcpBrokerLive } from "./mcp/threadMcpTools.ts";
 import { PrHubReviewGuideServiceLive } from "./prHub/Layers/PrHubReviewGuideService.ts";
@@ -627,6 +628,9 @@ export function makeServerOrchestrationRuntimeLayer() {
     Layer.provideMerge(gitLayer),
   );
 
+  const pullRequestWatchLayer = PullRequestWatchServiceLive.pipe(
+    Layer.provideMerge(nextTurnQueueDispatcherLayer),
+  );
   return Layer.mergeAll(
     orchestrationLayer,
     threadBackgroundWorkLayer,
@@ -644,7 +648,12 @@ export function makeServerOrchestrationRuntimeLayer() {
     worktreeManagerLayer,
     workspaceTransitionLayer,
     defaultBranchAutoPullLayer,
-    PullRequestWatchServiceLive.pipe(Layer.provideMerge(nextTurnQueueDispatcherLayer)),
+    pullRequestWatchLayer,
+    // Watches and reviews PRs a thread opens, per the project's ship policy.
+    ShipPolicyAutopilotLive.pipe(
+      Layer.provide(pullRequestWatchLayer),
+      Layer.provide(codeReviewWorkflowServiceLayer),
+    ),
     StalledTurnContinuationLive.pipe(
       Layer.provide(nextTurnQueueDispatcherLayer),
       Layer.provide(textGenerationLayer),

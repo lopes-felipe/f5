@@ -8192,8 +8192,9 @@ function createCodeReviewThread({
     model: reviewerSlot.model,
     runtimeMode: DEFAULT_RUNTIME_MODE,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    // Reviewers borrow the checkout and must not rename or recreate its branch.
     branch: null,
-    worktreePath: null,
+    worktreePath: workflow.implementation?.worktreePath ?? null,
     createdAt,
   });
 }
@@ -8201,31 +8202,30 @@ function createCodeReviewThread({
 function implementationReviewPromptArtifact(
   workflow: PlanningWorkflow,
 ): Parameters<typeof buildCodeReviewPrompt>[0]["reviewArtifact"] {
-  const artifact = workflow.implementation?.reviewArtifact;
+  const implementation = workflow.implementation;
+  const artifact = implementation?.reviewArtifact;
+  const source = {
+    workflowId: workflow.id,
+    stage: "implementation",
+    ...(implementation?.implementationTurnId
+      ? { turnId: implementation.implementationTurnId }
+      : {}),
+  } as const;
+  const worktreePath = implementation?.worktreePath ?? undefined;
   return artifact
     ? {
         patchText: artifact.patchText,
         fullPatchHash: artifact.fullPatchHash,
         truncated: artifact.truncated,
         truncationReason: artifact.truncationReason,
-        source: {
-          workflowId: workflow.id,
-          stage: "implementation",
-          ...(workflow.implementation?.implementationTurnId
-            ? { turnId: workflow.implementation.implementationTurnId }
-            : {}),
-        },
+        source,
+        worktreePath,
       }
     : {
         patchText:
-          "The implementation delta is in the current workspace. Inspect it with read-only Git commands, including committed, staged, unstaged, and untracked changes. If the workspace contains nested Git repositories, inspect every repository affected by the implementation.",
-        source: {
-          workflowId: workflow.id,
-          stage: "implementation",
-          ...(workflow.implementation?.implementationTurnId
-            ? { turnId: workflow.implementation.implementationTurnId }
-            : {}),
-        },
+          "Inspect the implementation delta with read-only Git commands, including committed, staged, unstaged, and untracked changes. If the workspace contains nested Git repositories, inspect every repository affected by the implementation.",
+        source,
+        worktreePath,
       };
 }
 
