@@ -742,6 +742,11 @@ keeps these references when creating activities and still extracts other MCP ima
 | Codex Sky        | `codex-computer` | Proxy to `SkyComputerUseClient mcp` (spike only)               | Foreground, per call             | No record      |
 | Claude built-in  | none             | The CLI starts computer use only in interactive terminals      | n/a                              | Not applicable |
 
+On Windows, F5's provider-native Chrome controls are unavailable. Use the official
+Claude in Chrome extension with Claude Code or the official ChatGPT extension with
+the ChatGPT app. F5's planned validation targets an interactive Windows 11 x64
+desktop with Chrome Stable. See the [Windows feasibility report](computer-certification/windows-provider-chrome-feasibility.md).
+
 ### Single certification source
 
 `packages/shared/src/providerIntegrationCertification.ts` embeds the records in

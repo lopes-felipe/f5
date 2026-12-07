@@ -4,7 +4,10 @@ import {
   WS_CHANNELS,
   WS_METHODS,
 } from "@t3tools/contracts";
-import { integrationUnavailableDetail } from "@t3tools/shared/providerIntegrationCertification";
+import {
+  integrationRuntimeSupportsPlatform,
+  integrationUnavailableDetail,
+} from "@t3tools/shared/providerIntegrationCertification";
 import { Effect, FileSystem, Option, Path, Struct } from "effect";
 import type { WebSocket } from "ws";
 
@@ -353,17 +356,28 @@ export const previewRoutes = ({
         const provider = instance?.driverKind === "codex" ? "codex" : "claude";
         const enabled =
           provider === "claude" ? settings.enableClaudeInChrome : settings.enableCodexChrome;
+        const integration = provider === "claude" ? "claude-chrome" : "codex-chrome";
+        if (
+          instance?.adapter.getChromeReadiness &&
+          !integrationRuntimeSupportsPlatform(integration, process.platform)
+        ) {
+          const reason = integrationUnavailableDetail(integration, process.platform, process.arch);
+          return {
+            providerInstanceId: request.providerInstanceId,
+            provider,
+            eligibility: enabled ? ("unavailable" as const) : ("off" as const),
+            certificationUnavailable: true,
+            ...(reason ? { reason } : {}),
+            checkedAt,
+          };
+        }
         // Disabled instances and settings answer cheaply without touching disk; a closed
         // certification gate is static, so its reason is reported even while off.
         if (!instance?.enabled || !enabled || !instance.adapter.getChromeReadiness) {
           const reason =
             instance && !instance.adapter.getChromeReadiness
               ? "This agent has no provider-native Chrome integration."
-              : integrationUnavailableDetail(
-                  provider === "claude" ? "claude-chrome" : "codex-chrome",
-                  process.platform,
-                  process.arch,
-                );
+              : integrationUnavailableDetail(integration, process.platform, process.arch);
           return {
             providerInstanceId: request.providerInstanceId,
             provider,
