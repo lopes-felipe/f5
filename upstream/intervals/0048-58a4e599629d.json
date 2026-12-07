@@ -1,0 +1,390 @@
+{
+  "baseSha": "c15bce5193fe7bc57069ab08fbd2e194fb33efbc",
+  "commits": [
+    {
+      "pr": 45598,
+      "sha": "58a4e599629d8cb5eaf8e61145ce8c790e4b1236",
+      "subject": "fix(cli): t3 doctor no longer prints \"1 superseded events removed.\" (#45598)",
+      "topic": "pr-45598"
+    },
+    {
+      "pr": 45591,
+      "sha": "2c50ff440cb54614508e39c7cea52246c681754a",
+      "subject": "fix(forgejo): single-page issue lists and pickers no longer claim more items (#45591)",
+      "topic": "pr-45591"
+    },
+    {
+      "pr": 45592,
+      "sha": "dfb903f5012d74467528ec1d3cf2fb2dda6af463",
+      "subject": "fix(server): selected-file commits keep refusing a merge when the project folder is a symlink (#45592)",
+      "topic": "pr-45592"
+    },
+    {
+      "pr": 45590,
+      "sha": "6525dae995d25a931d274ddcf2c0a5a897a21052",
+      "subject": "fix(codex): stopped partial plans no longer remain streaming (#45590)",
+      "topic": "pr-45590"
+    },
+    {
+      "pr": 45593,
+      "sha": "8d6ba2f2e2ee70f9f760ba3b1197be1ab3f2049b",
+      "subject": "fix(web): saving another keybinding keeps an unfinished new keybinding row (#45593)",
+      "topic": "pr-45593"
+    },
+    {
+      "pr": 45566,
+      "sha": "c0b79173ab41c61c5341b19620e2a7468ce9543c",
+      "subject": "fix(shared): count words separated by zero-width spaces when choosing text direction (#45566)",
+      "topic": "pr-45566"
+    },
+    {
+      "pr": 45583,
+      "sha": "4ae8e8de74ea332365a96bc942370e9cffb9e7c0",
+      "subject": "fix(web): focus the merged cell when spreadsheet navigation skips a hidden column (#45583)",
+      "topic": "pr-45583"
+    },
+    {
+      "pr": 45553,
+      "sha": "5dd58c09c0703a48e4cabfd64c2768239d2014f6",
+      "subject": "fix(web): invalid When expression blocks visual keybinding edits (#45553)",
+      "topic": "pr-45553"
+    },
+    {
+      "pr": 45584,
+      "sha": "eeb12a1bf4e0b63740ce96300607a5ff16c0d687",
+      "subject": "fix(client-runtime): keep durable environment streams alive across in-place catalog updates (#45584)",
+      "topic": "pr-45584"
+    },
+    {
+      "pr": 45582,
+      "sha": "ec111d006e198bce58a91b857350e7bff403e657",
+      "subject": "fix(server): whole-word search finds non-ASCII words past 100 partial lines (#45582)",
+      "topic": "pr-45178"
+    },
+    {
+      "pr": 45573,
+      "sha": "722a1732c7a25ab87104c7bc8e72f3449121d6c3",
+      "subject": "fix(web): stop linking GitHub bot comment authors to missing profiles (#45573)",
+      "topic": "pr-45573"
+    },
+    {
+      "pr": 45574,
+      "sha": "7985efcbe7a7ec4b8823be257934037f5279c682",
+      "subject": "fix(shared): thread titles no longer cut a flag emoji in half (#45574)",
+      "topic": "pr-45086"
+    },
+    {
+      "pr": 45577,
+      "sha": "09cc6da895b02f868a770f7035d3f6c27df0d2ff",
+      "subject": "fix(web): closing Usage with its shortcut returns focus to the opener (#45577)",
+      "topic": "pr-45577"
+    },
+    {
+      "pr": 45565,
+      "sha": "63f7db7327749d310f6ce9d78c0b1910073a6f13",
+      "subject": "fix(server): repeated thread actions no longer stay pending in clients (#45565)",
+      "topic": "pr-45565"
+    },
+    {
+      "pr": 45568,
+      "sha": "c2d5c2d1c15adad025c2ff83c5b853f2cbf5b062",
+      "subject": "fix(shared): preserve inner quote punctuation when highlighting message results (#45568)",
+      "topic": "pr-45568"
+    },
+    {
+      "pr": 45559,
+      "sha": "213cd2e025cedc4a94b197105a016fb6dbe095f7",
+      "subject": "fix: keep RTF footnotes and text boxes after blank source lines (#45559)",
+      "topic": "pr-44886"
+    },
+    {
+      "pr": 45531,
+      "sha": "7fe33cc4833839eda4e090aee96d16cf5603849f",
+      "subject": "fix: a machine overloaded on both CPU and I/O no longer reads \"Machine overloaded · Machine overloaded\" (#45531)",
+      "topic": "pr-45531"
+    },
+    {
+      "pr": 45554,
+      "sha": "c63dd2fc73885dc194e4ca5669c45ba6fc498ca1",
+      "subject": "fix(shared): keep Devanagari conjuncts intact in automatic project monograms (#45554)",
+      "topic": "pr-45554"
+    },
+    {
+      "pr": 45512,
+      "sha": "e643c67c557a7425b277bf93444e5797f879e70b",
+      "subject": "fix(mobile,web): preserve comma-containing environment IDs in limits refresh (#45512)",
+      "topic": "pr-45512"
+    },
+    {
+      "pr": 45560,
+      "sha": "7c4f88239e968328a36bb84ae9f0acdceb2355e4",
+      "subject": "fix(server): scheduled worktree tasks in non-Git projects run at the root when they fire (#45560)",
+      "topic": "pr-45560"
+    },
+    {
+      "pr": 45546,
+      "sha": "6d7c454498ba5cd9b831348f5e44ffa94a8df4c3",
+      "subject": "fix(web): copy inline PNGs whose MIME parameter contains the word base64 (#45546)",
+      "topic": "pr-45546"
+    },
+    {
+      "pr": 45541,
+      "sha": "1bda434b6e42587dd0ba9d07e084016fd5b59a8a",
+      "subject": "fix(web): Enter advances or submits the Add provider identity step (#45541)",
+      "topic": "pr-45541"
+    },
+    {
+      "pr": 45536,
+      "sha": "42a56fca4659e6ede8e4978d57011dce8ccc1ba9",
+      "subject": "fix(web): use the numbered fallback for blank OpenDocument preview names (#45536)",
+      "topic": "pr-45536"
+    },
+    {
+      "pr": 45534,
+      "sha": "d17aa43c8280e7e38f426646424789e00ecff72b",
+      "subject": "fix(shared): count words separated by an unspaced em dash in text direction (#45534)",
+      "topic": "pr-45534"
+    },
+    {
+      "pr": 45537,
+      "sha": "ec70360f12d9b911d1a14394a51b97a0e3a628f6",
+      "subject": "fix(web): apply the TSV record size limit to the final unterminated record (#45537)",
+      "topic": "pr-45537"
+    },
+    {
+      "pr": 45539,
+      "sha": "c6186cf0dd961a1177141e743a2f5e6f80088f71",
+      "subject": "fix(web): Enter in custom model editor text inputs saves the edit (#45539)",
+      "topic": "pr-45539"
+    },
+    {
+      "pr": 45516,
+      "sha": "f891a3cb8cd5dd462157e619d4242f99242f01ca",
+      "subject": "perf(server): avoid enumerating active threads' checkpoint refs during cleanup (#45516)",
+      "topic": "pr-45516"
+    },
+    {
+      "pr": 45525,
+      "sha": "cf1f69c289c969f193de9ea7d4240a532c7fe3a0",
+      "subject": "fix(web): stop listing TAR files replaced by unsupported members (#45525)",
+      "topic": "pr-45525"
+    },
+    {
+      "pr": 45342,
+      "sha": "dfaeb82a297ccccbb61b5aff22bef0fbc3702a1e",
+      "subject": "fix(client-runtime): handle combined -o/-O options with -c in shell command labels (#45342)",
+      "topic": "pr-45272"
+    },
+    {
+      "pr": 45526,
+      "sha": "219c7bed330c6bb759d9a78cb46c8d4b52c6ff2b",
+      "subject": "fix(web): mark invalid provider environment variable names (#45526)",
+      "topic": "pr-45526"
+    },
+    {
+      "pr": 45521,
+      "sha": "7a00a2bc735a2f00eeb5ba1e9f495edd92a72e86",
+      "subject": "fix(web): font family fields trim whitespace before saving (#45521)",
+      "topic": "pr-45521"
+    },
+    {
+      "pr": 45506,
+      "sha": "acd9812dcaa2f7e0e32a766d2ffb276cebaa4b8a",
+      "subject": "fix(server): remove evicted terminals from connected clients (#45506)",
+      "topic": "pr-45506"
+    },
+    {
+      "pr": 45524,
+      "sha": "fe42d5d59adab63661aadec5a4249c9d40082106",
+      "subject": "fix(mobile): iOS Quote sheet scrolls the comment field above the keyboard (#45524)",
+      "topic": "pr-45524"
+    },
+    {
+      "pr": 45460,
+      "sha": "4188cfff1b26ba482cab76c3b975ab11350ed4b5",
+      "subject": "fix(desktop): reuse unchanged fonts and models in macOS updates (#45460)",
+      "topic": "pr-45460"
+    },
+    {
+      "pr": 45517,
+      "sha": "72d8155f7766ea502759dbbbef94c014db553ca7",
+      "subject": "fix(web): editing Theme JSON clears stale import errors (#45517)",
+      "topic": "pr-45517"
+    },
+    {
+      "pr": 45509,
+      "sha": "521056e3a55fd1299e4e74ffe350b5f045191dc9",
+      "subject": "fix(server): t3_thread_read no longer splits a surrogate pair at textOffset (#45509)",
+      "topic": "pr-45509"
+    },
+    {
+      "pr": 45508,
+      "sha": "579b5f4ae9214d6ca917062a02ef6fc3c4e54fa9",
+      "subject": "fix(shared): accept GitHub repository links with README queries or fragments (#45508)",
+      "topic": "pr-45508"
+    },
+    {
+      "pr": 42298,
+      "sha": "2c9b6062ecd2321f32f55d047bf289f65311846e",
+      "subject": "fix(mobile): a failed Issues next page waits for Try again instead of retrying on scroll (#42298)",
+      "topic": "pr-42298"
+    },
+    {
+      "pr": 45501,
+      "sha": "6ea2ee89179ca69853500864eda8b57150278ba7",
+      "subject": "fix(server): opening the browser falls back on Linux when PATH ends in a file (#45501)",
+      "topic": "pr-45501"
+    },
+    {
+      "pr": 45496,
+      "sha": "d44762945a0ed73785345e15220d98fd0abe11e0",
+      "subject": "fix(mobile): the merge button tells screen readers \"1 stack layer\", not \"1 stack layers\" (#45496)",
+      "topic": "pr-45496"
+    },
+    {
+      "pr": 45499,
+      "sha": "3257af75e36700b86aaf65ed96c9f60622af6bdb",
+      "subject": "fix(server): thread search skips link addresses written in angle brackets (#45499)",
+      "topic": "pr-45271"
+    },
+    {
+      "pr": 45500,
+      "sha": "918ee368a95a5d14649ad75574a7fde67af579b2",
+      "subject": "fix(web): keep every selected cell when copying part of a Markdown table (#45500)",
+      "topic": "pr-44900"
+    },
+    {
+      "pr": 45492,
+      "sha": "a39f9b57cb0e7f4e2ed817e20597ccb56ade736e",
+      "subject": "fix(server): keep starting terminals available for reattachment (#45492)",
+      "topic": "pr-45492"
+    },
+    {
+      "pr": 45497,
+      "sha": "504d1240e85a76d077aae582950edb318da98762",
+      "subject": "fix(shared): preserve the selected digit when uppercasing project monograms (#45497)",
+      "topic": "pr-45497"
+    },
+    {
+      "pr": 45450,
+      "sha": "d8f480add0d8c2d50abd16b5955e6ecf89fae1a3",
+      "subject": "fix(server): partitioned Codex models_cache files no longer break shadow homes (#45450)",
+      "topic": "pr-45450"
+    },
+    {
+      "pr": 45478,
+      "sha": "f583694914117e0b8375887404f20d89cdcb7cb4",
+      "subject": "fix(web): stop PR checks popover clicks and keys from selecting the row (#45478)",
+      "topic": "pr-45478"
+    },
+    {
+      "pr": 45482,
+      "sha": "407d2c70661b07153cbd4cffba092db74020e4d5",
+      "subject": "fix(server): content search includes folders re-included by .ignore before the index is ready (#45482)",
+      "topic": "pr-45482"
+    },
+    {
+      "pr": 45485,
+      "sha": "f6acd8c116224a63b3d610eb5e6113a6bd482eae",
+      "subject": "fix(server): browser preview tab titles no longer end in half an emoji (#45485)",
+      "topic": "pr-45485"
+    },
+    {
+      "pr": 45483,
+      "sha": "7cb8305e3a99da343b964a31baa9e2ab340f2465",
+      "subject": "fix(web): highlight linked review verdict rows in pull request timeline (#45483)",
+      "topic": "pr-45483"
+    },
+    {
+      "pr": 45475,
+      "sha": "605133d479a74d0051b102f1099ef80033ff705c",
+      "subject": "fix(speech): accept valid multibyte dictionaries in transcription requests (#45475)",
+      "topic": "pr-45475"
+    },
+    {
+      "pr": 45480,
+      "sha": "1afab281c8606cee7f3a3ec99e8b8c7dd4ddcd40",
+      "subject": "fix(contracts): preserve Unicode whitespace in VCS ref list queries (#45480)",
+      "topic": "pr-45480"
+    },
+    {
+      "pr": 45481,
+      "sha": "6c66b44dc00c65af26f46b4f1560399dc34b0dc4",
+      "subject": "fix(server): file search no longer lists nested worktree files as .worktrees/x/./path (#45481)",
+      "topic": "pr-45481"
+    },
+    {
+      "pr": 45476,
+      "sha": "9677111b7495cffa3673599e6ff871eabd994fcc",
+      "subject": "fix(client-runtime): leave statement terminators out of PowerShell call-operator labels (#45476)",
+      "topic": "pr-44519"
+    },
+    {
+      "pr": 42115,
+      "sha": "ce39d461140443cd563ddb0718afd9209237d8f9",
+      "subject": "fix(server): t3_thread_launch replay keeps the launched thread's modelSelection (#42115)",
+      "topic": "pr-42115"
+    },
+    {
+      "pr": 45470,
+      "sha": "aaa69f0bad4fd369c8ed7e358f645b4047bd10c9",
+      "subject": "fix(shared): preserve hyperlink labels terminated by the C1 string terminator (#45470)",
+      "topic": "pr-44488"
+    },
+    {
+      "pr": 45469,
+      "sha": "fe10f4b995b8731893896631ce2dfe7506f47ff8",
+      "subject": "fix(web): Thread Details branch picker respects forced new-worktree mode (#45469)",
+      "topic": "pr-45469"
+    },
+    {
+      "pr": 45463,
+      "sha": "533019332e149b2fc31021483bbc63c5c0677a49",
+      "subject": "fix(shared): keep proposed plan titles that contain a Unicode line separator (#45463)",
+      "topic": "pr-44518"
+    },
+    {
+      "pr": 45468,
+      "sha": "84ac0eb2d28c77b6f3d35dd1954e5b41fc195ed1",
+      "subject": "fix(web): anchor upward-dragged diff comments below the selected range (#45468)",
+      "topic": "pr-45468"
+    },
+    {
+      "pr": 45465,
+      "sha": "acf63121cf0dcc43afee109e91e33943238995bc",
+      "subject": "fix(server): env shebang file icon follows the program env runs (#45465)",
+      "topic": "pr-45022"
+    },
+    {
+      "pr": 45443,
+      "sha": "44fd41b474b00e964daae1c3b0cbd81164e5cc15",
+      "subject": "fix(client-runtime): retry saving repeated direct routes (#45443)",
+      "topic": "pr-45443"
+    },
+    {
+      "pr": 45454,
+      "sha": "d46deae471445ef90ddb5559f4ee64218fb0a09e",
+      "subject": "fix(desktop): close the SSH tunnel when its first save fails (#45454)",
+      "topic": "pr-45454"
+    },
+    {
+      "pr": 45455,
+      "sha": "f9583b1d2e4cf21e7d7cb39126ab8bd30320a7fe",
+      "subject": "fix(mobile): workspace PDFs with # or ? in the name get the Open PDF menu item (#45455)",
+      "topic": "pr-45455"
+    },
+    {
+      "pr": 45458,
+      "sha": "defcc4d77aeb1e706433406f887074941f59c8da",
+      "subject": "fix(web): keep pull request dialog focused when opened from branch selector (#45458)",
+      "topic": "pr-45458"
+    }
+  ],
+  "count": 63,
+  "createdAt": "2026-11-29T17:53:39.349Z",
+  "digest": "19583e6ebb8e0d30dff1834ee0b7ad2269b5cad05622300eebd8de53f97c9782",
+  "interval": 48,
+  "schemaVersion": 8,
+  "selection": "first-parent",
+  "targetSha": "58a4e599629d8cb5eaf8e61145ce8c790e4b1236"
+}
