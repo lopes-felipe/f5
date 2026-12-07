@@ -5,6 +5,7 @@ import { isPreparedComputerEvent } from "../../provider/prepareAutomationRuntime
 import { computerToolHeading } from "@t3tools/shared/computerAction";
 import { automationEventSanitizer } from "@t3tools/shared/automationActivitySanitizer";
 import { createHash } from "node:crypto";
+import { parseWorkflowFindingOutput } from "../workflowFindingProtocol.ts";
 
 import {
   parseThreadSegmentFromAttachmentId,
@@ -2324,6 +2325,13 @@ export function runtimeEventToActivities(
     }
 
     case "task.completed": {
+      const summary = event.payload.summary;
+      const report =
+        event.provider === "claudeAgent" &&
+        event.payload.status === "completed" &&
+        summary?.includes("f5-findings-v1")
+          ? parseWorkflowFindingOutput(summary, "findings")
+          : null;
       return [
         {
           id: event.eventId,
@@ -2341,6 +2349,7 @@ export function runtimeEventToActivities(
             ...(event.payload.runId ? { runId: event.payload.runId } : {}),
             status: event.payload.status,
             ...(event.payload.summary ? { detail: truncateDetail(event.payload.summary) } : {}),
+            ...(report?.coverage === "structured" ? { subagentFindings: report.metadata } : {}),
             ...(event.payload.usage !== undefined ? { usage: event.payload.usage } : {}),
           },
           turnId: toTurnId(event.turnId) ?? null,

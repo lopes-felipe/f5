@@ -27,6 +27,7 @@ import { ProviderStartOptions } from "../providerStartOptions";
 import { ProjectIcon } from "../project";
 import { ThreadEnvMode } from "../threadEnvMode";
 import { UsageTurnFact } from "../usage";
+import { WorkflowAttribution } from "../workflowBenchmark";
 import {
   ApprovalRequestId,
   CheckpointRef,
@@ -507,6 +508,8 @@ export const ThreadTurnStartCommand = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   /** Server-only identity; intentionally absent from ClientThreadTurnStartCommand. */
   continuationRequestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  workflowAttribution: Schema.optional(WorkflowAttribution),
+  workflowContinuationTurnId: Schema.optional(TurnId),
 
   type: Schema.Literal("thread.turn.start"),
   commandId: CommandId,

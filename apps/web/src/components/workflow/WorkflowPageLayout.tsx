@@ -1,7 +1,8 @@
-import type { ProjectId } from "@t3tools/contracts";
+import type { ProjectId, WorkflowRunKind } from "@t3tools/contracts";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CircleAlertIcon, CircleIcon, LoaderIcon, type LucideIcon } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatUsd } from "../../lib/formatUsd";
@@ -20,6 +21,13 @@ import { AppTitlebar } from "../AppTitlebar";
 import { ProjectIcon } from "../ProjectIcon";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { WorkflowBoard } from "./WorkflowBoard";
+import { WorkflowBenchmark } from "./WorkflowBenchmark";
+import {
+  initialBenchmarkView,
+  readBenchmarkBookmark,
+  restoreBenchmarkScroll,
+  saveBenchmarkBookmark,
+} from "./workflowBenchmarkViewState";
 import { WorkflowStatusAnnouncer } from "./WorkflowStatusAnnouncer";
 import { computeWorkflowRunTelemetry } from "./workflowTelemetry";
 import { WorkflowTelemetryBar } from "./WorkflowTelemetryBar";
@@ -122,9 +130,9 @@ export function WorkflowPageNotFound() {
  * actions, the steps (a board of phase columns at `lg+`, a list below), then
  * the run's artifacts.
  */
-export function WorkflowPageLayout(props: {
-  readonly workflowId?: string | undefined;
+interface WorkflowPageLayoutProps {
   readonly projectId: ProjectId;
+  readonly workflowId?: string | undefined;
   readonly workflowType: WorkflowTypeValue;
   /** Type crumb text, e.g. "Feature", "Code Review" or "Document · RFC". */
   readonly typeLabel: string;
@@ -140,8 +148,28 @@ export function WorkflowPageLayout(props: {
   /** Overrides the breakpoint switch (board at `lg+`, list below). */
   readonly view?: WorkflowPageView | undefined;
   readonly children: ReactNode;
-}) {
+}
+
+export function WorkflowPageLayout(props: WorkflowPageLayoutProps) {
+  const runKind = props.workflowType === "document" ? "planning" : props.workflowType;
+  const runKey = `${runKind}:${props.workflowId}`;
+  return <WorkflowPageContent key={runKey} {...props} runKind={runKind} runKey={runKey} />;
+}
+
+function WorkflowPageContent(
+  props: WorkflowPageLayoutProps & { readonly runKind: WorkflowRunKind; readonly runKey: string },
+) {
   const navigate = useNavigate();
+  const client = useContext(QueryClientContext);
+  const [bookmark] = useState(() =>
+    client && props.workflowId ? readBenchmarkBookmark(client, props.runKey) : undefined,
+  );
+  const [benchmarkView, setBenchmarkView] = useState(() => bookmark?.view ?? initialBenchmarkView);
+  const benchmarkTrigger = useRef<HTMLButtonElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (bookmark && viewport.current) return restoreBenchmarkScroll(viewport.current, bookmark);
+  }, [bookmark]);
   const project = useWorkflowProject(props.projectId);
   const isWide = useMediaQuery("lg");
   const view = props.view ?? (isWide ? "board" : "list");
@@ -159,9 +187,19 @@ export function WorkflowPageLayout(props: {
   // Show elapsed in the header only when the telemetry bar is absent, avoiding duplicate figures.
   const showHeaderElapsed = telemetry.totalSteps === 0;
   const cost =
-    props.totalCostUsd !== null && props.totalCostUsd !== undefined && props.totalCostUsd > 0
+    props.totalCostUsd !== null && props.totalCostUsd !== undefined
       ? formatUsd(props.totalCostUsd)
       : null;
+  const benchmark =
+    client && props.workflowId ? (
+      <WorkflowBenchmark
+        runKind={props.runKind}
+        workflowId={props.workflowId}
+        view={benchmarkView}
+        setView={setBenchmarkView}
+        triggerRef={benchmarkTrigger}
+      />
+    ) : null;
 
   return (
     <div
@@ -211,7 +249,21 @@ export function WorkflowPageLayout(props: {
         onClose={() => void navigate({ to: "/" })}
         closeLabel="Close workflow"
       />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
+      <div
+        ref={viewport}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
+        onClickCapture={(event) => {
+          if (event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey)
+            return;
+          if (
+            client &&
+            event.target instanceof Element &&
+            event.target.closest("a[data-benchmark-thread-link]")
+          ) {
+            saveBenchmarkBookmark(client, props.runKey, benchmarkView, event.currentTarget);
+          }
+        }}
+      >
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 pt-4 pb-10">
           <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
             <div className="min-w-0">
@@ -223,7 +275,28 @@ export function WorkflowPageLayout(props: {
                 className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui text-muted-foreground"
               >
                 <span>{props.statusLabel}</span>
-                {cost ? (
+                {benchmark ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      className="tabular-nums underline-offset-2 hover:underline"
+                      aria-label={
+                        cost
+                          ? `Budget spend ${cost}, open workflow benchmark`
+                          : "Open workflow benchmark"
+                      }
+                      title={cost ? "Budget spend" : undefined}
+                      onClick={() => {
+                        setBenchmarkView((view) => ({ ...view, open: true }));
+                        benchmarkTrigger.current?.scrollIntoView({ block: "nearest" });
+                        benchmarkTrigger.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {cost ?? "Workflow benchmark"}
+                    </button>
+                  </>
+                ) : cost ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{cost}</span>
@@ -256,14 +329,20 @@ export function WorkflowPageLayout(props: {
                 threadById={props.threadById}
                 stepTelemetryByKey={telemetry.stepTelemetryByKey}
               />
-              <main className="flex min-w-0 flex-col gap-6">{props.children}</main>
+              <main className="flex min-w-0 flex-col gap-6">
+                {benchmark}
+                {props.children}
+              </main>
             </>
           ) : (
             <div className="grid min-w-0 gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
               <aside className="min-w-0 rounded-xl border border-border bg-card p-2">
                 <WorkflowTimelinePhaseList phases={props.phases} threadById={props.threadById} />
               </aside>
-              <main className="flex min-w-0 flex-col gap-6">{props.children}</main>
+              <main className="flex min-w-0 flex-col gap-6">
+                {benchmark}
+                {props.children}
+              </main>
             </div>
           )}
         </div>

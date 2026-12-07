@@ -34,6 +34,7 @@ import { isDeletedWorkflow } from "@t3tools/shared/workflowArchive";
 
 import {
   getFinishedConsumableLatestTurn,
+  getFinishedWorkflowReport,
   type WorkflowFitThread,
   workflowPromptFitError,
 } from "../workflowSharedUtils.ts";
@@ -481,7 +482,7 @@ export function markReviewCompleted(
   threadId: ThreadId,
   updatedAt: string,
   turnId: TurnId,
-  assistantMessageId: string,
+  assistantMessageId: string | null,
 ): PlanningWorkflow {
   const reviewedBranch = requirePlanningBranch(workflow, branchId);
   const review = reviewedBranch.reviews.find((entry) => entry.threadId === threadId);
@@ -798,7 +799,7 @@ export function markCodeReviewsRunning(
 export function markCodeReviewCompleted(
   workflow: PlanningWorkflow,
   threadId: ThreadId,
-  turn: NonNullable<ReturnType<typeof getFinishedConsumableLatestTurn>>,
+  turn: NonNullable<ReturnType<typeof getFinishedWorkflowReport>>,
   updatedAt: string,
 ): PlanningWorkflow {
   if (!workflow.implementation) {

@@ -47,6 +47,7 @@ import {
   NextTurnQueueSummary,
 } from "./nextTurnQueue";
 import { ORCHESTRATION_WS_CHANNELS, OrchestrationEvent } from "./orchestration";
+import { WorkflowBenchmarkChanged } from "./workflowBenchmark";
 import { DiscoveredLocalServerList, PreviewEvent } from "./preview";
 import {
   PreviewAutomationOwnerReleased,
@@ -68,6 +69,7 @@ export { WS_METHODS } from "./wsMethods";
 export { WebSocketRequest } from "./wsRequests";
 
 export const WS_CHANNELS = {
+  workflowBenchmarkChanged: "workflowPlatform.benchmarkChanged",
   environmentsUpdated: "environments.updated",
   scheduledTasksChanged: "scheduledTasks.changed",
   profilesUpdated: "profiles.updated",
@@ -187,6 +189,7 @@ export const WsWelcomePayload = Schema.Struct({
 export type WsWelcomePayload = typeof WsWelcomePayload.Type;
 
 export interface WsPushPayloadByChannel {
+  readonly [WS_CHANNELS.workflowBenchmarkChanged]: typeof WorkflowBenchmarkChanged.Type;
   readonly [WS_CHANNELS.environmentsUpdated]: readonly (typeof RemoteEnvironmentView.Type)[];
   readonly [WS_CHANNELS.mobileAccessStatusUpdated]: MobileAccessStatus;
   readonly [PR_WATCH_CHANGED_CHANNEL]: typeof PullRequestWatchChanged.Type;
@@ -455,6 +458,7 @@ export const WsPushUpstreamPortsChanged = makeWsPushSchema(
 );
 
 export const WsPushChannelSchema = Schema.Literals([
+  WS_CHANNELS.workflowBenchmarkChanged,
   WS_CHANNELS.mobileAccessStatusUpdated,
   WS_CHANNELS.profilesUpdated,
   WS_CHANNELS.environmentsUpdated,
@@ -502,6 +506,7 @@ export const WsPushChannelSchema = Schema.Literals([
 export type WsPushChannelSchema = typeof WsPushChannelSchema.Type;
 
 export const WsPush = Schema.Union([
+  makeWsPushSchema(WS_CHANNELS.workflowBenchmarkChanged, WorkflowBenchmarkChanged),
   makeWsPushSchema(WS_CHANNELS.mobileAccessStatusUpdated, MobileAccessStatus),
   WsPushProfilesUpdated,
   WsPushEnvironmentsUpdated,

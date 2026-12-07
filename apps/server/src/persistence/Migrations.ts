@@ -222,6 +222,9 @@ import Migration0186 from "./Migrations/186_NextTurnQueueHolds.ts";
 import Migration0187 from "./Migrations/187_CheckpointCaptureAttempts.ts";
 import Migration0188 from "./Migrations/188_QueueSendConditions.ts";
 import Migration0189 from "./Migrations/189_QueueSessionFailureAcknowledgement.ts";
+import Migration0190 from "./Migrations/190_WorkflowBenchmark.ts";
+import Migration0191 from "./Migrations/191_WorkflowBenchmarkSubagents.ts";
+import Migration0192 from "./Migrations/192_RepairDuplicateWorkflowCosts.ts";
 
 import Migration0100 from "./Migrations/100_ProjectionThreadTitleState.ts";
 
@@ -251,6 +254,9 @@ export const MIGRATIONS = {
   "187_CheckpointCaptureAttempts": Migration0187,
   "188_QueueSendConditions": Migration0188,
   "189_QueueSessionFailureAcknowledgement": Migration0189,
+  "190_WorkflowBenchmark": Migration0190,
+  "191_WorkflowBenchmarkSubagents": Migration0191,
+  "192_RepairDuplicateWorkflowCosts": Migration0192,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,
@@ -521,6 +527,40 @@ export function runMigrationsThrough(version: number) {
   return run({ loader: Migrator.fromRecord(Object.fromEntries(entries)) });
 }
 
+// Preview builds used these IDs before main assigned them. Apply the missing
+// main migrations in order before running newer migrations that may need them.
+const repairBenchmarkPreviewMigrations = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [tracking] = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (!tracking) return;
+  const collisions = [
+    [168, "WorkflowBenchmark", "ProviderExtensionStatuses", Migration0168],
+    [169, "WorkflowBenchmarkSubagents", "ThreadContextBoundaries", Migration0169],
+    [170, "RepairDuplicateWorkflowCosts", "ProjectPinArchive", Migration0170],
+    [175, "WorkflowBenchmark", "UsageSpeedAndExternalIdentity", Migration0175],
+    [176, "WorkflowBenchmarkSubagents", "McpHubGovernance", Migration0176],
+    [177, "RepairDuplicateWorkflowCosts", "McpRepositoryTrust", Migration0177],
+  ] as const;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const recorded = yield* sql<{ migration_id: number; name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations
+        WHERE migration_id IN (168, 169, 170, 175, 176, 177)
+      `;
+      const byId = new Map(recorded.map(({ migration_id, name }) => [migration_id, name]));
+      for (const [id, previewName, mainName, migration] of collisions) {
+        if (byId.get(id) !== previewName) continue;
+        yield* migration;
+        yield* sql`
+          UPDATE effect_sql_migrations SET name = ${mainName} WHERE migration_id = ${id}
+        `;
+      }
+    }),
+  );
+});
+
 /**
  * Run all pending migrations.
  *
@@ -534,6 +574,8 @@ export const runMigrations = Effect.gen(function* () {
   const appliedBaseline = yield* applyBaselineSchemaIfFresh;
   if (appliedBaseline) {
     yield* Effect.log(`Applied squashed baseline schema (1..${BASELINE_MIGRATION_ID})`);
+  } else {
+    yield* repairBenchmarkPreviewMigrations;
   }
   yield* run({ loader });
   yield* Effect.log("Migrations ran successfully");

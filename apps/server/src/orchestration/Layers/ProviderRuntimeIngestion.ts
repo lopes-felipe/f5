@@ -64,12 +64,14 @@ import {
   Layer,
   Option,
   Path,
+  PubSub,
   Schedule,
   ServiceMap,
   Stream,
   Schema,
 } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { recordEffectiveTurnModel } from "../workflowTurnModel.ts";
 import { reserveCheckpointTurnCount } from "../checkpointTurnNumbers.ts";
 import { clearAppContextDeliveries } from "../../mcpApps/McpAppContext.ts";
 import { enqueueBackgroundWork, makeBackgroundWorker } from "../../backgroundWorker.ts";
@@ -378,6 +380,7 @@ const make = Effect.gen(function* () {
   const threadBackgroundWork = yield* ThreadBackgroundWork;
   const computerAutomationBroker = yield* Effect.serviceOption(ComputerAutomationBroker);
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const benchmarkModelChanges = yield* PubSub.sliding<{ threadId: ThreadId; turnId: TurnId }>(256);
   const imageStorage = {
     config: yield* Effect.serviceOption(ServerConfig),
     sql: sqlOption,
@@ -2713,6 +2716,19 @@ const make = Effect.gen(function* () {
           yield* providerTerminalEventRepository.markApplied(event.eventId);
         return;
       }
+      if (Option.isSome(sqlOption) && event.turnId) {
+        const turnId = TurnId.make(event.turnId);
+        yield* recordEffectiveTurnModel(sqlOption.value, event).pipe(
+          Effect.flatMap((changed) =>
+            changed
+              ? PubSub.publish(benchmarkModelChanges, { threadId: event.threadId, turnId })
+              : Effect.void,
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Effective turn model could not be stored", { cause }),
+          ),
+        );
+      }
       if (isProviderTerminalRuntimeEvent(event)) {
         const binding = Option.getOrUndefined(
           yield* providerSessionDirectory.getBinding(event.threadId),
@@ -3411,13 +3427,25 @@ const make = Effect.gen(function* () {
 
           if (event.type === "turn.completed") {
             const command = makeTurnCompletedSessionSetCommand({ event, thread, createdAt: now });
+            // A Claude result also updates the cache split. Publish both changes in
+            // the completion snapshot so a separate session update cannot repeat its cost.
+            const capabilities =
+              event.provider === "claudeAgent"
+                ? yield* providerService
+                    .getSessionCapabilities(thread.id)
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null;
+            const settledSession = {
+              ...command.session,
+              ...(capabilities ? { capabilities } : {}),
+              ...(estimatedContextTokens !== undefined
+                ? { estimatedContextTokens, tokenUsageSource }
+                : {}),
+            };
             yield* orchestrationEngine.dispatch({
               ...command,
               session: retainIncompleteHistoryError(
-                // Without a pending report this repeats the command's own values.
-                estimatedContextTokens !== undefined
-                  ? { ...command.session, estimatedContextTokens, tokenUsageSource }
-                  : command.session,
+                settledSession,
                 thread.session,
                 incompleteHistory,
                 now,
@@ -4758,31 +4786,6 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // Claude reports its cache-write split with each result; re-snapshot so the
-      // runtime panel shows the latest session figures.
-      if (event.type === "turn.completed" && event.provider === "claudeAgent") {
-        const capabilities = yield* providerService
-          .getSessionCapabilities(thread.id)
-          .pipe(Effect.orElseSucceed(() => null));
-        // Turn completion already updated the session above; build on the current one.
-        const session = (yield* orchestrationEngine.getReadModel()).threads.find(
-          (entry) => entry.id === thread.id,
-        )?.session;
-        if (
-          capabilities &&
-          session &&
-          !sameSessionCapabilities(session.capabilities ?? null, capabilities)
-        ) {
-          yield* orchestrationEngine.dispatch({
-            type: "thread.session.set",
-            commandId: providerCommandId(event, "thread-session-capabilities-turn"),
-            threadId: thread.id,
-            session: { ...session, capabilities, updatedAt: now },
-            createdAt: now,
-          });
-        }
-      }
-
       if (
         event.type === "compaction.recommended" &&
         (thread.session?.modelContextWindowTokens !== event.payload.modelContextWindowTokens ||
@@ -5560,7 +5563,11 @@ const make = Effect.gen(function* () {
     ["provider-event-delivery"],
   );
 
-  return { start, drain } satisfies ProviderRuntimeIngestionShape;
+  return {
+    start,
+    drain,
+    benchmarkModelChanges: Stream.fromPubSub(benchmarkModelChanges),
+  } satisfies ProviderRuntimeIngestionShape;
 });
 
 export const ProviderRuntimeIngestionLive = Layer.effect(
