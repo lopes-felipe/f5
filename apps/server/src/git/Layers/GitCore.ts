@@ -3728,6 +3728,61 @@ const makeGitCore = Effect.gen(function* () {
       }),
     );
 
+  const wasWorktreeBranchRenamed: NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]> = ({
+    cwd,
+    previousBranch,
+    branch,
+  }) =>
+    Effect.gen(function* () {
+      const identity = yield* inspectCheckoutIdentity(cwd);
+      if (identity.branch !== branch || identity.canonicalRoot !== (yield* canonicalPath(cwd))) {
+        return false;
+      }
+      if (yield* branchExists(cwd, previousBranch)) return false;
+      const branchRef = `refs/heads/${branch}`;
+      const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
+      const placeholder = previousBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const checkoutName = `(refs/heads/)?${placeholder}`;
+      // A newer checkout of the placeholder invalidates proof from its earlier use.
+      const placeholderTransition = [
+        `^Branch: renamed refs/heads/${placeholder} to `,
+        `^checkout: moving from ${checkoutName} to `,
+        `^checkout: moving from .* to ${checkoutName}$`,
+      ].join("|");
+      // The destination can inherit old log entries through git branch --copy.
+      // Its newest identity change must be the rename the checkout recorded.
+      const reflogs = yield* Effect.forEach(
+        [
+          ["HEAD", placeholderTransition],
+          [branchRef, "^(Branch: (renamed|copied) |branch: (Created from|Reset to) )"],
+        ] as const,
+        ([ref, pattern]) =>
+          executeGit(
+            "GitCore.wasWorktreeBranchRenamed",
+            cwd,
+            [
+              "log",
+              "--walk-reflogs",
+              "--format=%gs",
+              "--extended-regexp",
+              `--grep-reflog=${pattern}`,
+              "--max-count=1",
+              ref,
+              "--",
+            ],
+            { env: { LC_ALL: "C" }, timeoutMs: 5_000 },
+          ),
+        { concurrency: 2 },
+      );
+      if (!reflogs.every(({ stdout }) => stdout.trimEnd() === rename)) return false;
+      const current = yield* inspectCheckoutIdentity(cwd);
+      return (
+        current.branch === branch &&
+        current.canonicalRoot === identity.canonicalRoot &&
+        current.commonDir === identity.commonDir
+      );
+    });
+
   const cleanupSafetyProbe = (
     cwd: string,
     statusTimeoutMs?: number,
@@ -5115,6 +5170,7 @@ const makeGitCore = Effect.gen(function* () {
     isDirty,
     inspectCheckout,
     inspectCheckoutIdentity,
+    wasWorktreeBranchRenamed,
     clearMissingRegistration,
     branchExists,
     statusDetails,

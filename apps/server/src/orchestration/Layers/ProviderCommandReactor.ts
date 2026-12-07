@@ -2337,7 +2337,9 @@ const make = Effect.gen(function* () {
     const { request, handoff, consumedWithReceipt, workspace, appContextCommit } =
       yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
     let expectedCheckout = input.expectedLocalCheckout;
-    // Deliveries persisted before checkout guards carried only the workflow command ID.
+    let expectedWorktreePath: string | null = null;
+    // Worktree deliveries and older local deliveries carry checkout identity through
+    // the workflow record associated with their durable command ID.
     if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
       const model = yield* orchestrationEngine.getReadModel();
       const workflow = model.planningWorkflows.find(
@@ -2350,7 +2352,13 @@ const make = Effect.gen(function* () {
         return yield* providerSwitchRefused(
           "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
         );
-      if (!thread.worktreePath) {
+      if (thread.worktreePath) {
+        expectedWorktreePath = thread.worktreePath;
+        expectedCheckout = {
+          cwd: thread.worktreePath,
+          ...(implementation.branch != null ? { branch: implementation.branch } : {}),
+        };
+      } else {
         const cwd = yield* implementationWorkspaceRoot(workflow, model, orchestrationEngine).pipe(
           Effect.mapError((error) => providerSwitchRefused(error.message)),
         );
@@ -2364,10 +2372,10 @@ const make = Effect.gen(function* () {
         workspace !== expectedCheckout.cwd ||
         !current.project ||
         current.effectiveCwd !== workspace ||
-        current.thread.worktreePath !== null
+        current.thread.worktreePath !== expectedWorktreePath
       )
         return yield* providerSwitchRefused(
-          "The Local implementation folder changed. Restore it before retrying this workflow step.",
+          "The implementation folder changed. Restore it before retrying this workflow step.",
         );
       if (expectedCheckout.branch !== undefined)
         yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
