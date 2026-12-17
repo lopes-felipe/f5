@@ -113,6 +113,7 @@ export interface AcpSessionRuntimeOptions {
   readonly clientCapabilities?: EffectAcpSchema.InitializeRequest["clientCapabilities"];
   readonly sessionMeta?: (
     init: EffectAcpSchema.InitializeResponse,
+    runtimeVersion?: string | undefined,
   ) => EffectAcpSchema.NewSessionRequest["_meta"];
   /** Provider-owned attribution runs on the wire reader, before state or text coalescing. */
   readonly normalizeSessionUpdate?: (

@@ -1,0 +1,1 @@
+- Refuse Antigravity read-only workflow prompts when saved rules could bypass tool approval or the settings cannot be verified.

@@ -446,6 +446,8 @@ export const prepareAcpAutomationCatalogs = (input: {
         addEventCredentials(values);
       },
       agentBrowser: () => agentBrowserConfigPayload(state),
+      // Only catalogs created here. The caller appends MCP Hub servers separately.
+      serverNames: () => configs.map((config) => config.serverName),
       /** The registered name of F5's question server, once offered to the agent. */
       interactionServerName: () => interactionServerName,
       /** The generated name of the read-only thread server a workflow stage was offered. */
