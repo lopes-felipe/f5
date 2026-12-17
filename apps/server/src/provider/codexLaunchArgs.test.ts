@@ -8,6 +8,20 @@ import {
 } from "./codexLaunchArgs.ts";
 
 describe("Codex launch arguments", () => {
+  it("forces eager MCP startup from the first lazy-by-default release", () => {
+    for (const [cliVersion, expected] of [
+      ["unknown", false],
+      ["0.171.0", false],
+      ["0.172.0", true],
+      ["0.178.0", true],
+    ] as const) {
+      expect(
+        buildCodexAppServerCommand({ environment: {}, cliVersion }).argv.includes(
+          "features.mcp_lazy_stdio_startup=false",
+        ),
+      ).toBe(expected);
+    }
+  });
   it("applies server-owned provider selection after filtering user config overrides", () => {
     const command = buildCodexAppServerCommand({
       environment: {},
