@@ -14,6 +14,19 @@ import { spawnAcpAgent } from "./acp/AcpSessionRuntime.ts";
 
 const execute = promisify(execFile);
 
+// The OS clamps inherited priorities differently at the lower boundary
+// (20 on macOS, 19 on Linux). Compare both harnesses with a direct invocation.
+async function nativeLowerPriority() {
+  const { stdout } = await execute("/usr/bin/nice", [
+    "-n",
+    "10",
+    process.execPath,
+    "-e",
+    'console.log(require("node:os").getPriority())',
+  ]);
+  return Number(stdout);
+}
+
 it.skipIf(process.platform === "win32")(
   "passes the lower priority through to a child of the agent",
   async () => {
@@ -37,7 +50,7 @@ it.skipIf(process.platform === "win32")(
     expect(lower.args.slice(0, 3)).toEqual(["-n", "10", "/bin/sh"]);
     expect(Number((await execute(normal.file, [...normal.args])).stdout)).toBe(inherited);
     expect(Number((await execute(lower.file, [...lower.args])).stdout)).toBe(
-      Math.min(19, inherited + 10),
+      await nativeLowerPriority(),
     );
   },
 );
@@ -71,6 +84,6 @@ it.skipIf(process.platform === "win32")(
       );
     expect(await launch()).toBe(getPriority());
     priority = "below-normal";
-    expect(await launch()).toBe(Math.min(19, getPriority() + 10));
+    expect(await launch()).toBe(await nativeLowerPriority());
   },
 );
